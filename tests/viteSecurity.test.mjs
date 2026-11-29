@@ -77,7 +77,8 @@ test("gives fdir a compatible picomatch without removing version 2 consumers", a
 test("retains the intended Vite server, Pages, build, worker, and plugin source contract", async () => {
   const source = await readFile(viteConfigUrl, "utf8");
 
-  assert.match(source, /base:\s*"\/station-status-hub\/"/);
+  // The site keeps its address; only the redesign preview build sets SITE_BASE (/station-status-hub/next/).
+  assert.match(source, /base:\s*process\.env\.SITE_BASE \|\| "\/station-status-hub\/"/);
   assert.match(source, /server:\s*\{\s*host:\s*"::",\s*port:\s*8080,\s*\}/s);
   assert.match(source, /worker:\s*\{\s*format:\s*"es",\s*\}/s);
   assert.match(source, /optimizeDeps:\s*\{\s*exclude:\s*\["occt-wasm"\],\s*\}/s);
