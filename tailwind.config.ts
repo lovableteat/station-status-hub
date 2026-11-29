@@ -13,7 +13,7 @@ export default {
 	theme: {
 		container: {
 			center: true,
-			padding: '2rem',
+			padding: 'var(--app-page-gutter)',
 			screens: {
 				'2xl': '1400px'
 			}
@@ -25,6 +25,8 @@ export default {
 				ring: 'hsl(var(--ring))',
 				background: 'hsl(var(--background))',
 				foreground: 'hsl(var(--foreground))',
+				tertiary: 'hsl(var(--text-tertiary))',
+				field: 'hsl(var(--app-field-surface))',
 				primary: {
 					DEFAULT: 'hsl(var(--primary))',
 					foreground: 'hsl(var(--primary-foreground))'
@@ -98,9 +100,13 @@ export default {
 				}
 			},
 			borderRadius: {
-				lg: 'var(--radius)',
-				md: 'calc(var(--radius) - 2px)',
-				sm: 'calc(var(--radius) - 4px)'
+				sm: 'var(--radius-sm)',
+				md: 'var(--radius-md)',
+				lg: 'var(--app-radius-card)',
+				xl: '0.75rem',
+				'2xl': '1rem',
+				inherit: 'inherit',
+				'chart-marker': 'var(--chart-marker-radius, .5rem)'
 			},
 			keyframes: {
 				'accordion-down': {
@@ -140,6 +146,7 @@ export default {
 				'fade-in': 'fade-in 0.3s ease-out'
 			},
 			backgroundImage: {
+				'badge-default': 'var(--badge-default-fill, none)',
 				'gradient-primary': 'var(--gradient-primary)',
 				'gradient-success': 'var(--gradient-success)',
 				'gradient-warning': 'var(--gradient-warning)',

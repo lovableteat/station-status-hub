@@ -684,7 +684,7 @@ const Index = () => {
       case "file-uploads":
         return (
           <PermissionGuard module="test-plan">
-            <div className="file-upload-workspace flex min-h-0 flex-1 flex-col gap-4 p-3 sm:p-5" data-file-upload-page="true">
+            <div className="file-upload-workspace workspace-page-gutters flex min-h-0 flex-1 flex-col gap-4 py-4" data-file-upload-page="true">
               <TestPlanWorkspace />
             </div>
           </PermissionGuard>

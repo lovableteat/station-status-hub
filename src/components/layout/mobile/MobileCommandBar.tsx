@@ -30,6 +30,7 @@ export interface MobileCommandBarProps {
   /** Opens the workspace's MobileToolsSheet. Omit when the workspace has no secondary tools. */
   onOpenTools?: () => void;
   toolsLabel?: string;
+  toolsIcon?: ComponentType<{ className?: string }>;
   toolsBadge?: string | number;
   /** Slot rendered under the bar (segment control, module tabs, status strip). */
   children?: ReactNode;
@@ -46,7 +47,7 @@ export interface MobileCommandBarProps {
  * stays one line high and every control is a 44px target.
  */
 export function MobileCommandBar({
-  icon: Icon, title, context, contextTitle, actions = [], onOpenTools, toolsLabel = "工具", toolsBadge, children, className, testId, leading,
+  icon: Icon, title, context, contextTitle, actions = [], onOpenTools, toolsLabel = "工具", toolsIcon: ToolsIcon = SlidersHorizontal, toolsBadge, children, className, testId, leading,
 }: MobileCommandBarProps) {
   const visibleActions = actions.slice(0, 2);
   return (
@@ -85,7 +86,7 @@ export function MobileCommandBar({
           })}
           {onOpenTools && (
             <Button type="button" size="sm" variant="outline" onClick={onOpenTools} aria-label={toolsLabel} title={toolsLabel} data-mobile-command-tools="true" className="mobile-command-bar__action mobile-command-bar__action--icon">
-              <SlidersHorizontal className="h-4 w-4" />
+              <ToolsIcon className="h-4 w-4" />
               {toolsBadge !== undefined && toolsBadge !== "" && <span className="mobile-command-bar__badge">{toolsBadge}</span>}
             </Button>
           )}

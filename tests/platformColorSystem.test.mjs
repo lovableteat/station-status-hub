@@ -26,7 +26,7 @@ test("global theme exposes a restrained multi-color product palette", async () =
   assert.match(styles, /\.surface-accent--rose/);
 });
 
-test("main platform surfaces opt into the shared color accents", async () => {
+test("shared page chrome uses neutral surfaces and keeps action and status roles", async () => {
   const [header, entrance, adminStyles] = await Promise.all([
     read("../src/components/layout/MainWorkspaceHeader.tsx"),
     read("../src/components/layout/WorkspaceEntrance.tsx"),
@@ -34,15 +34,17 @@ test("main platform surfaces opt into the shared color accents", async () => {
   ]);
 
   assert.match(header, /platform-color-field/);
-  assert.match(entrance, /surface-accent--/);
+  assert.match(entrance, /workspace-page-gutters/);
+  assert.match(entrance, /workspace-entrance-card[^"]*border-border bg-card/);
+  assert.doesNotMatch(entrance, /surface-accent--amber|text-amber-|bg-\[linear-gradient/);
   assert.match(adminStyles, /--admin-accent-teal/);
   assert.match(adminStyles, /--admin-accent-amber/);
   assert.match(adminStyles, /--admin-accent-violet/);
   assert.match(adminStyles, /--admin-accent-rose/);
-  assert.match(adminStyles, /\.admin-api-stat:nth-child\(2\)/);
+  assert.doesNotMatch(adminStyles, /\.admin-api-stat:nth-child/);
   assert.match(adminStyles, /\.admin-api-key-panel/);
-  assert.match(adminStyles, /--api-teal:\s*#5eead4/);
-  assert.match(adminStyles, /--api-amber:\s*#fbbf24/);
+  assert.match(adminStyles, /--api-teal:\s*hsl\(var\(--primary\)\)/);
+  assert.match(adminStyles, /\.admin-api-secondary-action \{ border-color: hsl\(var\(--primary\)\)/);
   assert.match(adminStyles, /\.admin-api-badge-provider/);
   assert.match(adminStyles, /\.admin-api-action-delete/);
 });

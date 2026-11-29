@@ -21,7 +21,7 @@ const DialogOverlay = React.forwardRef<
     data-ui="scrim"
     data-platform-dialog-scrim=""
     className={cn(
-      "fixed inset-0 z-50 bg-[radial-gradient(circle_at_top,hsl(250_5%_48%/0.06),transparent_28%),linear-gradient(180deg,hsl(240_6%_3%/0.74),hsl(240_6%_2%/0.86))] backdrop-blur-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+      "fixed inset-0 z-50 bg-black/70 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
       className
     )}
     {...props}
@@ -39,7 +39,7 @@ const DialogContent = React.forwardRef<
       ref={ref}
       data-ui="dialog"
       className={cn(
-        "workspace-dialog-surface panel-surface-floating fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-5 overflow-y-auto rounded-3xl p-5 text-card-foreground duration-150 overscroll-contain data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:gap-6 sm:p-7",
+        "workspace-dialog-surface panel-surface-floating fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-[var(--app-dialog-gap)] overflow-y-auto rounded-2xl p-[var(--app-dialog-padding)] text-popover-foreground duration-150 overscroll-contain data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:gap-[var(--app-dialog-gap)] sm:p-[var(--app-dialog-padding)]",
         className
       )}
       {...props}

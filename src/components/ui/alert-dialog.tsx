@@ -18,7 +18,7 @@ const AlertDialogOverlay = React.forwardRef<
     data-ui="scrim"
     data-platform-dialog-scrim=""
     className={cn(
-      "fixed inset-0 z-50 bg-[radial-gradient(circle_at_top,hsl(var(--platform-rose)/0.10),transparent_28%),linear-gradient(180deg,hsl(220_40%_3%/0.78),hsl(220_40%_2%/0.88))] backdrop-blur-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+      "fixed inset-0 z-50 bg-black/70 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
       className
     )}
     {...props}
@@ -37,7 +37,7 @@ const AlertDialogContent = React.forwardRef<
       ref={ref}
       data-ui="alert-dialog"
       className={cn(
-        "workspace-dialog-surface fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-5 overflow-y-auto overscroll-contain rounded-3xl border p-5 shadow-lg duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:gap-6 sm:p-7",
+        "workspace-dialog-surface fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-[var(--app-dialog-gap)] overflow-y-auto overscroll-contain rounded-2xl border p-[var(--app-dialog-padding)] shadow-lg duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 sm:max-h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:gap-[var(--app-dialog-gap)] sm:p-[var(--app-dialog-padding)]",
         className
       )}
       {...props}

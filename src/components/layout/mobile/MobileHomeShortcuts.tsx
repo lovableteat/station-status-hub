@@ -95,8 +95,8 @@ export function MobileHomeShortcuts({ items, userId, onSelect }: MobileHomeShort
     <section data-mobile-home-shortcuts="true" aria-labelledby="mobile-shortcut-title">
       <Drawer open={canEdit && editing} onOpenChange={handleOpenChange} shouldScaleBackground={false} autoFocus>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <h2 id="mobile-shortcut-title" className="flex items-center gap-2 text-lg font-black tracking-[-0.03em] text-slate-50">
-            <Zap className="h-5 w-5 text-cyan-300" aria-hidden="true" />
+          <h2 id="mobile-shortcut-title" className="flex items-center gap-2 text-lg font-black tracking-[-0.03em] text-foreground">
+            <Zap className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
             我的快捷
           </h2>
           {canEdit && (
@@ -117,9 +117,9 @@ export function MobileHomeShortcuts({ items, userId, onSelect }: MobileHomeShort
                 type="button"
                 data-mobile-home-shortcut={id}
                 onClick={() => onSelect(id)}
-                className="group flex min-h-[4.25rem] min-w-0 touch-manipulation flex-col items-center justify-center gap-1 rounded-2xl border border-slate-700/75 bg-[#101b1e] px-1 py-1.5 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+                className="group flex min-h-[4.25rem] min-w-0 touch-manipulation flex-col items-center justify-center gap-1 rounded-xl border border-border bg-card px-1 py-1.5 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-cyan-300/10 text-cyan-300 transition-colors group-active:bg-cyan-300/20">
+                <span className="grid h-8 w-8 place-items-center text-muted-foreground">
                   <Icon className="h-5 w-5" />
                 </span>
                 <span className="text-[11px] font-bold leading-tight text-slate-100">{title}</span>
@@ -152,7 +152,7 @@ export function MobileHomeShortcuts({ items, userId, onSelect }: MobileHomeShort
                 <ol className="divide-y divide-border rounded-xl border border-border bg-card">
                   {draft.map(({ id, title }, index) => (
                     <li key={id} className="flex min-h-12 items-center gap-2 py-0.5 pl-2.5 pr-1">
-                      <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-xs font-semibold text-primary">{index + 1}</span>
+                      <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-md bg-card text-xs font-semibold text-muted-foreground">{index + 1}</span>
                       <span className="min-w-0 flex-1 break-words text-sm font-medium">{title}</span>
                       <div className="flex shrink-0">
                         <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={`上移 ${title}`} title="上移" disabled={index === 0} onClick={() => move(index, -1)}>

@@ -53,6 +53,7 @@ export function MainWorkspaceHeader({
   showNotifications = true,
   userMenuItems = [],
 }: MainWorkspaceHeaderProps) {
+  const preserveMaterialHeader = activeItem === "material-requests";
   const compactItems = items.slice(0, 4);
   const activeCompactItem = items.find((item) => item.id === activeItem && !compactItems.some((visible) => visible.id === item.id));
   if (activeCompactItem) compactItems.push(activeCompactItem);
@@ -71,8 +72,11 @@ export function MainWorkspaceHeader({
     "absolute left-[max(0.625rem,env(safe-area-inset-left))] top-1/2 z-10 flex min-w-0 max-w-[calc(100%-4.5rem)] -translate-y-1/2 items-center gap-2.5 text-left sm:gap-3 sm:max-w-[min(75vw,360px)] lg:static lg:max-w-[210px] lg:translate-y-0 2xl:max-w-none";
 
   return (
-    <header data-mobile-app-header="true" className="platform-color-field relative sticky top-0 z-50 shrink-0 border-b border-primary/15 shadow-[0_18px_48px_-42px_hsl(var(--primary)/0.55)] backdrop-blur-xl">
-      <div className="mx-auto grid min-h-[var(--mobile-header-height)] w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3 px-2.5 py-1.5 sm:min-h-[72px] sm:gap-x-3 sm:px-4 sm:py-3 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:gap-x-3 xl:px-5 2xl:px-6">
+    <header data-mobile-app-header="true" className="platform-color-field relative sticky top-0 z-50 shrink-0 border-b border-border">
+      <div className={cn(
+        "mx-auto grid min-h-[var(--mobile-header-height)] w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3 py-1.5 sm:min-h-[72px] sm:gap-x-3 sm:py-3 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:gap-x-3",
+        preserveMaterialHeader ? "px-2.5 sm:px-4 xl:px-5 2xl:px-6" : "workspace-page-gutters",
+      )}>
         <span aria-hidden="true" data-platform-grid-placeholder="brand" className="invisible h-9 min-w-0 sm:h-11 lg:hidden" />
 
         {onBrandClick ? (
@@ -125,13 +129,13 @@ export function MainWorkspaceHeader({
             </button>
           ))}
           {overflowItems.length > 0 ? (
-            <DropdownMenu>
+            <DropdownMenu modal={preserveMaterialHeader}>
               <DropdownMenuTrigger asChild>
                 <button type="button" className="flex shrink-0 items-center gap-1 rounded-xl px-2 py-2.5 text-xs font-semibold text-foreground/80 hover:bg-accent hover:text-foreground xl:px-3 xl:text-sm">
                   更多 <ChevronDown className="h-3.5 w-3.5" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-40 rounded-xl border-primary/15 bg-[hsl(223_34%_11%/0.98)] p-1 text-foreground">
+              <DropdownMenuContent align="end" className="min-w-40 rounded-xl border-border bg-popover p-1 text-foreground">
                 {overflowItems.map((item) => (
                   <DropdownMenuItem key={item.id} onClick={() => onSelect(item.id)} className="rounded-lg px-3 py-2 text-sm focus:bg-accent focus:text-foreground">
                     {item.label}
@@ -159,7 +163,7 @@ export function MainWorkspaceHeader({
           {/* Phones show it too: people scan it from the user's phone to open the site. */}
           <div className="shrink-0"><WebsiteQrButton /></div>
 
-          <DropdownMenu>
+          <DropdownMenu modal={preserveMaterialHeader}>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
@@ -211,7 +215,8 @@ export function MainWorkspaceHeader({
               )}
               <DropdownMenuItem
                 onClick={onLogout}
-                className="rounded-md px-3 py-2 text-sm text-destructive focus:bg-destructive/10 focus:text-destructive"
+                className={cn("rounded-md px-3 py-2 text-sm text-foreground focus:bg-accent focus:text-foreground",
+                  preserveMaterialHeader && "text-destructive focus:bg-destructive/10 focus:text-destructive")}
               >
                 <LogOut className="mr-2 h-4 w-4" />
                 登出
@@ -223,7 +228,8 @@ export function MainWorkspaceHeader({
             variant="outline"
             size="sm"
             onClick={onLogout}
-            className="hidden h-12 rounded-2xl border-rose-300/30 bg-rose-300/10 px-4 text-sm text-rose-100 hover:border-rose-200/50 hover:bg-rose-300/18 hover:text-rose-50 2xl:inline-flex"
+            className={cn("hidden h-12 px-4 text-sm 2xl:inline-flex",
+              preserveMaterialHeader && "rounded-2xl border-rose-300/30 bg-rose-300/10 text-rose-100 hover:border-rose-200/50 hover:bg-rose-300/18 hover:text-rose-50")}
           >
             <LogOut className="mr-2 h-4 w-4" />
             登出

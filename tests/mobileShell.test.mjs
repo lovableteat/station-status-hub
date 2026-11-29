@@ -99,11 +99,13 @@ test("AutoCheck on phones uses the tools sheet and result cards with the same em
 
 test("admin and performance get the shared phone command bar and tools sheet; PCB drops its dead advisory styles", async () => {
   const [admin, perf, pcbCss, adminTest] = await Promise.all([read("src/components/admin/AdminPanel.tsx"), read("src/components/performance/PerformanceAppraisalPage.tsx"), read("src/components/pcb-designer/pcb-designer.css"), read("tests/adminControlRoomUi.test.mjs")]);
-  assert.match(admin, /testId="admin-mobile-bar"/);
-  assert.match(admin, /testId="admin-mobile-tools"/);
-  assert.match(admin, /actions=\{activeTab === "users" \? \[\{ key: "create", label: "新增帳號"/);
-  assert.match(admin, /data-admin-zone="command"/, "the desktop header stays for the existing contract");
-  assert.match(adminTest, /data-admin-zone="command"/);
+  const page = await read("src/components/layout/WorkspacePage.tsx");
+  assert.match(admin, /testId="admin"/);
+  assert.match(page, /<MobileCommandBar[\s\S]*?-mobile-bar/);
+  assert.match(page, /<MobileToolsSheet[\s\S]*?-mobile-tools/);
+  assert.match(admin, /activeTab === "users" \? \[\{ key: "create", label: "新增帳號"/);
+  assert.match(admin, /<WorkspacePage/);
+  assert.match(adminTest, /workspace-page-header/);
   assert.match(perf, /testId="performance-mobile-bar"/);
   assert.match(perf, /const navItems = NAV\.filter/);
   assert.match(perf, /\{navItems\.map\(/);
@@ -114,7 +116,7 @@ test("the phone home shows real unresolved issues and two-column workspaces with
   const [entrance, tasks, index, css] = await Promise.all([read("src/components/layout/WorkspaceEntrance.tsx"), read("src/components/layout/mobile/MobileHomeTasks.tsx"), read("src/pages/Index.tsx"), read("src/index.css")]);
   assert.match(entrance, /window\.matchMedia\("\(max-width: 767px\)"\)/);
   assert.match(entrance, /\{isPhone && showIssues && onOpenIssue && onOpenIssues && <MobileHomeTasks/, "only a phone with issue access mounts the read");
-  assert.match(entrance, /hidden content-start gap-3 md:grid/, "the desktop grid is unchanged");
+  assert.match(entrance, /hidden content-start gap-4 md:grid/, "desktop entrances retain their grid and shared section spacing");
   assert.match(index, /showIssues=\{canViewModule\("issues"\)\}/);
   assert.match(index, /handleStationNavigation\("issues", \{ openIssue: issueId \}\)/);
   assert.match(tasks, /calculateIssueDashboardMetrics/, "the same ordering as the dashboard");

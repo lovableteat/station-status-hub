@@ -6,7 +6,7 @@ const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="panel-surface-soft relative w-full overflow-auto rounded-[1.4rem] bg-card/72">
+  <div className="app-table-scroll relative w-full overflow-auto">
     <table
       ref={ref}
       className={cn("w-full caption-bottom text-sm", className)}
@@ -22,7 +22,7 @@ const TableHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <thead
     ref={ref}
-    className={cn("glass-strip text-foreground [&_tr]:border-b [&_tr]:border-primary/12", className)}
+    className={cn("app-table-header text-foreground [&_tr]:border-b", className)}
     {...props}
   />
 ))
@@ -62,7 +62,7 @@ const TableRow = React.forwardRef<
   <tr
     ref={ref}
     className={cn(
-      "border-b border-primary/10 transition-[background-color,border-color] duration-150 hover:bg-primary/5 data-[state=selected]:bg-primary/10",
+      "app-table-row border-b transition-colors duration-150 data-[state=selected]:bg-primary/10",
       className
     )}
     {...props}
@@ -77,7 +77,7 @@ const TableHead = React.forwardRef<
   <th
     ref={ref}
     className={cn(
-      "h-12 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.1em] text-foreground/78 [&:has([role=checkbox])]:pr-0",
+      "h-12 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.1em] app-table-heading [&:has([role=checkbox])]:pr-0",
       className
     )}
     {...props}
@@ -91,7 +91,7 @@ const TableCell = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <td
     ref={ref}
-    className={cn("p-4 align-middle text-foreground/95 [&:has([role=checkbox])]:pr-0", className)}
+    className={cn("app-table-cell p-4 align-middle [&:has([role=checkbox])]:pr-0", className)}
     {...props}
   />
 ))
@@ -103,7 +103,7 @@ const TableCaption = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <caption
     ref={ref}
-    className={cn("mt-4 text-sm text-muted-foreground", className)}
+    className={cn("app-table-caption mt-4 text-sm", className)}
     {...props}
   />
 ))

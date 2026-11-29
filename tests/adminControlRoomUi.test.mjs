@@ -20,39 +20,39 @@ test("admin user timestamps format timezone-qualified timestamptz values and fal
   assert.equal(formatAdminUserTimestamp("2025-01-02T03:04:05", "尚未登入"), "尚未登入");
 });
 
-test("admin account cards distinguish last login from creation time and keep permission summaries truncatable", async () => {
+test("admin account rows distinguish last login from creation time and keep permission summaries truncatable", async () => {
   const source = await read("../src/components/admin/AdminPanel.tsx");
 
   assert.match(source, /last_seen_at:\s*string\s*\|\s*null/);
   assert.match(source, /最後登入/);
   assert.match(source, /const lastLoginLabel = formatAdminUserTimestamp\(systemUser\.last_seen_at, "尚未登入"\)/);
-  assert.match(source, /lastLoginLabel === "尚未登入" \? "text-slate-500" : "text-slate-200"/);
+  assert.match(source, /lastLoginLabel === "尚未登入" \? "text-tertiary" : "text-foreground"/);
   assert.match(source, /<Clock3 className="h-3 w-3" aria-hidden="true"\s*\/?>\s*最後登入/s);
   assert.match(source, /建立時間/);
   assert.doesNotMatch(source, /建立時間<\/div>\s*<div[^>]*>\s*<Clock3/s);
 
   assert.match(source, /const permissionsSummary = `網站與工作區權限 · 建立者：\$\{creatorLabel\}`/);
-  assert.match(source, /<Lock className="h-3\.5 w-3\.5 shrink-0 text-cyan-200\/75" aria-hidden="true" \/>/);
-  assert.match(source, /className="min-w-0 truncate text-xs font-semibold text-slate-400"/);
+  assert.match(source, /<Lock className="h-3\.5 w-3\.5 shrink-0 text-muted-foreground" aria-hidden="true" \/>/);
+  assert.match(source, /className="min-w-0 truncate text-xs font-semibold text-muted-foreground"/);
   assert.match(source, /title=\{permissionsSummary\}/);
   assert.match(source, /aria-label=\{permissionsSummary\}/);
   assert.match(source, />\s*\{permissionsSummary\}\s*<\/span>/);
-  assert.match(source, /className="flex min-w-0 flex-wrap justify-end gap-1\.5"/);
+  assert.match(source, /className="flex min-w-0 flex-wrap gap-1\.5"/);
   assert.doesNotMatch(source, /className="[^"]*sm:shrink-0[^"]*"/);
   assert.match(source, /workspaceBadges\.length > 0 \? `\$\{workspaceBadges\.length\} 個工作區` : "未配置"/);
   assert.match(source, /data-mobile-user-summary="true"/);
-  assert.match(source, /className="admin-account-summary flex flex-col gap-4[^\"]*lg:flex-row[^\"]*lg:justify-between"/);
+  assert.match(source, /<TableCell data-mobile-user-summary="true" className="admin-account-summary/);
 });
 
 test("admin workspace exposes clear visual zones without changing user actions", async () => {
-  const [source, sidebar] = await Promise.all([
+  const [source, page] = await Promise.all([
     read("../src/components/admin/AdminPanel.tsx"),
-    read("../src/components/admin/AdminSidebar.tsx"),
+    read("../src/components/layout/WorkspacePage.tsx"),
   ]);
 
   assert.match(source, /data-admin-surface="control-room"/);
-  assert.match(source, /data-admin-zone="command"/);
-  assert.match(sidebar, /data-admin-zone="navigation"/);
+  assert.match(page, /<header className="workspace-page-header"/);
+  assert.match(source, /<TabsList aria-label="後台管理分頁" data-admin-zone="navigation"/);
   assert.match(source, /data-admin-zone="status-overview"/);
   assert.match(source, /data-admin-zone="filters"/);
   assert.match(source, /data-admin-zone="accounts"/);
@@ -128,33 +128,21 @@ test("admin dialogs and API console use the restrained maintenance color system"
   assert.match(apiKeys, /deleteKey/);
 });
 
-test("admin workspace uses the maintenance visual system and a responsive sidebar instead of a decorative tab strip", async () => {
-  const [panel, sidebar, styles, header, metrics] = await Promise.all([
+test("admin navigation exposes the authorized tabs and moves page actions into the phone sheet", async () => {
+  const [panel, page] = await Promise.all([
     read("../src/components/admin/AdminPanel.tsx"),
-    read("../src/components/admin/AdminSidebar.tsx"),
-    read("../src/components/admin/admin-panel.css"),
-    read("../src/components/maintenance/MaintenancePageHeader.tsx"),
-    read("../src/components/maintenance/MaintenanceMetricStrip.tsx"),
+    read("../src/components/layout/WorkspacePage.tsx"),
   ]);
-
-  assert.match(panel, /<AdminSidebar/);
-  assert.match(panel, /<MaintenancePageHeader/);
-  assert.match(panel, /<MaintenanceMetricStrip/);
-  assert.doesNotMatch(panel, /radial-gradient|blur-3xl|bg-gradient-to-r/);
-
-  assert.match(sidebar, /帳號管理/);
-  assert.match(sidebar, /通知與在線/);
-  assert.match(sidebar, /API 管理/);
-  assert.match(sidebar, /收合側欄/);
-  assert.match(sidebar, /aria-current/);
-
-  assert.match(styles, /#06111f/i);
-  assert.match(styles, /#071522/i);
-  assert.match(styles, /#2a526f/i);
-  assert.match(styles, /#4f8cff/i);
-  assert.match(styles, /@media \(max-width: 1180px\)/);
-  assert.match(header, /MaintenancePageHeader/);
-  assert.match(metrics, /MaintenanceMetricStrip/);
+  assert.match(panel, /<WorkspacePage/);
+  assert.match(panel, /<TabsTrigger value="users"/);
+  assert.match(panel, /<TabsTrigger value="collaboration"/);
+  assert.match(panel, /canViewApiManagement && <TabsTrigger value="api-management"/);
+  assert.match(panel, /key: "create"[^}]+disabled: !canEditUsers/);
+  assert.match(panel, /key: "logout"[^}]+onClick: logout/);
+  assert.match(page, /<MobileCommandBar/);
+  assert.match(page, /<MobileToolsSheet/);
+  assert.match(page, /onSelect: action.onClick/);
+  assert.match(page, /workspace-page-tabs/);
 });
 
 test("admin desktop layout follows its content without leaving forced empty regions", async () => {
@@ -167,13 +155,9 @@ test("admin desktop layout follows its content without leaving forced empty regi
 
   assert.match(index, /activeWorkspace === "user-management" && "h-\[100dvh\] overflow-hidden"/);
   assert.match(index, /activeWorkspace === "user-management"\s*\n\s*\? "min-h-0 overflow-hidden"/);
-  assert.match(styles, /\.admin-shell\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*220px minmax\(0, 1fr\);[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*align-items:\s*stretch;/s);
-  assert.match(styles, /\.admin-sidebar\s*\{[^}]*position:\s*relative;[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*max-height:\s*100%;/s);
   assert.match(styles, /\.admin-content\s*\{[^}]*height:\s*100%;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;/s);
-  assert.match(styles, /\.admin-sidebar nav\s*\{[^}]*flex:\s*1 1 auto;/s);
-  assert.match(styles, /@media \(max-width: 1180px\)[\s\S]*\.admin-sidebar nav\s*\{[^}]*flex:\s*1;/);
-
-  assert.match(panel, /className="flex flex-col gap-3"/);
+  assert.match(panel, /className="admin-content"/);
+  assert.match(panel, /value="users" className="mt-0 flex min-w-0 flex-col gap-4"/);
   assert.match(panel, /value="collaboration" className="mt-0"/);
   assert.match(collaboration, /grid min-h-0 items-start gap-4/);
   assert.match(collaboration, /data-admin-zone="announcement-checklist"/);
@@ -192,7 +176,7 @@ test("shared dialogs and admin content stay inside responsive viewport bounds", 
 
   assert.match(header, /w-full min-w-0 grid-cols-\[minmax\(0,1fr\)_auto\]/);
   assert.match(header, /min-w-0 max-w-full[^"\n]*overflow-x-auto/);
-  assert.match(styles, /\.admin-shell\s*\{[^}]*max-width:\s*none;[^}]*margin-inline:\s*0;/s);
+  assert.match(styles, /\.admin-workspace\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;/s);
   assert.match(dialog, /max-h-\[calc\(100dvh-1rem\)\]/);
   assert.match(dialog, /w-\[calc\(100vw-1rem\)\]/);
   assert.match(dialog, /overflow-y-auto/);

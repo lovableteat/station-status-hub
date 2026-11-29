@@ -9,7 +9,7 @@ const Card = React.forwardRef<
   <div
     ref={ref}
     className={cn(
-      "app-card panel-surface rounded-2xl bg-card text-card-foreground",
+      "app-card panel-surface rounded-xl border border-border bg-card text-card-foreground",
       className
     )}
     {...props}
@@ -23,7 +23,7 @@ const CardHeader = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("flex flex-col gap-2 border-b border-border p-5 sm:p-6", className)}
+    className={cn("flex flex-col gap-2 border-b border-border p-[var(--app-panel-padding)] sm:p-[var(--app-panel-padding)]", className)}
     {...props}
   />
 ))
@@ -60,7 +60,7 @@ const CardContent = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn("p-5 pt-5 sm:p-6", className)} {...props} />
+  <div ref={ref} className={cn("p-[var(--app-panel-padding)] sm:p-[var(--app-panel-padding)]", className)} {...props} />
 ))
 CardContent.displayName = "CardContent"
 
@@ -70,7 +70,7 @@ const CardFooter = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
-    className={cn("flex flex-wrap items-center gap-3 border-t border-border p-5 sm:p-6", className)}
+    className={cn("flex flex-wrap items-center gap-3 border-t border-border p-[var(--app-panel-padding)] sm:p-[var(--app-panel-padding)]", className)}
     {...props}
   />
 ))

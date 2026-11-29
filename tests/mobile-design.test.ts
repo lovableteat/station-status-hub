@@ -14,7 +14,7 @@ const metricStripSource = await read("src/components/maintenance/MaintenanceMetr
 const dashboardSource = await read("src/components/dashboard/Dashboard.tsx");
 const aiConsoleSource = await read("src/components/api-management/ApiChatConsole.tsx");
 const maintenanceSelectorSource = await read("src/components/api-management/MaintenanceSourceSelector.tsx");
-const adminCssSource = await read("src/components/admin/admin-panel.css");
+const adminSource = await read("src/components/admin/AdminPanel.tsx");
 const globalCssSource = await read("src/index.css");
 
 test("does not embed the platform introduction video in the app", () => {
@@ -34,7 +34,7 @@ test("uses a dedicated phone workspace list without replacing the desktop grid",
   assert.match(entranceSource, /data-mobile-home-modules="true"/);
   assert.match(entranceSource, /racksArtwork/);
   assert.doesNotMatch(entranceSource, /localStorage|sessionStorage/);
-  assert.match(entranceSource, /hidden content-start gap-3 md:grid/);
+  assert.match(entranceSource, /hidden content-start gap-4 md:grid/);
   assert.match(entranceSource, /工程工作平台/);
   assert.match(entranceSource, /data-workspace-id=\{item\.id\}/);
   assert.match(entranceSource, /workspace-entrance-mobile-chevron/);
@@ -57,9 +57,9 @@ test("scopes the new shell tokens and surfaces to phone widths", () => {
   assert.match(globalCssSource, /@media \(max-width: 767px\)[\s\S]*--mobile-dock-height: 64px/);
   assert.equal((globalCssSource.match(/--mobile-header-height:\s*\d+px/g) ?? []).length, 2, "one tablet value in :root and one phone value; no further overrides");
   assert.doesNotMatch(globalCssSource, /--mobile-header-height:\s*76px/);
-  assert.match(globalCssSource, /--mobile-active: #6794df/);
-  assert.match(globalCssSource, /\[data-mobile-workspace-dock="true"\][\s\S]*background: rgb\(7 21 34/);
-  assert.match(globalCssSource, /\[data-mobile-more-sheet="true"\][\s\S]*border-top-left-radius: 2rem/);
+  assert.match(globalCssSource, /--mobile-active: hsl\(var\(--primary\)\)/);
+  assert.match(globalCssSource, /\[data-mobile-workspace-dock='true'\] \{ background: hsl\(var\(--card\)/);
+  assert.match(globalCssSource, /\[data-mobile-more-sheet="true"\][\s\S]*border-top-left-radius: var\(--mobile-more-radius\)/);
   assert.match(globalCssSource, /\.workspace-entrance-mobile-row\[data-workspace-id="station-status"\]/);
   assert.match(globalCssSource, /@media \(max-width: 359px\)[\s\S]*min-height: 68px/);
 });
@@ -86,11 +86,10 @@ test("keeps mobile maintenance navigation on one scrollable row and metrics with
   assert.doesNotMatch(metricStripSource, /overflow-x-auto/);
 });
 
-test("uses a responsive dashboard grid and distinct admin zone colors", () => {
+test("uses a responsive dashboard grid and a persistent filter area above account results", () => {
   assert.match(dashboardSource, /data-mobile-dashboard-kpis="true"[^>]*className="grid grid-cols-2/);
   assert.doesNotMatch(dashboardSource, /data-mobile-dashboard-kpis="true"[^>]*className="[^"]*overflow-x-auto/);
-  assert.match(adminCssSource, /\[data-admin-zone="filters"\]/);
-  assert.match(adminCssSource, /\[data-admin-zone="accounts"\]/);
+  assert.match(adminSource, /data-admin-zone="filters"[\s\S]*?data-admin-zone="accounts"[\s\S]*?<TableHeader>/);
 });
 
 test("keeps the mobile AI composer prompt on one line", () => {

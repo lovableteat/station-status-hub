@@ -39,12 +39,13 @@ test("desktop header content spans the viewport so brand and controls reach its 
   );
   assert.match(
     header,
-    /<div className="mx-auto grid min-h-\[var\(--mobile-header-height\)\]/
+    /<div className=\{cn\(\s*"mx-auto grid min-h-\[var\(--mobile-header-height\)\] w-full min-w-0/
   );
+  assert.match(header, /"workspace-page-gutters"/);
   assert.doesNotMatch(header, /max-w-\[1920px\]/);
   assert.doesNotMatch(
     header,
-    /<div className="relative mx-auto grid min-h-\[var\(--mobile-header-height\)\]/
+    /relative mx-auto grid min-h-\[var\(--mobile-header-height\)\]/
   );
 });
 

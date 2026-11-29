@@ -145,7 +145,7 @@ export function MobileWorkspaceDock({ activeItem, availableItems, onSelect, plat
                       onClick={() => selectWorkspace(item.id)}
                       className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-foreground"
                     >
-                      <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-primary">
+                      <span aria-hidden="true" className="mobile-more-icon grid size-9 shrink-0 place-items-center">
                         <Icon className="size-[18px]" />
                       </span>
                       <span className="min-w-0 flex-1">

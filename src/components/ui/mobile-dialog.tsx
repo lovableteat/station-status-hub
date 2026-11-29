@@ -51,14 +51,14 @@ const MobileDialogContent = React.forwardRef<
           isMobile && fullHeight ? "flex flex-col" : "grid",
           // Mobile: Full screen bottom sheet
           isMobile ? [
-            "bottom-0 left-0 right-0 top-auto rounded-t-[1.5rem] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-5",
+            "bottom-0 left-0 right-0 top-auto rounded-t-2xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-5",
             fullHeight
               ? "h-[calc(100dvh-env(safe-area-inset-top)-0.75rem)] max-h-[calc(100dvh-env(safe-area-inset-top)-0.75rem)] overflow-hidden"
               : "max-h-[min(88dvh,760px)] overflow-y-auto overscroll-contain",
             "data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom"
           ] : [
             // Desktop: Centered dialog  
-            "left-[50%] top-[50%] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] overflow-y-auto overscroll-contain rounded-[1.5rem] p-6",
+            "left-[50%] top-[50%] max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] overflow-y-auto overscroll-contain rounded-2xl p-[var(--app-sheet-padding,1rem)]",
             "data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95"
           ],
           className
