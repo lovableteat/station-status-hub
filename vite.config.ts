@@ -6,7 +6,8 @@ import { bootPreloadPlugin } from "./scripts/bootPreloadPlugin.ts";
 import { stableChunksPlugin } from "./scripts/stableChunks.ts";
 
 export default defineConfig(({ mode }) => ({
-  base: "/station-status-hub/",
+  // SITE_BASE is only set by the redesign preview build (/station-status-hub/next/); the site itself keeps its address.
+  base: process.env.SITE_BASE || "/station-status-hub/",
   server: {
     host: "::",
     port: 8080,

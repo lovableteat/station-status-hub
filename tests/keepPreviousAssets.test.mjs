@@ -29,5 +29,12 @@ test("files of the last days the new build does not have are kept, newest first;
 
 test("the deploy keeps the files of recent deployments before it uploads the site", () => {
   const workflow = fs.readFileSync(path.join(root, ".github/workflows/main.yml"), "utf8").replace(/\r\n/g, "\n");
-  assert.match(workflow, /npm run build[\s\S]*- name: Keep the files of recent deployments\n        run: node scripts\/keepPreviousAssets\.mjs dist https:\/\/lovableteat\.github\.io\/station-status-hub\/\n      - name: Upload artifact\n/);
+  assert.match(workflow, /npm run build[\s\S]*- name: Keep the files of recent deployments\n        run: node scripts\/keepPreviousAssets\.mjs dist https:\/\/lovableteat\.github\.io\/station-status-hub\/\n[\s\S]*      - name: Upload artifact\n/);
+  // 2026-11-29: the redesign preview (/next/) is built between the two, and can never block the site's own deploy.
+  const preview = workflow.slice(workflow.indexOf("- name: Checkout the redesign preview"), workflow.indexOf("- name: Upload artifact"));
+  assert.ok(workflow.indexOf("- name: Keep the files of recent deployments") < workflow.indexOf("- name: Checkout the redesign preview"));
+  assert.equal(preview.match(/continue-on-error: true/g)?.length, 2, "a missing branch or a failed preview build never fails the deploy");
+  assert.match(preview, /ref: redesign\n\s+path: next-src/);
+  assert.match(preview, /SITE_BASE: \/station-status-hub\/next\//);
+  assert.match(preview, /mkdir -p \.\.\/dist\/next\n\s+cp -r dist\/\. \.\.\/dist\/next\//);
 });

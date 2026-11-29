@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全站規則與登入、權限設計稿</title>
+<style>
+:root{
+  --bg:#0b0d0e; --panel:#121516; --raised:#181c1d; --field:#0f1213;
+  --line:#243033; --line-strong:#2f4a4b; --text:#e9eeee; --text-2:#a4b0b1; --text-3:#748284;
+  --teal:#5fd0be; --teal-ink:#06231f; --teal-soft:rgba(95,208,190,.12);
+  --ok:#6fcf8e; --warn:#e6b45c; --danger:#ef7d7d; --info:#7fb2e8;
+  --ok-soft:rgba(111,207,142,.13); --warn-soft:rgba(230,180,92,.14); --danger-soft:rgba(239,125,125,.13);
+}
+[data-theme="light"]{
+  --bg:#f3f5f5; --panel:#ffffff; --raised:#ffffff; --field:#f7f9f9;
+  --line:#d9e1e1; --line-strong:#9ccfc7; --text:#132022; --text-2:#4c5b5d; --text-3:#7a8789;
+  --teal:#0f8f7e; --teal-ink:#ffffff; --teal-soft:rgba(15,143,126,.10);
+  --ok:#1f8a4c; --warn:#a56a08; --danger:#c43c3c; --info:#2467b3;
+  --ok-soft:rgba(31,138,76,.10); --warn-soft:rgba(165,106,8,.11); --danger-soft:rgba(196,60,60,.09);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:22px;margin:0}
+h2{font-size:17px;margin:36px 0 4px}
+.note{color:var(--text-2);margin:0 0 14px;font-size:13px}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;padding:3px;background:var(--panel)}
+.seg button{border:0;background:none;color:var(--text-2);font:inherit;font-weight:600;padding:7px 14px;border-radius:7px;cursor:pointer;min-height:36px}
+.seg button[aria-pressed="true"]{background:var(--teal-soft);color:var(--teal)}
+.card{background:var(--panel);border:1px solid var(--line-strong);border-radius:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--teal);background:transparent;color:var(--teal);font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn.primary{background:var(--teal);color:var(--teal-ink)}
+.btn.quiet{border-color:var(--line);color:var(--text-2)}
+.btn.danger{border-color:var(--danger);color:var(--danger)}
+.btn:active{opacity:.75}
+.field{display:grid;gap:5px}
+.field label{font-size:13px;font-weight:600;color:var(--text-2)}
+.field input,.field select{height:42px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--text);padding:0 12px;font:inherit;width:100%}
+.chip{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}
+.chip.ok{background:var(--ok-soft);color:var(--ok)} .chip.warn{background:var(--warn-soft);color:var(--warn)}
+.chip.off{background:var(--danger-soft);color:var(--danger)} .chip.teal{background:var(--teal-soft);color:var(--teal)}
+.chip.plain{border:1px solid var(--line);color:var(--text-2)}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.rules .card{padding:14px}
+.rules h3{margin:0 0 8px;font-size:14px}
+.sw{display:flex;gap:6px;flex-wrap:wrap}
+.sw span{width:34px;height:34px;border-radius:8px;border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.t1{font-size:20px;font-weight:700}.t2{font-size:16px;font-weight:700}.t3{font-size:14px}.t4{font-size:12px;color:var(--text-2)}
+
+.login{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:0;overflow:hidden}
+.login .side{padding:28px;display:grid;align-content:center;gap:10px;border-right:1px solid var(--line)}
+.login .side b{font-size:22px}
+.login .form{padding:24px;display:grid;gap:14px}
+.steps{display:grid;gap:8px;margin-top:8px}
+.steps div{display:flex;gap:10px;align-items:flex-start;color:var(--text-2);font-size:13px}
+.steps i{flex:none;width:22px;height:22px;border-radius:50%;background:var(--teal-soft);color:var(--teal);font-style:normal;font-weight:700;font-size:12px;display:grid;place-items:center}
+
+.app{display:grid;grid-template-columns:minmax(0,1fr) 400px;min-height:560px;overflow:hidden}
+.list{padding:16px;display:grid;gap:12px;align-content:start;min-width:0}
+.head{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.filter{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.filter input{flex:1 1 220px;height:40px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--text);padding:0 12px;font:inherit}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button{border:1px solid var(--line);background:none;color:var(--text-2);font:inherit;font-weight:600;border-radius:8px;min-height:36px;padding:0 12px;cursor:pointer}
+.tabs button[aria-pressed="true"]{border-color:var(--teal);color:var(--teal);background:var(--teal-soft)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+.tbl{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th{text-align:left;font-size:12px;color:var(--text-2);font-weight:600;padding:9px 12px;background:var(--raised);white-space:nowrap}
+td{padding:11px 12px;border-top:1px solid var(--line);white-space:nowrap}
+tr.sel td{background:var(--teal-soft)} tr.sel td:first-child{box-shadow:inset 3px 0 var(--teal)}
+tbody tr{cursor:pointer}
+.who{display:flex;gap:10px;align-items:center}
+.av{width:30px;height:30px;border-radius:50%;background:var(--teal-soft);color:var(--teal);display:grid;place-items:center;font-weight:700;font-size:12px;flex:none}
+.side2{border-left:1px solid var(--line);background:var(--raised);display:flex;flex-direction:column;min-width:0}
+.side2 .body{padding:16px;display:grid;gap:14px;overflow:auto}
+.side2 .foot{margin-top:auto;padding:12px 16px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;align-items:center}
+.sec{display:grid;gap:8px}
+.sec h4{margin:0;font-size:13px;color:var(--text-2)}
+.perm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.perm:first-of-type{border-top:0}
+.tri{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.tri button{border:0;background:none;color:var(--text-3);font:inherit;font-size:12px;font-weight:600;min-height:32px;padding:0 10px;cursor:pointer}
+.tri button[aria-pressed="true"]{background:var(--teal-soft);color:var(--teal)}
+.tri button.none[aria-pressed="true"]{background:var(--danger-soft);color:var(--danger)}
+.changed{font-size:12px;color:var(--warn);margin-right:auto}
+
+.phones{display:flex;gap:18px;flex-wrap:wrap}
+.phone{width:320px;border:1px solid var(--line-strong);border-radius:22px;background:var(--bg);overflow:hidden;display:flex;flex-direction:column;height:600px}
+.phone .bar{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;font-weight:700}
+.phone .bar a{color:var(--teal);font-weight:600;text-decoration:none}
+.phone .pbody{padding:12px;display:grid;gap:10px;overflow:auto;align-content:start;flex:1}
+.pcard{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px;display:grid;gap:4px}
+.phone .act{padding:10px 12px;border-top:1px solid var(--line);background:var(--panel);display:flex;gap:8px}
+.phone .act .btn{flex:1;min-height:44px}
+@media(max-width:900px){.login,.app{grid-template-columns:minmax(0,1fr)}.login .side{border-right:0;border-bottom:1px solid var(--line)}.side2{border-left:0;border-top:1px solid var(--line)}.tbl{overflow-x:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div><h1>全站規則與「登入、權限」設計稿</h1><p class="note" style="margin:4px 0 0">假資料示意，還沒改任何程式。右邊可以切換深色與亮色。</p></div>
+    <div class="seg" role="group" aria-label="主題">
+      <button type="button" aria-pressed="true" data-t="dark">深色</button>
+      <button type="button" aria-pressed="false" data-t="light">亮色</button>
+    </div>
+  </div>
+
+  <h2>一、全站共用規則</h2>
+  <p class="note">每個工作區都只用這一套：顏色、字級、按鈕、狀態標籤各一種寫法。亮色是全站功能，同一套規則換一組顏色。</p>
+  <div class="rules">
+    <div class="card"><h3>顏色</h3><div class="sw"><span style="background:var(--bg)" title="頁面底"></span><span style="background:var(--panel)" title="卡片"></span><span style="background:var(--teal)" title="主色"></span><span style="background:var(--ok)" title="正常"></span><span style="background:var(--warn)" title="待處理"></span><span style="background:var(--danger)" title="停用／危險"></span><span style="background:var(--info)" title="資訊"></span></div><p class="t4" style="margin:8px 0 0">底、卡片、青綠主色，加四個狀態色。其他顏色不再各頁自訂。</p></div>
+    <div class="card"><h3>字級（只有四級）</h3><div class="t1">頁面標題 20</div><div class="t2">區塊標題 16</div><div class="t3">內文與表格 14</div><div class="t4">說明與表頭 12</div></div>
+    <div class="card"><h3>按鈕（只有三種）</h3><div class="row"><button class="btn primary">主要動作</button><button class="btn">一般動作</button><button class="btn quiet">次要</button></div><p class="t4" style="margin:8px 0 0">每個畫面最多一顆實心主要動作，其餘是青綠外框。危險動作用紅色外框並先確認。</p></div>
+    <div class="card"><h3>狀態標籤</h3><div class="row"><span class="chip ok">正常</span><span class="chip warn">待核准</span><span class="chip off">停用</span><span class="chip teal">管理員</span><span class="chip plain">檢視者</span></div><p class="t4" style="margin:8px 0 0">狀態一律文字加顏色，不只靠顏色。</p></div>
+  </div>
+
+  <h2>二、登入</h2>
+  <p class="note">左邊說明現在該做什麼，右邊直接輸入。註冊後要等管理員核准，這件事在送出前就講清楚。</p>
+  <div class="card login">
+    <div class="side">
+      <b>工作平台</b>
+      <span style="color:var(--text-2)">用已核准的帳號登入。</span>
+      <div class="steps">
+        <div><i>1</i><span>沒有帳號：按「註冊」，填帳號、本人姓名與密碼。</span></div>
+        <div><i>2</i><span>送出後狀態是「待核准」，管理員核准並設定權限後才能登入。</span></div>
+        <div><i>3</i><span>忘記密碼：請管理員在後台重設。</span></div>
+      </div>
+    </div>
+    <div class="form">
+      <div class="seg" role="group" aria-label="登入或註冊" style="justify-self:start">
+        <button type="button" aria-pressed="true">登入</button><button type="button" aria-pressed="false">註冊</button>
+      </div>
+      <div class="field"><label for="u">帳號</label><input id="u" placeholder="例如 vincent5"></div>
+      <div class="field"><label for="p">密碼</label><input id="p" type="password" placeholder="至少 6 個字元"></div>
+      <button class="btn primary" style="min-height:44px">登入</button>
+      <span class="t4">登入失敗會在這裡用一句話說明原因與下一步（例如：帳號還在等核准）。</span>
+    </div>
+  </div>
+
+  <h2>三、帳號與權限（電腦版）</h2>
+  <p class="note">現在要連開「編輯帳號」「權限設定」兩個視窗。新版：左邊清單，點一個人，右邊同一個面板看資料、改角色、設權限，最下面一顆「儲存」。原本的四張統計卡變成清單上方可以直接點的篩選。</p>
+  <div class="card app">
+    <div class="list">
+      <div class="head"><div class="t1">帳號與權限</div><button class="btn primary">新增帳號</button></div>
+      <div class="filter">
+        <input placeholder="搜尋帳號或姓名" aria-label="搜尋帳號">
+        <div class="tabs" role="group" aria-label="狀態">
+          <button aria-pressed="true">全部 12</button><button aria-pressed="false">正常 9</button><button aria-pressed="false">待核准 2</button><button aria-pressed="false">停用 1</button>
+        </div>
+      </div>
+      <div class="tbl"><table>
+        <thead><tr><th>帳號</th><th>角色</th><th>狀態</th><th>可用工作區</th><th>上次登入</th></tr></thead>
+        <tbody>
+          <tr class="sel"><td><div class="who"><span class="av">王</span><span><b>王小明</b><br><span class="t4">ming.wang</span></span></div></td><td><span class="chip plain">工程師</span></td><td><span class="chip ok">正常</span></td><td>5 個</td><td>今天 09:12</td></tr>
+          <tr><td><div class="who"><span class="av">陳</span><span><b>陳怡君</b><br><span class="t4">yijun.chen</span></span></div></td><td><span class="chip teal">管理員</span></td><td><span class="chip ok">正常</span></td><td>全部</td><td>昨天 18:40</td></tr>
+          <tr><td><div class="who"><span class="av">林</span><span><b>林志豪</b><br><span class="t4">zh.lin</span></span></div></td><td><span class="chip plain">檢視者</span></td><td><span class="chip warn">待核准</span></td><td>尚未設定</td><td>—</td></tr>
+          <tr><td><div class="who"><span class="av">張</span><span><b>張雅婷</b><br><span class="t4">yt.chang</span></span></div></td><td><span class="chip plain">工程師</span></td><td><span class="chip off">停用</span></td><td>3 個</td><td>10/02</td></tr>
+        </tbody>
+      </table></div>
+      <span class="t4">顯示 4 / 12 位。待核准的人排在最前面，核准時直接在右邊設好權限。</span>
+    </div>
+    <aside class="side2" aria-label="王小明的帳號與權限">
+      <div class="body">
+        <div class="who"><span class="av" style="width:40px;height:40px;font-size:15px">王</span><span><span class="t2">王小明</span><br><span class="t4">ming.wang · 上次登入 今天 09:12</span></span></div>
+        <div class="sec"><h4>帳號</h4>
+          <div class="row"><div class="field" style="flex:1 1 150px"><label>角色</label><select><option>工程師</option><option>檢視者</option><option>管理員</option></select></div><div class="field" style="flex:1 1 150px"><label>狀態</label><select><option>正常</option><option>停用</option></select></div></div>
+          <div class="row"><button class="btn quiet">重設密碼</button></div>
+        </div>
+        <div class="sec"><h4>工作區權限</h4>
+          <div class="row"><span class="t4">快速套用：</span><button class="btn quiet" style="min-height:32px">全部檢視</button><button class="btn quiet" style="min-height:32px">照角色預設</button></div>
+          <div>
+            <div class="perm"><span>維修中心<br><span class="t4">含檔案上傳的資料</span></span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="true">管理</button></span></div>
+            <div class="perm"><span>比對系統</span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="true">檢視</button><button aria-pressed="false">管理</button></span></div>
+            <div class="perm"><span>料號申請</span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="true">管理</button></span></div>
+            <div class="perm"><span>績效考核</span><span class="tri"><button class="none" aria-pressed="true">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="false">管理</button></span></div>
+            <div class="perm"><span>後台管理</span><span class="tri"><button class="none" aria-pressed="true">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="false">管理</button></span></div>
+          </div>
+          <span class="t4">細部頁面權限收在每個工作區底下，需要時才展開。</span>
+        </div>
+      </div>
+      <div class="foot"><span class="changed">已修改 1 項，尚未儲存</span><button class="btn quiet">取消</button><button class="btn primary">儲存</button></div>
+    </aside>
+  </div>
+
+  <h2>四、帳號與權限（手機版）</h2>
+  <p class="note">同一套流程拆成兩個畫面：清單，點進去是那個人。上方是有字的返回，下方固定一列動作。</p>
+  <div class="phones">
+    <div class="phone">
+      <div class="bar">帳號與權限</div>
+      <div class="pbody">
+        <input placeholder="搜尋帳號或姓名" aria-label="搜尋帳號" style="height:44px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--text);padding:0 12px;font:inherit;font-size:16px">
+        <div class="tabs"><button aria-pressed="true">全部 12</button><button aria-pressed="false">待核准 2</button><button aria-pressed="false">停用 1</button></div>
+        <div class="pcard"><div class="row" style="justify-content:space-between"><b>林志豪</b><span class="chip warn">待核准</span></div><span class="t4">zh.lin · 檢視者 · 尚未設定權限</span></div>
+        <div class="pcard" style="border-color:var(--teal)"><div class="row" style="justify-content:space-between"><b>王小明</b><span class="chip ok">正常</span></div><span class="t4">ming.wang · 工程師 · 5 個工作區</span></div>
+        <div class="pcard"><div class="row" style="justify-content:space-between"><b>陳怡君</b><span class="chip ok">正常</span></div><span class="t4">yijun.chen · 管理員 · 全部</span></div>
+        <div class="pcard"><div class="row" style="justify-content:space-between"><b>張雅婷</b><span class="chip off">停用</span></div><span class="t4">yt.chang · 工程師 · 3 個工作區</span></div>
+      </div>
+      <div class="act"><button class="btn primary">新增帳號</button></div>
+    </div>
+    <div class="phone">
+      <div class="bar"><a href="#">‹ 帳號清單</a></div>
+      <div class="pbody">
+        <div class="who"><span class="av" style="width:40px;height:40px">王</span><span><span class="t2">王小明</span><br><span class="t4">ming.wang · 工程師 · 正常</span></span></div>
+        <div class="pcard"><div class="perm" style="border:0;padding:0"><span>維修中心</span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="true">管理</button></span></div></div>
+        <div class="pcard"><div class="perm" style="border:0;padding:0"><span>比對系統</span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="true">檢視</button><button aria-pressed="false">管理</button></span></div></div>
+        <div class="pcard"><div class="perm" style="border:0;padding:0"><span>料號申請</span><span class="tri"><button class="none" aria-pressed="false">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="true">管理</button></span></div></div>
+        <div class="pcard"><div class="perm" style="border:0;padding:0"><span>績效考核</span><span class="tri"><button class="none" aria-pressed="true">不開放</button><button aria-pressed="false">檢視</button><button aria-pressed="false">管理</button></span></div></div>
+        <span class="changed">已修改 1 項，尚未儲存</span>
+      </div>
+      <div class="act"><button class="btn quiet">取消</button><button class="btn primary">儲存</button></div>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelectorAll('[data-t]').forEach(function(b){b.addEventListener('click',function(){document.documentElement.dataset.theme=b.dataset.t;document.querySelectorAll('[data-t]').forEach(function(x){x.setAttribute('aria-pressed',String(x===b));});});});
+document.querySelectorAll('.tri,.tabs,.seg:not([aria-label="主題"])').forEach(function(g){g.addEventListener('click',function(e){var t=e.target.closest('button');if(!t)return;g.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',String(x===t));});});});
+</script>
+</body>
+</html>

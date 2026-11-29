@@ -50,6 +50,31 @@ jobs:
       # asked to reload because of a deploy (2026-11-25: 「一旦開了就不准關，沒有必要就不准一直刷新」).
       - name: Keep the files of recent deployments
         run: node scripts/keepPreviousAssets.mjs dist https://lovableteat.github.io/station-status-hub/
+      # 改版預覽 (2026-11-29, 「我這個系統還在用…會不會影響到使用的人」→「那就慢慢上線好了」): the redesign branch is built
+      # beside the site at /station-status-hub/next/ so it can be tried with real accounts while everyone else keeps
+      # the current site. It never blocks the deploy: without the branch, or when its build fails, the site ships alone.
+      - name: Checkout the redesign preview
+        id: next_checkout
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          ref: redesign
+          path: next-src
+      - name: Build the redesign preview into dist/next
+        if: steps.next_checkout.outcome == 'success'
+        continue-on-error: true
+        working-directory: next-src
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
+          mkdir -p ../dist/next
+          cp -r dist/. ../dist/next/
+        env:
+          SITE_BASE: /station-status-hub/next/
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_SCHEMA: ${{ vars.VITE_SUPABASE_SCHEMA || 'workspace' }}
+          VITE_REALTIME_COLLABORATION_V2: ${{ vars.VITE_REALTIME_COLLABORATION_V2 || 'true' }}
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

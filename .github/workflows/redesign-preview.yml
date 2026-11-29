@@ -1,0 +1,17 @@
+name: Refresh the redesign preview
+# A push to the redesign branch asks the normal deploy to run again from main. That deploy also builds the redesign
+# branch into /station-status-hub/next/, so the preview follows the branch while the site itself stays as main has it.
+on:
+  push:
+    branches: [ redesign ]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the deploy from main
+        run: gh workflow run main.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
