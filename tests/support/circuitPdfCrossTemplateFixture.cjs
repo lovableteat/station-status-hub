@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { readFile } = require('node:fs/promises');
 const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
 const { jsPDF } = require('jspdf');
 
 // Independently declared drawings, actual printed page identifiers and expected file positions.
@@ -14,7 +16,7 @@ const reference = [
   { title: 'Input Protection', body: ['D63', 'CLAMP_IN', 'CLAMP_OUT'] },
   { title: 'Thermal Monitor', body: ['U72', 'TEMP_ALERT', 'SENSE_REMOTE'] },
   { title: 'Debug Header', body: ['J84', 'TRST_IN', 'DEBUG_TDO'] },
-].map((sheet, index) => ({ ...sheet, printed: 101 + index }));
+].map((sheet, index) => ({ ...sheet, printed: 101 + index, printedTotal: 108 }));
 
 function makePdf(sheets, format) {
   const library = format === 'library';
@@ -22,6 +24,7 @@ function makePdf(sheets, format) {
   const pdf = new jsPDF({ unit: 'pt', format: [width, height], orientation: 'landscape' });
   for (const [index, sheet] of sheets.entries()) {
     if (index) pdf.addPage([width, height], 'landscape');
+    const pageLabel = sheet.printedTotal ? sheet.printed + ' / ' + sheet.printedTotal : String(sheet.printed);
     pdf.setDrawColor(library ? 90 : 45);
     pdf.rect(16, 16, width - 32, height - 32);
     if (library) {
@@ -29,14 +32,14 @@ function makePdf(sheets, format) {
       pdf.setFont('helvetica'); pdf.setFontSize(9);
       pdf.rect(456, 489, 370, 90); pdf.line(456, 519, 826, 519); pdf.line(456, 549, 826, 549);
       pdf.text('Title:', 466, 506); pdf.text(sheet.title, 523, 506);
-      pdf.text('Sheet:', 466, 537); pdf.text(String(sheet.printed), 523, 537);
+      pdf.text('Sheet:', 466, 537); pdf.text(pageLabel, 523, 537);
       pdf.text('Revision: A', 466, 568); pdf.text('Format: A3', 681, 568);
     } else {
       // Alternative CAD frame: header at the top left, larger drawing name above the sheet number.
       pdf.setFont('courier'); pdf.setFontSize(10);
       pdf.rect(30, 30, 540, 76); pdf.line(30, 66, 570, 66);
       pdf.text('DRAWING TITLE', 40, 49); pdf.setFontSize(16); pdf.text(sheet.title, 190, 52);
-      pdf.setFontSize(10); pdf.text('SHEET NO.', 40, 90); pdf.text(String(sheet.printed), 190, 90);
+      pdf.setFontSize(10); pdf.text('SHEET NO.', 40, 90); pdf.text(pageLabel, 190, 90);
       pdf.text('RELEASE B', 370, 90);
     }
     const x = library ? 85 : 230, y = library ? 182 : 265;
@@ -51,7 +54,7 @@ async function verifyCrossTemplate(page, panel, dialog, rendered, evidenceDir, g
   const pick = (name, sheets, format) => ({ name, mimeType: 'application/pdf', buffer: makePdf(sheets, format) });
   const oldName = 'Library_A_20261101.pdf';
   const workingName = 'Design_Extract_B_20261110.pdf';
-  const work = [reference[6], reference[1], reference[4]].map((sheet, i) => ({ ...sheet, printed: 31 + i }));
+  const work = [reference[6], reference[1], reference[4]].map((sheet, i) => ({ ...sheet, printed: 31 + i, printedTotal: 33 }));
   const upload = async file => {
     await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click();
     await panel(page).locator('input[aria-label="選擇原理圖 PDF"]').setInputFiles(file);
@@ -113,8 +116,16 @@ async function verifyCrossTemplate(page, panel, dialog, rendered, evidenceDir, g
     const downloadEvent = page.waitForEvent('download');
     await details.getByRole('button', { name: '下載配對清單', exact: true }).click();
     const download = await downloadEvent;
+    assert.equal(download.suggestedFilename(), '圖頁配對清單.xlsx');
+    const bytes = await readFile(await download.path());
+    const zip = await JSZip.loadAsync(bytes);
+    for (const entry of Object.values(zip.files).filter(file => !file.dir)) {
+      assert.doesNotMatch(entry.name, /\.(?:pdf|bin)$|^xl\/(?:embeddings|media)\//i);
+      const content = await entry.async('string');
+      assert.doesNotMatch(content, /%PDF-|JVBERi0|data:application\/pdf|\/storage\/v1\/object\/sign\/|X-Amz-Signature|[?&]token=/i);
+    }
     const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.readFile(await download.path());
+    await workbook.xlsx.load(bytes);
     workbookChecks.push(workbook);
     await page.screenshot({ path: path.join(evidenceDir, 'template-pair-evidence-' + width + '.png') });
     await disclosure.click();
@@ -196,6 +207,35 @@ function verifyWorkbook(workbook) {
   assert.ok(column > 0);
   const omitted = baselineOnly.getRows(2, baselineOnly.actualRowCount - 1).map(row => Number(row.getCell(column).text));
   assert.deepEqual(omitted, [1, 3, 4, 6, 8]);
+
+  const pageClues = workbook.getWorksheet('圖頁線索');
+  assert.ok(pageClues, 'Each page on either side must be accounted for.');
+  const clueHeaders = pageClues.getRow(1).values;
+  const expectedPages = [
+    ...reference.map((sheet, index) => ({ side: '基準版', page: index + 1, sheet })),
+    ...[6, 1, 4].map((source, index) => ({
+      side: '比對版', page: index + 1, sheet: { ...reference[source], printed: 31 + index, printedTotal: 33 },
+    })),
+  ];
+  assert.equal(pageClues.actualRowCount, 1 + expectedPages.length);
+  for (const [index, { side, page, sheet: drawing }] of expectedPages.entries()) {
+    const row = pageClues.getRow(index + 2);
+    const value = label => {
+      const col = clueHeaders.indexOf(label);
+      assert.ok(col > 0, label);
+      return row.getCell(col).text;
+    };
+    assert.equal(value('版本'), side);
+    assert.equal(value('PDF 實體頁'), String(page));
+    assert.equal(value('圖上頁碼'), String(drawing.printed));
+    assert.equal(value('圖上總頁數'), String(drawing.printedTotal));
+    assert.equal(value('直接圖名'), drawing.title);
+    assert.equal(value('直接圖名來源'), '圖框');
+    assert.ok(Number(value('工程線索數')) > 0);
+    const sample = value('代表工程線索（最多 5 個）');
+    assert.ok(sample.split('、').length <= 5);
+    assert.ok(drawing.body.some(label => sample.includes(label)), 'Expected a real circuit label for ' + drawing.title);
+  }
 }
 
 module.exports = { verifyCrossTemplate };

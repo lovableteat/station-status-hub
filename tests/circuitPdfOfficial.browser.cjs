@@ -118,6 +118,7 @@ async function managerFits(page, label) {
       report.result = 'passed'; report.checks.push(
         'separately formatted, renumbered and reordered 3-of-8 extract maps to 7, 2, 5, including a repeated title with distinct circuit content',
         'desktop and 390px Chromium: both sheet titles, printed and PDF page numbers and all five missing sheets in the downloaded workbook',
+        'both downloaded workbooks include 11 physical-page evidence rows with source titles, printed page totals and bounded circuit clues; neither package includes PDF data, embedded media or signed storage links',
         'sampled preview preserves 3,1 ordering without changing the drawing page or writing the PDF registry',
         'swapped DDR channels paired across file positions; title/circuit conflicts, reused printed number, unresolved repeated title and shared regulator across unrelated interfaces held for review',
       );

@@ -17,7 +17,17 @@ export interface CircuitComparePage {
 }
 
 export type CircuitPdfSheetMatchReason = "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict";
+export interface CircuitPdfCandidateDiagnostic {
+  baselinePage: number;
+  reason: string;
+  /** Relative amount of matching evidence, not a probability. */
+  score: number;
+  margin?: number;
+}
+
 export interface CircuitPdfSheetMatch {
+  candidateDiagnostic?: CircuitPdfCandidateDiagnostic;
+  candidateAlternatives?: CircuitPdfCandidateDiagnostic[];
   page: number | null;
   reason: CircuitPdfSheetMatchReason;
   title: string;
@@ -202,6 +212,8 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     else if (score > best.runnerUp) best.runnerUp = score;
   };
   const baseBest = base.map(rank);
+  // Keep just the leading alternatives per working sheet, including candidates rejected before scoring.
+  const diagnostics: CircuitPdfCandidateDiagnostic[][] = work.map(() => []);
   const workBest = work.map((page, j) => {
     const best = rank(), scores = new Float64Array(base.length);
     const baseCoverage = new Float64Array(base.length), workCoverage = new Float64Array(base.length);
@@ -215,7 +227,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const dominantRefSheet = [...refVotes].find(([,count])=>count>=2 && count/workRefs.length>.66)?.[0];
     const loneChipOwner = workRefs.length===1 && /^U\d{2,}$/.test(workRefs[0]) && refOwners.get(workRefs[0])?.length===1
       ? refOwners.get(workRefs[0])![0] : undefined;
-    if (hardConflict(working[j])) { best.disputed=true; return best; }
+    const workingConflict = hardConflict(working[j]);
     const sameTitles = new Map<number, string>();
     for (const title of workTitles[j]) for (const i of titleIndex.get(title.key) ?? []) if (!sameTitles.has(i)) sameTitles.set(i,title.key);
     const workField = workTitles[j].find(title => title.source !== "heading" && distinctiveTitle(title.key));
@@ -234,15 +246,25 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     for (let i = 0; i < scores.length; i++) {
       const titleKey = sameTitles.get(i) ?? "";
       const body = common[i] >= 2 && Boolean(labelled[i]);
-      if ((!titleKey && !body) || baseline[i].isIndex !== working[j].isIndex) continue;
+      if (!titleKey && !body) continue;
+      const textScore = Math.sqrt(Math.max(0, baseCoverage[i] * workCoverage[i]));
+      const strength = (titleKey ? 1 : 0) + textScore;
+      const remember = (reason: string) => {
+        const list = diagnostics[j];
+        if (list.length >= 3 && strength <= list[2].score) return;
+        list.push({ baselinePage: i + 1, reason, score: strength });
+        list.sort((a, b) => b.score - a.score || a.baselinePage - b.baselinePage);
+        if (list.length > 3) list.pop();
+      };
+      if (workingConflict) { best.disputed = true; remember("比對版圖名與圖面標示衝突"); continue; }
+      if (baseline[i].isIndex !== working[j].isIndex) { remember("一側為目錄，另一側為圖紙"); continue; }
       if (Boolean(baseline[i].referenceOnly) !== Boolean(working[j].referenceOnly)) {
-        best.disputed = true;
-        continue;
+        best.disputed = true; remember("一側為參照說明，另一側有實際線路"); continue;
       }
-      if (conflictingBase[i]) { best.disputed = true; continue; }
-      if (contradictoryInstances(workInstances, baseInstances[i])) { best.disputed = true; continue; }
+      if (conflictingBase[i]) { best.disputed = true; remember("基準版圖名與圖面標示衝突"); continue; }
+      if (contradictoryInstances(workInstances, baseInstances[i])) { best.disputed = true; remember("兩頁的晶片單元或網路通道不同"); continue; }
       const baseField = baseTitles[i].find(title => title.source !== "heading" && distinctiveTitle(title.key));
-      if (workField && baseField && titlesConflict(workField.key, baseField.key)) { best.disputed = true; continue; }
+      if (workField && baseField && titlesConflict(workField.key, baseField.key)) { best.disputed = true; remember("兩頁圖名標示不同的通道或單元"); continue; }
       let workScore = 0.7 * workCoverage[i] + 0.3 * scores[i], baseScore = 0.7 * baseCoverage[i] + 0.3 * scores[i];
       let reason: CircuitPdfSheetMatchReason = "content";
       const contentsConflict = Boolean(baseline[i].contentsDisagreesWithField || working[j].contentsDisagreesWithField);
@@ -251,7 +273,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           baseField.key === titleKey && workField.key === titleKey;
         const sharedIdentifiers = workIdentifiers.filter(id=>baseIdentifiers[i].has(id)).length;
         if (!bothPrintedTitles || sharedIdentifiers < 2 || workScore < .3 || baseScore < .3) {
-          best.disputed = true; continue;
+          best.disputed = true; remember("目錄與圖框矛盾，缺少雙方一致的圖框與正文線索"); continue;
         }
       }
       if (!titleKey && workField && baseField) {
@@ -260,7 +282,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         // Suppliers may reannotate a replacement circuit with exactly the same U/R/C numbers.
         // A renamed sheet needs corroborating named nets or repeated refs explicitly identifying its named device.
         if (common[i] < 3 || (commonNets[i] < 2 && sharedScopedRefs < 3)) {
-          best.disputed = true; continue;
+          best.disputed = true; remember("圖名不同，沒有足夠的共用功能訊號或具實例標記的位號"); continue;
         }
       }
       if (titleKey) {
@@ -277,12 +299,12 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           titlesConflict(circuitSheetTitleKey(baseline[loneChipOwner].title), circuitSheetTitleKey(baseline[i].title)) &&
           [...baseRefs[i]].some(ref=>/^U\d{2,}$/.test(ref));
         if ((siblingChip || (dominantRefSheet !== undefined && dominantRefSheet !== i)) && workRefs.every(ref=>!baseRefs[i].has(ref))) {
-          best.conflictingBody=true; continue;
+          best.conflictingBody=true; remember("獨有的晶片或位號指向另一張基準圖"); continue;
         }
         if (uniqueTitle && !rangeTitle && matchBaseTitle?.source !== "heading" && matchWorkTitle?.source !== "heading" &&
           workIdentifiers.length >= 2 && baseIdentifiers[i].size >= 2 && !workIdentifiers.some(id=>baseIdentifiers[i].has(id))) {
           // A copied title block can name one sheet while the drawing actually matches a different sheet. Neither is a safe guess.
-          best.conflictingBody=true; continue;
+          best.conflictingBody=true; remember("圖名相同，但雙方的元件與訊號互不相符"); continue;
         }
         const sharedIdentifier = workIdentifiers.some(id => baseIdentifiers[i].has(id) && weight(id)>0);
         const differentTotals = baseline[i].printedTotal !== null && working[j].printedTotal !== null && !sameTotal;
@@ -292,9 +314,10 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         } else if (!genericSheetName.test(titleKey) && ((body && (uniqueTitle || (baseScore>=.30 && workScore>=.30))) || (common[i] === 1 && sharedIdentifier && uniqueTitle && clearName && workScore > .06 && baseScore > .06))) {
           const bonus = uniqueTitle ? 1 : .45 + (samePrinted && sameTotal ? .3 : 0);
           workScore += bonus; baseScore += bonus; reason = "title-and-content";
-        } else if (!body) { best.disputed = true; continue; }
+        } else if (!body) { best.disputed = true; remember("圖名相近，缺少能分辨本圖的正文證據"); continue; }
       }
       if (body || reason !== "content") {
+        remember("與其他候選比較");
         consider(best, i, workScore, reason, titleKey, common[i]);
         consider(baseBest[i], j, baseScore, reason, titleKey, common[i]);
       }
@@ -312,7 +335,16 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const verified = i >= 0 && !best.conflictingBody && distinct(best) && baseBest[i].index === j && distinct(baseBest[i]);
     const workLabel = workTitles[j].find(t=>t.key===best.titleKey), baseLabel = verified ? baseTitles[i].find(t=>t.key===best.titleKey) : undefined;
     const title = workLabel?.text ?? working[j].title;
-    return { page: verified ? i+1 : null, reason: verified ? best.reason : best.score >= .30 || best.disputed || best.conflictingBody ? "ambiguous" : "insufficient",
+    const candidates = !verified ? diagnostics[j].map(candidate => {
+      if (candidate.reason !== "與其他候選比較") return candidate;
+      const reason = candidate.baselinePage !== i + 1 ? "有其他候選更接近"
+        : best.conflictingBody ? "圖名與其他頁的元件線索衝突"
+        : !distinct(best) ? "工作頁的證據或與次名的分差不足"
+        : "基準頁另有相似的工作頁，無法雙向確認";
+      return { ...candidate, reason, ...(candidate.baselinePage === i + 1 ? { margin: best.score - best.runnerUp } : {}) };
+    }) : [];
+    return { ...(candidates.length ? { candidateDiagnostic: candidates[0], candidateAlternatives: candidates.slice(1) } : {}),
+      page: verified ? i+1 : null, reason: verified ? best.reason : best.score >= .30 || best.disputed || best.conflictingBody ? "ambiguous" : "insufficient",
       title, printedPage: working[j].printedPage,
       titleSource: workLabel?.source ?? working[j].titleSource,
       baselineTitle: verified ? baseLabel?.text ?? baseline[i].title : "",

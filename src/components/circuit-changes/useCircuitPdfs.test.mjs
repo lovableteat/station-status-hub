@@ -440,3 +440,32 @@ test("reopening retries a partial page-index read and reuses complete immutable 
     await untilMatched(view);assert.equal(view.model.comparePageFor(1),3);assert.deepEqual(reads,{2:2,3:6});
   } finally {await view.unmount();}
 });
+
+test("a physically extracted single PDF sheet and the full-book subset preview agree on overlapping net names", async () => {
+  const drawings = rows => rows.map(row => ({ draw(pdf) {
+    [...row].forEach((net, index) => pdf.text(`NET_${net}`, 120, 180 + index * 20));
+  } }));
+  const baseline = drawings(["EHB", "KBDEFG", "JHCG", "GAFBI"]);
+  const working = drawings(["BIF", "KBDFGI", "HCGAI", "GFIAH"]);
+  const base = doc("overlap-base", "2026-11-24", { pages: 4 });
+  const work = doc("overlap-work", "2026-11-25", { pages: 4 });
+  const baseFile = makeDrawing(base.name, baseline);
+  const full = await mount({ openPdf: openReal, store: { row: {version:1,documents:[base,work],pages:{},positions:{}},
+    files:new Map([[base.path,baseFile],[work.path,makeDrawing(work.name,working)]]),saves:[],uploads:[],removed:[] } });
+  try {
+    await untilMatched(full);
+    for (const index of [1, 2]) {
+      const preview = full.model.matchSubset([index + 1])[0];
+      const one = doc(`overlap-only-${index+1}`, "2026-11-25", { pages: 1 });
+      const isolated = await mount({ openPdf: openReal, store: { row: {version:1,documents:[base,one],pages:{},positions:{}},
+        files:new Map([[base.path,baseFile],[one.path,makeDrawing(one.name,[working[index]])]]),saves:[],uploads:[],removed:[] } });
+      try {
+        await untilMatched(isolated);
+        const actual = isolated.model.matchFor(1);
+        assert.deepEqual(json(actual),json(preview));
+        assert.ok(actual.page===null || actual.page===index+1);
+        if(index===1) assert.equal(actual.page,2,"stronger independent control pairs to B2");
+      } finally { await isolated.unmount(); }
+    }
+  } finally { await full.unmount(); }
+});

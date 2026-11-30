@@ -13,6 +13,7 @@ import {
 } from "./circuitPdfAlign";
 import { readCircuitPdfRawSheetIdentities } from "./circuitPdfSheetReader";
 import { applyCircuitPdfContentsTitles, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
+import { circuitSheetClueRows, type CircuitPdfSheetClue } from "./circuitPdfSheetClues";
 
 export interface CircuitPdfModel {
   registry: CircuitPdfRegistry; documents: CircuitPdfDocument[];
@@ -30,6 +31,7 @@ export interface CircuitPdfModel {
   matchFor: (workingPage: number) => CircuitPdfSheetMatch | undefined;
   /** Preview a reordered subset against the whole baseline using only evidence available within that subset. */
   matchSubset: (workingPhysicalPages: readonly number[]) => CircuitPdfSheetMatch[];
+  loadSheetClues: (signal: AbortSignal) => Promise<CircuitPdfSheetClue[]>;
   /** Changes whenever any page's match changes; for work that keeps results per matched page pair. */
   alignmentKey: string;
   /** Manually match this working page only. Other sheets can occur in any order. */
@@ -166,6 +168,15 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     }
     return match;
   }, [pairs, aligned]);
+  const loadSheetClues = useCallback(async (signal: AbortSignal) => {
+    if (!aligned || !activeProxy || !compareProxy) throw new Error("尚未讀到兩份 PDF 的圖頁線索，請重新開啟圖面。");
+    const { readCircuitPdfSheetImageEvidence } = await import("./circuitPdfSheetImages");
+    const working = applyCircuitPdfContentsTitles(aligned.workRaw);
+    const baseImages = await readCircuitPdfSheetImageEvidence(compareProxy, aligned.baseline, signal);
+    const workImages = await readCircuitPdfSheetImageEvidence(activeProxy, working, signal);
+    return [...circuitSheetClueRows("基準版", aligned.baseRaw, aligned.baseline, baseImages),
+      ...circuitSheetClueRows("比對版", aligned.workRaw, working, workImages, matchFor)];
+  }, [aligned, activeProxy, compareProxy, matchFor]);
   const matchSubset = useCallback((workingPhysicalPages: readonly number[]) => {
     if (!aligned) throw new Error("請等兩份 PDF 的圖紙資料讀取完成。");
     if (!workingPhysicalPages.length) throw new Error("請至少選一張工作版圖紙。");
@@ -510,7 +521,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     opening, openError, needsLocalFile: Boolean(localFileId), page, comparePage, compareOffset,
     localIdentityWarning: [active, compare].some(row => row?.localOnly && !row.sha256)
       ? "早期本機版本沒有原檔指紋，只能查閱圖紙與歷史紀錄。要重新比對，請將原檔新增為版本。" : undefined,
-    comparePageFor, matchFor, matchSubset, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
+    comparePageFor, matchFor, matchSubset, loadSheetClues, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
     setComparePage: target => { if (Number.isInteger(target)) setCompareOffset(target - pageRef.current); },
     clearComparePin: () => changePagePin(null),
     upload, openLocal, show, select, setCompare: id => { if (id === activeId) return; setCompareId(id); }, setCompareOffset, swapComparison,

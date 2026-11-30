@@ -175,3 +175,7 @@ test("a genuine renamed regulator can be confirmed by its nets while reused refd
   const unrelated=drawing("NEW MEMORY BANK",37,[...refs,"DDR_B_DQ0","DDR_B_DQ1","MT40A512M16"],221);
   assert.equal(matchCircuitPdfSheets([old],[unrelated])[0].page,null);
 });
+
+test("unfilled CAD title templates do not override drawing or contents evidence", () => {
+  assert.notEqual(drawing("<Title>", 36, ["J361", "UART_DIAG"]).title, "<Title>");
+});

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
 import { CircuitPdfSubsetPreview } from "./CircuitPdfSubsetPreview";
 import type { CircuitPairEvidence, PairEvidenceView } from "./circuitPdfPairEvidence";
+import type { CircuitPdfSheetClue } from "./circuitPdfSheetClues";
 
 interface PairPreviewProps {
   workingCount: number;
@@ -12,11 +13,12 @@ interface PairPreviewProps {
   aligning: boolean;
   getRow: (page: number) => PairEvidenceView;
   matchSubset?: (pages: readonly number[]) => CircuitPairEvidence[];
+  loadSheetClues?: (signal: AbortSignal) => Promise<CircuitPdfSheetClue[]>;
 }
 
 const clampPage = (value: number, count: number) => Math.min(Math.max(1, Math.trunc(value) || 1), Math.max(1, count));
 
-export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount, aligning, getRow, matchSubset }: PairPreviewProps) {
+export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount, aligning, getRow, matchSubset, loadSheetClues }: PairPreviewProps) {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(currentPage);
   const [draft, setDraft] = useState(String(currentPage));
@@ -24,8 +26,9 @@ export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const busy = useRef(false);
+  const exportController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; exportController.current?.abort(); }; }, []);
 
   function go(value: number) {
     const next = clampPage(value, workingCount); setPage(next); setDraft(String(next));
@@ -37,10 +40,15 @@ export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount
   }
   async function download() {
     if (busy.current || aligning || workingCount < 1) return;
-    busy.current = true; setProgress(0); setNotice(""); setError("");
+    const controller = new AbortController();
+    exportController.current = controller;
+    busy.current = true; setProgress(-1); setNotice(""); setError("");
     try {
       const { buildPairWorkbook } = await import("./circuitPdfPairWorkbook");
-      const buffer = await buildPairWorkbook(workingCount, baselineCount, getRow, done => { if (mounted.current) setProgress(done); });
+      const clues = await loadSheetClues?.(controller.signal);
+      if (controller.signal.aborted) return;
+      setProgress(0);
+      const buffer = await buildPairWorkbook(workingCount, baselineCount, getRow, done => { if (mounted.current) setProgress(done); }, clues);
       if (!mounted.current) return;
       const url = URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
       const anchor = document.createElement("a"); anchor.href = url; anchor.download = "圖頁配對清單.xlsx"; anchor.click();
@@ -48,7 +56,7 @@ export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount
       setNotice(`已下載全部 ${workingCount} 頁的配對清單。`);
     } catch (cause) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : "下載失敗，請再試一次。");
-    } finally { busy.current = false; if (mounted.current) setProgress(null); }
+    } finally { busy.current = false; exportController.current = null; if (mounted.current) setProgress(null); }
   }
   return <details className="circuit-pair-preview" onToggle={toggle}>
     <summary>配對依據 <small>比對版 {workingCount} 頁 · 基準版 {baselineCount} 頁</small></summary>
@@ -63,7 +71,7 @@ export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount
             <Button type="button" variant="outline" aria-label="下一個配對頁" disabled={page >= workingCount} onClick={() => go(page + 1)}><ChevronRight /></Button>
           </nav>
           <Button type="button" variant="outline" disabled={progress !== null} aria-busy={progress !== null} onClick={() => void download()}>
-            <Download />{progress !== null ? `製作中 ${progress}／${workingCount}` : "下載配對清單"}
+            <Download />{progress === -1 ? "正在整理圖頁線索…" : progress !== null ? `製作中 ${progress}／${workingCount}` : "下載配對清單"}
           </Button>
         </div>
         <CircuitPdfPairEvidence value={getRow(page)} />

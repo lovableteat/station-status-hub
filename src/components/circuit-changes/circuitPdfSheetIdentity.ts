@@ -52,6 +52,7 @@ function pageNumber(text: string) {
 }
 
 function plausibleTitle(text: string) {
+  if (/^<[^<>]+>$/.test(text) && (genericTitle.test(text.slice(1,-1).trim()) || metadata.test(text.slice(1,-1).trim()))) return false;
   if (indexName.test(text)) return true;
   return text.length >= 3 && text.length <= 150 && /[\p{L}]/u.test(text) && !genericTitle.test(text) && !metadata.test(text) &&
     !/\b(?:COPYRIGHT|CONFIDENTIAL|PROPRIETARY|ALL RIGHTS RESERVED)\b/i.test(text) && !/\.(?:PDF|DSN|BRD|SCH)$/i.test(text);

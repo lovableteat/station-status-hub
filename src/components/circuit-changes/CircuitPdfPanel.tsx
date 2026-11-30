@@ -601,7 +601,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     {message && !versionsOpen && <p className="circuit-pdf-message" role="alert"><span>{message}</span><Button title="關閉這則訊息" type="button" variant="ghost" aria-label="關閉訊息" onClick={() => { setFailure(""); pdfs.clearError(); }}><X aria-hidden="true" /></Button></p>}
     {mode === "ai" && active && compare && <CircuitPdfPairPreview key={`${active.id}:${compare.id}:${pdfs.alignmentKey}`}
       workingCount={active.pages} baselineCount={compare.pages} currentPage={page} aligning={Boolean(alignment?.aligning || !pdfs.activePdf || !pdfs.comparePdf)}
-      getRow={target => projectPairEvidence(target, comparePageAt(target) || null, pdfs.matchFor?.(target))} matchSubset={pdfs.matchSubset} />}
+      getRow={target => projectPairEvidence(target, comparePageAt(target) || null, pdfs.matchFor?.(target))} matchSubset={pdfs.matchSubset} loadSheetClues={pdfs.loadSheetClues} />}
     <div ref={stage} className="circuit-pdf-stage" tabIndex={0} aria-label={active ? `${circuitPdfVersionLabel(active)} 第 ${page} 頁` : "PDF 頁面"} data-crop={cropMode} data-compare={Boolean(compare)}>
       {pdfs.openError ? <div className="circuit-pdf-open-error" role="alert"><p>{pdfs.openError}</p>
         {pdfs.needsLocalFile ? <Button title="從這台電腦選同一個 PDF 檔開啟" type="button" onClick={() => localInput.current?.click()}>選擇檔案開啟</Button> : <Button title="重新讀取 PDF" type="button" variant="outline" onClick={() => void pdfs.reload()}>重試</Button>}
