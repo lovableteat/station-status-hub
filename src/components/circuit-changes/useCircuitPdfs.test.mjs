@@ -304,7 +304,7 @@ function makeDrawing(name, sheets) {
       drawing.text(`${sheet.body}_SENSE`,140,210);
     }
     if(sheet.title) drawing.text(`Sheet Title: ${sheet.title}`,520,480);
-    if(sheet.printed) drawing.text(`Page ${sheet.printed} of 110`,600,510);
+    if(sheet.printed) drawing.text(`Page ${sheet.printed} of ${sheet.printedTotal ?? 110}`,600,510);
     sheet.draw?.(drawing);
   });
   return new File([drawing.output("arraybuffer")],name,{type:"application/pdf"});
@@ -476,7 +476,7 @@ test("a physically extracted single PDF sheet and the full-book subset preview a
 });
 
 test("native artwork with a circuit caption pairs across full/subset uploads; blank or numbered artwork stays a candidate", async () => {
-  function artwork(seed, grey = 10, printed, title) {
+  function artwork(seed, grey = 10, printed, title, printedTotal) {
     const width = 432, height = 270;
     const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
     const random = limit => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % limit; };
@@ -489,12 +489,12 @@ test("native artwork with a circuit caption pairs across full/subset uploads; bl
       const x = random(width-55), y = random(height-35), w = 5+random(45), h = 5+random(23);
       fill(x,y,w,2); fill(x,y,2,h); fill(x+w,y,2,h); fill(x,y+h,w,2);
     }
-    return {printed, title, draw(pdf) { pdf.addImage({data:pixels,width,height}, "RGBA", 60,45,670,415); }};
+    return {printed, title, printedTotal, draw(pdf) { pdf.addImage({data:pixels,width,height}, "RGBA", 60,45,670,415); }};
   }
   const base = doc("art-base","2026-11-24",{pages:3});
-  const work = doc("art-work","2026-11-25",{pages:2});
+  const work = doc("art-work","2026-11-25",{pages:3});
   const single = doc("art-single","2026-11-25",{pages:1});
-  const baseFile = makeDrawing(base.name,[artwork(81,10,1,"POWER TOPOLOGY"),artwork(403,10,2,"I2C BUS MAP"),artwork(1701,10,3,"USB ROUTING")]);
+  const baseFile = makeDrawing(base.name,[artwork(81,10,1,"POWER TOPOLOGY",3),artwork(403,10,2,"I2C BUS MAP",3),artwork(1701,10,3,"USB ROUTING",3)]);
   const openPair = (w, file, openPdf, baseline = base, baselineFile = baseFile) => mount({openPdf,store:{row:{version:1,documents:[baseline,w],pages:{},positions:{}},
     files:new Map([[baseline.path,baselineFile],[w.path,file]]),saves:[],uploads:[],removed:[]}});
   let reads = 0;
@@ -502,7 +502,7 @@ test("native artwork with a circuit caption pairs across full/subset uploads; bl
     const pdf = await openReal(bytes);
     return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:n=>{reads++;return pdf.getPage(n);}};
   };
-  const full = await openPair(work,makeDrawing(work.name,[artwork(1701,16,3,"USB ROUTING"),artwork(81,14,1,"POWER TOPOLOGY")]),watchedPdf);
+  const full = await openPair(work,makeDrawing(work.name,[artwork(1701,16,3,"USB ROUTING",3),artwork(81,14,1,"POWER TOPOLOGY",3),artwork(403,11,2,"I2C BUS MAP",3)]),watchedPdf);
   try {
     await untilMatched(full);
     assert.deepEqual([1,2].map(page=>full.model.comparePageFor(page)),[3,1]);
@@ -510,17 +510,21 @@ test("native artwork with a circuit caption pairs across full/subset uploads; bl
     assert.equal(hit.reason,"artwork");
     assert.equal(hit.title,"USB ROUTING"); assert.equal(hit.baselineTitle,"USB ROUTING");
     assert.equal(hit.printedPage,3); assert.equal(hit.baselinePrintedPage,3);
-    assert.deepEqual(json(full.model.matchSubset([2,1]).map(row=>row.page)),[1,3]);
+    assert.deepEqual(json(full.model.matchSubset([2,1,3]).map(row=>row.page)),[1,3,2]);
+    assert.deepEqual(json(full.model.matchSubset([2,1]).map(row=>row.page)),[null,null],"a subset of an edition does not supply the omitted physical sheet");
     const before = reads;
     const clues = await full.model.loadSheetClues(new AbortController().signal);
     assert.equal(reads,before, "normal evidence export reuses the actual native image read made for pairing");
-    assert.equal(clues.length,5);
+    assert.equal(clues.length,6);
     assert.notEqual(clues[2][15],clues[3][15],"the B3/W1 artwork differs in exact decoded RGB");
     assert.match(clues[2][15],/^[0-9a-f]{64}$/);
-    const one = await openPair(single,makeDrawing(single.name,[artwork(1701,16,3,"USB ROUTING")]),openReal);
+    const one = await openPair(single,makeDrawing(single.name,[artwork(1701,16,3,"USB ROUTING",3)]),openReal);
     try {
       await untilMatched(one);
-      assert.deepEqual(json(one.model.matchFor(1)),json(full.model.matchSubset([1])[0]));
+      const candidate = one.model.matchFor(1);
+      assert.equal(candidate.page,null,"an independent one-sheet re-encoding might be a new variant of the named original");
+      assert.equal(candidate.candidateDiagnostic?.baselinePage,3);
+      assert.deepEqual(json(candidate),json(full.model.matchSubset([1])[0]));
     } finally {await one.unmount();}
   } finally {await full.unmount();}
   for (const kind of ["unlabelled", "page-number", "numbered-caption"]) {
@@ -540,6 +544,30 @@ test("native artwork with a circuit caption pairs across full/subset uploads; bl
       assert.deepEqual(json(bare.model.matchSubset([1])[0]),json(result));
     } finally {await bare.unmount();}
   }
+  const loneBase = doc("art-owner-base","2026-11-24",{pages:1});
+  const twins = doc("art-owner-and-added","2026-11-25",{pages:3});
+  const justNew = doc("art-added-only","2026-11-25",{pages:1});
+  const owner = artwork(81,10,6,"POWER TOPOLOGY"), added = artwork(81,11,6,"POWER TOPOLOGY");
+  const ownerFile = makeDrawing(loneBase.name,[owner]);
+  const pair = await openPair(twins,makeDrawing(twins.name,[owner,added,artwork(98,4,11,"OTHER ROUTING")]),openReal,loneBase,ownerFile);
+  try {
+    await untilMatched(pair);
+    assert.equal(pair.model.matchFor(2).page,null,"W7 may not steal W6's baseline sheet");
+    for (const pages of [[2],[2,3]]) {
+      const preview = pair.model.matchSubset(pages)[0];
+      assert.equal(preview.page,null,"removing the actual owner from a preview cannot promote a visual near-twin");
+      assert.equal(preview.candidateDiagnostic?.baselinePage,1);
+    }
+    for (const extra of [[],[{body:"UNRELATED_TEXT",printed:45}],[artwork(344,8,45,"FAN ROUTING")]]) {
+      const only = {...justNew, pages:1+extra.length};
+      const isolated = await openPair(only,makeDrawing(only.name,[added,...extra]),openReal,loneBase,ownerFile);
+      try {
+        await untilMatched(isolated);
+        assert.equal(isolated.model.matchFor(1).page,null,"an unrelated text or raster filler cannot authenticate the extracted illustration");
+        assert.equal(isolated.model.matchFor(1).candidateDiagnostic?.baselinePage,1);
+      } finally {await isolated.unmount();}
+    }
+  } finally {await pair.unmount();}
 });
 
 test("changing working PDFs mid-image decode discards the first file's late result", async () => {

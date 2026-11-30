@@ -216,7 +216,15 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       unique.add(number);
       return aligned.workRaw[number - 1];
     });
-    return matchCircuitPdfSheets(aligned.baseRaw, subset);
+    return matchCircuitPdfSheets(aligned.baseRaw, subset).map((match, index) => {
+      if (match.reason !== "artwork" || match.page === null) return match;
+      const full = aligned.matches[workingPhysicalPages[index] - 1];
+      if (full.page === match.page) return match;
+      // Dropping another working sheet can hide the real owner of a reused figure. The complete book's
+      // visual competition was already ranked: it may veto a preview, but cannot supply a missing title.
+      return { ...match, page: null, reason: "ambiguous", baselineTitle: "", baselinePrintedPage: null, baselineTitleSource: undefined,
+        candidateDiagnostic: full.candidateDiagnostic, candidateAlternatives: full.candidateAlternatives } satisfies CircuitPdfSheetMatch;
+    });
   }, [aligned]);
   const resolved = resolveFor(page);
   const comparePage = resolved?.page || 0;

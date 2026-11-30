@@ -503,9 +503,10 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const basePageField = mode === "ai" && compare ? <BasePageField value={pdfs.comparePage} pages={compare.pages} working={page} onCommit={target => { setFailure(""); (pdfs.setComparePage ?? ((value: number) => pdfs.setCompareOffset(value - page)))(target); }} /> : null;
   const alignment = pdfs.alignment;
   const alignNote = mode !== "ai" || !compare || !alignment ? null
-    : alignment.aligning ? <span className="circuit-pdf-align" data-kind="busy" role="status" title="正在讀兩份 PDF 的文字，找出每一頁在另一版的哪一頁"><CircuitSpinner />對齊中</span>
-    : alignment.source === "pin" ? <button type="button" className="circuit-pdf-align" data-kind="pin" aria-label="改回自動對齊" title="從這頁起是你指定的對應頁；按一下改回依內容自動對齊" onClick={() => pdfs.clearComparePin?.()}>手動對齊<X aria-hidden="true" /></button>
-    : alignment.source === "auto" ? <span className="circuit-pdf-align" data-kind="auto" title={`依頁面文字自動對齊：比對版第 ${page} 頁的內容在基準版第 ${pdfs.comparePage} 頁`}>依內容對齊</span>
+    : alignment.aligning ? <span className="circuit-pdf-align" data-kind="busy" role="status" title="正在核對兩份 PDF 的圖名、位號、訊號與主插圖"><CircuitSpinner />對齊中</span>
+    : alignment.source === "pin" ? <button type="button" className="circuit-pdf-align" data-kind="pin" aria-label="改回自動對齊" title="這一頁由你指定。點按可恢復自動配對" onClick={() => pdfs.clearComparePin?.()}>手動對齊<X aria-hidden="true" /></button>
+    : alignment.match?.captionWarning ? <span className="circuit-pdf-align" data-kind="new" title={alignment.match.captionWarning}>已配對 · 圖名待核</span>
+    : alignment.source === "auto" ? <span className="circuit-pdf-align" data-kind="auto" title={`比對版第 ${page} 頁配到基準版第 ${pdfs.comparePage} 頁，可展開「配對依據」查看原因`}>依內容對齊</span>
     : alignment.source === "unmatched" ? <span className="circuit-pdf-align" data-kind="new" title="無法從頁面內容確認唯一對應，請核對基準版頁碼">待指定頁碼</span>
     : null;
   const pageInputField = <input aria-label="目前頁碼" inputMode="numeric" value={pageInput} onChange={event => setPageInput(event.target.value.replace(/[^0-9]/g, ""))}
@@ -514,11 +515,11 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     ? <><span className="circuit-pdf-pane-name" data-side="old">基準版{compare.id === official?.id ? "（官方）" : ""}</span>{basePageField}{alignNote}</>
     : <><label className="circuit-pdf-pane-version" data-side="old"><span>基準版</span>{oldSelect}</label>{basePageField}{alignNote}{swapButton}</>;
   const activeHeader: ReactNode = mode !== "ai" || !compare || !active ? undefined : phone
-    ? <><span className="circuit-pdf-pane-name" data-side="new">比對版</span><label className="circuit-pdf-pane-page" data-side="new" title="比對版的頁碼；基準版自動換到內容相同的頁"><span>第</span>{pageInputField}<span>/ {active.pages} 頁</span></label></>
+    ? <><span className="circuit-pdf-pane-name" data-side="new">比對版</span><label className="circuit-pdf-pane-page" data-side="new" title="切換比對版頁碼，同時顯示已配對的基準頁"><span>第</span>{pageInputField}<span>/ {active.pages} 頁</span></label></>
     : <><label className="circuit-pdf-pane-version" data-side="new"><span>比對版</span>{newSelect}</label>
       <div className="circuit-pdf-pager" role="group" aria-label="翻頁">
         <Button type="button" variant="ghost" aria-label="上一頁" title="上一頁（←）；基準版跟著換到對應的頁" disabled={page <= 1} onClick={() => pdfs.goTo(page - 1)}><ChevronLeft aria-hidden="true" /></Button>
-        <label className="circuit-pdf-pane-page" data-side="new" title="比對版的頁碼；基準版自動換到內容相同的頁"><span>第</span>{pageInputField}<span>/ {active.pages} 頁</span></label>
+        <label className="circuit-pdf-pane-page" data-side="new" title="切換比對版頁碼，同時顯示已配對的基準頁"><span>第</span>{pageInputField}<span>/ {active.pages} 頁</span></label>
         <Button type="button" variant="ghost" aria-label="下一頁" title="下一頁（→）；基準版跟著換到對應的頁" disabled={page >= active.pages} onClick={() => pdfs.goTo(page + 1)}><ChevronRight aria-hidden="true" /></Button>
       </div></>;
   return <section className="circuit-pdf-panel" aria-label="PDF 圖面" data-testid="circuit-pdf-panel" data-dropping={dropping} data-compare={Boolean(compare)} data-mode={mode}
@@ -615,7 +616,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
             stage={compareViewport} viewportRef={compareViewport} onScroll={linkedViews.onCompareScroll} onResize={() => linkedViews.afterResize("compare")} /> : <figure className="circuit-pdf-page circuit-pdf-unmatched" data-pane="compare">{compareHeader ? <figcaption className="circuit-pdf-pane-head">{compareHeader}</figcaption> : <figcaption>基準版 · 尚未對應頁面</figcaption>}<div role="status">
             {alignment?.aligning ? <strong>正在依圖面內容配對頁面…</strong>
               : alignment?.conflict ? <><strong>基準版頁碼重複</strong><span>同一張基準版圖面已對應其他頁。請核對兩頁的頁碼，再繼續比對。</span></>
-              : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。請核對圖面後輸入基準版頁碼。</span></>
+              : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。{alignment.match?.candidateDiagnostic ? `建議先核對基準版第 ${alignment.match.candidateDiagnostic.baselinePage} 頁。${alignment.match.candidateDiagnostic.reason}。` : "請核對圖面後輸入基準版頁碼。"}</span></>
               : <><strong>基準版沒有對應的第 {page + pdfs.compareOffset} 頁</strong><span>{mode === "ai" ? `請在上方輸入基準版頁碼（1–${compare.pages}）。` : `請在「${comparePageLabel}」輸入 1–${compare.pages}，再比對或加入修改前截圖。`}</span></>}
           </div></figure>)}
           <PdfPage key={`active:${active!.id}`} pane="active" pdf={pdfs.activePdf} row={active!} page={page} scale={scale} header={activeHeader} aiMarks={aiMarks("workingBox")} onAiMark={id => onAiReview?.(id)} heading={compare ? `比對版${active.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(active)} 第 ${page} 頁` : ""}
@@ -834,7 +835,7 @@ function BasePageField({ value, pages, working, onCommit }: { value: number; pag
     if (Number.isInteger(next) && next >= 1 && next <= pages) { if (next !== value) onCommit(next); setText(String(next)); }
     else setText(value ? String(value) : "");
   };
-  return <label className="circuit-pdf-pane-page" data-side="old" title={`比對版第 ${working} 頁對到基準版第幾頁。改了之後，從這頁起往後都照這樣對齊，前面的頁不變；↑↓ 一頁一頁調`}>
+  return <label className="circuit-pdf-pane-page" data-side="old" title={`指定比對版第 ${working} 頁的基準頁。只設定這一頁。可用上下方向鍵調整`}>
     <span>第</span>
     <input aria-label="基準版頁碼" inputMode="numeric" autoComplete="off" value={text} placeholder="—" onChange={event => setText(event.target.value.replace(/[^0-9]/g, ""))} onBlur={() => commit()}
       onKeyDown={event => {

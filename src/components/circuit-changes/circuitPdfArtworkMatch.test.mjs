@@ -26,7 +26,8 @@ const unresolved = { page:null, reason:"insufficient", title:"", printedPage:nul
 
 test("embedded drawings re-encoded with different colours map by their internal details when pages are shuffled", () => {
   const baseline = [sheet(drawing(101),"USB UPSTREAM"), sheet(drawing(202),"FAN CONTROL"), sheet(drawing(303),"STANDBY SUPPLY")];
-  const working = [sheet(drawing(303,4),"STANDBY SUPPLY"), sheet(drawing(101,4),"USB UPSTREAM")];
+  const working = [{...sheet(drawing(303,4),"STANDBY SUPPLY"),printedPage:2,printedTotal:2},
+    {...sheet(drawing(101,4),"USB UPSTREAM"),printedPage:1,printedTotal:2}];
   assert.ok(baseline.every(row => row.artwork));
   const matches = matchCircuitPdfSheets(baseline,working);
   assert.deepEqual(Array.from(matches,m => [m.page,m.reason]), [[3,"artwork"],[1,"artwork"]]);
@@ -68,4 +69,71 @@ test("a reused dominant illustration and its vector component labels do not esta
   const result=matchCircuitPdfSheets([a,sheet(drawing(115),"THERMAL MAP")],[b])[0];
   assert.equal(result.page,null);
   assert.equal(result.candidateDiagnostic.baselinePage,1);
+});
+
+test("a reused drawing, confirmed title, few reused labels and the same printed page cannot identify an added standalone sheet", () => {
+  const original = {...sheet(drawing(101)), printedPage:6, tokens:["CPU_POR_N","U3377"]};
+  const added = {...original, artwork:drawing(101,3)};
+  const [isolated] = matchCircuitPdfSheets([original],[added]);
+  assert.equal(isolated.page,null);
+  assert.equal(isolated.candidateDiagnostic?.baselinePage,1);
+  const full = matchCircuitPdfSheets([original],[original,added]);
+  assert.equal(full[1].page,null);
+  assert.equal(full[1].candidateDiagnostic?.baselinePage,1);
+});
+
+test("a slightly lower raster score needs matching printed identity, native sizes unique on both sides and a clear bidirectional lead", () => {
+  const signature = (code, value, second = false, width = 420) => {
+    const pattern = Uint8Array.from({length: 72*54}, (_,i) => Boolean(i % 2) === second ? value : 0);
+    return {width, height:256, ink:pattern, edges:pattern, sha256:code.repeat(64)};
+  };
+  const a = {...sheet(signature("a",100)), printedPage:1,printedTotal:2};
+  const w = {...sheet(signature("w",91)), printedPage:1,printedTotal:2};
+  const decoy = {...sheet(signature("b",100,true,381),"USB UPSTREAM"), printedPage:2,printedTotal:2};
+  const other = {...sheet(signature("c",95,true,381),"USB UPSTREAM"), printedPage:2,printedTotal:2};
+  const check = (base, work) => matchCircuitPdfSheets(base,work)[0];
+  assert.deepEqual([check([a,decoy],[w,other]).page, check([a,decoy],[w,other]).reason],[1,"artwork"]);
+  const rejects = [
+    [[a,decoy],[{...w,printedPage:8},other]],
+    [[{...a,printedTotal:374},decoy],[w,other]],
+    [[a,decoy],[w,{...other,artwork:signature("d",95,true)}]],
+    [[a,{...decoy,title:a.title}],[w,other]],
+    [[a,decoy],[w,{...other,title:w.title}]],
+    [[a,decoy],[w,{...other,artwork:signature("d",85,false,391)}]],
+    [[a,decoy],[w]],
+  ];
+  for (const [base,work] of rejects) {
+    const result = check(base,work);
+    assert.equal(result.page,null);
+    assert.equal(result.candidateDiagnostic?.baselinePage,1);
+  }
+});
+
+test("printed directory evidence needs actual coverage: a copied longer catalogue cannot certify the shorter physical PDF", () => {
+  const left = ["USB ROUTING","THERMAL SENSOR","CLOCK CONTROL"].map((name,index) => ({
+    ...sheet(drawing(71+index),name),printedPage:index+2,titleAlternatives:[{source:"field",text:name}]}));
+  const working = left.map((page,index) => ({...page,artwork:drawing(71+index,3)}));
+  const index = {title:"TABLE OF CONTENTS",printedPage:1,printedTotal:null,isIndex:true,tokens:[],
+    contentsEntries:left.map(page=>({first:page.printedPage,last:page.printedPage,title:page.title}))};
+  const matches = matchCircuitPdfSheets(left,[index,...working]);
+  assert.equal(matches[1].reason,"artwork"); assert.equal(matches[1].page,1);
+  const longer = {...index,contentsEntries:[...index.contentsEntries,{first:5,last:374,title:"REST OF ORIGINAL"}]};
+  const incomplete = matchCircuitPdfSheets(left,[longer,...working]);
+  assert.equal(incomplete[1].page,null); assert.equal(incomplete[1].candidateDiagnostic.baselinePage,1);
+});
+
+test("two adjacent named circuits can anchor a changed illustration in a fragment; one, unrelated or out-of-sequence circuits cannot", () => {
+  const orig = {...sheet(drawing(88),"USB PORT MAP"), printedPage:10,printedTotal:200};
+  const copy = {...orig,artwork:drawing(88,2)};
+  const electrical = (num,title,tokens) => ({...sheet(undefined,title),printedPage:num,printedTotal:200,tokens});
+  const prev = electrical(9,"CLOCK BUFFER",["U385","CLOCK_SYS_IN","CLOCK_SYS_OUT"]);
+  const next = electrical(11,"USB HOST",["U488","USB_HOST_EN","USB_HOST_TX"]);
+  const base = [prev,orig,next];
+  const checked=(work,index=1) => matchCircuitPdfSheets(base,work)[index];
+  assert.equal(checked([prev,copy,next]).reason,"artwork");
+  for (const [work,i] of [[[copy,next],0],[[prev,copy],1],[[prev,copy,{...next,printedPage:12}],1],
+    [[prev,copy,{...next,tokens:["U488"]}],1], [[prev,copy,{...next,tokens:["U488","NO_STUFF","SHEET_TITLE"]}],1]]) {
+    const result = checked(work,i);
+    assert.equal(result.page,null); assert.equal(result.candidateDiagnostic?.baselinePage,2);
+  }
 });

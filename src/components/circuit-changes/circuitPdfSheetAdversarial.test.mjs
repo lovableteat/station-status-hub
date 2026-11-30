@@ -185,3 +185,53 @@ test("a long correct index prefix cannot validate a stale name on the first unti
     }
   }
 });
+
+test("a power rail renamed across editions is distinguishable from a copied bank, subrail or unresolved competitor", () => {
+  const bank = (title, scope = "C0") => {
+    const refs = Array.from({length:120}, (_,i) => `C${100+i}_${scope}`);
+    return {...S(title,null,null,refs),titleAlternatives:[{source:"field",text:title}]};
+  };
+  const baseline = [bank("VDDCPU")];
+  assert.deepEqual(run(baseline,[bank("CPUVDD")]),[1]);
+  for (const name of ["CPUVDD_SRAM","VDDCPU/VDDSOC","C1 VDDCPU","NEW LDO"]) {
+    assert.deepEqual(run(baseline,[bank(name)]),[null], `a copied bank cannot validate ${name}`);
+  }
+  assert.deepEqual(run(baseline,[bank("CPUVDD"),bank("NEW PAGE")]),[null,null]);
+  assert.deepEqual(run(baseline,[bank("CPUVDD"),bank("VDDGPU")]),[null,null]);
+  const unknown = bank("NEW PAGE");
+  const mixed = {...unknown,tokens:[...unknown.tokens,"C901_C1"]};
+  assert.deepEqual(run(baseline,[bank("CPUVDD"),mixed]),[null,null],
+    "a competing page retaining all C0 references is still a competitor when it gains one additional C1 component");
+});
+
+test("a detached copied caption is identified by exclusive devices and nets naming the actual function", () => {
+  const components = ["U641", "R641", "R642", "C643", "R644", "R645", "R646", "C647"];
+  const indicators = ["SLOT0_FAULT_L", "SLOT1_FAULT_L", "POWER_LED_EN", "SLOT2_FAULT_L"];
+  const other = S("PANEL CONNECTOR", 7, 40, ["U200", "J206", "R222", "PANEL_ID0", "PANEL_ID1"]);
+  const real = S("FAULT LED", 8, 40, [...components, ...indicators]);
+  const extract = { ...real, title: other.title };
+  const detached = match([other, real], [extract])[0];
+  assert.equal(detached.page, null);
+  assert.equal(detached.candidateDiagnostic.baselinePage, 2);
+  assert.match(detached.candidateDiagnostic.reason, /PANEL CONNECTOR.*FAULT LED/);
+  const result = match([other, real], [extract, other])[0];
+  assert.equal(result.page, 2);
+  assert.match(result.captionWarning, /PANEL CONNECTOR.*FAULT LED/);
+  assert.equal(match([other, real], [{...extract, printedPage: 7}])[0].page, null);
+  const genericNets = ["SIGNAL_A", "SIGNAL_B", "SIGNAL_C", "SIGNAL_D"];
+  const reused = [...components, ...genericNets];
+  assert.equal(match([other, {...real,tokens:reused}], [{...extract,tokens:reused}])[0].page, null);
+});
+
+test("a section prefix in the official index cannot hide the matching printed channel and corroborating circuit", () => {
+  const title = "SENSE CH2";
+  const nets = ["RAIL_SENSE_A", "RAIL_SENSE_B", "OUTPUT_MONITOR_2"];
+  const tokens = [...nets, "R384", "C385", "R386", "R388", "C389"];
+  const drawing = S(title, 8, null, tokens);
+  const official = {...drawing, title: "PFM: SENSE CH2", titleSource: "contents",
+    titleAlternatives: [{text: "PFM: SENSE CH2", source: "contents"}, {text: title, source: "heading"}]};
+  const work = {...drawing, titleAlternatives: [{text: title, source:"field"}, {text:"SENSE CH1", source:"heading"}]};
+  const [result] = match([official, S("SENSE CH1", 7, null, ["U701","R702","LOW_RAIL_SENSE"])], [work]);
+  assert.equal(result.page, 1);
+  assert.match(result.captionWarning, /CH2.*CH1/);
+});

@@ -1,4 +1,5 @@
 import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
+import { circuitRailBank, identifyCircuitRailBanks, isRailBankPair } from "./circuitPdfRailBanks";
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
 import { circuitTokenType } from "./circuitPdfLocalDiff";
 export { circuitPdfPageTokens, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
@@ -155,6 +156,8 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     return sheet.tokens.filter(token => !captions.has(circuitSheetTitleKey(token)));
   };
   const base = baseline.map(bodyWords), work = working.map(bodyWords);
+  const baseBanks = baseline.map(circuitRailBank), workBanks = working.map(circuitRailBank);
+  const { pages: verifiedBanks, rejection: rejectedBankReason } = identifyCircuitRailBanks(baseBanks, workBanks);
   const frequency = (pages: readonly (readonly string[])[]) => {
     const counts = new Map<string, number>();
     for (const page of pages) for (const token of page) counts.set(token, (counts.get(token) ?? 0) + 1);
@@ -295,12 +298,33 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       let workScore = 0.7 * workCoverage[i] + 0.3 * scores[i], baseScore = 0.7 * baseCoverage[i] + 0.3 * scores[i];
       let reason: CircuitPdfSheetMatchReason = "content";
       if (wrongWorkHeading || wrongBaseHeading[i]) {
-        const anchored = titleKey && baseField?.key === titleKey && workField?.key === titleKey &&
+        // A contents entry can prepend a section (e.g. "PFM: ..."). Require agreement
+        // with the title printed on each drawing independently of the catalogue's wording.
+        const printedNameMatches = (sheet: CircuitPdfSheetIdentity) => {
+          const titles = sheet.titleAlternatives?.length ? sheet.titleAlternatives : [{text: sheet.title, source: sheet.titleSource}];
+          const fields = titles.filter(t => t.source === "field");
+          return (fields.length ? fields : titles.filter(t => t.source === "heading"))
+            .some(t => titleKeysEquivalent(t.text, titleKey));
+        };
+        const anchored = titleKey && printedNameMatches(baseline[i]) && printedNameMatches(working[j]) &&
           commonNets[i] >= 3 && Math.min(workScore, baseScore) >= .59 &&
           workRefs.filter(ref => baseRefs[i].has(ref) && refOwners.get(ref)?.length === 1).length >= 4;
         if (!anchored) { best.disputed = true; remember("同頁圖框與頁首標示不同通道，獨立位號或功能訊號不足"); continue; }
       }
       const contentsConflict = Boolean(baseline[i].contentsDisagreesWithField || working[j].contentsDisagreesWithField);
+      if (isRailBankPair(baseBanks[i], workBanks[j])) {
+        if (verifiedBanks[j] !== i) {
+          best.disputed = true;
+          remember(rejectedBankReason(i, j));
+          continue;
+        }
+        // Count neither the copied title block nor the printed page a second time.
+        // Both rail captions and a mutually unique bank of exact native references were verified.
+        remember("與其他候選比較");
+        consider(best, i, 3 + workScore, "title-and-content", titleKey, common[i]);
+        consider(baseBest[i], j, 3 + baseScore, "title-and-content", titleKey, common[i]);
+        continue;
+      }
       if (contentsConflict) {
         const bothPrintedTitles = titleKey && baseField?.source === "field" && workField?.source === "field" &&
           baseField.key === titleKey && workField.key === titleKey;
@@ -367,6 +391,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         consider(baseBest[i], j, baseScore, reason, titleKey, common[i]);
       }
     }
+    if (verifiedBanks[j] !== null && verifiedBanks[j] === best.index) best.conflictingBody = false;
     return best;
   });
   const distinct = (best: ReturnType<typeof rank>) => {
@@ -377,7 +402,51 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   };
   const matched: CircuitPdfSheetMatch[] = workBest.map((best, j) => {
     const i = best.index;
-    const verified = i >= 0 && !best.conflictingBody && distinct(best) && baseBest[i].index === j && distinct(baseBest[i]);
+    // A detached sheet may carry a copied caption and no contents page. The other drawing
+    // must identify itself independently in the electrical nets as well as its components.
+    let bodyExplainsCaption = false;
+    let copiedCaptionCandidate = false;
+    if (i >= 0 && best.conflictingBody && best.reason === "content" &&
+        working[j].titleSource === "field" && baseline[i].titleSource === "field" &&
+        working[j].printedPage !== null && working[j].printedPage === baseline[i].printedPage &&
+        best.score >= .68 && baseBest[i].score >= .68) {
+      const words = circuitSheetTitleKey(baseline[i].title).split(/[^A-Z0-9]+/)
+        .filter(word => word.length >= 3 && !/^(?:POWER|SUPPLY|BLOCK|BOARD|SIGNAL|CONTROL|CIRCUIT|SHEET|MODULE|VDD|GND)$/.test(word));
+      const refs = work[j].filter(ref => refOwners.get(ref)?.length === 1 && baseRefs[i].has(ref));
+      const nets = work[j].filter(token => baseIdentifiers[i].has(token) && circuitTokenType(token) === "net" && !refdes(token));
+      const related = nets.filter(net => words.some(word => net.split(/[^A-Z0-9]+/).includes(word)));
+      const printedKey = circuitSheetTitleKey(working[j].title);
+      const printedCompetitors = titleIndex.get(printedKey) ?? [];
+      // A functional net can also occur on a distant controller sheet. It must distinguish this
+      // circuit from every drawing named by the copied field, alongside globally exclusive parts.
+      copiedCaptionCandidate = refs.length >= 6 && nets.length >= 3 && related.length >= 2 &&
+        printedCompetitors.length > 0 && printedCompetitors.every(other =>
+          other !== i && baseline[other].printedPage !== working[j].printedPage &&
+          related.every(net => !baseIdentifiers[other].has(net)));
+      // With only the disputed leaf the drawing could also be a new circuit copied onto A.
+      // The sheet named by that caption must itself have a separate, established counterpart.
+      const engineering = (tokens: readonly string[]) => new Set(tokens.filter(token =>
+        refdes(token) || (token.includes("_") && circuitTokenType(token) === "net") && circuitIdentifier(token)));
+      const captioned = new Set(printedCompetitors.flatMap(other => [...engineering(base[other])]));
+      const drawn = engineering(base[i]), observed = engineering(work[j]);
+      const distinctiveDrawn = [...drawn].filter(token => !captioned.has(token));
+      const distinctiveObserved = [...observed].filter(token => !(drawn.has(token) && captioned.has(token)));
+      const sharedDrawn = distinctiveDrawn.filter(token => observed.has(token)).length;
+      const uniqueCaption = [...captioned].filter(token => !drawn.has(token));
+      const sharedCaption = uniqueCaption.filter(token => observed.has(token)).length;
+      bodyExplainsCaption = copiedCaptionCandidate && sharedDrawn >= .80 * distinctiveDrawn.length &&
+        sharedDrawn >= .70 * distinctiveObserved.length && sharedCaption <= .10 * uniqueCaption.length &&
+        sharedDrawn >= 4 * sharedCaption && best.runnerUp < .8 * best.score &&
+        baseBest[i].runnerUp < .8 * baseBest[i].score && printedCompetitors.every(other => {
+        const owner = baseBest[other].index;
+        if (owner < 0 || owner === j) return false;
+        const original = workBest[owner];
+        return original.index === other && original.reason !== "content" && !original.conflictingBody &&
+          original.sharedTokens >= 4 && distinct(original) && distinct(baseBest[other]);
+      });
+    }
+    const verified = i >= 0 && (!best.conflictingBody || bodyExplainsCaption) && distinct(best) &&
+      baseBest[i].index === j && distinct(baseBest[i]);
     const workLabel = workTitles[j].find(t=>t.key===best.titleKey), baseLabel = verified ? baseTitles[i].find(t=>t.key===best.titleKey) : undefined;
     const title = workLabel?.text ?? working[j].title;
     const candidates = !verified ? diagnostics[j].map(candidate => {
@@ -388,12 +457,18 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         : "基準頁另有相似的工作頁，無法雙向確認";
       return { ...candidate, reason, ...(candidate.baselinePage === i + 1 ? { margin: best.score - best.runnerUp } : {}) };
     }) : [];
+    if (!verified && copiedCaptionCandidate) {
+      const likely = diagnostics[j].find(c => c.baselinePage === i + 1);
+      const other = candidates.filter(c => c.baselinePage !== i + 1);
+      candidates.splice(0, candidates.length, {baselinePage: i + 1, score: likely?.score ?? best.score,
+        reason: `圖框寫「${working[j].title}」，位號與訊號較符合「${baseline[i].title}」。請同時核對圖框所指的原頁`}, ...other.slice(0, 2));
+    }
     const captionNotes: string[] = [];
     if (verified) {
       if (wrongBaseHeading[i]) captionNotes.push("基準版" + wrongBaseHeading[i]);
       const workWarning = internallyMislabelled(working[j]);
       if (workWarning) captionNotes.push("比對版" + workWarning);
-      const alternative = working[j].disputedContentsTitle;
+      const alternative = working[j].disputedContentsTitle || (bodyExplainsCaption ? baseline[i].title : undefined);
       if (alternative && baseTitles[i].some(t => t.key === circuitSheetTitleKey(alternative)) &&
           circuitSheetTitleKey(working[j].title) !== circuitSheetTitleKey(alternative)) {
         captionNotes.push(`比對版圖框寫「${working[j].title}」，圖內線路對應基準版「${alternative}」，請核對圖框`);
@@ -409,6 +484,9 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       baselinePrintedPage: verified ? baseline[i].printedPage : null };
   });
   return matchCircuitArtwork(baseline, working, matched, (left, right) => {
+    // Similar or copied capacitor arrays can look identical on unrelated rails. The
+    // independent native references and rail name take precedence over image similarity.
+    if (isRailBankPair(circuitRailBank(left), circuitRailBank(right))) return true;
     if (internallyMislabelled(left) || internallyMislabelled(right) || hardConflict(left) || hardConflict(right) || contradictoryInstances(drawingInstances(left.tokens), drawingInstances(right.tokens))) return true;
     const leftKey = circuitSheetTitleKey(left.title), rightKey = circuitSheetTitleKey(right.title);
     if (titlesConflict(leftKey, rightKey)) return true;
