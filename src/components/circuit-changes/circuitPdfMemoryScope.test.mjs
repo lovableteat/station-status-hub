@@ -71,3 +71,23 @@ test("ambiguous shared-memory or duplicated scoped evidence cannot promote a pri
   assert.equal(result.page,null);
   assert.doesNotMatch(result.candidateDiagnostic.reason,/獨有記憶體|獨立記憶體/);
 });
+
+test("opposite dense memory domains veto both directions even without any reliable title or with one signal family",()=>{
+  const refs=Array.from({length:32},(_,i)=>"U"+(3100+i));
+  const data=(cpu,kind,num)=>Array.from({length:num},(_,i)=>"C"+cpu+"_"+kind+"_0_DQ"+i);
+  const multi=(cpu,kind)=>["DQ0","DQ1","DQS1","CA0","ALERT_N"].map(s=>"C"+cpu+"_"+kind+"_0_"+s);
+  const page=(name,tokens)=>sheet(name,"field",[...refs,"BOARD_CLK","RESET_N",...tokens],17);
+  for (const [wb,bb,kind] of [["CPU0 CH3","CPU0 CH3","DDR5"],["","CPU0 DDR3 PARTITION","DDR5"],["DDR SIGNALS","CPU0 DDR3 PARTITION","DDR5"],["CPU0 SODIMM CH3","CPU0 SODIMM CH3","LPDDR5X"]]){
+    const source=page(bb,data(0,kind,12)), suspect=page(wb,data(1,kind,12));
+    assert.equal(match([source],[suspect])[0].page,null);
+    assert.equal(match([suspect],[source])[0].page,null);
+    assert.equal(match([source],[page(wb,data(0,kind,12))])[0].page,1);
+  }
+  assert.equal(match([page("",multi(0,"DDR5"))],[page("",multi(1,"DDR5"))])[0].page,null);
+  assert.equal(match([page("",multi(0,"DDR5"))],[page("",multi(0,"DDR5"))])[0].page,1);
+  const occasional=data(0,"DDR5",8);
+  assert.equal(match([page("",data(0,"DDR5",64))],[page("",[...data(1,"DDR5",64),...occasional])])[0].page,null);
+  // Sparse, unrelated namespaces are ordinary circuit labels; they do not establish CPU ownership.
+  assert.equal(match([page("",data(0,"DDR5",2))],[page("",data(1,"DDR5",2))])[0].page,1);
+  assert.equal(match([page("",data(0,"GPIO",12))],[page("",data(1,"GPIO",12))])[0].page,1);
+});

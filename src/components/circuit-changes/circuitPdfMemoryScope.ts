@@ -3,12 +3,13 @@ import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 // A C prefix on a native memory net identifies the processor. Bare capacitor references,
 // footprint suffixes, package balls and unscoped DDR pin names carry no such information.
 function memoryNet(token: string) {
-  const match = /^C(0|[1-9]\d?)_((?:SOCAMM|DDR|LPDDR|DIMM)\d*(?:_[A-Z0-9]+)+)$/.exec(token);
+  const match = /^C(0|[1-9]\d?)_((SOCAMM|LPDDR|DDR|(?:SO|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?(?:_[A-Z0-9]+)+)$/.exec(token);
   if (!match) return;
   const signal = /^.+?_(DQ(?:S|M|B)?|CA|CK(?:E)?|CLK|ADDR|COMP|CS|ALERT|RESET|PARITY)(?=\d|_|$)/.exec(match[2]);
   if (!signal) return;
   return {
     cpu: match[1],
+    domain: match[3].endsWith("DIMM") ? "DIMM" : match[3],
     family: signal[1],
     net: token.replace(/_(?:P|N|POS|NEG)$/, ""),
   };
@@ -17,7 +18,7 @@ function memoryNet(token: string) {
 const labelsOf = (sheet: CircuitPdfSheetIdentity) =>
   sheet.titleAlternatives?.length ? sheet.titleAlternatives : [{ text: sheet.title, source: sheet.titleSource }];
 const captionKey = (text: string) => text.toUpperCase().replace(/[_\s]+/g, " ").trim();
-const memoryTitle = (text: string) => /\b(?:SOCAMM|DDR|LPDDR|DIMM)\d*\b|\bMEMORY\b/.test(text);
+const memoryTitle = (text: string) => /\b(?:SOCAMM|DDR|LPDDR|(?:SO|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?\b|\bMEMORY\b/.test(text);
 function cpuLabels(titles: readonly string[]) {
   const ids = new Set<string>();
   for (const title of titles) {
@@ -41,16 +42,21 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   const guardCpus = cpuLabels(guardTitles);
 
   const nets = new Set<string>();
-  const groups = new Map<string, { nets: Set<string>; families: Set<string> }>();
+  interface Signals { nets: Set<string>; families: Set<string> }
+  const groups = new Map<string, Signals & { domains: Map<string, Signals> }>();
   let functionalCount = 0;
   for (const token of new Set(sheet.tokens)) {
     if (token.includes("_")) functionalCount++;
     const item = memoryNet(token);
     if (!item) continue;
     nets.add(item.net);
-    const group = groups.get(item.cpu) ?? { nets: new Set<string>(), families: new Set<string>() };
+    const group = groups.get(item.cpu) ?? { nets: new Set<string>(), families: new Set<string>(), domains: new Map<string, Signals>() };
     group.nets.add(item.net);
     group.families.add(item.family);
+    const domain = group.domains.get(item.domain) ?? { nets: new Set<string>(), families: new Set<string>() };
+    domain.nets.add(item.net);
+    domain.families.add(item.family);
+    group.domains.set(item.domain, domain);
     groups.set(item.cpu, group);
   }
 
@@ -68,7 +74,18 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   const bodyCpu = dominant && printedCpus.size <= 1 ? majority[0] : null;
   const mixed = sustained.length > 1 || (majority !== null && !dominant) || printedCpus.size > 1;
   const printedCpu = printedCpus.size === 1 ? [...printedCpus][0] : null;
-  const guardCpu = guardCpus.size === 1 ? [...guardCpus][0] : null;
+  // These per-domain observations can only veto. Eight distinct bits of one bus or five
+  // distinct nets across functions do not acquire a positive CPU identity by themselves.
+  const substantial = (signals: Signals) => signals.nets.size >= 8 || (signals.nets.size >= 5 && signals.families.size >= 2);
+  const dominantRaw = [...groups].find(([, group]) => substantial(group) && group.nets.size >= .80 * nets.size);
+  const opposingDomains = new Map<string, string>();
+  if (!mixed && dominantRaw) {
+    const [cpu, group] = dominantRaw;
+    for (const [kind, domain] of group.domains) if (substantial(domain)) opposingDomains.set(kind, cpu);
+  }
+  const directCpu = !guardTitles.length && opposingDomains.size && nets.size >= .20 * functionalCount
+    ? cpuLabels(allFields) : guardCpus;
+  const guardCpu = directCpu.size === 1 ? [...directCpu][0] : null;
   let dispute = "";
   if (guardCpu !== null && bodyCpu !== null && bodyCpu !== guardCpu) {
     dispute = `圖面標示 CPU${guardCpu}，記憶體線路卻指向 CPU${bodyCpu}，請人工核對`;
@@ -79,7 +96,7 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
       cpu !== guardCpu && group.nets.size >= 8 && group.nets.size >= .80 * nets.size);
     if (otherBus) dispute = `圖面標示 CPU${guardCpu}，但同組記憶體線有 ${otherBus[1].nets.size} 個不同的 C${otherBus[0]} 網名，處理器歸屬待核對`;
   }
-  return { nets, printedCpu, guardCpu, bodyCpu, mixed, dispute, conflict: Boolean(dispute) };
+  return { nets, printedCpu, guardCpu, bodyCpu, mixed, opposingDomains, dispute, conflict: Boolean(dispute) };
 }
 type Scope = ReturnType<typeof memoryScope>;
 
@@ -93,6 +110,10 @@ function scopes(sheets: readonly CircuitPdfSheetIdentity[]) {
 }
 
 function incompatible(a: Scope, b: Scope) {
+  for (const [domain, left] of a.opposingDomains) {
+    const right = b.opposingDomains.get(domain);
+    if (right !== undefined && right !== left) return true;
+  }
   if (a.mixed !== b.mixed) {
     const single = a.mixed ? b : a;
     if (single.bodyCpu !== null || single.printedCpu !== null) return true;
