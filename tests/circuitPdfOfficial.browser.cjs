@@ -276,6 +276,46 @@ async function managerFits(page, label) {
     assert.match(await strip.getAttribute('aria-valuetext'), /圖形待核對/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
+    // All 40 editable findings were dismissed. The remaining 208 local candidates still belong on the drawing.
+    await page.evaluate(async () => {
+      const { saveCircuitPdfAiReview } = await import('/src/components/circuit-changes/pdfAiReviewStorage.ts');
+      const source = window.__circuitAiReviews[0].report;
+      const at = new Date().toISOString();
+      const findings = Array.from({ length: 248 }, (_, i) => {
+        const box = i === 247 ? { x: .86, y: .16, width: .025, height: .018 }
+          : { x: .04 + (i % 16) * .043, y: .04 + Math.floor(i / 16) * .052, width: .025, height: .018 };
+        return { id: `F${i + 1}`, title: `QA_NET_${i + 1}`, category: 'net-name', priority: 'medium', certainty: 'suspected',
+          location: '圖面', officialEvidence: `OLD_${i + 1}`, workingEvidence: `NEW_${i + 1}`, suggestion: '核對兩側原圖',
+          officialBox: box, workingBox: box, decision: i < 40 ? 'dismissed' : 'pending', reviewNote: '',
+          reviewedAt: i < 40 ? at : '', reviewedBy: i < 40 ? 'QA' : '' };
+      });
+      await saveCircuitPdfAiReview('series:qa', { ...source, id: crypto.randomUUID(), createdAt: at, updatedAt: at,
+        summary: 'QA 密集頁 248 個網名', local: { ...source.local, method: 11, fullPaint: 'different', graphicsComparable: true, changed: 248, omitted: 208 },
+        findings: findings.slice(0, 40), additionalLocalFindings: findings.slice(40) }, 0);
+    });
+    await aiButton.click();
+    await aiDialog.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click();
+    await aiDialog.waitFor({state: 'hidden'});
+    const remaining = panel(page).locator('.circuit-pdf-ai-status[data-kind="diff"]').filter({hasText: '另有 208 項本機候選'});
+    await remaining.waitFor();
+    assert.ok(!(await panel(page).innerText()).includes('已判讀，沒有採用的差異'));
+    assert.match(await strip.getAttribute('aria-valuetext'), /另有 208 項本機候選/);
+    for (const side of ['compare', 'active']) {
+      const marks = panel(page).locator(`[data-pane="${side}"] .circuit-pdf-ai-mark`);
+      assert.equal(await marks.count(), 208);
+      assert.deepEqual(await marks.locator('span').allTextContents(), Array.from({length: 208}, (_, i) => `F${i + 41}`));
+    }
+    await panel(page).locator('[data-pane="active"]').getByRole('button', {name: 'AI 標記 F248：QA_NET_248', exact: true}).locator('span').click();
+    const zoom = page.getByTestId('circuit-pdf-ai-zoom');
+    for (const side of ['比對版', '基準版']) {
+      const mark = zoom.getByRole('button', {name: `放大圖 ${side} F248：QA_NET_248`, exact: true});
+      await mark.waitFor();
+      assert.equal(await mark.getAttribute('aria-pressed'), 'true');
+    }
+    await zoom.getByRole('button', {name: '關閉放大檢視'}).click();
+    await aiDialog.getByRole('button', {name: /^(關閉 AI 比對|Close)$/}).first().click();
+    await aiDialog.waitFor({state: 'hidden'});
+    report.checks.push('all 40 editable findings dismissed: drawing and page strip retain 208 candidates per side; F248 opens both saved markers');
     const compareBounds = await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').boundingBox(), workingBounds = await panel(page).locator('.circuit-pdf-page[data-pane="active"]').boundingBox();
     assert.ok(compareBounds.x < workingBounds.x && Math.abs(compareBounds.y - workingBounds.y) < 2, 'The desktop official and working drawings must appear side by side');
     report.checks.push('500-page working and official PDFs can navigate and render the last matched page');
