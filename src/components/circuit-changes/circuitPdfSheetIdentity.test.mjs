@@ -135,3 +135,34 @@ test("contents-inferred names, empty drawing bodies and matching paper numbers a
   assert.equal(matchCircuitPdfSheets([index,drawing("",7,[],56)],[drawing("PLD CONN1 POWER & GUIDE PIN",7,[],56)])[0].page,null);
   assert.equal(matchCircuitPdfSheets([drawing("ANALOG IO BLOCK",5,[],9)],[drawing("ANALOG IO BLOCK",5,[],9)])[0].page,null);
 });
+
+test("assembly instructions, CAD vendor and common supplies cannot corroborate a copied title",()=>{
+  for(const word of ["DNP","DNI","CADENCE","REVISION","NC","GND","VREF","VDDQ"]){
+    const page=drawing("ANALOG IO BLOCK",5,[word],9);
+    assert.equal(matchCircuitPdfSheets([page],[page])[0].page,null,word);
+  }
+  const actual=drawing("ANALOG IO BLOCK",5,["U550"],9);
+  assert.equal(matchCircuitPdfSheets([actual],[actual])[0].page,1);
+});
+
+test("printed numbering from different editions, schematic part suffixes and multiunit ICs are independent",()=>{
+  const a=drawing("PCIE SWITCH (1/2)",45,["U700A","JT_SHARED","MODULE_DCLK","SYS_PGOOD"],220);
+  const b=drawing("PCIE SWITCH 2 OF 2",45,["U700B","JT_SHARED","MODULE_DCLK","SYS_PGOOD"],100);
+  const sameUnit=drawing("PCIE SWITCH 1 OF 2",31,["U700A","JT_SHARED","MODULE_DCLK","SYS_PGOOD"],100);
+  assert.equal(matchCircuitPdfSheets([a],[b])[0].page,null);
+  assert.equal(matchCircuitPdfSheets([a],[sameUnit])[0].page,1);
+  assert.equal(matchCircuitPdfSheets([drawing("PCIE SWITCH",45,a.tokens,220)],[drawing("PCIE SWITCH",45,b.tokens,100)])[0].page,null);
+  const work=drawing("PCIE SWITCH",45,["U700A","PHY_CFG"],100);
+  const base=drawing("PCIE SWITCH",45,["U700A","PHY_CFG"],220);
+  const evidence=matchCircuitPdfSheets([base],[work])[0];
+  assert.equal(evidence.page,1); assert.equal(evidence.reason,"title-and-content");
+});
+
+test("deleting the correct lettered memory channel leaves the other channel unmatched on a subset",()=>{
+  const shared=["VDDQ","VREF","REFCLK_SYS","REG_PGOOD","TPS51200"];
+  const a=drawing("DDR CH-A",7,["U301","DDR_A_DQ0","DDR_A_DQ1",...shared]);
+  const b=drawing("DDR CH-B",8,["U401","DDR_B_DQ0","DDR_B_DQ1",...shared]);
+  assert.equal(matchCircuitPdfSheets([a,b],[b])[0].page,2);
+  assert.equal(matchCircuitPdfSheets([a],[b])[0].page,null);
+  assert.equal(matchCircuitPdfSheets([drawing("DDR memory",7,a.tokens)],[drawing("DDR memory",7,b.tokens)])[0].page,null);
+});

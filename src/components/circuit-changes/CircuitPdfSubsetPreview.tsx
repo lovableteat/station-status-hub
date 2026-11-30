@@ -33,7 +33,7 @@ export function CircuitPdfSubsetPreview({ workingCount, matchSubset }: {
 
   return <section className="circuit-pair-subset" aria-label="抽頁預覽">
     <form onSubmit={event => void preview(event)} noValidate>
-      <label htmlFor={uid}>抽頁預覽 <small>只用指定的工作頁，重新尋找基準版對應頁。正式配對與歷史紀錄保留。</small></label>
+      <label htmlFor={uid}>抽頁預覽 <small>只用指定的工作頁重新配對。這次預覽會略過手動指定，正式配對與歷史紀錄保留。</small></label>
       <div className="circuit-pair-controls"><input id={uid} aria-label="抽頁預覽頁碼" aria-invalid={Boolean(error)} aria-describedby={`${uid}-tip`}
         placeholder="例如 13,2,7" value={input} onChange={event => { sequence.current++; setInput(event.target.value); setError(""); setResults([]); setBusy(false); }} />
         <Button type="submit" variant="outline" disabled={busy} aria-busy={busy}>{busy ? "正在抽頁配對…" : "預覽抽頁配對"}</Button></div>

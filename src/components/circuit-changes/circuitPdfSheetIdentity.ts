@@ -32,7 +32,8 @@ export function circuitPdfPageTokens(strings: readonly string[]): string[] {
 
 export function circuitSheetTitleKey(text: string) {
   return text.normalize("NFKC").toUpperCase().replace(/[‐‑–−]/g, "-").replace(/[_\s]+/g, " ")
-    .replace(/\s*([/+:#.\-])\s*/g, "$1").replace(/\b(CPU|GPU|SOC|CHANNEL|CH|PORT|BANK|SOCKET)\s*#\s*(\d+)/g,"$1$2")
+    .replace(/(?:\s+\(?|\()\s*(\d{1,2})\s*(?:\/|OF)\s*(\d{1,2})\s*\)?$/, " PART $1 OF $2")
+    .replace(/\s*([/+:#.-])\s*/g, "$1").replace(/\b(CPU|GPU|SOC|CHANNEL|CH|PORT|BANK|SOCKET)\s*#\s*(\d+)/g,"$1$2")
     .replace(/\b(CPU|GPU|DDR|PCIE|USB)\s+(\d+)/g, "$1$2").trim();
 }
 
