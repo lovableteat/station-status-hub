@@ -247,3 +247,15 @@ test("show the physical circuit candidate before a copied title without acceptin
   assert.match(row.candidateDiagnostic.reason, /獨有位號與訊號/);
   assert.equal(row.candidateAlternatives[0].baselinePage, 1);
 });
+
+test("opposing channels printed in the circuitry cannot be promoted by copied components or common signals", () => {
+  const shared = ["U242","R243","C244","R245","C246","BOARD_ENABLE","MODULE_CLOCK","THROTTLE_ON","COMMON_PWR_GOOD","LINK_READY"];
+  const channel = i => ["ADDR","EN","ROUTE"].map(name => `CPU${i}_DDR_${name}`);
+  const titlePage = S("CPU0 DDR CHANNEL 3", 82, null, ["U800","R802","C803",...channel(0)]);
+  const unrelated = S("CPU1 DDR CHANNEL 3", 132, null, [...shared,...channel(1)]);
+  const work = S(titlePage.title, 132, null, [...shared,...channel(0)]);
+  const row = match([titlePage,unrelated], [work])[0];
+  assert.equal(row.page, null);
+  assert.equal(row.candidateDiagnostic.baselinePage, 1);
+  assert.equal(row.candidateAlternatives.some(c => c.baselinePage === 2), true);
+});

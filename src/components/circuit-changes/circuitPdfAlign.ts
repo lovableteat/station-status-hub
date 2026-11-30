@@ -290,6 +290,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         if (textScore > hint.score) {
           hint.next = hint.score; hint.score = textScore; hint.page = i;
           hint.evidence = commonNets[i] >= 2 && (refVotes.get(i) ?? 0) >= 4 &&
+            !contradictoryInstances(workInstances, baseInstances[i]) &&
             working[j].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
         } else hint.next = Math.max(hint.next, textScore);
       }
