@@ -77,7 +77,7 @@ test("opposite dense memory domains veto both directions even without any reliab
   const data=(cpu,kind,num)=>Array.from({length:num},(_,i)=>"C"+cpu+"_"+kind+"_0_DQ"+i);
   const multi=(cpu,kind)=>["DQ0","DQ1","DQS1","CA0","ALERT_N"].map(s=>"C"+cpu+"_"+kind+"_0_"+s);
   const page=(name,tokens)=>sheet(name,"field",[...refs,"BOARD_CLK","RESET_N",...tokens],17);
-  for (const [wb,bb,kind] of [["CPU0 CH3","CPU0 CH3","DDR5"],["","CPU0 DDR3 PARTITION","DDR5"],["DDR SIGNALS","CPU0 DDR3 PARTITION","DDR5"],["CPU0 SODIMM CH3","CPU0 SODIMM CH3","LPDDR5X"]]){
+  for (const [wb,bb,kind] of [["CPU0 CH3","CPU0 CH3","DDR5"],["","CPU0 DDR3 PARTITION","DDR5"],["DDR SIGNALS","CPU0 DDR3 PARTITION","DDR5"],["CPU0 SODIMM CH3","CPU0 SODIMM CH3","LPDDR5X"],["CPU0 LRDIMM CH3","CPU0 LRDIMM CH3","LRDIMM"]]){
     const source=page(bb,data(0,kind,12)), suspect=page(wb,data(1,kind,12));
     assert.equal(match([source],[suspect])[0].page,null);
     assert.equal(match([suspect],[source])[0].page,null);

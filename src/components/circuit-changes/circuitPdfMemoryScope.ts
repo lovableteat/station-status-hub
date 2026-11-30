@@ -3,7 +3,7 @@ import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 // A C prefix on a native memory net identifies the processor. Bare capacitor references,
 // footprint suffixes, package balls and unscoped DDR pin names carry no such information.
 function memoryNet(token: string) {
-  const match = /^C(0|[1-9]\d?)_((SOCAMM|LPDDR|DDR|(?:SO|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?(?:_[A-Z0-9]+)+)$/.exec(token);
+  const match = /^C(0|[1-9]\d?)_((SOCAMM|LPDDR|DDR|(?:SO|LR|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?(?:_[A-Z0-9]+)+)$/.exec(token);
   if (!match) return;
   const signal = /^.+?_(DQ(?:S|M|B)?|CA|CK(?:E)?|CLK|ADDR|COMP|CS|ALERT|RESET|PARITY)(?=\d|_|$)/.exec(match[2]);
   if (!signal) return;
@@ -18,7 +18,7 @@ function memoryNet(token: string) {
 const labelsOf = (sheet: CircuitPdfSheetIdentity) =>
   sheet.titleAlternatives?.length ? sheet.titleAlternatives : [{ text: sheet.title, source: sheet.titleSource }];
 const captionKey = (text: string) => text.toUpperCase().replace(/[_\s]+/g, " ").trim();
-const memoryTitle = (text: string) => /\b(?:SOCAMM|DDR|LPDDR|(?:SO|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?\b|\bMEMORY\b/.test(text);
+const memoryTitle = (text: string) => /\b(?:SOCAMM|DDR|LPDDR|(?:SO|LR|R|U)?DIMM|DRAM)(?:\d+[A-Z]?)?\b|\bMEMORY\b/.test(text);
 function cpuLabels(titles: readonly string[]) {
   const ids = new Set<string>();
   for (const title of titles) {
