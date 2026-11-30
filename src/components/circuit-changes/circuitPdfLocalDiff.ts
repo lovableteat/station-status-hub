@@ -1139,6 +1139,24 @@ function labelPlacementFinding(change: CircuitTextChange): CircuitLocalFinding {
  * Same-name hits on other sheets are candidates for manual review. Other words (values, pin
  * names, notes, which a redraw changes freely) are one line with examples, so they never bury the parts and nets.
  */
+function keepCircuitFindingCategories<T extends CircuitLocalFinding>(findings: readonly T[], limit: number, pinned: readonly T[] = []): T[] {
+  const kept = findings.slice(0, limit);
+  if (kept.length === findings.length) return kept;
+  const required = new Set<T>(pinned);
+  for (const category of ["connectivity", "net-name", "label-name"] as const) {
+    const items = findings.filter(item => item.category === category);
+    const representative = items.find(item => !isCircuitReferenceFinding(item)) ?? items[0];
+    if (representative) required.add(representative);
+  }
+  for (const item of required) {
+    if (kept.includes(item)) continue;
+    for (let index = kept.length - 1; index >= 0; index--) {
+      if (!required.has(kept[index])) { kept[index] = item; break; }
+    }
+  }
+  return kept;
+}
+
 function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const counts = { changed: 0, removed: 0, added: 0, moved: 0, graphic: 0 };
   const findings: Array<CircuitLocalFinding & { rank: number; own: boolean }> = [];
@@ -1209,7 +1227,7 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       suggestion: TITLE_BLOCK_NOTE, officialBox: null, workingBox: null });
   }
   findings.sort((left, right) => left.rank - right.rank);
-  const kept = findings.slice(0, limit);
+  const kept = keepCircuitFindingCategories(findings, limit);
   return { findings: kept.map(({ rank: _rank, own: _own, ...finding }) => finding), omitted: findings.length - kept.length, common: 0,
     own: findings.filter(item => item.own).length, counts };
 }
@@ -1316,7 +1334,7 @@ export function summarizeCircuitLocalDiff(diff: CircuitLocalPageDiff, common?: C
     const offset = Math.min(own.length, Math.max(0, limit - 1));
     const findings = [...own.slice(0, offset), ...appearance, ...own.slice(offset), ...references];
     return { ...summary, counts: { ...summary.counts, graphic: summary.counts.graphic + appearance.length },
-      own: summary.own + appearance.length, findings: findings.slice(0, limit), omitted: summary.omitted + Math.max(0, findings.length - limit) };
+      own: summary.own + appearance.length, findings: keepCircuitFindingCategories(findings, limit, appearance.slice(0, 1)), omitted: summary.omitted + Math.max(0, findings.length - limit) };
   }
   return summarizeDrawingChanges(diff, common, limit, cross);
 }
@@ -1440,17 +1458,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       suggestion: TITLE_BLOCK_NOTE, officialBox: box("before", "base"), workingBox: box("after", "work") });
   }
   findings.sort((left, right) => left.rank - right.rank);
-  const kept = findings.slice(0, limit);
-  // Every kind of difference keeps at least one finding, so a full list never hides that the drawing changed too.
-  for (const category of ["connectivity", "net-name", "label-name"] as const) {
-    if (kept.some(item => item.category === category)) continue;
-    const spare = findings.slice(limit).find(item => item.category === category);
-    if (!spare) continue;
-    // Give up the least telling finding of a kind that has several.
-    for (let index = kept.length - 1; index >= 0; index--) {
-      if (kept.filter(item => item.category === kept[index].category).length > 1) { kept[index] = spare; break; }
-    }
-  }
+  const kept = keepCircuitFindingCategories(findings, limit);
   return { findings: kept.map(({ rank: _rank, shared: _shared, ...finding }) => finding), omitted: findings.length - kept.length,
     common: findings.filter(item => item.shared).length, own: findings.filter(item => !item.shared).length, counts, ...(grouping.areas.length ? { areas: grouping.areas.length } : {}) };
 }

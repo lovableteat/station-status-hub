@@ -186,8 +186,9 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * paired together, in line first), none left as a count without a place (2026-11-25, 「上一頁同一的地方有標但下一頁卻沒掃出來」).
  * 8: labels typed against each other are read apart (4.7KohmNI, X450150MHZ) and E-Pad pins are pin names (2026-11-25, the
  * user's 0001.pdf). 9: recheck names, local artwork and complete default-color renders, including previously identical pages.
+ * 10: preserve evidence for each category on densely populated sheets and bound generated evidence for storage.
  */
-export const CIRCUIT_LOCAL_METHOD = 9;
+export const CIRCUIT_LOCAL_METHOD = 10;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && (report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD;
@@ -228,7 +229,7 @@ function describeLocal(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary,
   if (diff.redrawn && diff.contentChanges) {
     const geometry = diff.graphicsComparable ? "已對齊並檢查線條與符號。" : "兩版圖形無法可靠疊合，請核對接線與符號。";
     const body = total ? `已列出 ${total} 項待核對（${kinds.parts}）。` : diff.textComparable ? "在可讀的零件編號、網路名稱及數值中未找到差異。" : "此頁缺少可核對的文字層。";
-    return `重畫的圖。${body}${geometry}`;
+    return `重畫的圖。${body}${geometry}${summary.omitted ? ` 明細列出 ${summary.findings.length} 項，另有 ${summary.omitted} 項超過單頁上限。` : ""}`;
   }
   // What is listed but never counted, said once; the same title-block change on many sheets gets one example.
   const example = common?.examples[0] ? `（很多頁都有的例子：${common.examples[0].slice(0, 80)}）` : "";
@@ -247,7 +248,9 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
   if (diff.redrawn && diff.contentChanges) {
     return CIRCUIT_AI_CATEGORIES.map(category => {
       if (category === "connectivity") {
-        if (summary.counts.graphic) return { category, state: "possible-issue" as const, note: `已框出 ${summary.counts.graphic} 處線條或符號差異。${diff.graphicsComparable ? "請核對接點。" : "其餘圖形仍需人工核對。"}` };
+        const visible = summary.findings.filter(finding => finding.category === category && !isCircuitReferenceFinding(finding)).length;
+        if (visible) return { category, state: "possible-issue" as const, note: `清單有 ${visible} 處圖形待核對。${diff.graphicsComparable ? "請核對接點。" : "其餘圖形仍需人工核對。"}` };
+        if (summary.omitted) return { category, state: "unverifiable" as const, note: "本頁有項目超過報告上限，請核對原圖。" };
         return diff.graphicsComparable
           ? { category, state: "no-visible-issue" as const, note: "已對齊的圖形未見差異，電氣連接仍需核對。" }
           : { category, state: "unverifiable" as const, note: "線條與符號無法可靠疊合，這一頁的接線待核對。" };
@@ -260,7 +263,7 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
       // Listed for reference only (drawn on another sheet, other words, the title block): never "no visible issue" while
       // something is listed under it, which a stored report may not say.
       if (listed.length) return { category, state: "unverifiable" as const, note: `兩版的${label}沒有只在一邊的；另外 ${listed.length} 項只是參考（畫到別頁、其他字或標題欄），需要時再看。` };
-      return { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
+      return summary.omitted ? { category, state: "unverifiable" as const, note: "部分明細超過上限，請核對原圖。" } : { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
     });
   }
   return CIRCUIT_AI_CATEGORIES.map(category => {
@@ -281,6 +284,13 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
   });
 }
 
+// PDF labels and samples in generated advice may exceed the shared report's text field limits.
+function boundedLocalFinding(finding: CircuitLocalSummary["findings"][number]) {
+  return { ...finding, title: shorten(finding.title, 300, "圖面標示待核對"), location: shorten(finding.location, 500, "此頁"),
+    officialEvidence: shorten(finding.officialEvidence, 2000, "此版缺少可定位的證據"), workingEvidence: shorten(finding.workingEvidence, 2000, "此版缺少可定位的證據"),
+    suggestion: shorten(finding.suggestion, 2000, "請對照兩版圖面核對。") };
+}
+
 /** The report of a page settled by 本機比對 alone: no AI request, no tokens. */
 export function buildCircuitLocalReport({ official, working, userName, diff, common, cross }: {
   official: Pick<CircuitPdfReviewPage, "id" | "name" | "page">; working: Pick<CircuitPdfReviewPage, "id" | "name" | "page">; userName: string;
@@ -294,7 +304,7 @@ export function buildCircuitLocalReport({ official, working, userName, diff, com
   const createdAt = new Date().toISOString();
   return storable({ version: 1, id: crypto.randomUUID(), key: circuitPdfAiReviewKey(target), ...target, officialName: official.name, workingName: working.name, createdAt, updatedAt: createdAt,
     generatedBy: userName.trim() || "目前使用者", modelLabel: CIRCUIT_LOCAL_MODEL_LABEL, summary: describeLocal(diff, summary, common), checks: localChecks(diff, summary),
-    findings: summary.findings.map((finding, index) => ({ id: `F${index + 1}`, ...finding, decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" })),
+    findings: summary.findings.map((finding, index) => ({ id: `F${index + 1}`, ...boundedLocalFinding(finding), decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" })),
     source: "local", local: localInfo(diff, summary) });
 }
 
@@ -304,8 +314,13 @@ export function buildCircuitLocalReport({ official, working, userName, diff, com
  * space, a box outside the page turned into "no box").
  */
 function storable(report: CircuitPdfAiReviewReport): CircuitPdfAiReviewReport {
-  const normalized = normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(report)));
-  if (!normalized) throw new Error("比對結果的格式不完整，沒有儲存。請重試。");
+  const normalized = normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify({ ...report,
+    generatedBy: shorten(report.generatedBy, 160, "目前使用者"), modelLabel: shorten(report.modelLabel, 250, "比對"),
+    officialName: shorten(report.officialName, 500, "基準版"), workingName: shorten(report.workingName, 500, "比對版") })));
+  if (!normalized) {
+    parseAnalysis(report); // Surface the precise category/evidence problem when a generated report is inconsistent.
+    throw new Error(`比對版第 ${report.workingPage} 頁的版本或報告欄位無效，未儲存。`);
+  }
   return normalized;
 }
 
@@ -453,7 +468,7 @@ export async function runCircuitPdfAiReview({ official, working, model, userName
 const WORST = { "possible-issue": 2, unverifiable: 1, "no-visible-issue": 0 } as const;
 /** The confirmed differences come first, then what the model added; each check takes the more careful of the two answers. */
 function mergeLocalIntoReport(report: CircuitPdfAiReviewReport, diff: CircuitLocalPageDiff, known: CircuitLocalSummary, common?: CircuitCommonChanges | null): CircuitPdfAiReviewReport {
-  const own = known.findings.map(finding => ({ ...finding, decision: "pending" as const, reviewNote: "", reviewedBy: "", reviewedAt: "" }));
+  const own = known.findings.map(finding => ({ ...boundedLocalFinding(finding), decision: "pending" as const, reviewNote: "", reviewedBy: "", reviewedAt: "" }));
   // What the model adds is its reading of the picture, not a difference the comparison found: listed for reference, never
   // counted (2026-11-25, the real E1.S pair: 「跨頁端點未提供」「型號字串與旁註過近」 turned identical sheets into 11 differences).
   const room = Math.max(0, 40 - own.length), cut = Math.max(0, report.findings.length - room);

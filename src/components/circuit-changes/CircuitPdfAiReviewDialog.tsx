@@ -314,12 +314,17 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         if (page.status !== "pending" && page.status !== "failed") return page;
         const diff = localRef.current.get(page.workingPage);
         if (!diff) return aiModel && !relisted.has(page.workingPage) ? { ...page, status: "pending" as const, error: undefined } : { ...page, status: "failed" as const, error: unreadable.get(page.workingPage) ?? "這一頁無法在本機比對，請選擇 AI 服務後再試。" };
-        const summary = summarizeCircuitLocalDiff(diff, common, 40, cross);
-        const settled = circuitLocalReviewSettled(diff, summary);
-        // Only pages that really differ are worth an AI explanation; the rest are finished here.
-        // A page only listed again (see isCircuitLocalReportOutdated) was settled without AI before and stays free.
-        if (aiModel && !settled && !relisted.has(page.workingPage)) return { ...page, status: "pending" as const, error: undefined };
-        return { ...page, status: "unsaved" as const, error: undefined, report: buildCircuitLocalReport({ ...pageSource(page.workingPage, page.officialPage!), userName, diff, common, cross }) };
+        try {
+          const summary = summarizeCircuitLocalDiff(diff, common, 40, cross);
+          const settled = circuitLocalReviewSettled(diff, summary);
+          if (aiModel && !settled && !relisted.has(page.workingPage)) return { ...page, status: "pending" as const, error: undefined };
+          const report = buildCircuitLocalReport({ ...pageSource(page.workingPage, page.officialPage!), userName, diff, common, cross });
+          return { ...page, status: "unsaved" as const, error: undefined, report };
+        } catch (failure) {
+          // Keep the valid PDF evidence for this page's retry and let the other reports enter the save queue.
+          const error = failure instanceof Error && failure.message.trim() ? failure.message : "本機比對報告產生失敗，請重試此頁。";
+          return { ...page, report: undefined, status: "failed" as const, error };
+        }
       });
       batchRef.current = pages; setBatch(pages);
       setPhase("ai");

@@ -257,6 +257,32 @@ test('a redrawn page with matching names preserves side-specific ink evidence th
   assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0 }), false);
 });
 
+test('a dense redrawn sheet persists under the 40-finding cap and retains evidence for every reported issue category', () => {
+  const k = service(), spot = {x:.4,y:.5,width:.03,height:.02};
+  const contentChanges = Array.from({length:65}, (_, index) => ({side:'base',type:'refdes',token:`R${1000 + index}`,count:1,item:item(`R${1000 + index}`,.2,.4)}));
+  contentChanges.push({side:'work', type:'net', token:'IRQ_RESET', count:1,item:item('IRQ_RESET',.1,.2)});
+  const diff = { textComparable:true,graphicsComparable:false,fullPaint:{state:'different',width:1200,height:800},sizeChanged:false,
+    textChanges:[],redrawn:'layout',contentChanges,regions:[{box:spot,base:true,work:true}] };
+  const built = k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
+  assert.equal(built.findings.length,40);
+  assert.equal(built.local.omitted,27);
+  const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
+  assert.ok(withColor.findings.some(finding => finding.title.includes("影像不同")));
+  assert.ok(withColor.findings.some(finding => finding.category === "net-name"));
+  for (const check of built.checks.filter(check => check.state === 'possible-issue')) assert.ok(built.findings.some(finding => finding.category === check.category));
+  assert.ok(built.findings.some(finding => finding.category === 'connectivity' && finding.workingBox));
+  assert.ok(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(built))));
+});
+
+test('long drawing labels and alias examples yield bounded saved evidence', () => {
+  const k = service(), names = ['A','B','C','D','E','F','G','H'].map(prefix => prefix.repeat(320));
+  const diff = {...sameDiff,redrawn:'layout',contentChanges:names.map(token=>({type:'net',side:'base',count:1,token,alias:token+'_1'}))};
+  const result = k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
+  assert.ok(result.findings.length);
+  assert.ok(result.findings.every(finding => finding.suggestion.length <= 2000));
+  assert.ok(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(result))));
+});
+
 test('a local report made before blocks were grouped is compared again in the next batch, unless someone judged it (2026-11-24)',()=>{
   const k=service(), fresh=k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff:changedDiff});
   assert.equal(fresh.local.method,k.CIRCUIT_LOCAL_METHOD);assert.equal(k.isCircuitLocalReportOutdated(fresh),false);

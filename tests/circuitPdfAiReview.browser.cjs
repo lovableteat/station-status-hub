@@ -509,6 +509,47 @@ async function runLegacyHistory(browser,origin) {
   } finally {await context.close();}
 }
 
+async function runLocalAssemblyFailure(browser, origin) {
+  const context=await browser.newContext({viewport:{width:1440,height:884},reducedMotion:'reduce'});
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  try {
+    const page=await context.newPage();
+    await page.goto(origin+'/?sameSheets');
+    await page.getByRole('button',{name:'開啟本頁 AI 初審',exact:true}).click();
+    const dialog=page.getByTestId('circuit-pdf-ai-review');
+    await dialog.getByLabel('用 AI 複查差異與待核對頁').uncheck();
+    // Inject one structurally invalid ID *before* the real storable() validator. No save/network failure is involved.
+    await page.evaluate(()=>{
+      const original=crypto.randomUUID.bind(crypto), pixels=CanvasRenderingContext2D.prototype.getImageData;
+      const stats=window.__assemblyQA={built:0,reads:0};
+      crypto.randomUUID=()=>new Error().stack?.includes('buildCircuitLocalReport') && ++stats.built===3 ? 'invalid-report-id' : original();
+      CanvasRenderingContext2D.prototype.getImageData=function(...args) {
+        if(new Error().stack?.includes('renderPixels'))stats.reads++;
+        return pixels.apply(this,args);
+      };
+    });
+    await dialog.getByRole('button',{name:'全部頁面比對',exact:true}).click();
+    const progress=dialog.getByRole('region',{name:'全部頁面比對進度'});
+    const chip=number=>progress.getByRole('button',{name:`查看比對版第 ${number} 頁初審`,exact:true});
+    await progress.getByRole('button',{name:'繼續未完成頁面',exact:true}).waitFor({timeout:12000});
+    assert.equal(await chip(3).getAttribute('data-status'),'failed');
+    await chip(3).click();
+    assert.match(await progress.getByRole('alert').innerText(),/比對版第 3 頁.*報告欄位無效/u);
+    const before=await page.evaluate(()=>({stats:{...window.__assemblyQA},rows:window.__circuitAiQA.saveRecords.map(r=>[r.workingPage,r.id])}));
+    assert.deepEqual(before.rows.map(row=>row[0]).sort(),[1,2,4,5,6]);
+    assert.equal(before.stats.built,6);
+    assert.ok(before.stats.reads>0);
+    assert.match(await progress.getByRole('status').innerText(),/已儲存 5／6 頁.*失敗 1 頁/);
+    await progress.getByRole('button',{name:'繼續未完成頁面',exact:true}).click();
+    await progress.getByText('全部頁面比對已結束',{exact:true}).waitFor();
+    const after=await page.evaluate(()=>({stats:{...window.__assemblyQA},rows:window.__circuitAiQA.saveRecords.map(r=>[r.workingPage,r.id]),calls:window.__circuitAiQA.calls.length}));
+    assert.equal(after.rows.length,6);assert.ok(after.rows[5][0]===3);assert.deepEqual(after.rows.slice(0,5),before.rows);
+    assert.equal(after.stats.built,7);assert.equal(after.stats.reads,before.stats.reads,'retry builds only the failed report and reuses cached PDF evidence');
+    assert.equal(after.calls,0);assert.match(await progress.getByRole('status').innerText(),/已儲存 6／6 頁/);
+    return ['invalid third report rejected by actual storage validator','five other pages saved once, failure and reason visible','retry reuses PDF evidence and stores only missing report'];
+  } finally { await context.close(); }
+}
+
 async function runStopLoss(browser,origin) {
   const context=await browser.newContext({viewport:{width:1440,height:884},reducedMotion:'reduce'});
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -563,7 +604,8 @@ const stopLoss=await runStopLoss(browser,origin);
 const terminal=[];
 for(const width of [1440,390])terminal.push(await runTerminalLabels(browser,origin,width));
 const legacyHistory=await runLegacyHistory(browser,origin);
-fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({result:'passed',checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory},null,2));console.log(JSON.stringify({checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory}));
+const localAssembly=await runLocalAssemblyFailure(browser,origin);
+fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({result:'passed',checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly},null,2));console.log(JSON.stringify({checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly}));
 }finally{if(browser)await browser.close();await server.close()}})().catch(error=>{console.error(error);process.exitCode=1});
 
 
