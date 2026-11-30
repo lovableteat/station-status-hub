@@ -127,4 +127,9 @@ test("memory namespace aliases can veto, but generic MEM labels alone cannot ide
   assert.equal(page(raw(1,"MEM"),raw(0,"DDR5")),null);
   assert.equal(match([onlyNets(raw(0,"MEM"))],[onlyNets(raw(0,"MEM"))])[0].page,null);
   assert.equal(page(raw(0,"MEM").slice(0,1),raw(1,"MEM").slice(0,1)),1);
+  const ddr = raw(0,"DDR5"), lpddr = raw(0,"LPDDR5X");
+  assert.equal(page([...ddr,...lpddr],[...ddr,...lpddr.map(n=>n.replace("_0_","_1_"))]),null);
+  assert.equal(page([...ddr,...lpddr],[...ddr,...lpddr.slice(0,9)]),1);
+  const stale = sheet("CPU0 DDR CHANNEL 3","field",[...balls,...pins,...raw(1,"MEM")],82);
+  assert.equal(match([base(0,[])],[stale])[0].page,null);
 });

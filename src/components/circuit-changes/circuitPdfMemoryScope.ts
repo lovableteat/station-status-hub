@@ -125,7 +125,9 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
       if (substantial(group) && group.nets.size >= .80 * total) opposingDomains.set("MEM", domainEvidence(cpu, group));
     }
   }
-  const directCpu = !guardTitles.length && opposingDomains.size && nets.size >= .20 * functionalCount
+  const genericDomain = opposingDomains.get("MEM");
+  const bindingCount = Math.max(nets.size, genericDomain?.bindings.size ?? 0);
+  const directCpu = !guardTitles.length && opposingDomains.size && bindingCount >= .20 * functionalCount
     ? cpuLabels(allFields) : guardCpus;
   const guardCpu = directCpu.size === 1 ? [...directCpu][0] : null;
   let dispute = "";
@@ -137,6 +139,9 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
     const otherBus = [...groups].find(([cpu, group]) =>
       cpu !== guardCpu && group.nets.size >= 8 && group.nets.size >= .80 * nets.size);
     if (otherBus) dispute = `圖面標示 CPU${guardCpu}，但同組記憶體線有 ${otherBus[1].nets.size} 個不同的 C${otherBus[0]} 網名，處理器歸屬待核對`;
+    else if (genericDomain && genericDomain.cpu !== guardCpu) {
+      dispute = `圖面標示 CPU${guardCpu}，但 ${genericDomain.bindings.size} 個 MEM 訊號標有 C${genericDomain.cpu}，請核對處理器`;
+    }
   }
   return { nets, printedCpu, guardCpu, bodyCpu, mixed, opposingDomains, dispute, conflict: Boolean(dispute) };
 }
@@ -153,7 +158,6 @@ function scopes(sheets: readonly CircuitPdfSheetIdentity[]) {
 
 const differentCpu = "兩頁記憶體線路所屬的處理器不同，不能以相同的封裝球位配對";
 function rejection(a: Scope, b: Scope): string {
-  let checked = 0, shared = 0;
   for (const [domain, left] of a.opposingDomains) {
     for (const [other, right] of b.opposingDomains) {
       if (domain !== other && domain !== "MEM" && other !== "MEM") continue;
@@ -162,13 +166,13 @@ function rejection(a: Scope, b: Scope): string {
       if (left.slot !== null && right.slot !== null && left.slot !== right.slot) {
         return `兩頁主要記憶體插槽不同（${domain}${left.slot}、${domain}${right.slot}），請核對圖面`;
       }
-      checked += Math.min(left.bindings.size, right.bindings.size);
       const [smaller, larger] = left.bindings.size <= right.bindings.size ? [left.bindings, right.bindings] : [right.bindings, left.bindings];
+      let shared = 0;
       for (const binding of smaller) if (larger.has(binding)) shared++;
+      if (shared < Math.max(3, Math.ceil(smaller.size * .30))) {
+        return `兩頁的 ${domain} 記憶體線路只有 ${shared} 個共用網名（較少的一側有 ${smaller.size} 個），請核對插槽與線路`;
+      }
     }
-  }
-  if (checked && shared < Math.max(3, Math.ceil(checked * .30))) {
-    return `兩頁記憶體線路只有 ${shared} 個共用網名（較少的一側有 ${checked} 個），請核對插槽與線路`;
   }
   if (a.mixed !== b.mixed) {
     const single = a.mixed ? b : a;
