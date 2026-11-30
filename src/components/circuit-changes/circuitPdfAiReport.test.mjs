@@ -72,6 +72,30 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(data.pageHeader.length, data.pageRows[0].length);
 });
 
+test("all 248 saved candidates on a dense sheet reach Excel with stable IDs, coordinates and accurate review counts", () => {
+  const report = local(172, changed);
+  const finding = { ...report.findings[0], officialBox: { x: .1, y: .2, width: .05, height: .006 }, workingBox: null };
+  report.findings = Array.from({ length: 40 }, (_, i) => ({ ...finding, id: `F${i + 1}` }));
+  report.additionalLocalFindings = Array.from({ length: 208 }, (_, i) => ({ ...finding, id: `F${i + 41}` }));
+  report.local.omitted = 208;
+  const build = () => k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: report.createdAt,
+    pages: [{ workingPage: 172, officialPage: 328, report }] });
+  const data = build();
+  assert.equal(data.findingRows.length, 248);
+  assert.equal(data.pageRows[0][8], 248);
+  assert.equal(data.totals.pendingDecisions, 40);
+  assert.equal(data.totals.findings, 248);
+  assert.equal(new Set(data.findingRows.map(row => row[2])).size, 248);
+  assert.deepEqual(plain(data.findingRows.at(-1).slice(0, 3)), [172, 328, "F248"]);
+  assert.equal(data.findingRows.at(-1)[12], "本機候選（唯讀）");
+  assert.deepEqual(plain(data.findingRows.at(-1).slice(-2)), ["10, 20, 5, 0.6", ""]);
+  assert.equal(Object.fromEntries(data.summary)["舊報告缺少明細"], undefined);
+  delete report.additionalLocalFindings;
+  const prior = build();
+  assert.equal(prior.findingRows.length, 40);
+  assert.match(Object.fromEntries(prior.summary)["舊報告缺少明細"], /208/);
+});
+
 // 2026-11-24: a redrawn sheet counts only the parts and nets one side lacks.
 test("a redrawn sheet is labelled by its parts and nets, not by every word that differs", () => {
   const redrawn = contentChanges => ({ textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", contentChanges, pages: { base: 7, work: 7 }, contents: { base: [], work: [] } });

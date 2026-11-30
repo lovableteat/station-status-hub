@@ -6,7 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { unpairedCircuitBaselinePages } from "./circuitPdfAlign";
 import type { CircuitCropRect } from "./circuitPdf";
 import type { CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
-import { buildCircuitAiReportData, type CircuitAiReportPage } from "./circuitPdfAiReport";
+import { allCircuitReportFindings, buildCircuitAiReportData, type CircuitAiReportPage } from "./circuitPdfAiReport";
 
 /** Drawings are added for at most this many pages; the rest are listed and can be opened on the site. */
 export const CIRCUIT_AI_REPORT_IMAGE_PAGES = 40;
@@ -22,7 +22,7 @@ async function markedDrawing(pdf: PDFDocumentProxy, pageNumber: number, report: 
     const context = canvas.getContext("2d");
     if (!context) throw new Error("無法建立報告圖面。");
     context.font = "700 15px system-ui, sans-serif"; context.textBaseline = "bottom";
-    for (const finding of report.findings) {
+    for (const finding of allCircuitReportFindings(report)) {
       const box = finding[side] as CircuitCropRect | null | undefined;
       if (!box || finding.decision === "dismissed") continue;
       const unclear = finding.certainty === "unclear", colour = unclear ? "#925200" : "#bc202a";
@@ -60,7 +60,7 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
 
   const differences = workbook.addWorksheet("差異清單", { views: [{ state: "frozen", ySplit: 1 }] });
   differences.addRow(data.findingHeader); differences.addRows(data.findingRows);
-  differences.columns.forEach((column, index) => { column.width = [10, 10, 8, 16, 12, 12, 44, 26, 40, 40, 44, 16, 12, 40, 18, 22][index]; });
+  differences.columns.forEach((column, index) => { column.width = [10, 10, 8, 16, 12, 12, 44, 26, 40, 40, 44, 16, 16, 40, 18, 22, 32, 32][index]; });
   differences.autoFilter = { from: "A1", to: { row: Math.max(1, differences.rowCount), column: data.findingHeader.length } };
 
   const sheets = workbook.addWorksheet("各頁結果", { views: [{ state: "frozen", ySplit: 1 }] });
@@ -77,14 +77,14 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
   if (drawn.length) {
     const drawings = workbook.addWorksheet("圖面標註");
     drawings.columns = [{ width: 108 }, { width: 108 }];
-    drawings.addRow(["紅色實線框是疑似問題，黃色虛線框是證據不足；編號對應「差異清單」。左邊是基準版，右邊是比對版。原圖可以在網站的 AI 比對放大查看。"]); drawings.mergeCells("A1:B1");
+    drawings.addRow(["紅色實線框是疑似問題，黃色虛線框是證據不足；編號對應「差異清單」。左邊是基準版，右邊是比對版。密集處可用「差異清單」的兩版圖框座標定位，或回到網站逐項放大。"]); drawings.mergeCells("A1:B1");
     if (data.markedPages.length > drawn.length) { drawings.addRow([`有標註的頁共 ${data.markedPages.length} 頁，這裡放前 ${drawn.length} 頁；其餘第 ${data.markedPages.slice(drawn.length).join("、")} 頁請看「差異清單」或到網站查看。`]); drawings.mergeCells(`A${drawings.rowCount}:B${drawings.rowCount}`); }
     let done = 0;
     onProgress?.(0, drawn.length);
     for (const number of drawn) {
       signal?.throwIfAborted();
       const page = byPage.get(number)!, report = page.report!;
-      const heading = drawings.addRow([`基準版第 ${report.officialPage} 頁`, `比對版第 ${report.workingPage} 頁 · ${report.findings.length} 處`]);
+      const heading = drawings.addRow([`基準版第 ${report.officialPage} 頁`, `比對版第 ${report.workingPage} 頁 · ${allCircuitReportFindings(report).length} 項`]);
       heading.eachCell(cell => { cell.fill = header.fill; cell.font = header.font; });
       const [before, after] = await Promise.all([markedDrawing(official.pdf, report.officialPage, report, "officialBox"), markedDrawing(working.pdf, report.workingPage, report, "workingBox")]);
       const displayWidth = 750, displayHeight = Math.round(Math.max(before.height * displayWidth / before.width, after.height * displayWidth / after.width));

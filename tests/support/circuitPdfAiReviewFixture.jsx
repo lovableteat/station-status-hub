@@ -13,6 +13,7 @@ const sameSheets=query.has('sameSheets');
 const redrawn=query.has('redrawn');
 const terminalLabels=query.has('terminalLabels');
 const legacyHistory=query.has('legacyHistory');
+const denseLabels=query.has('denseLabels');
 const savedHistoryKey='circuit-pdf-history-regression';
 // movedBlock: three sheets of 140 labelled parts; on sheet 2 the new version draws the MCU block (a box with 16 pin names)
 // higher up and to the left, and renames R910 to R920 (2026-11-24, the user's MCU1 sheet: 40 marks on one moved block);
@@ -63,13 +64,25 @@ function makeTerminalLabels(working) {
   } else file.text('K12',360,140);
   return file.output('arraybuffer');
 }
+function makeDenseLabels(working) {
+  const file = new jsPDF({unit:'pt',format:[600,400],orientation:'landscape'});
+  file.setFont('courier'); file.setFontSize(4);
+  for(let i=0;i<248;i++) {
+    const x=16+Math.floor(i/16)*35, y=15+(i%16)*20;
+    file.text(`CPU_${String(i+1).padStart(3,'0')}_${working?'N':'P'}`,x,y);
+    file.line(x,y+3,x+28,y+3);
+    file.text(`R${i+1000}`,x,y+8);
+    file.text(`U${i+2000}`,x,y+14);
+  }
+  return file.output('arraybuffer');
+}
 function App(){const[open,setOpen]=useState(false),[pair,setPair]=useState(null),[rows,setRows]=useState(()=>{
-  if (!legacyHistory) return [];
+  if (!legacyHistory && !denseLabels) return [];
   const saved = JSON.parse(localStorage.getItem(savedHistoryKey) ?? '[]');
   window.__circuitAiQA.rows = saved;
   return saved;
 }),[readOnly,setReadOnly]=useState(false);
-useEffect(()=>{let current=true;Promise.all(terminalLabels?[openCircuitPdf(makeTerminalLabels(false)),openCircuitPdf(makeTerminalLabels(true))]:movedBlock?[openCircuitPdf(makeMovedBlock(false)),openCircuitPdf(makeMovedBlock(true))]:redrawn?[openCircuitPdf(makeRedrawn(false)),openCircuitPdf(makeRedrawn(true))]:sameSheets?[openCircuitPdf(makeSheets(false)),openCircuitPdf(makeSheets(true))]:[openCircuitPdf(makePdf('PCIE_RX_P',multi?5:1)),openCircuitPdf(makePdf('PCIE_RX_N',multi?5:1))]).then(([official,working])=>{if(current)setPair({official,working})});return()=>{current=false}},[]);
-async function save(report){const qa=window.__circuitAiQA;if(qa.saveFail||qa.saveFailPages.includes(report.workingPage))throw Error('QA 模擬儲存失敗');qa.saves++;qa.saveRecords.push({id:report.id,key:report.key,workingPage:report.workingPage,officialPage:report.officialPage,source:report.source,modelLabel:report.modelLabel,findings:report.findings.length});setRows(current=>{const next=[...current.filter(item=>item.id!==report.id),structuredClone(report)];qa.rows=next;if(legacyHistory)localStorage.setItem(savedHistoryKey,JSON.stringify(next));return next});}
-return <div className="min-h-screen bg-background p-4 text-foreground"><p>AI 逐頁初審隔離驗證 · 合成 PDF、模擬 provider、無正式資料寫入</p><button disabled={!pair} onClick={()=>setOpen(true)}>開啟本頁 AI 初審</button><button onClick={()=>setReadOnly(!readOnly)}>切換檢視權限</button><CircuitPdfAiReview open={open} onOpenChange={setOpen} disabled={readOnly} userName="QA 工程師" batchPolicy={quickPolicy} official={pair?{id:'official-v1',name:'官方基準 V1.pdf',page:multi?2:1,pdf:pair.official}:null} working={pair?{id:'work-v2',name:'工作版本 V2.pdf',page:1,pdf:pair.working}:null} savedReport={rows.filter(item=>item.workingPage===1).at(-1)??null} previousReports={rows} onSave={save} allPages={{officialOffset:multi?1:0,onLoadPage:async page=>{window.__circuitAiQA.loads.push(page)},onSave:save,...(sameSheets||redrawn||movedBlock||legacyHistory?{onLoadAll:async()=>{window.__circuitAiQA.loadAll++;return structuredClone(window.__circuitAiQA.rows)}}:{})}}/></div>}
+useEffect(()=>{let current=true;Promise.all(denseLabels?[openCircuitPdf(makeDenseLabels(false)),openCircuitPdf(makeDenseLabels(true))]:terminalLabels?[openCircuitPdf(makeTerminalLabels(false)),openCircuitPdf(makeTerminalLabels(true))]:movedBlock?[openCircuitPdf(makeMovedBlock(false)),openCircuitPdf(makeMovedBlock(true))]:redrawn?[openCircuitPdf(makeRedrawn(false)),openCircuitPdf(makeRedrawn(true))]:sameSheets?[openCircuitPdf(makeSheets(false)),openCircuitPdf(makeSheets(true))]:[openCircuitPdf(makePdf('PCIE_RX_P',multi?5:1)),openCircuitPdf(makePdf('PCIE_RX_N',multi?5:1))]).then(([official,working])=>{if(current)setPair({official,working})});return()=>{current=false}},[]);
+async function save(report){const qa=window.__circuitAiQA;if(qa.saveFail||qa.saveFailPages.includes(report.workingPage))throw Error('QA 模擬儲存失敗');qa.saves++;qa.saveRecords.push({id:report.id,key:report.key,workingPage:report.workingPage,officialPage:report.officialPage,source:report.source,modelLabel:report.modelLabel,findings:report.findings.length});setRows(current=>{const next=[...current.filter(item=>item.id!==report.id),structuredClone(report)];qa.rows=next;if(legacyHistory||denseLabels)localStorage.setItem(savedHistoryKey,JSON.stringify(next));return next});}
+return <div className="min-h-screen bg-background p-4 text-foreground"><p>AI 逐頁初審隔離驗證 · 合成 PDF、模擬 provider、無正式資料寫入</p><button disabled={!pair} onClick={()=>setOpen(true)}>開啟本頁 AI 初審</button><button onClick={()=>setReadOnly(!readOnly)}>切換檢視權限</button><CircuitPdfAiReview open={open} onOpenChange={setOpen} focusFinding={query.get('focus') || undefined} disabled={readOnly} userName="QA 工程師" batchPolicy={quickPolicy} official={pair?{id:'official-v1',name:'官方基準 V1.pdf',page:multi?2:1,pdf:pair.official}:null} working={pair?{id:'work-v2',name:'工作版本 V2.pdf',page:1,pdf:pair.working}:null} savedReport={rows.filter(item=>item.workingPage===1).at(-1)??null} previousReports={rows} onSave={save} allPages={{officialOffset:multi?1:0,onLoadPage:async page=>{window.__circuitAiQA.loads.push(page)},onSave:save,...(sameSheets||redrawn||movedBlock||legacyHistory||denseLabels?{onLoadAll:async()=>{window.__circuitAiQA.loadAll++;return structuredClone(window.__circuitAiQA.rows)}}:{})}}/></div>}
 createRoot(document.getElementById('root')).render(<App/>);

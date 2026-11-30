@@ -135,26 +135,39 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
   /** The difference to zoom to when the viewer opens. */
   startFinding?: string;
   /** Leaves the viewer and unfolds that difference in the list. */
-  onOpenFinding: (id: string) => void;
+  onOpenFinding?: (id: string) => void;
 }) {
   const findings = useMemo(() => report.findings.filter(item => item.decision !== "dismissed"), [report]);
   const narrow = typeof window !== "undefined" && window.matchMedia("(max-width: 899px)").matches;
-  const [mode, setMode] = useState<Mode>(narrow ? "working" : "both");
+  const first = findings.find(item => item.id === startFinding);
+  const initialSide = first?.officialBox && !first.workingBox ? "official" : "working";
+  const [mode, setMode] = useState<Mode>(narrow ? initialSide : "both");
   const [zoom, setZoom] = useState(1);
   const [selected, setSelected] = useState("");
   // 隱藏標註: the bare drawing, to read what a box sits on (H).
   const [marksHidden, setMarksHidden] = useState(false);
   const [centre, setCentre] = useState({ x: 0.5, y: 0.5, token: 0 });
+  const [focused, setFocused] = useState<CircuitPdfAiFinding | null>(null);
+  const centres = useMemo(() => {
+    const forSide = (side: Side) => {
+      const rect = focused && boxOf(focused, side);
+      return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, token: centre.token } : centre;
+    };
+    return { official: forSide("official"), working: forSide("working") };
+  }, [focused, centre]);
   const panes = useRef<Partial<Record<Side, HTMLDivElement | null>>>({});
   const leading = useRef<Side | null>(null);
   /** The part of the sheet in the middle of the view, so switching the version shown stays on the same place. */
   const place = useRef({ x: 0.5, y: 0.5 });
-  const show = (next: Mode) => { setMode(next); setCentre(value => ({ ...place.current, token: value.token + 1 })); };
+  const panned = useRef(false);
+  const show = (next: Mode) => { if (panned.current) setFocused(null); setMode(next); setCentre(value => ({ ...place.current, token: value.token + 1 })); };
   const register = useCallback((side: Side, node: HTMLDivElement | null) => { panes.current[side] = node; }, []);
 
   const focus = useCallback((id: string) => {
     const finding = findings.find(item => item.id === id);
     setSelected(id);
+    setFocused(finding ?? null);
+    panned.current = false;
     const rect = finding ? boxOf(finding, "working") ?? boxOf(finding, "official") : null;
     if (!rect) return;
     setZoom(value => Math.max(value, 3));
@@ -163,7 +176,7 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
   }, [findings]);
   useEffect(() => {
     if (!open) return;
-    setZoom(1); setSelected(""); place.current = { x: 0.5, y: 0.5 }; setCentre(value => ({ x: 0.5, y: 0.5, token: value.token + 1 }));
+    setZoom(1); setSelected(""); setFocused(null); place.current = { x: 0.5, y: 0.5 }; setCentre(value => ({ x: 0.5, y: 0.5, token: value.token + 1 }));
     if (startFinding) focus(startFinding);
   // Only when the viewer opens: later changes to the report keep the place the user is looking at.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,6 +185,7 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
   // The two drawings move together: the one being scrolled leads, the other follows by the same share of its size.
   const follow = useCallback((side: Side, middle: { x: number; y: number }) => {
     place.current = middle;
+    panned.current = true;
     const from = panes.current[side], to = panes.current[side === "official" ? "working" : "official"];
     if (!from || !to || (leading.current && leading.current !== side)) return;
     leading.current = side;
@@ -209,7 +223,7 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
         <Button type="button" variant="outline" aria-label="縮小" title="縮小（鍵盤 -）" disabled={zoom <= ZOOMS[0]} onClick={() => step(-1)}><Minus aria-hidden="true" /></Button>
         <output aria-live="polite" aria-label="目前縮放">{Math.round(zoom * 100)}%</output>
         <Button type="button" variant="outline" aria-label="放大" title="放大（鍵盤 +）" disabled={zoom >= ZOOMS[ZOOMS.length - 1]} onClick={() => step(1)}><Plus aria-hidden="true" /></Button>
-        <Button type="button" variant="outline" title="縮回整頁（鍵盤 0）" disabled={zoom === 1} onClick={() => { setZoom(1); place.current = { x: 0.5, y: 0.5 }; setCentre(value => ({ x: 0.5, y: 0.5, token: value.token + 1 })); }}>整頁</Button>
+        <Button type="button" variant="outline" title="縮回整頁（鍵盤 0）" disabled={zoom === 1} onClick={() => { setZoom(1); setFocused(null); place.current = { x: 0.5, y: 0.5 }; setCentre(value => ({ x: 0.5, y: 0.5, token: value.token + 1 })); }}>整頁</Button>
       </div>
       {findings.length > 0 && <Button type="button" variant="outline" className="circuit-pdf-ai-zoom-marks" aria-pressed={marksHidden} title={marksHidden ? "把 AI 找到的地方再框出來（鍵盤 H）" : "暫時拿掉框，看清楚框裡原本的線路（鍵盤 H）"} onClick={() => setMarksHidden(value => !value)}>{marksHidden ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}{marksHidden ? "顯示標註" : "隱藏標註"}</Button>}
       <Button type="button" variant="ghost" aria-label="關閉放大檢視" title="關閉放大檢視，回到比對結果" onClick={() => onOpenChange(false)}><X aria-hidden="true" /></Button>
@@ -219,14 +233,15 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
       {findings.map(item => <button key={item.id} type="button" aria-pressed={selected === item.id} data-certainty={item.certainty ?? "suspected"} disabled={!boxOf(item, "working") && !boxOf(item, "official")}
         title={!boxOf(item, "working") && !boxOf(item, "official") ? `${item.title}（沒有標出位置）` : `放大到 ${item.id}：${item.title}`} onClick={() => focus(item.id)}><b>{item.id}</b>{item.title}</button>)}
     </nav>}
-    {current && <section className="circuit-pdf-ai-zoom-detail" aria-label={`${current.id} 的兩版證據`}>
+    {current && <section className="circuit-pdf-ai-zoom-detail" data-readonly={!onOpenFinding} aria-label={`${current.id} 的兩版證據`}>
       <strong>{current.id} · {current.title}</strong>
       <p><b>基準版</b>{current.officialEvidence}</p><p><b>比對版</b>{current.workingEvidence}</p>
-      <Button type="button" variant="outline" title="關閉放大檢視，打開這一項的判讀與備註" onClick={() => { onOpenChange(false); onOpenFinding(current.id); }}>判讀這一項</Button>
+      {onOpenFinding ? <Button type="button" variant="outline" title="關閉放大檢視，打開這一項的判讀與備註" onClick={() => { onOpenChange(false); onOpenFinding(current.id); }}>判讀這一項</Button>
+        : <small>本機候選 · 待人工核對</small>}
     </section>}
     <div ref={surface} className="circuit-pdf-ai-zoom-stage" data-mode={mode}>
       {sides.map(side => <ZoomPane key={`${side}:${(side === "official" ? official : working).id}:${(side === "official" ? official : working).page}`} source={side === "official" ? official : working} side={side}
-        findings={findings} zoom={zoom} selected={selected} onSelect={focus} centre={centre} register={register} onScrolled={follow} />)}
+        findings={findings} zoom={zoom} selected={selected} onSelect={focus} centre={centres[side]} register={register} onScrolled={follow} />)}
     </div>
   </DialogContent></Dialog>;
 }

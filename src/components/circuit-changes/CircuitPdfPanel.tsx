@@ -30,10 +30,12 @@ function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; wo
   const { report, pending, confirmed } = result;
   const { outcome, label } = describeCircuitAiPage({ officialPage: report.officialPage, workingPage: report.workingPage, report });
   const coverage = hasUnverifiedCircuitGraphics(report);
-  const decisions = [pending && `${pending} 處待判讀`, confirmed && `${confirmed} 處已確認`].filter(Boolean).join("、");
-  if (decisions) return { state: coverage ? "unverified" : pending ? "diff" : "confirmed", words: coverage ? `${decisions} · 圖形待核對` : decisions };
+  const additional = result.live.length - pending - confirmed;
+  const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
+  const decisions = [pending && `${pending} 處待判讀`, confirmed && `${confirmed} 處已確認`, additional > 0 && `另有 ${additional} 項本機候選`].filter(Boolean).join("、");
+  if (missing) return { state: "unverified", words: [decisions, `舊報告有 ${missing} 項缺少明細`].filter(Boolean).join(" · ") };
+  if (decisions) return { state: coverage ? "unverified" : pending || additional > 0 ? "diff" : "confirmed", words: coverage ? `${decisions} · 圖形待核對` : decisions };
   if (coverage || outcome === "unverified") return { state: "unverified", words: coverage ? "圖形待核對" : "證據不足，待核對" };
-  if (report.local?.omitted) return { state: "unverified", words: `尚有 ${report.local.omitted} 處未列出，待核對` };
   if (report.findings.some(item => item.decision === "dismissed")) return { state: "clear", words: "已判讀，沒有採用的差異" };
   return { state: "clear", words: label };
 }
@@ -492,7 +494,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     : aiResults?.loading && !aiResults.pages.size ? <span className="circuit-pdf-ai-status" role="status"><CircuitSpinner />讀取 AI 結果…</span>
     : !pdfs.comparePage ? null
     : <span className="circuit-pdf-ai-status" role="status" data-kind={aiPageStatus?.state ?? "none"}
-      title={aiPage ? "這一頁比對的結果；點圖上的框可直接看那一項的兩版證據並判讀" : "這一頁還沒比對；按「AI 比對新舊版」開始"}>
+      title={aiPage ? "這一頁比對的結果；點圖上的框可直接查看該項的兩版證據" : "這一頁還沒比對；按「AI 比對新舊版」開始"}>
       {aiPageStatus ? `本頁 ${aiPageStatus.words}` : "本頁還沒比對"}
     </span>;
   // The baseline page, typed where it is shown; how it was found.

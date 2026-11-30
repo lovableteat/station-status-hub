@@ -257,7 +257,7 @@ test('a redrawn page with matching names preserves side-specific ink evidence th
   assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0 }), false);
 });
 
-test('a dense redrawn sheet persists under the 40-finding cap and retains evidence for every reported issue category', () => {
+test('a dense redrawn sheet persists all evidence while the provider receives only the 40-finding summary', async () => {
   const k = service(), spot = {x:.4,y:.5,width:.03,height:.02};
   const contentChanges = Array.from({length:65}, (_, index) => ({side:'base',type:'refdes',token:`R${1000 + index}`,count:1,item:item(`R${1000 + index}`,.2,.4)}));
   contentChanges.push({side:'work', type:'net', token:'IRQ_RESET', count:1,item:item('IRQ_RESET',.1,.2)});
@@ -266,12 +266,21 @@ test('a dense redrawn sheet persists under the 40-finding cap and retains eviden
   const built = k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
   assert.equal(built.findings.length,40);
   assert.equal(built.local.omitted,27);
+  assert.equal(built.additionalLocalFindings.length,27);
+  assert.match(built.checks.find(check=>check.category === 'label-name').note,/65 項待核對/);
   const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
   assert.ok(withColor.findings.some(finding => finding.title.includes("影像不同")));
   assert.ok(withColor.findings.some(finding => finding.category === "net-name"));
   for (const check of built.checks.filter(check => check.state === 'possible-issue')) assert.ok(built.findings.some(finding => finding.category === check.category));
   assert.ok(built.findings.some(finding => finding.category === 'connectivity' && finding.workingBox));
   assert.ok(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(built))));
+  const {k: hybrid, input, sent} = adapter();
+  const combined = await hybrid.runCircuitPdfAiReview({...input,local:{diff}});
+  assert.deepEqual(JSON.parse(JSON.stringify(combined.additionalLocalFindings)),JSON.parse(JSON.stringify(built.additionalLocalFindings)));
+  const prompt = JSON.parse(sent[0].init.body).messages.flatMap(message => message.content)
+    .map(part => typeof part === "string" ? part : part.text).find(text => text?.includes("程式列出的項目"));
+  assert.equal(prompt.match(/^\d+\. /gm).length, 40);
+  assert.ok(!prompt.includes(built.additionalLocalFindings.at(-1).title));
 });
 
 test('long drawing labels and alias examples yield bounded saved evidence', () => {

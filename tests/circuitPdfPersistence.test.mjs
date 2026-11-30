@@ -28,7 +28,7 @@ function fakeSupabase(run) {
 }
 
 function load(file, supabase) {
-  return loader({ mocks: { "@/integrations/supabase/client": { supabase } }, globals: { AbortSignal } })(`src/components/circuit-changes/${file}.ts`);
+  return loader({ mocks: { "@/integrations/supabase/client": { supabase } }, globals: { AbortSignal, TextEncoder } })(`src/components/circuit-changes/${file}.ts`);
 }
 
 function document(overrides = {}) {
@@ -156,4 +156,62 @@ test("AI review HTTP 409 and PT409 conflicts remain visible without retries", as
     assert.equal(supabase.calls.length, 1);
     assert.equal(supabase.calls[0].args.p_expected_revision, 4);
   }
+});
+
+test("248 local candidates survive the RPC and reload, including every source box and immutable F41–F248", async () => {
+  const service = load("circuitPdfAiReview"), spot = index => ({ x: (index % 24) / 25, y: Math.floor(index / 24) / 12, width: .01, height: .01 });
+  const contentChanges = Array.from({ length: 248 }, (_, index) => {
+    const token = `C${index + 501}_C0`;
+    return { side: "base", type: "refdes", token, count: 1, item: { str: token, ...spot(index) } };
+  });
+  const input = service.buildCircuitLocalReport({ official: { id: "old", name: "o.pdf", page: 328 }, working: { id: "new", name: "w.pdf", page: 172 },
+    userName: "RD", diff: { redrawn: "layout", textComparable: true, graphicsComparable: false, sizeChanged: false, regions: [], textChanges: [], contentChanges } });
+  assert.equal(input.findings.length, 40);
+  assert.equal(input.additionalLocalFindings.length, 208);
+  assert.equal(input.local.omitted, 208);
+  assert.match(input.summary, /208 項在完整清單/);
+  const first = input.additionalLocalFindings[0], last = input.additionalLocalFindings.at(-1);
+  assert.equal(first.id, "F41");
+  assert.equal(last.id, "F248");
+  for (const [finding, index] of [[first, 40], [last, 247]]) {
+    const rect = spot(index), box = finding.officialBox;
+    assert.ok(box.x <= rect.x && box.x + box.width >= rect.x + rect.width && box.y <= rect.y && box.y + box.height >= rect.y + rect.height);
+    assert.equal(finding.workingBox, null);
+  }
+  const legacy = { ...input, local: { ...input.local, method: 10 } };
+  delete legacy.additionalLocalFindings;
+  assert.ok(service.normalizeCircuitPdfAiReviewReport(legacy));
+  assert.equal(service.isCircuitLocalReportOutdated(legacy), true);
+  assert.equal(service.isCircuitLocalReportOutdated({ ...legacy, local: { ...legacy.local, omitted: 0 } }), false);
+  assert.equal(service.normalizeCircuitPdfAiReviewReport({ ...input, additionalLocalFindings: [] }), null);
+  assert.equal(service.normalizeCircuitPdfAiReviewReport({ ...input, additionalLocalFindings: [...input.additionalLocalFindings].reverse() }), null);
+  const missing = { ...input };
+  delete missing.additionalLocalFindings;
+  assert.equal(service.normalizeCircuitPdfAiReviewReport(missing), null);
+  let stored, revision = 0;
+  const db = fakeSupabase(call => {
+    if (!call.rpc) return { data: [{ report: stored, revision }], error: null };
+    if (stored) assert.deepEqual(copy(call.args.p_report.localCandidateTableV1), copy(stored.localCandidateTableV1), "reviewing a primary finding cannot change immutable detail");
+    stored = copy(call.args.p_report);
+    return { data: { report: stored, revision: ++revision }, error: null };
+  });
+  const api = load("pdfAiReviewStorage", db);
+  const saved = await api.saveCircuitPdfAiReview("series", input, 0);
+  assert.equal(stored.findings.length, 40);
+  assert.equal(stored.localCandidateTableV1.rows.length, 208);
+  assert.deepEqual(copy(saved.report), copy(input));
+  const reopened = (await api.loadCircuitPdfAiReviews("series", input.key))[0].report;
+  assert.deepEqual(copy(reopened), copy(input));
+  reopened.findings[0].decision = "confirmed";
+  reopened.findings[0].reviewNote = "已核對".repeat(100);
+  const updated = await api.saveCircuitPdfAiReview("series", reopened, 1);
+  assert.deepEqual(copy(updated.report.additionalLocalFindings), copy(input.additionalLocalFindings));
+  stored.localCandidateTableV1.rows[0][0][0] = stored.localCandidateTableV1.texts.length;
+  await assert.rejects(api.loadCircuitPdfAiReviews("series", input.key), /格式不完整/);
+
+  const huge = { ...input, additionalLocalFindings: input.additionalLocalFindings.map((entry, index) => ({ ...entry,
+    officialEvidence: `基準${index}`.padEnd(1999, "畫"), workingEvidence: `比對${index}`.padEnd(1999, "線") })) };
+  const blocked = fakeSupabase(() => assert.fail("over-limit evidence must never be partially saved"));
+  await assert.rejects(load("pdfAiReviewStorage", blocked).saveCircuitPdfAiReview("series", huge, 0), /第 172 頁.*248 項.*2 MB/);
+  assert.equal(huge.additionalLocalFindings.length, 208);
 });

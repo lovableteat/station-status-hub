@@ -452,6 +452,110 @@ async function runTerminalLabels(browser,origin,width) {
   } finally { await context.close(); }
 }
 
+async function verifyLiteralExcel(page, file) {
+  const labels = ['=PLC+CAB1-K12', '+24V', '-X1:2', '1/2', '0V', '1E3'];
+  const [download] = await Promise.all([page.waitForEvent('download'), page.evaluate(async labels => {
+    const { exportCircuitPdfAiReport } = await import('/src/components/circuit-changes/circuitPdfAiReportExport.ts');
+    const report = structuredClone(window.__circuitAiQA.rows[0]);
+    report.findings = labels.map((label, i) => ({ ...report.findings[i], officialEvidence: label, workingEvidence: label, officialBox: null, workingBox: null }));
+    delete report.additionalLocalFindings;
+    report.local.omitted = 0;
+    const source = { name: 'test.pdf', pdf: { numPages: 1 } };
+    await exportCircuitPdfAiReport({ official: source, working: source, pages: [{ workingPage: 1, officialPage: 1, report }], userName: 'QA' });
+  }, labels)]);
+  await download.saveAs(file);
+  const ExcelJS = require('exceljs'), workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(file);
+  const sheet = workbook.getWorksheet('差異清單');
+  labels.forEach((label, i) => {
+    for (const column of [9, 10]) {
+      const cell = sheet.getCell(i + 2, column);
+      assert.equal(cell.type, ExcelJS.ValueType.String);
+      assert.equal(cell.value, label);
+      assert.equal(cell.formula, undefined);
+    }
+  });
+}
+
+async function runOverflowCandidates(browser,origin,width) {
+  const phone=width<768;
+  const context=await browser.newContext({viewport:{width,height:884},isMobile:phone,hasTouch:phone,reducedMotion:'reduce'});
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  try {
+    const page=await context.newPage();
+    const press=locator=>phone?locator.tap():locator.click();
+    const open=()=>press(page.getByRole('button',{name:'開啟本頁 AI 初審',exact:true}));
+    await page.goto(origin+'/?denseLabels');await open();
+    const dialog=page.getByTestId('circuit-pdf-ai-review');
+    await dialog.getByLabel('用 AI 複查差異與待核對頁').uncheck();
+    await press(dialog.getByRole('button',{name:'全部頁面比對',exact:true}));
+    await dialog.getByRole('region',{name:'全部頁面比對進度'}).getByText('全部頁面比對已結束',{exact:true}).waitFor();
+    const report=await page.evaluate(()=>window.__circuitAiQA.rows[0]);
+    assert.equal(report.findings.length,40);
+    assert.equal(report.additionalLocalFindings?.length,208,report.summary);
+    const all=[...report.findings,...report.additionalLocalFindings];
+    const nets=Array.from({length:248},(_,i)=>`CPU_${String(i+1).padStart(3,'0')}`);
+    assert.deepEqual(all.map(f=>f.id),nets.map((_,i)=>`F${i+1}`));
+    assert.deepEqual(all.map(f=>[f.officialEvidence,f.workingEvidence]).sort(),nets.map(net=>[`${net}_P`,`${net}_N`]));
+    const last=report.additionalLocalFindings.at(-1);
+    assert.equal(last.id,'F248');assert.ok(last.workingBox&&last.officialBox);
+    const panel=dialog.locator('.circuit-pdf-candidates');
+    await press(panel.locator(':scope > summary'));
+    const ranges=panel.getByRole('combobox',{name:'選擇候選編號範圍'});
+    const next=panel.getByRole('button',{name:'下一頁'}),previous=panel.getByRole('button',{name:'上一頁'});
+    assert.equal(await previous.isDisabled(),true);
+    await press(next);assert.equal(await ranges.inputValue(),'1');
+    await press(previous);assert.equal(await ranges.inputValue(),'0');
+    await ranges.selectOption({label:'F241–F248'});
+    const row=panel.getByRole('listitem').filter({has:page.getByRole('button',{name:'在原圖定位 F248',exact:true})});
+    await press(row.locator('summary'));assert.ok((await row.innerText()).includes(last.officialEvidence));assert.ok((await row.innerText()).includes(last.workingEvidence));
+    assert.equal(await next.isDisabled(),true);assert.equal(await dialog.getByRole('group',{name:'F248 人工判讀'}).count(),0);
+    await page.screenshot({path:path.join(evidence,`candidates-${width}.png`)});
+    const zoom=page.getByTestId('circuit-pdf-ai-zoom');
+    const checkLocated=async side=>{
+      const marker=zoom.getByRole('button',{name:`放大圖 ${side} F248：${last.title}`,exact:true});
+      await marker.waitFor();
+      await page.waitForFunction(node=>{
+        const a=node.getBoundingClientRect(),b=node.closest('.circuit-pdf-ai-zoom-scroll').getBoundingClientRect();
+        return a.x+a.width/2>=b.left && a.x+a.width/2<=b.right && a.y+a.height/2>=b.top && a.y+a.height/2<=b.bottom;
+      },await marker.elementHandle());
+      assert.equal(await marker.getAttribute('aria-pressed'),'true');
+    };
+    await press(row.getByRole('button',{name:'在原圖定位 F248'}));
+    await checkLocated('比對版');assert.equal(await zoom.getByRole('button',{name:'判讀這一項'}).count(),0);
+    if(phone)await press(zoom.getByRole('button',{name:'基準版',exact:true}));
+    await checkLocated('基準版');
+    await page.screenshot({path:path.join(evidence,`candidate-location-${width}.png`)});
+    await press(zoom.getByRole('button',{name:'關閉放大檢視'}));
+    assert.equal(await ranges.inputValue(),'20');
+    const [download]=await Promise.all([page.waitForEvent('download'),press(dialog.getByRole('button',{name:'下載報告',exact:true}))]);
+    const file=path.join(evidence,`candidates-${width}.xlsx`);await download.saveAs(file);
+    const ExcelJS=require('exceljs'),book=new ExcelJS.Workbook();await book.xlsx.readFile(file);
+    const rows=book.getWorksheet('差異清單').getSheetValues().filter(Boolean);
+    const exported=rows.find(cells=>cells[3]==='F248');
+    assert.equal(rows.length,249);assert.equal(exported[13],'本機候選（唯讀）');
+    const coords=box=>[box.x,box.y,box.width,box.height].map(number=>Number((number*100).toFixed(4))).join(', ');
+    assert.equal(exported[17],coords(last.officialBox));assert.equal(exported[18],coords(last.workingBox));
+    if (!phone) await verifyLiteralExcel(page, path.join(evidence,'engineering-labels.xlsx'));
+    await page.goto(origin+'/?denseLabels&focus=F248');await open();
+    await checkLocated(phone?'比對版':'基準版');
+    await press(zoom.getByRole('button',{name:'關閉放大檢視'}));
+    assert.equal(await ranges.inputValue(),'20');assert.equal(await row.locator('details').getAttribute('open'),'');
+    // Reopen a saved candidate with its evidence on opposite edges. Each pane must center its own box.
+    const setWorkingBox=async side=>page.evaluate(side=>{
+      const key='circuit-pdf-history-regression',saved=JSON.parse(localStorage.getItem(key));
+      saved[0].additionalLocalFindings.at(-1).workingBox=side==='opposite'?saved[0].findings[0].workingBox:null;
+      localStorage.setItem(key,JSON.stringify(saved));
+    },side);
+    await setWorkingBox('opposite');await page.reload();await open();await checkLocated('比對版');
+    if(phone)await press(zoom.getByRole('button',{name:'基準版',exact:true}));
+    await checkLocated('基準版');
+    await setWorkingBox('absent');await page.reload();await open();await checkLocated('基準版');
+    assert.equal(await zoom.getByRole('button',{name:`放大圖 比對版 F248：${last.title}`,exact:true}).count(),0);
+    return {width,checks:['248 independent PDF net renames saved, last 208 retained','candidate pagination, evidence, read-only zoom and direct F248 link after reopening','both-side independent centers and one-sided original','F248 workbook row contains original coordinates for both PDFs']};
+  } finally {await context.close();}
+}
+
 async function runLegacyHistory(browser,origin) {
   const context=await browser.newContext({viewport:{width:1440,height:884},reducedMotion:'reduce'});
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -605,7 +709,9 @@ const terminal=[];
 for(const width of [1440,390])terminal.push(await runTerminalLabels(browser,origin,width));
 const legacyHistory=await runLegacyHistory(browser,origin);
 const localAssembly=await runLocalAssemblyFailure(browser,origin);
-fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({result:'passed',checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly},null,2));console.log(JSON.stringify({checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly}));
+const overflow=[];
+for(const width of [1440,390])overflow.push(await runOverflowCandidates(browser,origin,width));
+fs.writeFileSync(path.join(evidence,'browser-report.json'),JSON.stringify({result:'passed',checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly,overflow},null,2));console.log(JSON.stringify({checks:results,parallelBatch,selectedBatch,localFirst,redrawn,movedBlock,stopLoss,terminal,legacyHistory,localAssembly,overflow}));
 }finally{if(browser)await browser.close();await server.close()}})().catch(error=>{console.error(error);process.exitCode=1});
 
 

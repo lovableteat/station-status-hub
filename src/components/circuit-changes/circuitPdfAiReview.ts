@@ -32,6 +32,8 @@ export interface CircuitPdfAiReviewReport extends CircuitPdfAiReviewTarget {
   version: 1; id: string; key: string; officialName: string; workingName: string;
   createdAt: string; updatedAt: string; generatedBy: string; modelLabel: string; summary: string;
   checks: CircuitPdfAiCheck[]; findings: CircuitPdfAiFinding[];
+  /** Local evidence beyond the editable 40-row summary. Saved rows are read-only. */
+  additionalLocalFindings?: CircuitPdfAiFinding[];
   /** local: 本機比對 alone, no AI request; ai: an AI model read the page. Reports saved before 2026-11-19 have neither field and are AI. */
   source?: "local" | "ai";
   local?: CircuitPdfLocalInfo;
@@ -61,24 +63,26 @@ function parseAnalysis(value: unknown) {
     return { category: check.category, state: check.state, note: text(check.note) } as CircuitPdfAiCheck;
   });
   if (new Set(checks.map(check => check.category)).size !== 3) throw new Error("AI 回傳重複檢查項目，原有結果未變更。");
-  const findings = data.findings.map((raw, index) => {
-    const item = object(raw);
-    if (!CIRCUIT_AI_CATEGORIES.includes(item.category as CircuitPdfAiCheck["category"]) || !["high", "medium", "low"].includes(String(item.priority))
-      || !text(item.title, 300) || !text(item.location, 500) || !text(item.officialEvidence) || !text(item.workingEvidence) || !text(item.suggestion)) throw new Error("AI 發現缺少位置或前後證據，原有結果未變更。");
-    // Keep historical findings byte-compatible with the RPC's immutable finding fields.
-    return { id: `F${index + 1}`, category: item.category, priority: item.priority, title: text(item.title, 300), location: text(item.location, 500),
-      officialEvidence: text(item.officialEvidence), workingEvidence: text(item.workingEvidence), suggestion: text(item.suggestion),
-      ...(item.certainty === "suspected" || item.certainty === "unclear" ? { certainty: item.certainty } : {}),
-      ...("officialBox" in item ? { officialBox: parseFindingBox(item.officialBox) } : {}),
-      ...("workingBox" in item ? { workingBox: parseFindingBox(item.workingBox) } : {}),
-      decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" } as CircuitPdfAiFinding;
-  });
+  const findings = data.findings.map(parseFinding);
   for (const check of checks) {
     const hasFinding = findings.some(item => item.category === check.category);
     if (check.state === "possible-issue" && !hasFinding) throw new Error("AI 宣告可能問題但未提供證據，原有結果未變更。");
     if (check.state === "no-visible-issue" && hasFinding) throw new Error("AI 檢查摘要與發現互相矛盾，原有結果未變更。請重試。");
   }
   return { summary: text(data.summary, 4000), checks, findings };
+}
+
+function parseFinding(raw: unknown, index: number): CircuitPdfAiFinding {
+  const item = object(raw);
+  if (!CIRCUIT_AI_CATEGORIES.includes(item.category as CircuitPdfAiCheck["category"]) || !["high", "medium", "low"].includes(String(item.priority))
+    || !text(item.title, 300) || !text(item.location, 500) || !text(item.officialEvidence) || !text(item.workingEvidence) || !text(item.suggestion)) throw new Error("AI 發現缺少位置或前後證據，原有結果未變更。");
+  // Keep historical findings byte-compatible with the RPC's immutable finding fields.
+  return { id: `F${index + 1}`, category: item.category, priority: item.priority, title: text(item.title, 300), location: text(item.location, 500),
+    officialEvidence: text(item.officialEvidence), workingEvidence: text(item.workingEvidence), suggestion: text(item.suggestion),
+    ...(item.certainty === "suspected" || item.certainty === "unclear" ? { certainty: item.certainty } : {}),
+    ...("officialBox" in item ? { officialBox: parseFindingBox(item.officialBox) } : {}),
+    ...("workingBox" in item ? { workingBox: parseFindingBox(item.workingBox) } : {}),
+    decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" } as CircuitPdfAiFinding;
 }
 
 const shorten = (value: unknown, max: number, fallback: string) => { const trimmed = typeof value === "string" ? value.trim() : ""; return trimmed ? (trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed) : fallback; };
@@ -167,7 +171,16 @@ export function normalizeCircuitPdfAiReviewReport(value: unknown): CircuitPdfAiR
     // The extra fields are stored with the analysis and must come back unchanged, or a later manual save would not match it.
     const local = "local" in data ? parseLocalInfo(data.local) : undefined, usage = "usage" in data ? parseUsage(data.usage) : undefined;
     if (local === null || usage === null || ("source" in data && data.source !== "local" && data.source !== "ai")) return null;
-    return { version: 1, id: text(data.id, 120), key: data.key as string, ...target, officialName: text(data.officialName, 500), workingName: text(data.workingName, 500), createdAt: String(data.createdAt), updatedAt: String(data.updatedAt), generatedBy: text(data.generatedBy, 160), modelLabel: text(data.modelLabel, 300), ...parsed, findings,
+    let additionalLocalFindings: CircuitPdfAiFinding[] | undefined;
+    if ("additionalLocalFindings" in data) {
+      if (!local || !Array.isArray(data.additionalLocalFindings) || data.additionalLocalFindings.length !== local.omitted || findings.length !== 40) return null;
+      additionalLocalFindings = data.additionalLocalFindings.map((entry, index) => {
+        const stored = object(entry), next = parseFinding(stored, findings.length + index);
+        if (stored.id !== next.id || stored.decision !== "pending" || stored.reviewNote !== "" || stored.reviewedBy !== "" || stored.reviewedAt !== "") throw new Error("完整清單序號或紀錄不符。");
+        return next;
+      });
+    } else if (local && (local.method ?? 0) >= 11 && local.omitted > 0) return null;
+    return { version: 1, id: text(data.id, 120), key: data.key as string, ...target, officialName: text(data.officialName, 500), workingName: text(data.workingName, 500), createdAt: String(data.createdAt), updatedAt: String(data.updatedAt), generatedBy: text(data.generatedBy, 160), modelLabel: text(data.modelLabel, 300), ...parsed, findings, ...(additionalLocalFindings ? { additionalLocalFindings } : {}),
       ...(data.source === "local" || data.source === "ai" ? { source: data.source } : {}), ...(local ? { local } : {}), ...(usage ? { usage } : {}) };
   } catch { return null; }
 }
@@ -187,11 +200,13 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * 8: labels typed against each other are read apart (4.7KohmNI, X450150MHZ) and E-Pad pins are pin names (2026-11-25, the
  * user's 0001.pdf). 9: recheck names, local artwork and complete default-color renders, including previously identical pages.
  * 10: preserve evidence for each category on densely populated sheets and bound generated evidence for storage.
+ * 11: retain and locate all local candidates beyond the primary 40. A complete method-10 report needs no rerun.
  */
-export const CIRCUIT_LOCAL_METHOD = 10;
+export const CIRCUIT_LOCAL_METHOD = 11;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
-  && (report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD;
+  && ((report.local?.method ?? 1) < 10 || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&
+    (report.local?.omitted ?? 0) > (report.additionalLocalFindings?.length ?? 0)));
 export const isCircuitLocalReportOutdated = hasOldCircuitLocalEvidence;
 
 export const circuitLocalReviewSettled = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary) =>
@@ -207,7 +222,8 @@ const localInfo = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): Ci
  * while the page counted 9, because it also counted text that only moved and blocks that only moved).
  */
 function countedKinds(summary: CircuitLocalSummary) {
-  const counted = summary.findings.filter(finding => !isCircuitReferenceFinding(finding));
+  const all = [...summary.findings, ...summary.additionalFindings];
+  const counted = all.filter(finding => !isCircuitReferenceFinding(finding));
   const kinds: Array<[RegExp, (count: number) => string]> = [
     [/^字改了/, count => `字改了 ${count} 個`], [/^比對版少了/, count => `少了 ${count} 個`], [/^比對版多了/, count => `多了 ${count} 個`],
     [/本頁只在.+讀到的(零件編號|線路名稱)/, count => `零件編號或線路名稱只在一邊 ${count} 個`], [/數值不一樣/, count => `數值不一樣 ${count} 項`],
@@ -217,10 +233,15 @@ function countedKinds(summary: CircuitLocalSummary) {
   const parts = matched.map(item => item.words).filter(Boolean);
   const other = counted.length - matched.reduce((sum, item) => sum + item.count, 0);
   if (other > 0) parts.push(`其他 ${other} 項`);
-  return { total: counted.length + summary.omitted, parts: parts.join("、"), references: summary.findings.length - counted.length };
+  return { total: counted.length, parts: parts.join("、"), references: all.length - counted.length };
 }
 
 function describeLocal(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary, common?: CircuitCommonChanges | null) {
+  const page = describeLocalPage(diff, summary, common);
+  return summary.omitted ? `${page} 摘要列出 ${summary.findings.length} 項，另有 ${summary.omitted} 項在完整清單。` : page;
+}
+
+function describeLocalPage(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary, common?: CircuitCommonChanges | null) {
   const kinds = countedKinds(summary), total = kinds.total;
   const paint = diff.fullPaint;
   if (paint && isCircuitPageIdentical(diff)) return `在 ${paint.width} × ${paint.height} 像素下，整頁可見影像逐點相同。沒有送 AI。${diff.textComparable ? "" : " 此頁缺少可核對的文字層。"}`;
@@ -229,7 +250,7 @@ function describeLocal(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary,
   if (diff.redrawn && diff.contentChanges) {
     const geometry = diff.graphicsComparable ? "已對齊並檢查線條與符號。" : "兩版圖形無法可靠疊合，請核對接線與符號。";
     const body = total ? `已列出 ${total} 項待核對（${kinds.parts}）。` : diff.textComparable ? "在可讀的零件編號、網路名稱及數值中未找到差異。" : "此頁缺少可核對的文字層。";
-    return `重畫的圖。${body}${geometry}${summary.omitted ? ` 明細列出 ${summary.findings.length} 項，另有 ${summary.omitted} 項超過單頁上限。` : ""}`;
+    return `重畫的圖。${body}${geometry}`;
   }
   // What is listed but never counted, said once; the same title-block change on many sheets gets one example.
   const example = common?.examples[0] ? `（很多頁都有的例子：${common.examples[0].slice(0, 80)}）` : "";
@@ -238,19 +259,20 @@ function describeLocal(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary,
   let words: string;
   if (!diff.textComparable && !diff.graphicsComparable) words = "電腦比對（沒用 AI）：這一頁的字選不起來（可能是圖片），兩版紙張大小也不一樣，電腦沒辦法比，請自己看或改用 AI。";
   else if (!total) words = `本頁未列出具體的電路差異。${shared}${unlaid}`;
-  else words = `電腦比對（沒用 AI）：這一頁有 ${total} 個地方不一樣（${kinds.parts}）。${summary.omitted ? `還有 ${summary.omitted} 個太多了沒有一個一個列出，請把兩版放大看整頁。` : ""}${shared}${unlaid}`;
+  else words = `電腦比對（沒用 AI）：這一頁有 ${total} 個地方不一樣（${kinds.parts}）。${shared}${unlaid}`;
   return words.slice(0, 3900).trim();
 }
 
 function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitPdfAiCheck[] {
+  const all = [...summary.findings, ...summary.additionalFindings];
   if (diff.fullPaint?.state === "different" && !summary.findings.length) return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: "unverifiable", note: "兩版影像不同，仍需核對原圖。" }));
   if (diff.fullPaint?.state === "blank" || diff.fullPaint?.state === "unavailable") return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: summary.findings.some(item => item.category === category && !isCircuitReferenceFinding(item)) ? "possible-issue" : "unverifiable", note: "整頁影像缺少可核對的內容，請查看原圖。" }));
   if (diff.redrawn && diff.contentChanges) {
     return CIRCUIT_AI_CATEGORIES.map(category => {
       if (category === "connectivity") {
-        const visible = summary.findings.filter(finding => finding.category === category && !isCircuitReferenceFinding(finding)).length;
+        const visible = all.filter(finding => finding.category === category && !isCircuitReferenceFinding(finding)).length;
         if (visible) return { category, state: "possible-issue" as const, note: `清單有 ${visible} 處圖形待核對。${diff.graphicsComparable ? "請核對接點。" : "其餘圖形仍需人工核對。"}` };
-        if (summary.omitted) return { category, state: "unverifiable" as const, note: "本頁有項目超過報告上限，請核對原圖。" };
+        if (summary.omitted) return { category, state: "unverifiable" as const, note: "此項的其餘候選請展開完整清單核對。" };
         return diff.graphicsComparable
           ? { category, state: "no-visible-issue" as const, note: "已對齊的圖形未見差異，電氣連接仍需核對。" }
           : { category, state: "unverifiable" as const, note: "線條與符號無法可靠疊合，這一頁的接線待核對。" };
@@ -258,29 +280,29 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
       const label = CIRCUIT_AI_CATEGORY_LABELS[category];
       if (!diff.textComparable) return { category, state: "unverifiable" as const, note: `此頁缺少可讀文字，請在圖面核對${label}。` };
       // Only differences this sheet really has count (a part drawn on another sheet, other words are listed but low).
-      const listed = summary.findings.filter(item => item.category === category), found = listed.filter(item => item.priority !== "low").length;
+      const listed = all.filter(item => item.category === category), found = listed.filter(item => item.priority !== "low").length;
       if (found) return { category, state: "possible-issue" as const, note: `${label}有 ${found} 項待核對，請展開查看兩版證據。` };
       // Listed for reference only (drawn on another sheet, other words, the title block): never "no visible issue" while
       // something is listed under it, which a stored report may not say.
       if (listed.length) return { category, state: "unverifiable" as const, note: `兩版的${label}沒有只在一邊的；另外 ${listed.length} 項只是參考（畫到別頁、其他字或標題欄），需要時再看。` };
-      return summary.omitted ? { category, state: "unverifiable" as const, note: "部分明細超過上限，請核對原圖。" } : { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
+      return summary.omitted ? { category, state: "unverifiable" as const, note: "此項仍待核對，請查看完整清單及原圖。" } : { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
     });
   }
   return CIRCUIT_AI_CATEGORIES.map(category => {
-    const listed = summary.findings.filter(item => item.category === category), found = listed.filter(item => !isCircuitReferenceFinding(item)).length;
+    const listed = all.filter(item => item.category === category), found = listed.filter(item => !isCircuitReferenceFinding(item)).length;
     // Only the title block or a change on every sheet: listed, not an error, so the check says that instead of "possible issue".
     const aside = listed.length - found;
     if (category === "connectivity") {
       if (found) return { category, state: "possible-issue", note: `線疊在一起比，有 ${found} 個地方不一樣，可能是線、接點或符號改了，請看一下。` };
       if (!diff.graphicsComparable) return { category, state: "unverifiable", note: "兩版紙張大小不一樣，沒辦法把線疊在一起比，請自己看線。" };
       if (aside) return { category, state: "unverifiable", note: `線疊在一起比，除了 ${aside} 項不算錯的（標題欄等），都一樣。` };
-      return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "不一樣的地方太多，沒有一個一個列出，請放大兩版看線。" : "兩版的線疊在一起比，都一樣。這只代表畫出來一樣，不代表電路一定對。" };
+      return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "請展開完整清單，逐項核對兩版的線。" : "兩版的線疊在一起比，都一樣。這只代表畫出來一樣，不代表電路一定對。" };
     }
     const label = CIRCUIT_AI_CATEGORY_LABELS[category];
     if (found) return { category, state: "possible-issue", note: `字一個一個比，有 ${found} 個${label}不一樣。` };
     if (!diff.textComparable) return { category, state: "unverifiable", note: "這一頁的字選不起來（可能是圖片），沒辦法一個字一個字比，請看線的比對結果或自己看。" };
     if (aside) return { category, state: "unverifiable", note: `字一個一個比，除了 ${aside} 項不算錯的（標題欄等），兩版的${label}都一樣。` };
-    return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "不一樣的地方太多，沒有一個一個列出，請自己看。" : `字一個一個比，兩版的${label}都一樣。` };
+    return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "請展開完整清單，逐項核對兩版標示。" : `字一個一個比，兩版的${label}都一樣。` };
   });
 }
 
@@ -289,6 +311,15 @@ function boundedLocalFinding(finding: CircuitLocalSummary["findings"][number]) {
   return { ...finding, title: shorten(finding.title, 300, "圖面標示待核對"), location: shorten(finding.location, 500, "此頁"),
     officialEvidence: shorten(finding.officialEvidence, 2000, "此版缺少可定位的證據"), workingEvidence: shorten(finding.workingEvidence, 2000, "此版缺少可定位的證據"),
     suggestion: shorten(finding.suggestion, 2000, "請對照兩版圖面核對。") };
+}
+
+function localReportFinding(finding: CircuitLocalSummary["findings"][number], index: number): CircuitPdfAiFinding {
+  return { id: `F${index + 1}`, ...boundedLocalFinding(finding), decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" };
+}
+
+function additionalLocalEvidence(summary: CircuitLocalSummary) {
+  return summary.additionalFindings.length ? { additionalLocalFindings: summary.additionalFindings.map((finding, index) =>
+    localReportFinding(finding, summary.findings.length + index)) } : {};
 }
 
 /** The report of a page settled by 本機比對 alone: no AI request, no tokens. */
@@ -304,7 +335,7 @@ export function buildCircuitLocalReport({ official, working, userName, diff, com
   const createdAt = new Date().toISOString();
   return storable({ version: 1, id: crypto.randomUUID(), key: circuitPdfAiReviewKey(target), ...target, officialName: official.name, workingName: working.name, createdAt, updatedAt: createdAt,
     generatedBy: userName.trim() || "目前使用者", modelLabel: CIRCUIT_LOCAL_MODEL_LABEL, summary: describeLocal(diff, summary, common), checks: localChecks(diff, summary),
-    findings: summary.findings.map((finding, index) => ({ id: `F${index + 1}`, ...boundedLocalFinding(finding), decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" })),
+    findings: summary.findings.map(localReportFinding), ...additionalLocalEvidence(summary),
     source: "local", local: localInfo(diff, summary) });
 }
 
@@ -484,5 +515,5 @@ function mergeLocalIntoReport(report: CircuitPdfAiReviewReport, diff: CircuitLoc
     return { category: check.category, state, note: `${other.note} AI：${check.note}`.slice(0, 2000) };
   });
   const summary = `${describeLocal(diff, known, common)} AI 說明：${report.summary}${cut ? `（AI 另外列的 ${cut} 筆超過清單上限，沒有列入）` : ""}`.slice(0, 4000).trim();
-  return { ...report, modelLabel: `${report.modelLabel}＋本機比對`.slice(0, 250), summary, checks, findings, local: localInfo(diff, known) };
+  return { ...report, modelLabel: `${report.modelLabel}＋本機比對`.slice(0, 250), summary, checks, findings, ...additionalLocalEvidence(known), local: localInfo(diff, known) };
 }

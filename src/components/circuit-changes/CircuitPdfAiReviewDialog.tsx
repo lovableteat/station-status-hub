@@ -12,6 +12,7 @@ import { findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLoc
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
 import { CircuitPdfAiAnnotations } from "./CircuitPdfAiAnnotations";
+import { CircuitPdfAdditionalCandidates } from "./CircuitPdfAdditionalCandidates";
 import "./circuitPdfAiReview.css";
 
 export interface CircuitPdfAiReviewProps {
@@ -543,6 +544,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
           ? <div className="circuit-pdf-ai-empty" role="alert"><WifiOff aria-hidden="true" /><h3>已存的比對結果讀不到</h3><p>可能是網路中斷；結果都還在系統裡。<Button type="button" variant="outline" size="sm" title="重新讀取這兩個版本已存的比對結果" onClick={() => setSavedLoad(value => ({ state: "idle", attempt: value.attempt + 1 }))}><RotateCcw aria-hidden="true" />重新讀取</Button></p></div>
           : <div className="circuit-pdf-ai-empty"><Sparkles aria-hidden="true" /><h3>還沒有比對結果</h3><p>這兩個版本還沒有人比對過（每台電腦比對的結果都會存在系統裡，這裡會直接列出）。按「全部頁面比對」：相同頁直接完成；若已勾選 AI，會複查差異與無法確認的頁面。每頁結果自動儲存，中斷後再按一次只會接著做還沒比對的頁；完成後按「下載報告」。</p></div>)}
       {result && <section className="circuit-pdf-ai-results" aria-label="本頁 AI 初審結果"><header><h3>比對版第 {result.workingPage} 頁 · 基準版第 {result.officialPage} 頁初審摘要</h3>{hasOldCircuitLocalEvidence(result) && <p role="status">這是舊版比對結果，部分圖形或名稱可能漏列。可重新比對這一頁，原判讀保留在歷次紀錄。</p>}<p>{result.summary}</p>{!historyId && previousReports.some(item => item.key === result.key && item.id !== result.id && hasOldCircuitLocalEvidence(item)) && <p>舊版 AI 發現與人工判讀可從「歷次 AI 初審」查看。此次結果需獨立核對。</p>}<small>{result.generatedBy} · {new Date(result.createdAt).toLocaleString("zh-TW")} · {result.modelLabel}{result.usage ? ` · ${(result.usage.input + result.usage.output).toLocaleString()} tokens` : ""}</small></header>
+        <CircuitPdfAdditionalCandidates key={`${result.id}:${focusFinding ?? ""}`} report={result} focusFinding={focusFinding}
+          official={result.key === key ? official : null} working={result.key === key ? working : null} />
         <dl className="circuit-pdf-ai-checks">{result.checks.map(item => <div key={item.category} data-state={item.state}><dt>{CIRCUIT_AI_CATEGORY_LABELS[item.category]}<strong>{checkLabels[item.state]}</strong></dt><dd>{item.note}</dd></div>)}</dl>
         {result.key === key && official && working && <CircuitPdfAiAnnotations report={result} official={official} working={working} onFinding={id => { openFinding(id); }} />}
         <h3>待核對項目 <span>{result.findings.filter(item => item.decision === "pending").length} 項未判讀／共 {result.findings.length} 項</span></h3>

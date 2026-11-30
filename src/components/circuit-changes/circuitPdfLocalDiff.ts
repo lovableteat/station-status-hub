@@ -987,7 +987,9 @@ export interface CircuitLocalFinding {
 }
 export interface CircuitLocalSummary {
   findings: CircuitLocalFinding[];
-  /** Differences that did not fit in the list (a report holds at most `limit`). */
+  /** Remaining evidence, in drawing order within each priority; never sent to the model. */
+  additionalFindings: CircuitLocalFinding[];
+  /** Number of candidates outside the primary review list. */
   omitted: number;
   /** Findings that are the same frame spot changing on many sheets (title block); listed last, never hidden. */
   common: number;
@@ -1227,8 +1229,8 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       suggestion: TITLE_BLOCK_NOTE, officialBox: null, workingBox: null });
   }
   findings.sort((left, right) => left.rank - right.rank);
-  const kept = keepCircuitFindingCategories(findings, limit);
-  return { findings: kept.map(({ rank: _rank, own: _own, ...finding }) => finding), omitted: findings.length - kept.length, common: 0,
+  const listed = divideCircuitFindings(findings.map(({ rank: _rank, own: _own, ...finding }) => finding), limit);
+  return { ...listed, common: 0,
     own: findings.filter(item => item.own).length, counts };
 }
 
@@ -1333,8 +1335,10 @@ export function summarizeCircuitLocalDiff(diff: CircuitLocalPageDiff, common?: C
     // Reserve room for the first visual warning even when text changes fill the list.
     const offset = Math.min(own.length, Math.max(0, limit - 1));
     const findings = [...own.slice(0, offset), ...appearance, ...own.slice(offset), ...references];
+    const listed = divideCircuitFindings(findings, limit, appearance.slice(0, 1));
     return { ...summary, counts: { ...summary.counts, graphic: summary.counts.graphic + appearance.length },
-      own: summary.own + appearance.length, findings: keepCircuitFindingCategories(findings, limit, appearance.slice(0, 1)), omitted: summary.omitted + Math.max(0, findings.length - limit) };
+      own: summary.own + appearance.length, findings: listed.findings,
+      additionalFindings: [...listed.additionalFindings, ...summary.additionalFindings], omitted: summary.omitted + listed.omitted };
   }
   return summarizeDrawingChanges(diff, common, limit, cross);
 }
@@ -1458,9 +1462,16 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       suggestion: TITLE_BLOCK_NOTE, officialBox: box("before", "base"), workingBox: box("after", "work") });
   }
   findings.sort((left, right) => left.rank - right.rank);
-  const kept = keepCircuitFindingCategories(findings, limit);
-  return { findings: kept.map(({ rank: _rank, shared: _shared, ...finding }) => finding), omitted: findings.length - kept.length,
+  const listed = divideCircuitFindings(findings.map(({ rank: _rank, shared: _shared, ...finding }) => finding), limit);
+  return { ...listed,
     common: findings.filter(item => item.shared).length, own: findings.filter(item => !item.shared).length, counts, ...(grouping.areas.length ? { areas: grouping.areas.length } : {}) };
+}
+
+function divideCircuitFindings(all: CircuitLocalFinding[], limit: number, pinned: CircuitLocalFinding[] = []) {
+  const findings = keepCircuitFindingCategories(all, limit, pinned);
+  const selected = new Set(findings);
+  const additionalFindings = all.filter(finding => !selected.has(finding));
+  return { findings, additionalFindings, omitted: additionalFindings.length };
 }
 
 /**

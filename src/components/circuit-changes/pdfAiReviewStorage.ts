@@ -1,6 +1,6 @@
 import type { AdditiveClient, AdditiveQuery } from "./storage";
 import { supabase } from "@/integrations/supabase/client";
-import { circuitPdfAiReviewKey, normalizeCircuitPdfAiReviewReport, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
+import { circuitPdfAiReviewKey, normalizeCircuitPdfAiReviewReport, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import { AiRequestFailure } from "../api-management/aiRequestRecovery";
 
 export interface SavedCircuitPdfAiReview { report: CircuitPdfAiReviewReport; revision: number }
@@ -20,8 +20,44 @@ async function request<Row, Result>(query: AdditiveQuery<Row, Result>) {
   if (error) throw new Error(error.message || "AI 初審紀錄尚未儲存，請重試。");
   return data;
 }
+// Extra local candidates are immutable. Use a deterministic string table so repeated advice, evidence and positions
+// do not consume the RPC's 2 MB budget on dense sheets. The editable findings retain the original SQL contract.
+const candidateTextKeys = ["category", "priority", "certainty", "title", "location", "officialEvidence", "workingEvidence", "suggestion"] as const;
+type CandidateWireRow = [number[], CircuitPdfAiFinding["officialBox"], CircuitPdfAiFinding["workingBox"]];
+function encodeReport(report: CircuitPdfAiReviewReport) {
+  const { additionalLocalFindings, ...summary } = report;
+  if (!additionalLocalFindings?.length) return report;
+  const texts: string[] = [], indices = new Map<string, number>();
+  function indexOf(value: string) {
+    const index = indices.get(value);
+    if (index !== undefined) return index;
+    indices.set(value, texts.length);
+    return texts.push(value) - 1;
+  }
+  const rows: CandidateWireRow[] = additionalLocalFindings.map(finding => [
+    candidateTextKeys.map(key => indexOf(finding[key] ?? "")), finding.officialBox ?? null, finding.workingBox ?? null,
+  ]);
+  return { ...summary, localCandidateTableV1: { texts, rows } };
+}
+
+function decodeReport(value: unknown) {
+  if (!value || typeof value !== "object" || !("localCandidateTableV1" in value)) return value;
+  const { localCandidateTableV1: table, ...summary } = value;
+  if ("additionalLocalFindings" in summary || !table || typeof table !== "object" || !("texts" in table) || !("rows" in table) ||
+    !Array.isArray(table.texts) || !Array.isArray(table.rows) || !table.texts.every(text => typeof text === "string")) return null;
+  const texts = table.texts;
+  const additionalLocalFindings = [];
+  for (const row of table.rows) {
+    if (!Array.isArray(row) || row.length !== 3 || !Array.isArray(row[0]) || row[0].length !== candidateTextKeys.length ||
+      !row[0].every(index => Number.isInteger(index) && index >= 0 && index < texts.length)) return null;
+    additionalLocalFindings.push({ ...Object.fromEntries(candidateTextKeys.map((key, index) => [key, texts[row[0][index]]])),
+      id: `F${41 + additionalLocalFindings.length}`, officialBox: row[1], workingBox: row[2], decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" });
+  }
+  return { ...summary, additionalLocalFindings };
+}
+
 function saved(row: ReviewRow): SavedCircuitPdfAiReview {
-  const report = normalizeCircuitPdfAiReviewReport(row?.report);
+  const report = normalizeCircuitPdfAiReviewReport(decodeReport(row?.report));
   if (!report || !Number.isInteger(row.revision) || row.revision < 1) throw new Error("AI 初審紀錄格式不完整，請重新載入。");
   return { report, revision: row.revision };
 }
@@ -48,5 +84,13 @@ export async function loadCircuitPdfAiPairReviews(seriesId: string, officialVers
 }
 export async function saveCircuitPdfAiReview(seriesId: string, report: CircuitPdfAiReviewReport, expectedRevision: number): Promise<SavedCircuitPdfAiReview> {
   if (!normalizeCircuitPdfAiReviewReport(report)) throw new Error("AI 初審結果不完整，未寫入紀錄。");
-  return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: report, p_expected_revision: expectedRevision })));
+  const wire = encodeReport(report);
+  if (report.additionalLocalFindings?.length) {
+    // PostgreSQL includes one space after each separator in jsonb::text. Leave quoted evidence unchanged.
+    const json = JSON.stringify(wire).replace(/"(?:\\.|[^"\\])*"|[,:]/g, token => token.length === 1 ? token + " " : token);
+    if (new TextEncoder().encode(json).byteLength > 2_000_000) {
+      throw new Error(`比對版第 ${report.workingPage} 頁的 ${report.findings.length + report.additionalLocalFindings.length} 項候選超過單頁 2 MB 儲存上限。此頁保留在本次視窗，可先匯出完整清單。`);
+    }
+  }
+  return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: wire, p_expected_revision: expectedRevision })));
 }
