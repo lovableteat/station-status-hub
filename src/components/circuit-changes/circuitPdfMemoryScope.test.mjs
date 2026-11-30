@@ -91,3 +91,40 @@ test("opposite dense memory domains veto both directions even without any reliab
   assert.equal(match([page("",data(0,"DDR5",2))],[page("",data(1,"DDR5",2))])[0].page,1);
   assert.equal(match([page("",data(0,"GPIO",12))],[page("",data(1,"GPIO",12))])[0].page,1);
 });
+
+test("package pins alone cannot certify a memory socket or a fully redrawn bus", () => {
+  const page = nets => sheet("", "field", [...balls, ...pins, ...nets], null);
+  const result = (left, right) => match([page(left)], [page(right)])[0];
+  for (const cpu of [0, 1]) {
+    const a = bus(cpu, 6), b = bus(cpu, 7);
+    for (const count of [0, 1, 2]) {
+      const suspect = [...b, ...a.slice(0, count)];
+      const row = result(a, suspect);
+      assert.equal(row.page, null, "different dominant sockets with " + count + " stray lines");
+      assert.match(row.candidateDiagnostic.reason, /插槽/);
+      assert.equal(result(suspect, a).page, null);
+      const rewired = a.map(net => net.replace("_0_", "_2_"));
+      assert.equal(result(a, [...rewired, ...a.slice(0, count)]).page, null, "same socket still needs shared nets");
+    }
+    assert.equal(result(a,a).page, 1);
+    const revised = a.map((net, i) => i < 17 ? net : net.replace("_0_", "_2_"));
+    assert.equal(result(a,revised).page, 1);
+    assert.equal(result(revised,a).page, 1);
+    const mixed = [...a, ...b];
+    assert.equal(result(mixed,[...b,...a]).page, 1);
+    assert.equal(result(mixed,[...bus(cpu,8),...bus(cpu,9)]).page, null);
+  }
+});
+
+test("memory namespace aliases can veto, but generic MEM labels alone cannot identify a drawing", () => {
+  const raw = (cpu, domain) => Array.from({length:12}, (_,i) => "C"+cpu+"_"+domain+"_0_DQ"+i);
+  const withTemplate = n => sheet("", "field", [...balls, ...pins, ...n], null);
+  const onlyNets = n => sheet("", "field", n, null);
+  const page = (left, right) => match([withTemplate(left)], [withTemplate(right)])[0].page;
+  assert.equal(page(raw(0,"DDR5"),raw(0,"DDR")),1);
+  assert.equal(page(raw(0,"MEM"),raw(1,"MEM")),null);
+  assert.equal(page(raw(0,"DDR5"),raw(1,"MEM")),null);
+  assert.equal(page(raw(1,"MEM"),raw(0,"DDR5")),null);
+  assert.equal(match([onlyNets(raw(0,"MEM"))],[onlyNets(raw(0,"MEM"))])[0].page,null);
+  assert.equal(page(raw(0,"MEM").slice(0,1),raw(1,"MEM").slice(0,1)),1);
+});

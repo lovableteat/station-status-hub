@@ -1,5 +1,29 @@
 import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 
+const genericNet = /^C(0|[1-9]\d?)_MEM_(?:[A-Z0-9]+_)*?(DQS?|CA)(?=\d|_|$)[A-Z0-9_]*$/;
+export const isGenericCircuitMemorySignal = (token: string) => genericNet.test(token);
+
+interface Signals { nets: Set<string>; families: Set<string> }
+const signals = (): Signals => ({ nets: new Set(), families: new Set() });
+const substantial = (group: Signals) => group.nets.size >= 8 || (group.nets.size >= 5 && group.families.size >= 2);
+interface DomainEvidence { cpu: string; slot: string | null; bindings: Set<string> }
+
+function domainEvidence(cpu: string, group: Signals): DomainEvidence {
+  const slots = new Map<string, number>();
+  const bindings = new Set<string>();
+  for (const net of group.nets) {
+    const path = net.slice(net.indexOf("_") + 1);
+    // In SOCAMM6 or DIMM7 the number specifies a socket. In DDR5 it is a generation.
+    const slot = /^(?:SOCAMM|(?:SO|LR|R|U)?DIMM)(\d+)_/.exec(path)?.[1];
+    if (slot) slots.set(slot, (slots.get(slot) ?? 0) + 1);
+    // A missing generation tag is tolerated only while testing for contradictory nets.
+    // Retain channel, socket, lane and individual bit numbers in the binding.
+    bindings.add(path.replace(/^(DDR|LPDDR|DRAM)\d+[A-Z]?(?=_)/, "$1"));
+  }
+  const slot = [...slots].find(([, count]) => count >= 5 && count >= .80 * group.nets.size)?.[0] ?? null;
+  return { cpu, slot, bindings };
+}
+
 // A C prefix on a native memory net identifies the processor. Bare capacitor references,
 // footprint suffixes, package balls and unscoped DDR pin names carry no such information.
 function memoryNet(token: string) {
@@ -42,13 +66,22 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   const guardCpus = cpuLabels(guardTitles);
 
   const nets = new Set<string>();
-  interface Signals { nets: Set<string>; families: Set<string> }
   const groups = new Map<string, Signals & { domains: Map<string, Signals> }>();
+  const genericGroups = new Map<string, Signals>();
   let functionalCount = 0;
   for (const token of new Set(sheet.tokens)) {
     if (token.includes("_")) functionalCount++;
     const item = memoryNet(token);
-    if (!item) continue;
+    if (!item) {
+      const generic = genericNet.exec(token);
+      if (generic) {
+        const group = genericGroups.get(generic[1]) ?? signals();
+        group.nets.add(token.replace(/_(?:P|N|POS|NEG)$/, ""));
+        group.families.add(generic[2]);
+        genericGroups.set(generic[1], group);
+      }
+      continue;
+    }
     nets.add(item.net);
     const group = groups.get(item.cpu) ?? { nets: new Set<string>(), families: new Set<string>(), domains: new Map<string, Signals>() };
     group.nets.add(item.net);
@@ -76,12 +109,21 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   const printedCpu = printedCpus.size === 1 ? [...printedCpus][0] : null;
   // These per-domain observations can only veto. Eight distinct bits of one bus or five
   // distinct nets across functions do not acquire a positive CPU identity by themselves.
-  const substantial = (signals: Signals) => signals.nets.size >= 8 || (signals.nets.size >= 5 && signals.families.size >= 2);
   const dominantRaw = [...groups].find(([, group]) => substantial(group) && group.nets.size >= .80 * nets.size);
-  const opposingDomains = new Map<string, string>();
+  const opposingDomains = new Map<string, DomainEvidence>();
   if (!mixed && dominantRaw) {
     const [cpu, group] = dominantRaw;
-    for (const [kind, domain] of group.domains) if (substantial(domain)) opposingDomains.set(kind, cpu);
+    for (const [kind, domain] of group.domains) {
+      if (substantial(domain)) opposingDomains.set(kind, domainEvidence(cpu, domain));
+    }
+  }
+  // The unqualified MEM namespace is useful for detecting conflicting CPU labels only.
+  // It never enters the positive identity, electrical similarity or review-hint scores.
+  if (!mixed && !opposingDomains.size) {
+    const total = [...genericGroups.values()].reduce((sum, group) => sum + group.nets.size, 0);
+    for (const [cpu, group] of genericGroups) {
+      if (substantial(group) && group.nets.size >= .80 * total) opposingDomains.set("MEM", domainEvidence(cpu, group));
+    }
   }
   const directCpu = !guardTitles.length && opposingDomains.size && nets.size >= .20 * functionalCount
     ? cpuLabels(allFields) : guardCpus;
@@ -109,19 +151,33 @@ function scopes(sheets: readonly CircuitPdfSheetIdentity[]) {
   return sheets.map(sheet => memoryScope(sheet, occurrences));
 }
 
-function incompatible(a: Scope, b: Scope) {
+const differentCpu = "兩頁記憶體線路所屬的處理器不同，不能以相同的封裝球位配對";
+function rejection(a: Scope, b: Scope): string {
+  let checked = 0, shared = 0;
   for (const [domain, left] of a.opposingDomains) {
-    const right = b.opposingDomains.get(domain);
-    if (right !== undefined && right !== left) return true;
+    for (const [other, right] of b.opposingDomains) {
+      if (domain !== other && domain !== "MEM" && other !== "MEM") continue;
+      if (left.cpu !== right.cpu) return differentCpu;
+      if (domain !== other) continue;
+      if (left.slot !== null && right.slot !== null && left.slot !== right.slot) {
+        return `兩頁主要記憶體插槽不同（${domain}${left.slot}、${domain}${right.slot}），請核對圖面`;
+      }
+      checked += Math.min(left.bindings.size, right.bindings.size);
+      const [smaller, larger] = left.bindings.size <= right.bindings.size ? [left.bindings, right.bindings] : [right.bindings, left.bindings];
+      for (const binding of smaller) if (larger.has(binding)) shared++;
+    }
+  }
+  if (checked && shared < Math.max(3, Math.ceil(checked * .30))) {
+    return `兩頁記憶體線路只有 ${shared} 個共用網名（較少的一側有 ${checked} 個），請核對插槽與線路`;
   }
   if (a.mixed !== b.mixed) {
     const single = a.mixed ? b : a;
-    if (single.bodyCpu !== null || single.printedCpu !== null) return true;
+    if (single.bodyCpu !== null || single.printedCpu !== null) return differentCpu;
   }
-  if (a.bodyCpu === null && b.bodyCpu === null) return false;
+  if (a.bodyCpu === null && b.bodyCpu === null) return "";
   const left = a.bodyCpu ?? a.printedCpu;
   const right = b.bodyCpu ?? b.printedCpu;
-  return left !== null && right !== null && left !== right;
+  return left !== null && right !== null && left !== right ? differentCpu : "";
 }
 
 interface Ranked { index: number; best: number; second: number }
@@ -191,10 +247,10 @@ export function circuitMemoryEvidence(baseline: readonly CircuitPdfSheetIdentity
     base,
     work,
     hint: reviewHints(base, work),
-    incompatible: (i: number, j: number) => incompatible(base[i], work[j]),
+    rejection: (i: number, j: number) => rejection(base[i], work[j]),
     conflictsWithArtwork(a: CircuitPdfSheetIdentity, b: CircuitPdfSheetIdentity) {
       const left = bySheet.get(a)!, right = bySheet.get(b)!;
-      return left.conflict || right.conflict || incompatible(left, right);
+      return left.conflict || right.conflict || Boolean(rejection(left, right));
     },
   };
 }

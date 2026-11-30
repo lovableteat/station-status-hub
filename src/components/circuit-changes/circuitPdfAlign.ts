@@ -1,5 +1,5 @@
 import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
-import { circuitMemoryEvidence } from "./circuitPdfMemoryScope";
+import { circuitMemoryEvidence, isGenericCircuitMemorySignal } from "./circuitPdfMemoryScope";
 import { createCircuitSenseMatcher, isCircuitSenseResistor, needsVoltageSenseProof } from "./circuitPdfSensePair";
 import { circuitRailBank, identifyCircuitRailBanks, isRailBankPair } from "./circuitPdfRailBanks";
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
@@ -165,7 +165,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   const baseline = applyCircuitPdfContentsTitles(baseInput), working = applyCircuitPdfContentsTitles(workInput);
   const bodyWords = (sheet: CircuitPdfSheetIdentity) => {
     const captions = new Set(titleCandidates(sheet).flatMap(title => [title.key,...title.key.split(" ")]));
-    return sheet.tokens.filter(token => !captions.has(circuitSheetTitleKey(token)));
+    return sheet.tokens.filter(token => !isGenericCircuitMemorySignal(token) && !captions.has(circuitSheetTitleKey(token)));
   };
   const base = baseline.map(bodyWords), work = working.map(bodyWords);
   const sense = createCircuitSenseMatcher(baseline, working);
@@ -303,7 +303,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           hint.next = hint.score; hint.score = textScore; hint.page = i;
           hint.evidence = commonNets[i] >= 2 && (refVotes.get(i) ?? 0) >= 4 &&
             !contradictoryInstances(workInstances, baseInstances[i]) &&
-            !memory.incompatible(i, j) &&
+            !memory.rejection(i, j) &&
             working[j].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
         } else hint.next = Math.max(hint.next, textScore);
       }
@@ -315,7 +315,8 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         if (list.length > 3) list.pop();
       };
       if (catalogCannotSeparate) { best.disputed=true; remember("只有未經鄰頁核實的目錄圖名，至少兩張基準圖的正文都相近"); continue; }
-      if (memory.incompatible(i, j)) { best.disputed = true; remember("兩頁記憶體線路所屬的處理器不同，不能以相同的封裝球位配對"); continue; }
+      const memoryRejection = memory.rejection(i, j);
+      if (memoryRejection) { best.disputed = true; remember(memoryRejection); continue; }
       const memoryDispute = memory.work[j].conflict ? memory.work[j] : memory.base[i].conflict ? memory.base[i] : null;
       if (memoryDispute) {
         best.disputed = true;
