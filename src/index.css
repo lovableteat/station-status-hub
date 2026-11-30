@@ -2917,3 +2917,19 @@ body {
   border-radius: 0;
   background: transparent;
 }
+
+/* 2026-11-30 「每個框都太暗了眼睛痛」: every surface one step lighter so panels separate from the page without
+   strain, text a little brighter on them. The 料號申請 and 線路修改 screens keep the values above. */
+body:not(:has([data-material-mobile-viewport="true"], .material-sheet-theme, [data-testid="circuit-changes-dialog"])) {
+  --background: 240 5% 9%;
+  --card: 240 4% 16%;
+  --popover: 240 4% 20%;
+  --secondary: 240 4% 21%;
+  --muted: 240 4% 21%;
+  --accent: 240 4% 26%;
+  --border: 240 4% 34%;
+  --input: 240 4% 40%;
+  --muted-foreground: 240 5% 80%;
+  --text-tertiary: 240 4% 68%;
+  background-color: hsl(var(--background));
+}
