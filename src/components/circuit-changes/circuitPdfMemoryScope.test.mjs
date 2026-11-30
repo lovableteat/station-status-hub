@@ -40,12 +40,13 @@ test("a detached memory drawing with CPU0 in its frame but sustained CPU1 memory
 test("one misplaced scoped net, repeated mentions, capacitors and matrix coordinates do not identify a CPU",()=>{
   const noise=["C1","C2","C21_C1","AF77","DG88",...new Array(12).fill("C1_SOCAMM6_0_DQ1_4")];
   assert.equal(match([base(0)],[w(0,[...bus(0),...noise])])[0].page,1);
-  assert.equal(match([base(0,[])],[w(1,noise)])[0].page,1);
+  const routing=["U2404","BOOT_FLASH_CS","DIAG_I2C_SCL"];
+  assert.equal(match([base(0,routing)],[w(1,[...noise,...routing])])[0].page,1);
   const oneBus=Array.from({length:12},(_,i)=>"C1_DDR5_"+(i%3)+"_DQ"+i);
   const weak=match([base(0,[])],[w(1,oneBus)])[0];
   assert.equal(weak.page,null);
   assert.match(weak.candidateDiagnostic.reason,/歸屬待核對/);
-  assert.equal(match([base(0,[])],[w(0,oneBus.map(n=>n.replace(/^C1/,"C0")))])[0].page,1);
+  assert.equal(match([base(0,routing)],[w(0,[...oneBus.map(n=>n.replace(/^C1/,"C0")),...routing])])[0].page,1);
 });
 test("a repeated chapter heading, detached contents entry or single-word net family does not establish a CPU",()=>{
   const intended=sheet("MCU MEMORY INTERFACE","field",["U881","U882","VREN_SHARED_SDA","VREN_SHARED_SCL"],1);
@@ -118,7 +119,7 @@ test("package pins alone cannot certify a memory socket or a fully redrawn bus",
 
 test("memory namespace aliases can veto, but generic MEM labels alone cannot identify a drawing", () => {
   const raw = (cpu, domain) => Array.from({length:12}, (_,i) => "C"+cpu+"_"+domain+"_0_DQ"+i);
-  const withTemplate = n => sheet("", "field", [...balls, ...pins, ...n], null);
+  const withTemplate = n => sheet("", "field", [...balls, ...pins, "U2404","BOOT_FLASH_CS","DIAG_I2C_SCL", ...n], null);
   const onlyNets = n => sheet("", "field", n, null);
   const page = (left, right) => match([withTemplate(left)], [withTemplate(right)])[0].page;
   assert.equal(page(raw(0,"DDR5"),raw(0,"DDR")),1);
@@ -132,4 +133,32 @@ test("memory namespace aliases can veto, but generic MEM labels alone cannot ide
   assert.equal(page([...ddr,...lpddr],[...ddr,...lpddr.slice(0,9)]),1);
   const stale = sheet("CPU0 DDR CHANNEL 3","field",[...balls,...pins,...raw(1,"MEM")],82);
   assert.equal(match([base(0,[])],[stale])[0].page,null);
+});
+
+test("a BGA package template on one side cannot identify a connected board socket", () => {
+  const labels = [...balls, ...pins, "C98", "E96", "D95"];
+  const page = tokens => sheet("", "field", [...labels, ...tokens], null);
+  const bare = page([]), wired = page(bus(0));
+  for (const [left, right] of [[bare,wired],[wired,bare],[bare,bare]]) {
+    assert.equal(match([left],[right])[0].page,null);
+  }
+  assert.equal(match([wired],[page(bus(0))])[0].page,1);
+  const independent = ["U2404","CFG_BOOT_SPI_MISO","CTRL_MCU_EEPROM_WP","FLASH_BOOT_CS"];
+  const revised = page([...independent,...bus(0)]);
+  assert.equal(match([page(independent)],[revised])[0].page,1);
+  assert.equal(match([revised],[page(independent)])[0].page,1);
+  assert.equal(match([wired],[page(["C0_DDR5_0_VREF"])])[0].page,null);
+});
+
+test("DQS true and complement labels must count the same as the P and N pair", () => {
+  const page = (owner, ends) => {
+    const nets = Array.from({length:20}, (_,i) => "C"+owner+"_DDR5_0_"+(i%2?"DQ":"CA")+i);
+    const other = 1-owner;
+    for (let i=0;i<3;i++) for (const end of ends) nets.push("C"+other+"_DDR5_0_DQS"+i+"_"+end);
+    return sheet("DDR5 SIGNALS","field",[...Array.from({length:32},(_,i)=>"U"+(5100+i)),...nets],17);
+  };
+  for (const ends of [["P","N"],["T","C"]]) {
+    assert.equal(match([page(0,ends)],[page(1,ends)])[0].page,null);
+    assert.equal(match([page(0,ends)],[page(0,ends)])[0].page,1);
+  }
 });

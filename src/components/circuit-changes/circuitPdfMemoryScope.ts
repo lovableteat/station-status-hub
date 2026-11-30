@@ -3,6 +3,19 @@ import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 const genericNet = /^C(0|[1-9]\d?)_MEM_(?:[A-Z0-9]+_)*?(DQS?|CA)(?=\d|_|$)[A-Z0-9_]*$/;
 export const isGenericCircuitMemorySignal = (token: string) => genericNet.test(token);
 
+// These are silicon-side pin labels. Neither a pin nor its adjacent BGA ball
+// identifies the board routing attached to it. Recognise the pin map before
+// discarding short coordinates that elsewhere may really be component references.
+export const isCircuitMemoryPackagePin = (token: string) => /^DDR_XM\d+_B\d+D\d+(?:_[A-Z0-9]+)*$/.test(token);
+export const isCircuitMemoryPackageWord = (token: string, grid: boolean) =>
+  isCircuitMemoryPackagePin(token) || (grid && /^[A-HJ-NPRT-WY]{1,3}\d{1,3}$/.test(token));
+
+function memoryBinding(token: string) {
+  // JEDEC also labels the two wires of a clock or a data strobe true/complement.
+  // Only those functional names give a terminal T or C a differential meaning.
+  return token.replace(/_(?:P|N|POS|NEG)$/, "").replace(/(_(?:DQS|CK|CLK)\d*(?:_\d+)*)_[TC]$/, "$1");
+}
+
 interface Signals { nets: Set<string>; families: Set<string> }
 const signals = (): Signals => ({ nets: new Set(), families: new Set() });
 const substantial = (group: Signals) => group.nets.size >= 8 || (group.nets.size >= 5 && group.families.size >= 2);
@@ -35,7 +48,7 @@ function memoryNet(token: string) {
     cpu: match[1],
     domain: match[3].endsWith("DIMM") ? "DIMM" : match[3],
     family: signal[1],
-    net: token.replace(/_(?:P|N|POS|NEG)$/, ""),
+    net: memoryBinding(token),
   };
 }
 
@@ -76,7 +89,7 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
       const generic = genericNet.exec(token);
       if (generic) {
         const group = genericGroups.get(generic[1]) ?? signals();
-        group.nets.add(token.replace(/_(?:P|N|POS|NEG)$/, ""));
+        group.nets.add(memoryBinding(token));
         group.families.add(generic[2]);
         genericGroups.set(generic[1], group);
       }

@@ -1,5 +1,5 @@
 import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
-import { circuitMemoryEvidence, isGenericCircuitMemorySignal } from "./circuitPdfMemoryScope";
+import { circuitMemoryEvidence, isCircuitMemoryPackagePin, isCircuitMemoryPackageWord, isGenericCircuitMemorySignal } from "./circuitPdfMemoryScope";
 import { createCircuitSenseMatcher, isCircuitSenseResistor, needsVoltageSenseProof } from "./circuitPdfSensePair";
 import { circuitRailBank, identifyCircuitRailBanks, isRailBankPair } from "./circuitPdfRailBanks";
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
@@ -168,6 +168,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     return sheet.tokens.filter(token => !isGenericCircuitMemorySignal(token) && !captions.has(circuitSheetTitleKey(token)));
   };
   const base = baseline.map(bodyWords), work = working.map(bodyWords);
+  const baseGrids = base.map(page => page.some(isCircuitMemoryPackagePin));
   const sense = createCircuitSenseMatcher(baseline, working);
   const memory = circuitMemoryEvidence(baseline, working);
   const baseBanks = baseline.map(circuitRailBank), workBanks = working.map(circuitRailBank);
@@ -216,11 +217,12 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const entries = titleIndex.get(title.key) ?? [];
     entries.push(index); titleIndex.set(title.key,entries);
   }});
-  const baseIdentifiers = base.map(tokens=>new Set(tokens.filter(circuitIdentifier)));
+  const baseIdentifiers = base.map((tokens, i)=>new Set(tokens.filter(token =>
+    !isCircuitMemoryPackageWord(token, baseGrids[i]) && circuitIdentifier(token))));
   const baseInstances = base.map(drawingInstances);
   const refdes = (token:string) => /^[URCQLDJFK]\d{2,6}(?:_[A-Z]\d+)?$/.test(token) || isCircuitSenseResistor(token);
   const refOwners = new Map<string,number[]>();
-  const baseRefs=base.map(tokens=>new Set(tokens.filter(refdes)));
+  const baseRefs=base.map((tokens, i)=>new Set(tokens.filter(token => !isCircuitMemoryPackageWord(token, baseGrids[i]) && refdes(token))));
   baseRefs.forEach((refs,i)=>{ for(const ref of refs) {
     const owners=refOwners.get(ref) ?? [];owners.push(i);refOwners.set(ref,owners);
   }});
@@ -251,9 +253,12 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const baseCoverage = new Float64Array(base.length), workCoverage = new Float64Array(base.length);
     const common = new Uint32Array(base.length), labelled = new Uint8Array(base.length);
     const commonNets = new Uint32Array(base.length);
-    const workIdentifiers = [...new Set(page.filter(circuitIdentifier))];
+    const workGrid = page.some(isCircuitMemoryPackagePin);
+    const distinctWords = page.filter(token => !isCircuitMemoryPackageWord(token, workGrid));
+    const workIdentifiers = [...new Set(distinctWords.filter(circuitIdentifier))];
     const workInstances = drawingInstances(page);
-    const workRefs = [...new Set(page.filter(refdes))];
+    const workRefs = [...new Set(distinctWords.filter(refdes))];
+    const commonNonPackage = new Uint32Array(base.length);
     const refVotes = new Map<number,number>();
     for(const ref of workRefs) {const owners=refOwners.get(ref);if(owners?.length===1) refVotes.set(owners[0],(refVotes.get(owners[0])??0)+1);}
     const dominantRefSheet = [...refVotes].find(([,count])=>count>=2 && count/workRefs.length>.66)?.[0];
@@ -270,7 +275,10 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       for (const [i, other] of index.get(token) ?? []) {
         scores[i] += value * other;
         baseCoverage[i] += other * other; workCoverage[i] += value * value; common[i]++;
-        if (namedNet) commonNets[i]++;
+        if (!isCircuitMemoryPackageWord(token, workGrid || baseGrids[i])) {
+          commonNonPackage[i]++;
+          if (namedNet) commonNets[i]++;
+        }
         if (!/^[A-Z]\d{1,2}$/.test(token) && token.length >= 3) labelled[i] = 1;
       }
     }
@@ -322,6 +330,9 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         best.disputed = true;
         remember(memoryDispute.dispute);
         continue;
+      }
+      if (common[i] > 0 && !commonNonPackage[i]) {
+        best.disputed = true; remember("兩頁只有相同的封裝腳名或球位，缺少可核對的板上元件或網名"); continue;
       }
       if (workingConflict) { best.disputed = true; remember("比對版圖名與圖面標示衝突"); continue; }
       if (baseline[i].isIndex !== working[j].isIndex) { remember("一側為目錄，另一側為圖紙"); continue; }
