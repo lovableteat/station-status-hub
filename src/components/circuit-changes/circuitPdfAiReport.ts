@@ -6,10 +6,13 @@
 import { CIRCUIT_AI_CATEGORY_LABELS, hasOldCircuitLocalEvidence, isCircuitReportIdentical, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import { isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
 import type { CircuitCropRect } from "./circuitPdf";
+import { pairEvidenceColumns, pairEvidenceValues, projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 
 export interface CircuitAiReportPage {
   workingPage: number;
   officialPage: number | null;
+  /** Evidence from the mapping used for this export; older callers can omit it. */
+  pairing?: CircuitPairEvidence | null;
   /** The current saved result of the page, when there is one. */
   report?: CircuitPdfAiReviewReport;
   /** Why the page has no result, when the last run failed on it. */
@@ -90,7 +93,8 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     const findings = report ? allCircuitReportFindings(report) : [];
     const state = (category: keyof typeof CIRCUIT_AI_CATEGORY_LABELS) => { const check = report?.checks.find(item => item.category === category); return check ? `${CHECK_LABELS[check.state]}：${check.note}` : ""; };
     pageRows.push([page.workingPage, page.officialPage ?? "無", label, method, report?.summary ?? "", state("connectivity"), state("net-name"), state("label-name"),
-      report ? findings.filter(finding => !isCircuitReferenceFinding(finding)).length : "", report?.modelLabel ?? "", report ? taipei(report.createdAt) : "", report?.generatedBy ?? "", page.error ?? ""]);
+      report ? findings.filter(finding => !isCircuitReferenceFinding(finding)).length : "", report?.modelLabel ?? "", report ? taipei(report.createdAt) : "", report?.generatedBy ?? "", page.error ?? "",
+      ...pairEvidenceValues(projectPairEvidence(page.workingPage, page.officialPage, page.pairing))]);
     if (!report) continue;
     models.add(report.modelLabel);
     totals.inputTokens += report.usage?.input ?? 0; totals.outputTokens += report.usage?.output ?? 0;
@@ -126,7 +130,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     ["說明", "本機分別核對可讀文字與可對齊的圖形。圖形無法可靠疊合時會標示待核對。PDF 顯示的是圖面內容；電氣連接仍需另行驗證。"],
   ];
   return { title: `線路圖新舊版比對報告：${workingName}`, summary,
-    pageHeader: ["比對版頁", "基準版頁", "結果", "方式", "摘要", "連接性", "Net 名稱", "元件／接腳名稱", "差異數", "模型", "比對時間（台北）", "操作者", "失敗原因"], pageRows,
+    pageHeader: ["比對版頁", "基準版頁", "結果", "方式", "摘要", "連接性", "Net 名稱", "元件／接腳名稱", "差異數", "模型", "比對時間（台北）", "操作者", "失敗原因", ...pairEvidenceColumns], pageRows,
     findingHeader: ["比對版頁", "基準版頁", "編號", "類別", "優先", "確定程度", "差異", "位置", "基準版證據", "比對版證據", "核對建議", "方式", "人工判讀", "人工備註", "判讀人", "判讀時間（台北）", "基準版圖框（左、上、寬、高 %）", "比對版圖框（左、上、寬、高 %）"], findingRows,
     markedPages, totals };
 }

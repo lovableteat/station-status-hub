@@ -65,7 +65,7 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
 
   const sheets = workbook.addWorksheet("各頁結果", { views: [{ state: "frozen", ySplit: 1 }] });
   sheets.addRow(data.pageHeader); sheets.addRows(data.pageRows);
-  sheets.columns.forEach((column, index) => { column.width = [10, 10, 26, 16, 70, 44, 44, 44, 9, 28, 22, 18, 44][index]; });
+  sheets.columns.forEach((column, index) => { column.width = [10, 10, 26, 16, 70, 44, 44, 44, 9, 28, 22, 18, 44, 12, 40, 24, 40, 18, 40, 18, 18, 18][index]; });
   sheets.autoFilter = { from: "A1", to: { row: Math.max(1, sheets.rowCount), column: data.pageHeader.length } };
 
   for (const sheet of workbook.worksheets) sheet.eachRow(row => row.eachCell(cell => { cell.font = { name: "Calibri", size: 11 }; cell.alignment = { vertical: "top", wrapText: true }; }));

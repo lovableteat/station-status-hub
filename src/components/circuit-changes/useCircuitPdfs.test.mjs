@@ -15,7 +15,7 @@ const json = value => JSON.parse(JSON.stringify(value));
 const wait = ms => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 
 /** The hook with an in-memory store standing in for the shared row and the PDF bucket. */
-async function mount({ stored = null, props: overrides = {}, store: shared, localPosition, pageTokens } = {}) {
+async function mount({ stored = null, props: overrides = {}, store: shared, localPosition, pageTokens, openPdf } = {}) {
   const window = browser();
   if (localPosition) window.localStorage.setItem(`circuit-pdf-position:v1:${overrides.userId || "qa-A"}:board`, JSON.stringify(localPosition));
   const store = shared || { row: stored, saves: [], uploads: [], removed: [], failNext: null, files: new Map() };
@@ -32,7 +32,13 @@ async function mount({ stored = null, props: overrides = {}, store: shared, loca
   };
   const render = {
     isPdfFile: async file => /\.pdf$/.test(file.name),
-    openCircuitPdf: async bytes => { const pages = Number(/pages=(\d+)/.exec(new TextDecoder().decode(bytes))?.[1] || 1); return { numPages: pages, destroy: async () => {}, getPage: async n => ({ getTextContent: async () => ({ items: (pageTokens?.(pages, n) ?? []).map(str => ({ str })) }) }) }; },
+    openCircuitPdf: openPdf ?? (async bytes => {
+      const pages = Number(/pages=(\d+)/.exec(new TextDecoder().decode(bytes))?.[1] || 1);
+      return { numPages: pages, destroy: async () => {}, getPage: async n => ({
+        getViewport: () => ({width:1000,height:1000,convertToViewportPoint:(x,y)=>[x,1000-y]}),
+        getTextContent: async () => ({items:(pageTokens?.(pages,n) ?? []).map((str,i)=>({str,width:50,height:10,transform:[10,0,0,10,200,700-i*40]}))}),
+      }) };
+    }),
   };
   const officialStorage = {
     loadCircuitPdfOfficial: async () => store.official || null,
@@ -278,4 +284,159 @@ test("the live hook reads both 374/185-page PDFs before exposing numbered compar
     assert.equal(view.model.comparePageFor(12), 24);
     assert.equal(view.model.comparePageFor(185), 370);
   } finally { await view.unmount(); }
+});
+
+const openReal = async bytes => {
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  return getDocument({data:new Uint8Array(bytes.slice(0)),useSystemFonts:true}).promise;
+};
+
+function makeDrawing(name, sheets) {
+  const { jsPDF } = require("jspdf");
+  const drawing = new jsPDF({ unit:"pt",format:[800,540],orientation:"landscape" });
+  sheets.forEach((sheet,i) => {
+    if(i) drawing.addPage();
+    drawing.setFontSize(9);
+    if(sheet.body) {
+      drawing.text(sheet.body,90,162);
+      drawing.text(`${sheet.body}_ENABLE`,90,184);
+      drawing.text(`${sheet.body}_SENSE`,140,210);
+    }
+    if(sheet.title) drawing.text(`Sheet Title: ${sheet.title}`,520,480);
+    if(sheet.printed) drawing.text(`Page ${sheet.printed} of 110`,600,510);
+    sheet.draw?.(drawing);
+  });
+  return new File([drawing.output("arraybuffer")],name,{type:"application/pdf"});
+}
+
+async function untilMatched(view) {
+  for(let i=0;i<180 && (!view.model.activePdf || !view.model.comparePdf || view.model.alignment.aligning);i++) await wait(25);
+  assert.ok(view.model.activePdf && view.model.comparePdf && !view.model.alignment.aligning);
+}
+
+test("actual reordered PDFs with equal page counts use title, printed page and contents; manual pins affect only one sheet", async () => {
+  const base = doc("real-base", "2026-11-24", {pages:4}), work=doc("real-work","2026-11-25",{pages:4});
+  const alpha={title:"SERDES BANK A",printed:11,body:"TX_ALPHA"}, beta={title:"POWER RAIL",printed:52,body:"VBAT_BETA"}, gamma={title:"PCIE ROOT COMPLEX",printed:66,body:"LANE_GAMMA"};
+  const files=new Map([[base.path,makeDrawing(base.name,[alpha,beta,gamma,{title:"LEGACY GATE",printed:85,body:"OLD_GATE"}])],
+    [work.path,makeDrawing(work.name,[gamma,{title:"NEW CONTROL",printed:88,body:"NEW_CONTROL_BLOCK"},{title:"NEW POWER",printed:93,body:"NEW_SUPPLY"},alpha])]]);
+  const view=await mount({store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]},openPdf:openReal});
+  try {
+    await untilMatched(view);
+    assert.deepEqual([1,2,3,4].map(n=>view.model.comparePageFor(n)),[3,0,0,1]);
+    const first=view.model.matchFor(1);
+    assert.equal(first.page,3);assert.equal(first.title,gamma.title);assert.equal(first.baselineTitle,gamma.title);
+    assert.equal(first.printedPage,66);assert.equal(first.baselinePrintedPage,66);assert.match(first.reason,/^title-and-/);
+    assert.equal(view.model.matchFor(2).page,null);
+    act(()=>{view.model.goTo(2);view.model.setComparePage(2);});
+    const manual=view.model.alignment.match;
+    assert.equal(manual.reason,"manual");assert.equal(manual.baselineTitle,beta.title);assert.equal(manual.baselinePrintedPage,52);
+    assert.equal(view.model.comparePageFor(3),0,"the next unrelated page has the same old unresolved offset but no pin");
+    const snapshot=view.model.alignmentKey;
+    assert.deepEqual(Array.from(view.model.matchSubset([4,2,1]),m=>m.page),[1,null,3],"preview ignores pin W2→B2 and preserves user-selected order");
+    for(const invalid of [[],[0],[5],[1.5],[3,3]]) assert.throws(()=>view.model.matchSubset(invalid));
+    assert.equal(view.model.alignmentKey,snapshot);assert.equal(view.model.alignment.match.reason,"manual");
+    act(()=>{view.model.goTo(3);view.model.setComparePage(2);});
+    assert.equal(view.model.comparePageFor(2),0);assert.equal(view.model.matchFor(3).reason,"conflict");
+    act(()=>view.model.swapComparison());await untilMatched(view);
+    assert.equal(view.model.comparePageFor(2),0);assert.equal(view.model.matchFor(2).reason,"conflict","swapping a collision cannot invent its inverse");
+    act(()=>view.model.swapComparison());await untilMatched(view);
+    assert.equal(view.model.matchFor(2).reason,"conflict","round trip preserves both original conflicting pins");
+    act(()=>view.model.goTo(3));
+    act(()=>view.model.clearComparePin());
+    assert.equal(view.model.comparePageFor(2),2);assert.equal(view.model.comparePageFor(3),0);
+    act(()=>view.model.goTo(2));act(()=>view.model.clearComparePin());
+    assert.equal(view.model.comparePage,0);
+  } finally {await view.unmount();}
+});
+
+test("four-column contents attach names only by actual printed page in a reordered PDF subset", async () => {
+  const {readCircuitPdfSheetIdentities}=loader()("src/components/circuit-changes/circuitPdfSheetReader.ts");
+  const toc={printed:1,draw(pdf){
+    pdf.setFontSize(18);pdf.text("TABLE OF CONTENTS",90,43);
+    pdf.setFontSize(8);
+    const columns=[[["2","CONNECTORS"],["3","MEMORY"]],[["11-13","CLOCK ROUTING"],["15","RESET"]],
+      [["30","BOOT STRAPS"],["31","ANALOG POWER"]],[["69","PCIE IO"],["71","MANAGEMENT"]]];
+    columns.forEach((entries,i)=>{
+      const x=20+i*196;
+      pdf.text("Page",x,105);pdf.text("Description",x+39,105);
+      entries.forEach(([printed,title],j)=>{pdf.text(printed,x,129+j*19);pdf.text(title,x+39,129+j*19);});
+    });
+  }};
+  const drawings=[toc,{printed:69,body:"REFCLK_INPUT"},{printed:12,body:"DISTRIBUTION"},
+    {printed:3,body:"MEMORY_DATA"},{body:"BODY_WITHOUT_PRINTED_ID"},{printed:31,body:"ADC_INPUT"}];
+  const file=makeDrawing("short-set.pdf",drawings);
+  const pdf=await openReal(await file.arrayBuffer());
+  try {
+    const sheets=await readCircuitPdfSheetIdentities(pdf,new AbortController().signal);
+    assert.equal(sheets[0].isIndex,true);
+    assert.deepEqual(Array.from(sheets.slice(1),s=>[s.printedPage,s.title]),[[69,"PCIE IO"],[12,"CLOCK ROUTING"],[3,"MEMORY"],[null,""],[31,"ANALOG POWER"]]);
+  } finally {await pdf.destroy();}
+  const base=doc("contents-base","2026-11-24",{pages:3}),work=doc("contents-work","2026-11-25",{pages:drawings.length});
+  const files=new Map([[work.path,file],[base.path,makeDrawing(base.name,[{title:"MEMORY",printed:3,body:"MEMORY_DATA"},
+    {title:"PCIE IO",printed:69,body:"REFCLK_INPUT"},{title:"CLOCK ROUTING",printed:12,body:"DISTRIBUTION"}])]]);
+  const view=await mount({openPdf:openReal,store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]}});
+  try {
+    await untilMatched(view);
+    assert.equal(view.model.matchFor(2).title,"PCIE IO");
+    const without=view.model.matchSubset([3,2]);
+    assert.deepEqual(Array.from(without,m=>[m.title,m.reason,m.page]),[["","content",3],["","content",2]]);
+    const withIndex=view.model.matchSubset([2,1,3]);
+    assert.equal(withIndex[0].title,"PCIE IO");assert.equal(withIndex[2].title,"CLOCK ROUTING");
+    assert.equal(withIndex[0].titleSource,"contents");assert.equal(view.model.matchFor(2).titleSource,"contents");
+  } finally {await view.unmount();}
+});
+
+test("positioned PDF.js text uses the displayed rotation and crop origin", async () => {
+  const {jsPDF}=require("jspdf"), {readCircuitPageTexts}=loader()("src/components/circuit-changes/circuitPdfPageText.ts");
+  const file=new jsPDF({unit:"pt",format:[600,400],orientation:"landscape"});
+  file.setFontSize(10);file.text("CPU_BANK",420,260);
+  file.internal.getCurrentPageInfo().pageContext.cropBox={bottomLeftX:10,bottomLeftY:20,topRightX:590,topRightY:390};
+  file.internal.events.subscribe("putPage",()=>file.internal.write("/Rotate 90"));
+  const pdf=await openReal(file.output("arraybuffer"));
+  try {
+    const items=await readCircuitPageTexts({pdf,page:1},new AbortController().signal,true);
+    const item=items.find(t=>t.str==="CPU_BANK");
+    assert.ok(item);assert.ok(Math.abs(item.x-120/370)<1e-6);assert.ok(Math.abs(item.y-410/580)<1e-6);
+    assert.ok(Math.abs(item.width-10/370)<1e-6);assert.ok(item.height>.08 && item.height<.12);
+  } finally {await pdf.destroy();}
+});
+
+test("an unreadable sheet leaves its neighbours and a cancelled read never completes", async () => {
+  const {readCircuitPdfSheetIdentities}=loader()("src/components/circuit-changes/circuitPdfSheetReader.ts");
+  const file=makeDrawing("read-retry.pdf",[{title:"BANK ALPHA",printed:2},{title:"BANK BETA",printed:3},{title:"BANK GAMMA",printed:4}]);
+  const source=await openReal(await file.arrayBuffer());
+  try {
+    const failed=[], controller=new AbortController();
+    const partial={numPages:3,getPage:n=>n===2?Promise.reject(Error("temporary PDF read failure")):source.getPage(n)};
+    const sheets=await readCircuitPdfSheetIdentities(partial,controller.signal,n=>failed.push(n));
+    assert.deepEqual(failed,[2]);assert.deepEqual(Array.from(sheets,s=>s.title),["BANK ALPHA","","BANK GAMMA"]);
+    const seen=[];
+    const interrupted={numPages:3,getPage:n=>{seen.push(n);controller.abort();return source.getPage(n);}};
+    await assert.rejects(readCircuitPdfSheetIdentities(interrupted,controller.signal),e=>e.name==="AbortError");
+    assert.deepEqual(seen,[1]);
+  } finally {await source.destroy();}
+});
+
+test("reopening retries a partial page-index read and reuses complete immutable document identities", async () => {
+  const base=doc("retry-base","2026-11-24",{pages:3}),work=doc("retry-work","2026-11-25",{pages:2});
+  const sheets=[{title:"INPUT BUFFER",printed:32,body:"BUFFER_IN"},{title:"USB CONTROLLER",printed:41,body:"USB_CTRL"}, {title:"MEMORY PHY",printed:67,body:"DDR_DATA"}];
+  const files=new Map([[base.path,makeDrawing(base.name,sheets)],[work.path,makeDrawing(work.name,[sheets[2],sheets[1]])]]);
+  const reads={2:0,3:0};
+  let fail=true;
+  const openPdf=async bytes=>{
+    const pdf=await openReal(bytes);
+    return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:async n=>{
+      reads[pdf.numPages]++;
+      if(fail && pdf.numPages===3 && n===2) {fail=false;throw Error("temporary");}
+      return pdf.getPage(n);
+    }};
+  };
+  const view=await mount({openPdf,store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]}});
+  try {
+    await untilMatched(view);assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[3,0]);assert.deepEqual(reads,{2:2,3:3});
+    await view.update({open:false});await view.update({open:true});
+    await untilMatched(view);assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[3,2]);assert.deepEqual(reads,{2:2,3:6});
+    await view.update({open:false});await view.update({open:true});
+    await untilMatched(view);assert.equal(view.model.comparePageFor(1),3);assert.deepEqual(reads,{2:2,3:6});
+  } finally {await view.unmount();}
 });

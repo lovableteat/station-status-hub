@@ -12,6 +12,43 @@ const same = { fullPaint: { state: "equal", width: 800, height: 600 }, textCompa
 const changed = { ...same, textChanges: [{ kind: "changed", before: item("USB_DP", 0.3, 0.2), after: item("USB_D_P", 0.3, 0.2) }], regions: [{ box: { x: 0.6, y: 0.6, width: 0.1, height: 0.02 }, base: false, work: true }] };
 const local = (page, diff) => k.buildCircuitLocalReport({ official: side("official", page), working: side("working", page), userName: "RD", diff });
 
+test("sampled pages preserve the supplied physical order and reject unsupported input", () => {
+  const { parseSubsetPages } = load("src/components/circuit-changes/circuitPdfSubsetInput.ts");
+  assert.deepEqual(plain(parseSubsetPages("１７９，57、172", 185).pages), [179, 57, 172]);
+  for (const value of ["", "2,02", "4,,5", "4–5", "0", "186", Array.from({ length: 21 }, (_, i) => i + 1).join(",")]) {
+    assert.equal(typeof parseSubsetPages(value, 185).error, "string", value);
+  }
+});
+
+test("drawing titles are verbatim in Excel and both title sources survive manual and automatic pairing", () => {
+  const { projectPairEvidence, pairEvidenceValues } = load("src/components/circuit-changes/circuitPdfPairEvidence.ts");
+  const e = { page: 41, title: "LINK GROUP", baselineTitle: "041_LINK_GROUP", printedPage: null, baselinePrintedPage: 41, titleSource: "field", baselineTitleSource: "contents", reason: "manual" };
+  const view = projectPairEvidence(44, 41, e);
+  assert.deepEqual(plain([view.working.pdfPage, view.official.pdfPage, view.working.printedPage, view.official.printedPage]), [44, 41, null, "41"]);
+  assert.deepEqual(plain(pairEvidenceValues(view).slice(3)), ["041_LINK_GROUP", "41", "LINK GROUP", "", "目錄", "圖框"]);
+  const mystery = projectPairEvidence(44, 41, { ...e, reason: "future", titleSource: "unknown" });
+  assert.match(mystery.reasonText, /人工核對/);
+  assert.equal(mystery.working.titleSource, "");
+});
+
+test("pair evidence in the report separates physical, printed and unmatched sheet identities", () => {
+  const base = { page: 83, title: "=RAIL_C1", baselineTitle: "+RAIL_C1", printedPage: 3, baselinePrintedPage: 17, reason: "title-and-content" };
+  const entries = [
+    { workingPage: 5, officialPage: 83, pairing: base },
+    { workingPage: 6, officialPage: null, pairing: { ...base, page: null, reason: "ambiguous" } },
+    { workingPage: 7, officialPage: 4 },
+    { workingPage: 8, officialPage: 22, pairing: base },
+  ];
+  const data = k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "", generatedAt: "", pages: entries });
+  assert.deepEqual(plain(data.pageRows.map(row => row.slice(0, 2))), [[5, 83], [6, "無"], [7, 4], [8, 22]]);
+  const [paired, unmatched, old, stale] = data.pageRows.map(row => row.slice(13).map(String));
+  assert.ok(paired.includes("=RAIL_C1") && paired.includes("+RAIL_C1") && paired.includes("3") && paired.includes("17"));
+  assert.ok(unmatched.includes("=RAIL_C1") && !unmatched.includes("+RAIL_C1") && !unmatched.includes("17"));
+  assert.ok(old.every(cell => cell !== "4" && cell !== "7"), "legacy physical pages must never be substituted for printed pages");
+  assert.ok(!stale.includes("+RAIL_C1") && !stale.includes("17"), "evidence for page 83 cannot be attached to displayed page 22");
+  for (const row of data.pageRows) assert.equal(row.length, data.pageHeader.length);
+});
+
 test("unassigned 10k labels on a redrawn CPU sheet remain visible as an uncertain difference", () => {
   const tenK = item("10K", .31, .46);
   const report = local(159, { ...same, redrawn: "layout", graphicsComparable: false, contentChanges: [],

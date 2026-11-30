@@ -89,5 +89,5 @@ export function CircuitPdfAiReviewSession({ open, onOpenChange, seriesId, userId
   if (!validSources || loaded !== scope) return <Dialog open onOpenChange={onOpenChange}><DialogContent><DialogTitle>AI 比對新舊版</DialogTitle><DialogDescription>{!validSources ? "請先開啟兩份不同的 PDF。" : error || "正在讀取這兩個版本的初審紀錄…"}</DialogDescription>{error && <Button type="button" onClick={() => setRetry(value => value + 1)}>重試讀取</Button>}</DialogContent></Dialog>;
   return <CircuitPdfAiReview open onOpenChange={onOpenChange} official={baseline} working={working} userName={userName} disabled={readOnly} historyOnlyReason={pdfs.localIdentityWarning}
     savedReport={rows.find(row => row.report.key === key)?.report} previousReports={rows.map(row => row.report)} onSave={save} focusFinding={focusFinding}
-    allPages={{ officialOffset, officialPageFor: matchedPageFor, mappingKey, onLoadPage: loadPage, onSave: savePage, onLoadAll: loadAll }} />;
+    allPages={{ officialOffset, officialPageFor: matchedPageFor, matchFor: pdfs.matchFor, mappingKey, onLoadPage: loadPage, onSave: savePage, onLoadAll: loadAll }} />;
 }

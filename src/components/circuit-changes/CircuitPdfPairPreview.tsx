@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { ChevronLeft, ChevronRight, Download } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
+import { CircuitPdfSubsetPreview } from "./CircuitPdfSubsetPreview";
+import type { CircuitPairEvidence, PairEvidenceView } from "./circuitPdfPairEvidence";
+
+interface PairPreviewProps {
+  workingCount: number;
+  currentPage: number;
+  baselineCount: number;
+  aligning: boolean;
+  getRow: (page: number) => PairEvidenceView;
+  matchSubset?: (pages: readonly number[]) => CircuitPairEvidence[];
+}
+
+const clampPage = (value: number, count: number) => Math.min(Math.max(1, Math.trunc(value) || 1), Math.max(1, count));
+
+export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount, aligning, getRow, matchSubset }: PairPreviewProps) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(currentPage);
+  const [draft, setDraft] = useState(String(currentPage));
+  const [progress, setProgress] = useState<number | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  function go(value: number) {
+    const next = clampPage(value, workingCount); setPage(next); setDraft(String(next));
+  }
+  function toggle(event: SyntheticEvent<HTMLDetailsElement>) {
+    const next = event.currentTarget.open;
+    if (next && !open) go(currentPage);
+    setOpen(next);
+  }
+  async function download() {
+    if (busy.current || aligning || workingCount < 1) return;
+    busy.current = true; setProgress(0); setNotice(""); setError("");
+    try {
+      const { buildPairWorkbook } = await import("./circuitPdfPairWorkbook");
+      const buffer = await buildPairWorkbook(workingCount, baselineCount, getRow, done => { if (mounted.current) setProgress(done); });
+      if (!mounted.current) return;
+      const url = URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = "圖頁配對清單.xlsx"; anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(`已下載全部 ${workingCount} 頁的配對清單。`);
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : "下載失敗，請再試一次。");
+    } finally { busy.current = false; if (mounted.current) setProgress(null); }
+  }
+  return <details className="circuit-pair-preview" onToggle={toggle}>
+    <summary>配對依據 <small>比對版 {workingCount} 頁 · 基準版 {baselineCount} 頁</small></summary>
+    {open && <div className="circuit-pair-preview-body">
+      {aligning ? <p role="status">正在辨認圖名與圖內內容…</p> : <>
+        <div className="circuit-pair-controls">
+          <nav aria-label="配對依據換頁">
+            <Button type="button" variant="outline" aria-label="上一個配對頁" disabled={page <= 1} onClick={() => go(page - 1)}><ChevronLeft /></Button>
+            <label>比對版 PDF 頁 <input aria-label="預覽比對版 PDF 頁" type="number" min={1} max={workingCount} inputMode="numeric" value={draft}
+              onChange={event => setDraft(event.target.value)} onBlur={() => go(Number(draft) || page)}
+              onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); go(Number(draft) || page); } }} /></label>
+            <Button type="button" variant="outline" aria-label="下一個配對頁" disabled={page >= workingCount} onClick={() => go(page + 1)}><ChevronRight /></Button>
+          </nav>
+          <Button type="button" variant="outline" disabled={progress !== null} aria-busy={progress !== null} onClick={() => void download()}>
+            <Download />{progress !== null ? `製作中 ${progress}／${workingCount}` : "下載配對清單"}
+          </Button>
+        </div>
+        <CircuitPdfPairEvidence value={getRow(page)} />
+        {matchSubset && <CircuitPdfSubsetPreview workingCount={workingCount} matchSubset={matchSubset} />}
+        {notice && <p role="status">{notice}</p>}{error && <p role="alert">{error}</p>}
+      </>}
+    </div>}
+  </details>;
+}

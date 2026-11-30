@@ -4,9 +4,11 @@
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
+import { readCircuitPageTexts } from "./circuitPdfPageText";
+export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
   circuitInkDifferenceShare, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
-  type CircuitDiffText, type CircuitGraphicRegion, type CircuitLocalPageDiff,
+  type CircuitGraphicRegion, type CircuitLocalPageDiff,
 } from "./circuitPdfLocalDiff";
 
 export interface CircuitDiffPageSource { pdf: PDFDocumentProxy; page: number }
@@ -31,28 +33,6 @@ async function drawingFilter(source: CircuitDiffPageSource): Promise<PaintFilter
  * sheet size; very large sheets are held to LONG_EDGE_MAX so the comparison still fits in memory.
  */
 const DENSITY = 1.5, LONG_EDGE_MAX = 3600;
-
-/** The strings of one page with their boxes as fractions of the page, rotation included. */
-export async function readCircuitPageTexts({ pdf, page: pageNumber }: CircuitDiffPageSource, signal?: AbortSignal): Promise<CircuitDiffText[]> {
-  signal?.throwIfAborted();
-  const page = await pdf.getPage(pageNumber);
-  const viewport = page.getViewport({ scale: 1 });
-  const content = await page.getTextContent();
-  signal?.throwIfAborted();
-  const items: CircuitDiffText[] = [];
-  for (const item of content.items) {
-    if (!("str" in item) || !item.str.trim()) continue;
-    const [a, b, c, d, e, f] = item.transform as number[];
-    const along = Math.hypot(a, b), up = Math.hypot(c, d);
-    if (!along || !up) continue;
-    const ux = a / along * item.width, uy = b / along * item.width, vx = c / up * item.height, vy = d / up * item.height;
-    const corners = [[e, f], [e + ux, f + uy], [e + vx, f + vy], [e + ux + vx, f + uy + vy]].map(([x, y]) => viewport.convertToViewportPoint(x, y));
-    const xs = corners.map(point => point[0]), ys = corners.map(point => point[1]);
-    const left = Math.min(...xs), top = Math.min(...ys);
-    items.push({ str: item.str, x: left / viewport.width, y: top / viewport.height, width: (Math.max(...xs) - left) / viewport.width, height: (Math.max(...ys) - top) / viewport.height });
-  }
-  return items;
-}
 
 const hasInk = (pixels: Uint8ClampedArray, offset: number) => pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 750;
 const wholePage = { x: 0, y: 0, width: 1, height: 1 };

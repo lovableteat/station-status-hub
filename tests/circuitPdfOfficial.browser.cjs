@@ -6,6 +6,7 @@ const { createRequire } = require('node:module');
 const { jsPDF } = require('jspdf');
 const { chromium } = createRequire(path.resolve(process.env.AUDIT_QA_DIR || '../qa-tools', 'package.json'))('playwright');
 const { createCircuitChangesServer } = require('./support/circuitChangesServer.cjs');
+const { verifyCrossTemplate } = require('./support/circuitPdfCrossTemplateFixture.cjs');
 const evidence = path.resolve(process.env.CIRCUIT_OFFICIAL_EVIDENCE_DIR || '../circuit-official-evidence');
 const dialog = page => page.getByTestId('circuit-changes-dialog');
 const panel = page => page.getByTestId('circuit-pdf-panel');
@@ -77,7 +78,8 @@ async function managerFits(page, label) {
 (async () => {
   fs.mkdirSync(evidence, { recursive: true });
   const files = ['Official_20261101.pdf', 'Working_20261108.pdf', 'Working_20261109.pdf'].map(name => path.join(evidence, name));
-  files.forEach((filename, index) => fs.writeFileSync(filename, schematic(index ? `WORKING ${index}` : 'OFFICIAL')));
+  const crossTemplateOnly = process.argv.includes('--cross-template');
+  if (!crossTemplateOnly) files.forEach((filename, index) => fs.writeFileSync(filename, schematic(index ? `WORKING ${index}` : 'OFFICIAL')));
   const fixture = createCircuitChangesServer(), report = { result: 'running', checks: [] };
   const at = '2026-11-09T00:00:00.000Z';
   for (const [id, title] of [['qa-group-a', 'QA 修改組 A'], ['qa-group-b', 'QA 修改組 B']]) fixture.state.sets.set(id, { id, seriesId: 'series:qa', workspaceId: 'bom:qa-board:v2:qa0002', projectId: 'qa-project', title, fromLabel: 'V1', toLabel: 'V2', createdAt: at, updatedAt: at, createdBy: '00000000-0000-4000-8000-000000000001' });
@@ -97,7 +99,7 @@ async function managerFits(page, label) {
     ] });
     await server.listen();
     const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
-    browser = await chromium.launch({ channel: 'chrome' });
+    browser = await chromium.launch({ channel: process.env.CI ? 'chromium' : 'chrome' });
     const registry = () => fixture.state.pdfRegistries.get('series:qa');
     const open = async (width, account = 'A') => {
       const context = await browser.newContext({ viewport: { width, height: 884 }, hasTouch: true, isMobile: width < 1024, reducedMotion: 'reduce', locale: 'zh-TW' }); contexts.push(context);
@@ -110,6 +112,17 @@ async function managerFits(page, label) {
       return { page, errors };
     };
     const desktop = await open(1440), page = desktop.page;
+    if (crossTemplateOnly) {
+      await verifyCrossTemplate(page, panel, dialog, rendered, evidence, () => fixture.state.pdfWrites);
+      assert.deepEqual(desktop.errors, []);
+      report.result = 'passed'; report.checks.push(
+        'separately formatted, renumbered and reordered 3-of-8 extract maps to 7, 2, 5, including a repeated title with distinct circuit content',
+        'desktop and 390px Chromium: both sheet titles, printed and PDF page numbers and all five missing sheets in the downloaded workbook',
+        'sampled preview preserves 3,1 ordering without changing the drawing page or writing the PDF registry',
+        'swapped DDR channels paired across file positions; title/circuit conflicts, reused printed number, unresolved repeated title and shared regulator across unrelated interfaces held for review',
+      );
+      console.log(JSON.stringify(report)); return;
+    }
     const versionManager = () => panel(page).getByRole('group', { name: 'PDF 清單（依圖面日期）' });
     await dialog(page).getByRole('tab', { name: /^官方版本/ }).click();
     await dialog(page).getByTestId('circuit-official-versions').getByText('還沒有設定', { exact: true }).waitFor();

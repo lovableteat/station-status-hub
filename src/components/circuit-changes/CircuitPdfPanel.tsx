@@ -15,6 +15,8 @@ import type { CircuitPdfInkStroke } from "./circuitPdfInk";
 import { CircuitPdfInkLayer, type CircuitPdfTool } from "./CircuitPdfInkLayer";
 import { useLinkedPdfViews } from "./useLinkedPdfViews";
 import { CircuitBusyIcon, CircuitProgress, CircuitSpinner } from "./CircuitFeedback";
+import { CircuitPdfPairPreview } from "./CircuitPdfPairPreview";
+import { projectPairEvidence } from "./circuitPdfPairEvidence";
 import { describeCircuitAiPage, hasUnverifiedCircuitGraphics } from "./circuitPdfAiReport";
 import type { CircuitPdfAiPageResult, CircuitPdfAiResults } from "./useCircuitPdfAiResults";
 import { circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
@@ -524,7 +526,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}
     onKeyDown={event => {
       const target = event.target as HTMLElement;
-      if (target.closest("input,textarea,select,.circuit-pdf-version-list")) return;
+      if (target.closest("input,textarea,select,.circuit-pdf-version-list,.circuit-pair-preview")) return;
       if (event.key === "ArrowLeft" || event.key === "PageUp") { event.preventDefault(); pdfs.goTo(page - 1); }
       else if (event.key === "ArrowRight" || event.key === "PageDown") { event.preventDefault(); pdfs.goTo(page + 1); }
     }}>
@@ -597,6 +599,9 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
       {!phone && finish("circuit-pdf-finish circuit-pdf-finish-toolbar")}
     </div>}
     {message && !versionsOpen && <p className="circuit-pdf-message" role="alert"><span>{message}</span><Button title="關閉這則訊息" type="button" variant="ghost" aria-label="關閉訊息" onClick={() => { setFailure(""); pdfs.clearError(); }}><X aria-hidden="true" /></Button></p>}
+    {mode === "ai" && active && compare && <CircuitPdfPairPreview key={`${active.id}:${compare.id}:${pdfs.alignmentKey}`}
+      workingCount={active.pages} baselineCount={compare.pages} currentPage={page} aligning={Boolean(alignment?.aligning || !pdfs.activePdf || !pdfs.comparePdf)}
+      getRow={target => projectPairEvidence(target, comparePageAt(target) || null, pdfs.matchFor?.(target))} matchSubset={pdfs.matchSubset} />}
     <div ref={stage} className="circuit-pdf-stage" tabIndex={0} aria-label={active ? `${circuitPdfVersionLabel(active)} 第 ${page} 頁` : "PDF 頁面"} data-crop={cropMode} data-compare={Boolean(compare)}>
       {pdfs.openError ? <div className="circuit-pdf-open-error" role="alert"><p>{pdfs.openError}</p>
         {pdfs.needsLocalFile ? <Button title="從這台電腦選同一個 PDF 檔開啟" type="button" onClick={() => localInput.current?.click()}>選擇檔案開啟</Button> : <Button title="重新讀取 PDF" type="button" variant="outline" onClick={() => void pdfs.reload()}>重試</Button>}

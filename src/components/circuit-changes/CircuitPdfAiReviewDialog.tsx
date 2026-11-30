@@ -13,6 +13,8 @@ import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
 import { CircuitPdfAiAnnotations } from "./CircuitPdfAiAnnotations";
 import { CircuitPdfAdditionalCandidates } from "./CircuitPdfAdditionalCandidates";
+import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
+import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 import "./circuitPdfAiReview.css";
 
 export interface CircuitPdfAiReviewProps {
@@ -30,6 +32,7 @@ export interface CircuitPdfAiReviewProps {
     officialOffset: number;
     /** The baseline page for each working page as matched on the drawing (0: none); replaces the single offset. */
     officialPageFor?: (workingPage: number) => number;
+    matchFor?: (workingPage: number) => CircuitPairEvidence | null | undefined;
     /** Changes when any page's match changes. */
     mappingKey?: string;
     onLoadPage: (workingPage: number) => Promise<void>;
@@ -448,7 +451,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       const pages: CircuitAiReportPage[] = Array.from({ length: workingCount }, (_, index) => {
         const workingPage = index + 1, mapped = officialPageFor(workingPage), matched = Number.isInteger(mapped) && mapped >= 1 && mapped <= officialCount;
         const row = batchRef.current.find(item => item.workingPage === workingPage);
-        return { workingPage, officialPage: matched ? mapped : null, error: row?.status === "failed" ? row.error : undefined,
+        return { workingPage, officialPage: matched ? mapped : null, pairing: allPages?.matchFor?.(workingPage), error: row?.status === "failed" ? row.error : undefined,
           report: matched ? latest.get(circuitPdfAiReviewKey({ officialVersionId: sourceOfficial.id, workingVersionId: sourceWorking.id, officialPage: mapped, workingPage })) : undefined };
       });
       const { exportCircuitPdfAiReport } = await import("./circuitPdfAiReportExport");
@@ -492,6 +495,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       {previousReports.some(item => item.key === key && item.id !== savedCurrent?.id) && <label className="circuit-pdf-ai-history">歷次 AI 初審<select title="查看這一對圖紙先前儲存的 AI 發現、人工判讀與備註" aria-label="歷次 AI 初審" value={historyId} disabled={busy} onChange={event => { if (dirty) { setError("請先儲存人工判讀，再切換初審紀錄。"); return; } const id = event.target.value; setHistoryId(id); setError(""); if (id) setResult(previousReports.find(item => item.id === id && item.key === key) ?? null); }}><option value="">目前結果</option>{previousReports.filter(item => item.key === key && item.id !== savedCurrent?.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString("zh-TW")} · {item.generatedBy} · {item.modelLabel}</option>)}</select></label>}
     </div>
     <main className="circuit-pdf-ai-body">
+      {working && validSources && <CircuitPdfPairEvidence value={projectPairEvidence(working.page, official?.page ?? null, allPages?.matchFor?.(working.page))} />}
       {allPages && validSources && <div className="circuit-pdf-ai-options" role="group" aria-label="比對方式">
         <label title="勾選後，差異頁及無法可靠比對圖形的頁面會交給所選 AI；取消可只用本機比對"><input type="checkbox" checked={useAi} disabled={disabled || busy} onChange={event => setUseAi(event.target.checked)} /><span>用 AI 複查差異與待核對頁<small>{model ? "只傳差異頁或無法確認的頁面" : "目前沒有可用的 AI 服務，只做本機比對"}</small></span></label>
         <label title="預設不打勾：比對過、已經有結果的頁會沿用，中斷後再按一次只做還沒比對的頁。打勾：全部重新比對"><input type="checkbox" checked={redo} disabled={disabled || busy} onChange={event => setRedo(event.target.checked)} /><span>比對過的頁也重新比對<small>不打勾時只做還沒有結果的頁</small></span></label>

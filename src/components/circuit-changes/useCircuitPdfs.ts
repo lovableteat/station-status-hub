@@ -8,9 +8,11 @@ import { isPdfFile, openCircuitPdf } from "./pdfRender";
 import { downloadCircuitPdf, loadCircuitPdfRegistry, saveCircuitPdfRegistry, uploadCircuitPdf } from "./pdfStorage";
 import { loadCircuitPdfOfficial, saveCircuitPdfOfficial, type CircuitPdfOfficial } from "./officialPdfStorage";
 import {
-  alignCircuitPdfPages, circuitAlignOffsets, clearCircuitAlignPin, invertCircuitAlignPins, normalizeCircuitAlignPins,
-  readCircuitPdfPageTokens, resolveCircuitPagePairs, setCircuitAlignPin, type CircuitAlignPin, type CircuitAlignSource,
+  circuitAlignOffsets, invertCircuitAlignPins, matchCircuitPdfSheets, normalizeCircuitAlignPins,
+  resolveCircuitPagePairs, setCircuitAlignPin, type CircuitAlignPin, type CircuitAlignSource, type CircuitPdfSheetMatch,
 } from "./circuitPdfAlign";
+import { readCircuitPdfRawSheetIdentities } from "./circuitPdfSheetReader";
+import { applyCircuitPdfContentsTitles, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 
 export interface CircuitPdfModel {
   registry: CircuitPdfRegistry; documents: CircuitPdfDocument[];
@@ -24,10 +26,13 @@ export interface CircuitPdfModel {
   /** The baseline page shown beside a working page (0: none). Pages are matched by content, then by the user's pins. */
   comparePageFor: (page: number) => number;
   /** How the baseline page on screen was found, and whether the two PDFs are still being read to match their pages. */
-  alignment: { source: CircuitAlignSource; offset: number | null; aligning: boolean; conflict?: boolean };
+  alignment: { source: CircuitAlignSource; offset: number | null; aligning: boolean; conflict?: boolean; match?: CircuitPdfSheetMatch };
+  matchFor: (workingPage: number) => CircuitPdfSheetMatch | undefined;
+  /** Preview a reordered subset against the whole baseline using only evidence available within that subset. */
+  matchSubset: (workingPhysicalPages: readonly number[]) => CircuitPdfSheetMatch[];
   /** Changes whenever any page's match changes; for work that keeps results per matched page pair. */
   alignmentKey: string;
-  /** "This working page is that baseline page": holds for the following pages too, until the next pin or content step. */
+  /** Manually match this working page only. Other sheets can occur in any order. */
   setComparePage: (page: number) => void;
   /** Drops the user's pin deciding the page on screen, so the automatic match applies again. */
   clearComparePin: () => void;
@@ -56,19 +61,25 @@ function remember(path: string, bytes: ArrayBuffer) {
 // A PDF over the server's limit is opened from the uploader's own file; it is kept here until the page is reloaded.
 const localFiles = new Map<string, File>();
 const positionKey = (userId: string, seriesId: string) => `circuit-pdf-position:v1:${userId}:${seriesId}`;
-// The words on each page of a version (versions never change), and the page match of a pair, kept for this browser session.
-const pageWords = new Map<string, string[][]>();
-const alignments = new Map<string, Array<number | null> | null>();
+// Cloud originals and fingerprinted local versions are immutable. An older local version is only tied to its open PDF.
+const identityCache = new Map<string, CircuitPdfSheetIdentity[]>();
+const localIdentities = new WeakMap<PDFDocumentProxy, CircuitPdfSheetIdentity[]>();
+const matchCache = new WeakMap<CircuitPdfSheetIdentity[], WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>>();
+interface SheetAlignment { baseline: CircuitPdfSheetIdentity[]; baseRaw: CircuitPdfSheetIdentity[]; workRaw: CircuitPdfSheetIdentity[]; matches: CircuitPdfSheetMatch[] }
 const NO_PINS: CircuitAlignPin[] = [];
-async function wordsOf(id: string, pdf: PDFDocumentProxy, signal: AbortSignal) {
-  const stored = pageWords.get(id);
+async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, signal: AbortSignal) {
+  const key = row.localOnly ? row.sha256 : row.path;
+  const stored = key ? identityCache.get(key) : localIdentities.get(pdf);
   if (stored) return stored;
-  const words = await readCircuitPdfPageTokens(pdf, signal);
-  if (!signal.aborted) {
-    pageWords.set(id, words);
-    while (pageWords.size > 12) pageWords.delete(pageWords.keys().next().value as string);
+  let complete = true;
+  const sheets = await readCircuitPdfRawSheetIdentities(pdf, signal, () => { complete = false; });
+  if (complete && !signal.aborted) {
+    if (key) {
+      identityCache.set(key, sheets);
+      while (identityCache.size > 12) identityCache.delete(identityCache.keys().next().value as string);
+    } else localIdentities.set(pdf, sheets);
   }
-  return words;
+  return sheets;
 }
 const pinsKey = (seriesId: string, pair: string) => `circuit-pdf-align:v1:${seriesId}:${pair}`;
 function readPins(seriesId: string, pair: string): CircuitAlignPin[] {
@@ -77,6 +88,16 @@ function readPins(seriesId: string, pair: string): CircuitAlignPin[] {
 }
 function writePins(seriesId: string, pair: string, pins: CircuitAlignPin[]) {
   try { if (pins.length) window.localStorage.setItem(pinsKey(seriesId, pair), JSON.stringify(pins)); else window.localStorage.removeItem(pinsKey(seriesId, pair)); } catch { /* the pins still hold until the window closes */ }
+}
+
+function reversedPagePins(pins: readonly CircuitAlignPin[]) {
+  const inverted = invertCircuitAlignPins(pins);
+  const seen = new Set<number>(), conflicts = new Set<number>();
+  for (const pin of inverted) {
+    if (seen.has(pin.from)) conflicts.add(pin.from);
+    seen.add(pin.from);
+  }
+  return { pins: inverted.filter(pin => !conflicts.has(pin.from)), conflicts };
 }
 
 /**
@@ -93,7 +114,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const [compareId, setCompareId] = useState("");
   // Pins per version pair ("baseline>working"), and the automatic page match per pair.
   const [pinBook, setPinBook] = useState<Record<string, CircuitAlignPin[]>>({});
-  const [autoBook, setAutoBook] = useState<Record<string, Array<number | null> | null>>({});
+  const [computed, setComputed] = useState<{ key: string; base: PDFDocumentProxy; work: PDFDocumentProxy; data: SheetAlignment | null } | null>(null);
   const [page, setPage] = useState(1);
   const pageRef = useRef(page); pageRef.current = page;
   const [pdfs, setPdfs] = useState<Record<string, PDFDocumentProxy>>({});
@@ -119,15 +140,49 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     : null;
   const compare = documents.find(row => row.id === compareId && row.id !== activeId) || defaultCompare || null;
   const pairKey = active && compare ? `${compare.id}>${active.id}` : "";
-  const pins = useMemo(() => pinBook[pairKey] ?? readPins(seriesId, pairKey), [pinBook, pairKey, seriesId]);
-  const autoOffsets = pairKey ? autoBook[pairKey] ?? null : null;
-  const pairs = useMemo(() => resolveCircuitPagePairs(active?.pages ?? 0, compare?.pages ?? 0, autoOffsets, pins), [active?.pages, compare?.pages, autoOffsets, pins]);
+  const reverseKey = active && compare ? `${active.id}>${compare.id}` : "";
+  const explicitPins = useMemo(() => pinBook[pairKey] ?? readPins(seriesId, pairKey), [pinBook, pairKey, seriesId]);
+  const oppositePins = useMemo(() => pinBook[reverseKey] ?? readPins(seriesId, reverseKey), [pinBook, reverseKey, seriesId]);
+  const inverse = useMemo(() => reversedPagePins(oppositePins), [oppositePins]);
+  const pins = explicitPins.length ? explicitPins : inverse.pins;
+  const activeProxy = active ? pdfs[active.id] || null : null, compareProxy = compare ? pdfs[compare.id] || null : null;
+  const ready = computed?.key === pairKey && computed.base === compareProxy && computed.work === activeProxy;
+  const aligned = ready ? computed.data : null;
+  const autoOffsets = useMemo(() => aligned ? circuitAlignOffsets(aligned.matches.map(item => item.page)) : null, [aligned]);
+  const pairs = useMemo(() => {
+    const mapped = resolveCircuitPagePairs(active?.pages ?? 0, compare?.pages ?? 0, autoOffsets, pins, "page");
+    for (const from of inverse.conflicts) if (mapped[from - 1]) mapped[from - 1] = { page: 0, offset: null, source: "pin", conflict: true };
+    return mapped;
+  }, [active?.pages, compare?.pages, autoOffsets, pins, inverse]);
   const resolveFor = useCallback((target: number) => pairs[target - 1] ?? null, [pairs]);
+  const matchFor = useCallback((target: number): CircuitPdfSheetMatch | undefined => {
+    const pairing = pairs[target - 1], match = aligned?.matches[target - 1];
+    if (!pairing) return undefined;
+    if (pairing.conflict || pairing.source === "pin") {
+      const base = aligned?.baseline[pairing.page - 1];
+      return { title: match?.title ?? "", printedPage: match?.printedPage ?? null, baselineTitle: base?.title ?? "",
+        titleSource: match?.titleSource, baselineTitleSource: base?.titleSource, baselinePrintedPage: base?.printedPage ?? null,
+        page: pairing.page || null, reason: pairing.conflict ? "conflict" : "manual" };
+    }
+    return match;
+  }, [pairs, aligned]);
+  const matchSubset = useCallback((workingPhysicalPages: readonly number[]) => {
+    if (!aligned) throw new Error("請等兩份 PDF 的圖紙資料讀取完成。");
+    if (!workingPhysicalPages.length) throw new Error("請至少選一張工作版圖紙。");
+    const unique = new Set<number>();
+    const subset = workingPhysicalPages.map(number => {
+      if (!Number.isInteger(number) || number < 1 || number > aligned.workRaw.length) throw new Error(`工作版頁碼須為 1 至 ${aligned.workRaw.length} 的整數。`);
+      if (unique.has(number)) throw new Error(`工作版第 ${number} 頁重複選取。`);
+      unique.add(number);
+      return aligned.workRaw[number - 1];
+    });
+    return matchCircuitPdfSheets(aligned.baseRaw, subset);
+  }, [aligned]);
   const resolved = resolveFor(page);
   const comparePage = resolved?.page || 0;
   const compareOffset = resolved?.offset ?? 0;
-  const officialPage = compare && official && compare.id === official.id ? comparePage : official && page <= official.pages ? page : 0;
-  const alignmentKey = `${pairKey}|${autoOffsets ? autoOffsets.join(",") : "-"}|${pins.map(pin => `${pin.from}:${pin.offset}`).join(",")}`;
+  const officialPage = compare && official && compare.id === official.id ? comparePage : active && official && active.id === official.id ? page : 0;
+  const alignmentKey = `${pairKey}|${autoOffsets ? autoOffsets.join(",") : "-"}|${pins.map(pin => `${pin.from}:${pin.offset}`).join(",")}|${[...inverse.conflicts].join(",")}`;
   const savePins = useCallback((pair: string, next: CircuitAlignPin[]) => {
     if (!pair) return;
     setPinBook(book => ({ ...book, [pair]: next }));
@@ -192,7 +247,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
 
   useEffect(() => {
     if (!open || !seriesId) return;
-    placed.current = ""; setActiveId(""); setCompareId(""); setPinBook({}); setAutoBook({}); setOpenError(""); setLocalFileId("");
+    placed.current = ""; setActiveId(""); setCompareId(""); setPinBook({}); setComputed(null); setOpenError(""); setLocalFileId("");
     setRegistry(empty()); setOfficialSelection(null); pending.current = empty();
     void reload();
     const cache = opened.current;
@@ -253,20 +308,18 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   }, [open, active, compare, load, openRetry]);
 
   // The comparison can start only after the content of these two immutable versions has been matched.
-  const activeProxy = active ? pdfs[active.id] || null : null, compareProxy = compare ? pdfs[compare.id] || null : null;
-  const aligning = Boolean(pairKey && activeProxy && compareProxy && !(pairKey in autoBook));
+  const aligning = Boolean(pairKey && activeProxy && compareProxy && !ready);
   useEffect(() => {
     if (!open || !pairKey || !active || !compare || !activeProxy || !compareProxy) return;
-    const apply = (offsets: Array<number | null> | null) => setAutoBook(book => pairKey in book && book[pairKey] === offsets ? book : { ...book, [pairKey]: offsets });
-    const cached = alignments.get(pairKey);
-    if (cached !== undefined) { apply(cached); return; }
     const controller = new AbortController(), { signal } = controller;
-    void Promise.all([wordsOf(compare.id, compareProxy, signal), wordsOf(active.id, activeProxy, signal)])
+    void Promise.all([identitiesOf(compare, compareProxy, signal), identitiesOf(active, activeProxy, signal)])
       .then(([base, work]) => {
         if (signal.aborted) return;
-        const map = alignCircuitPdfPages(base, work), offsets = map ? circuitAlignOffsets(map) : null;
-        alignments.set(pairKey, offsets); apply(offsets);
-      }).catch(() => { if (!signal.aborted) apply(null); });
+        const byWork = matchCache.get(base) ?? new WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>();
+        const matches = byWork.get(work) ?? matchCircuitPdfSheets(base, work);
+        byWork.set(work, matches); matchCache.set(base, byWork);
+        setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: { baseline: applyCircuitPdfContentsTitles(base), baseRaw: base, workRaw: work, matches } });
+      }).catch(() => { if (!signal.aborted) setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: null }); });
     return () => controller.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ids and PDF proxies identify immutable documents
   }, [open, pairKey, activeProxy, compareProxy]);
@@ -312,19 +365,28 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
 
   const swapComparison = useCallback(() => {
     if (!active || !compare) return;
-    // The pins turn around with the pair, so the same sheets stay side by side.
-    savePins(`${active.id}>${compare.id}`, invertCircuitAlignPins(pins));
     placed.current = compare.id;
     setActiveId(compare.id);
     setCompareId(active.id);
     const next = comparePage || Math.min(compare.pages, Math.max(1, page + compareOffset));
     pageRef.current = next; setPage(next);
-  }, [active, compare, page, comparePage, compareOffset, pins, savePins]);
+  }, [active, compare, page, comparePage, compareOffset]);
 
-  const setCompareOffset = useCallback((offset: number) => {
-    if (!pairKey || !Number.isInteger(offset)) return;
-    savePins(pairKey, setCircuitAlignPin(pins, pageRef.current, offset));
-  }, [pairKey, pins, savePins]);
+  const changePagePin = useCallback((offset: number | null) => {
+    const from = pageRef.current;
+    if (!pairKey || (offset !== null && (!Number.isInteger(offset) || from + offset < 1 || from + offset > (compare?.pages ?? 0)))) return;
+    const old = pins.find(pin => pin.from === from);
+    const next = offset === null ? pins.filter(pin => pin.from !== from) : setCircuitAlignPin(pins, from, offset);
+    savePins(pairKey, next);
+    // Reconcile just the affected reciprocal entries when earlier edits exist in both directions.
+    // Swapping versions itself never rewrites a pin or chooses between two contradictory claims.
+    if (!oppositePins.length) return;
+    const affected = new Set([...(old ? [from + old.offset] : []), ...(offset !== null ? [from + offset] : [])]);
+    const retained = oppositePins.filter(pin => !affected.has(pin.from) && pin.from + pin.offset !== from);
+    const mirrored = reversedPagePins(next).pins.filter(pin => affected.has(pin.from));
+    savePins(reverseKey, [...retained, ...mirrored].sort((a, b) => a.from - b.from));
+  }, [pairKey, reverseKey, compare?.pages, pins, oppositePins, savePins]);
+  const setCompareOffset = useCallback((offset: number) => changePagePin(offset), [changePagePin]);
   const comparePageFor = useCallback((target: number) => resolveFor(target)?.page || 0, [resolveFor]);
 
   const show = useCallback((documentId: string, target: number) => {
@@ -448,9 +510,9 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     opening, openError, needsLocalFile: Boolean(localFileId), page, comparePage, compareOffset,
     localIdentityWarning: [active, compare].some(row => row?.localOnly && !row.sha256)
       ? "早期本機版本沒有原檔指紋，只能查閱圖紙與歷史紀錄。要重新比對，請將原檔新增為版本。" : undefined,
-    comparePageFor, alignment: { source: resolved?.source || "same", offset: resolved?.offset ?? 0, aligning, conflict: resolved?.conflict }, alignmentKey,
+    comparePageFor, matchFor, matchSubset, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
     setComparePage: target => { if (Number.isInteger(target)) setCompareOffset(target - pageRef.current); },
-    clearComparePin: () => { if (pairKey) savePins(pairKey, clearCircuitAlignPin(pins, pageRef.current)); },
+    clearComparePin: () => changePagePin(null),
     upload, openLocal, show, select, setCompare: id => { if (id === activeId) return; setCompareId(id); }, setCompareOffset, swapComparison,
     setOfficial, compareOfficial: () => { setCompareId(official?.id || ""); },
     goTo, setChecked, updateDocument, removeDocument, restoreDocument, reload, clearError: () => setError(""),

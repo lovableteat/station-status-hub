@@ -79,6 +79,11 @@ jobs:
       - name: Compare PDF annotations with and without appearance streams
         if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
         run: timeout --signal=TERM --kill-after=10s 180s node tests/circuitPdfAnnotations.browser.cjs
+      - name: Pair partial schematic PDFs with different title blocks
+        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
+        env:
+          CIRCUIT_OFFICIAL_EVIDENCE_DIR: ${{ runner.temp }}/circuit-pair-evidence
+        run: timeout --signal=TERM --kill-after=10s 180s node tests/circuitPdfOfficial.browser.cjs --cross-template
       - name: PCB session recovery, authorization denial and draft preservation
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install-browser.outcome == 'success' }}
         env:
@@ -165,6 +170,8 @@ jobs:
             ${{ runner.temp }}/sanitized-profiles/
             ${{ runner.temp }}/attachment-html-urls/
             ${{ runner.temp }}/current-client-draft-evidence/
+            ${{ runner.temp }}/circuit-pair-evidence/*.png
+            ${{ runner.temp }}/circuit-pair-evidence/browser-report.json
           if-no-files-found: ignore
           retention-days: 3
 

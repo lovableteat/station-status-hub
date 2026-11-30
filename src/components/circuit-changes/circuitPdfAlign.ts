@@ -1,3 +1,6 @@
+import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
+export { circuitPdfPageTokens, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
+
 /** Match schematic pages by their distinguishing text, independently of PDF page order. */
 /** "From working page `from` on, the baseline page is `from + offset`." */
 export interface CircuitAlignPin { from: number; offset: number }
@@ -12,16 +15,76 @@ export interface CircuitComparePage {
   conflict?: boolean;
 }
 
-const NOISE = /^[\p{P}\p{S}]+$/u;
+export type CircuitPdfSheetMatchReason = "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict";
+export interface CircuitPdfSheetMatch {
+  page: number | null;
+  reason: CircuitPdfSheetMatchReason;
+  title: string;
+  printedPage: number | null;
+  baselineTitle: string;
+  baselinePrintedPage: number | null;
+  titleSource?: CircuitSheetTitleSource;
+  baselineTitleSource?: CircuitSheetTitleSource;
+}
+const noSheetMetadata = (tokens: readonly string[]): CircuitPdfSheetIdentity => ({ tokens: [...tokens], title: "", printedPage: null, printedTotal: null, isIndex: false });
+const genericSheetName = /^(?:(?:MAIN |SYSTEM |BOARD )?(?:POWER(?: SUPPL(?:Y|IES))?|BLOCK DIAGRAM|OVERVIEW|CONNECTORS?|SCHEMATIC|CONTROL|NOTES|COVER(?: PAGE)?|DEBUG|TEST POINTS?|POWER TREE)|供電|電源|方塊圖|說明)$/i;
+// Parts and named nets are independent circuit evidence. Grid coordinates, bare numbers and default power symbols are not.
+const circuitIdentifier = (token: string) => /^[A-Z][A-Z\d_.#/+\-]*$/.test(token) && /\d|_/.test(token) &&
+  !/^(?:[A-Z]{1,2}\d{1,2}|(?:A|V|G)?(?:GND|VCC|VDD)(?:_?\d+)?)$/.test(token);
 
-/** The distinct words of one page, upper-cased, without punctuation-only marks. */
-export function circuitPdfPageTokens(strings: readonly string[]): string[] {
-  const tokens = new Set<string>();
-  for (const value of strings) for (const raw of String(value).split(/\s+/)) {
-    const token = raw.trim().toUpperCase();
-    if (token && !NOISE.test(token)) tokens.add(token);
+function titleCandidates(page: CircuitPdfSheetIdentity) {
+  const candidates = page.titleAlternatives?.length ? page.titleAlternatives : page.title ? [{ text: page.title, source: page.titleSource ?? "field" }] : [];
+  return candidates.flatMap(candidate => {
+    const key = circuitSheetTitleKey(candidate.text);
+    if (key.length < 3) return [];
+    const values = [{...candidate,key}];
+    // A section prefix from a contents table is weaker than the complete title and must be corroborated.
+    if (candidate.source === "contents" && /^[A-Z]{2,8}:(?=.{5})/.test(key)) values.push({...candidate,key:key.slice(key.indexOf(":")+1)});
+    return values;
+  });
+}
+
+/** Named device/channel families in a sheet title. DDR4/DDR5 describe a generation; the channel is its C0/C1 or CH0/CH1. */
+function titleInstances(title: string) {
+  const roles = new Map<string,Set<string>>();
+  const family = title.match(/\b(DDR|SD|PCIE|USB)\d*\b/)?.[1] ?? "";
+  for (const match of title.matchAll(/\b(CPU|GPU|SOC|CHANNEL|BANK|PORT|SOCKET|DIE|CH|SD|C)\s*(\d+)\b/g)) {
+    const role = /^(?:CHANNEL|CH|C)$/.test(match[1]) && family ? family : match[1];
+    const values = roles.get(role) ?? new Set<string>();
+    values.add(match[2]); roles.set(role,values);
   }
-  return [...tokens];
+  return roles;
+}
+
+function titlesConflict(left: string, right: string) {
+  if (!left || !right || left===right) return false;
+  const skeleton = (key: string) => key.replace(/\d+/g, "@").replace(/[+\-#]/g, "~");
+  if (skeleton(left) === skeleton(right)) return true;
+  const other = titleInstances(right);
+  for (const [name, instances] of titleInstances(left)) {
+    const theirs = other.get(name);
+    if (theirs && (theirs.size !== instances.size || [...instances].some(value=>!theirs.has(value)))) return true;
+  }
+  return false;
+}
+
+/** Detect an explicit hierarchical instance, or a consistent family of named nets, that contradicts the sheet caption.
+ * A capacitor C1 and a printed revision C1 are not channel evidence. */
+function drawingContradictsTitle(title: string, tokens: readonly string[]) {
+  for (const [family, expected] of titleInstances(title)) {
+    if (!["CPU","GPU","DDR","SD","USB","PCIE","CHANNEL","BANK","PORT"].includes(family)) continue;
+    let found=0, unlike=0;
+    const hierarchical = new RegExp(`/(?:${family})[_/-]?(?:CH|C)?(\\d+)/`,"i");
+    const network = new RegExp(`^(?:${family})[_-]?(?:CH|C)?(\\d+)[_.:/-][A-Z]`,"i");
+    for (const token of tokens) {
+      const path=hierarchical.exec(token);
+      if(path && !expected.has(path[1])) return true;
+      const net=network.exec(token);
+      if(net){ found++; if (!expected.has(net[1])) unlike++; }
+    }
+    if(found>=3 && unlike/found>=.9) return true;
+  }
+  return false;
 }
 
 /**
@@ -31,6 +94,17 @@ export function circuitPdfPageTokens(strings: readonly string[]): string[] {
  */
 export function alignCircuitPdfPages(base: readonly (readonly string[])[], work: readonly (readonly string[])[]): Array<number | null> | null {
   if (!base.length || !work.length) return null;
+  const mapped = matchCircuitPdfSheets(base.map(noSheetMetadata), work.map(noSheetMetadata)).map(pair => pair.page);
+  return mapped.some(page => page !== null) ? mapped : null;
+}
+
+export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentity[], workInput: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
+  const baseline = applyCircuitPdfContentsTitles(baseInput), working = applyCircuitPdfContentsTitles(workInput);
+  const bodyWords = (sheet: CircuitPdfSheetIdentity) => {
+    const captions = new Set(titleCandidates(sheet).flatMap(title => [title.key,...title.key.split(" ")]));
+    return sheet.tokens.filter(token => !captions.has(circuitSheetTitleKey(token)));
+  };
+  const base = baseline.map(bodyWords), work = working.map(bodyWords);
   const frequency = (pages: readonly (readonly string[])[]) => {
     const counts = new Map<string, number>();
     for (const page of pages) for (const token of page) counts.set(token, (counts.get(token) ?? 0) + 1);
@@ -40,7 +114,7 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
   const readableBase = base.filter(page => page.length).length, readableWork = work.filter(page => page.length).length;
   const total = readableBase + readableWork;
   const weight = (token: string) => {
-    if (token.length < 2 || /^\d+$/.test(token)) return 0;
+    if (token.length < 2 || /^\d+$/.test(token) || /^(?:GND|AGND|DGND|PGND|NC|VSS|VCC|VDD|[+-]?\d+V\d*)$/.test(token)) return 0;
     const a = baseFrequency.get(token) ?? 0, b = workFrequency.get(token) ?? 0;
     // Repeated title blocks, borders and sheet numbering can otherwise pair unrelated sheets.
     if (a > Math.max(2, readableBase * 0.35) || b > Math.max(2, readableWork * 0.35)) return 0;
@@ -66,9 +140,31 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
       postings.push([i, value]);
     }
   });
-  const rank = () => ({ index: -1, score: 0, runnerUp: 0 });
-  const consider = (best: ReturnType<typeof rank>, i: number, score: number) => {
-    if (score > best.score) { best.runnerUp = best.score; best.score = score; best.index = i; }
+  const baseTitles = baseline.map(titleCandidates), workTitles = working.map(titleCandidates);
+  const baseTitleCount = frequency(baseTitles.map(row=>[...new Set(row.map(t=>t.key))]));
+  const workTitleCount = frequency(workTitles.map(row=>[...new Set(row.map(t=>t.key))]));
+  const distinctiveTitle = (key: string) => (baseTitleCount.get(key) ?? 0) <= Math.max(1, baseline.length*.25) &&
+    (workTitleCount.get(key) ?? 0) <= Math.max(1, working.length*.25);
+  const titleIndex = new Map<string, number[]>();
+  baseTitles.forEach((titles, index) => { for (const title of titles) {
+    if (!distinctiveTitle(title.key)) continue;
+    const entries = titleIndex.get(title.key) ?? [];
+    entries.push(index); titleIndex.set(title.key,entries);
+  }});
+  const baseIdentifiers = base.map(tokens=>new Set(tokens.filter(circuitIdentifier)));
+  const refdes = (token:string) => /^(?:[URCQLDJFK]\d{2,6})(?:_[A-Z]\d+)?$/.test(token);
+  const refOwners = new Map<string,number[]>();
+  const baseRefs=base.map(tokens=>new Set(tokens.filter(refdes)));
+  baseRefs.forEach((refs,i)=>{ for(const ref of refs) {
+    const owners=refOwners.get(ref) ?? [];owners.push(i);refOwners.set(ref,owners);
+  }});
+  const hardConflict = (sheet: CircuitPdfSheetIdentity) => (sheet.titleConflict && !sheet.contentsDisagreesWithField) ||
+    drawingContradictsTitle(circuitSheetTitleKey(sheet.title),sheet.tokens);
+  const conflictingBase = baseline.map(hardConflict);
+
+  const rank = () => ({ index: -1, score: 0, runnerUp: 0, reason: "insufficient" as CircuitPdfSheetMatchReason, titleKey:"", disputed:false, conflictingBody:false });
+  const consider = (best: ReturnType<typeof rank>, i: number, score: number, reason: CircuitPdfSheetMatchReason, titleKey:string) => {
+    if (score > best.score) { best.runnerUp = best.score; best.score = score; best.index = i; best.reason=reason; best.titleKey=titleKey; }
     else if (score > best.runnerUp) best.runnerUp = score;
   };
   const baseBest = base.map(rank);
@@ -76,6 +172,18 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
     const best = rank(), scores = new Float64Array(base.length);
     const baseCoverage = new Float64Array(base.length), workCoverage = new Float64Array(base.length);
     const common = new Uint32Array(base.length), labelled = new Uint8Array(base.length);
+    const workIdentifiers = [...new Set(page.filter(circuitIdentifier))];
+    const workRefs = [...new Set(page.filter(refdes))];
+    const refVotes = new Map<number,number>();
+    for(const ref of workRefs) {const owners=refOwners.get(ref);if(owners?.length===1) refVotes.set(owners[0],(refVotes.get(owners[0])??0)+1);}
+    const dominantRefSheet = [...refVotes].find(([,count])=>count>=2 && count/workRefs.length>.66)?.[0];
+    const loneChipOwner = workRefs.length===1 && /^U\d{2,}$/.test(workRefs[0]) && refOwners.get(workRefs[0])?.length===1
+      ? refOwners.get(workRefs[0])![0] : undefined;
+    if (hardConflict(working[j])) { best.disputed=true; return best; }
+    const sameTitles = new Map<number, string>();
+    for (const title of workTitles[j]) for (const i of titleIndex.get(title.key) ?? []) if (!sameTitles.has(i)) sameTitles.set(i,title.key);
+    const workField = workTitles[j].find(title => title.source !== "heading" && distinctiveTitle(title.key));
+
     for (const [token, value] of vector(page)) for (const [i, other] of index.get(token) ?? []) {
       scores[i] += value * other;
       baseCoverage[i] += other * other; workCoverage[i] += value * value; common[i]++;
@@ -83,15 +191,79 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
     }
     // Both pages must identify the other: a small shared block can be most of one page but a small fragment of its neighbour.
     // A handful of grid/pin labels such as F5, F6 alone cannot identify a schematic sheet.
-    for (let i = 0; i < scores.length; i++) if (common[i] >= 2 && labelled[i]) {
-      consider(best, i, 0.7 * workCoverage[i] + 0.3 * scores[i]);
-      consider(baseBest[i], j, 0.7 * baseCoverage[i] + 0.3 * scores[i]);
+    for (let i = 0; i < scores.length; i++) {
+      const titleKey = sameTitles.get(i) ?? "";
+      const body = common[i] >= 2 && Boolean(labelled[i]);
+      if ((!titleKey && !body) || baseline[i].isIndex !== working[j].isIndex) continue;
+      if (Boolean(baseline[i].referenceOnly) !== Boolean(working[j].referenceOnly)) {
+        best.disputed = true;
+        continue;
+      }
+      if (conflictingBase[i]) { best.disputed = true; continue; }
+      const baseField = baseTitles[i].find(title => title.source !== "heading" && distinctiveTitle(title.key));
+      if (workField && baseField && titlesConflict(workField.key, baseField.key)) { best.disputed = true; continue; }
+      let workScore = 0.7 * workCoverage[i] + 0.3 * scores[i], baseScore = 0.7 * baseCoverage[i] + 0.3 * scores[i];
+      let reason: CircuitPdfSheetMatchReason = "content";
+      const contentsConflict = Boolean(baseline[i].contentsDisagreesWithField || working[j].contentsDisagreesWithField);
+      if (contentsConflict) {
+        const bothPrintedTitles = titleKey && baseField?.source === "field" && workField?.source === "field" &&
+          baseField.key === titleKey && workField.key === titleKey;
+        const sharedIdentifiers = workIdentifiers.filter(id=>baseIdentifiers[i].has(id)).length;
+        if (!bothPrintedTitles || sharedIdentifiers < 2 || workScore < .3 || baseScore < .3) {
+          best.disputed = true; continue;
+        }
+      }
+      // Two conflicting captions require more than a common regulator and supply symbols to treat them as a renamed circuit.
+      if (!titleKey && workField && baseField && common[i]<3) { best.disputed=true; continue; }
+      if (titleKey) {
+        const samePrinted = baseline[i].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
+        const uniqueTitle = baseTitleCount.get(titleKey) === 1 && workTitleCount.get(titleKey) === 1;
+        const sameTotal = baseline[i].printedTotal !== null && baseline[i].printedTotal === working[j].printedTotal;
+        const matchBaseTitle = baseTitles[i].find(t=>t.key===titleKey), matchWorkTitle = workTitles[j].find(t=>t.key===titleKey);
+        const rangeTitle = matchBaseTitle?.range || matchWorkTitle?.range;
+        const clearName = /[\p{L}].*[ \d/+-].*[\p{L}\d]|[\p{Script=Han}]{3}/u.test(titleKey) || (titleKey.length >= 4 && /[A-Z].*\d/i.test(titleKey));
+        // A lone printed page number is never an anchor. Repeated titles need evidence within the circuit itself.
+        const named = clearName && !genericSheetName.test(titleKey);
+        // A numbered sibling can inherit another channel's name and nets while still carrying its original unique IC.
+        const siblingChip = loneChipOwner !== undefined && loneChipOwner !== i &&
+          titlesConflict(circuitSheetTitleKey(baseline[loneChipOwner].title), circuitSheetTitleKey(baseline[i].title)) &&
+          [...baseRefs[i]].some(ref=>/^U\d{2,}$/.test(ref));
+        if ((siblingChip || (dominantRefSheet !== undefined && dominantRefSheet !== i)) && workRefs.every(ref=>!baseRefs[i].has(ref))) {
+          best.conflictingBody=true; continue;
+        }
+        if (uniqueTitle && !rangeTitle && matchBaseTitle?.source !== "heading" && matchWorkTitle?.source !== "heading" &&
+          workIdentifiers.length >= 2 && baseIdentifiers[i].size >= 2 && !workIdentifiers.some(id=>baseIdentifiers[i].has(id))) {
+          // A copied title block can name one sheet while the drawing actually matches a different sheet. Neither is a safe guess.
+          best.conflictingBody=true; continue;
+        }
+        if (!contentsConflict && named && samePrinted && uniqueTitle && !rangeTitle && common[i] >= 1 && labelled[i] &&
+            matchBaseTitle?.source === "field" && matchWorkTitle?.source === "field") {
+          workScore += 1.3; baseScore += 1.3; reason = "title-and-number";
+        } else if (!genericSheetName.test(titleKey) && ((body && (uniqueTitle || (baseScore>=.30 && workScore>=.30))) || (common[i] === 1 && labelled[i] && uniqueTitle && clearName && workScore > .06 && baseScore > .06))) {
+          const bonus = uniqueTitle ? 1 : .45 + (samePrinted && sameTotal ? .3 : 0);
+          workScore += bonus; baseScore += bonus; reason = "title-and-content";
+        } else if (!body) { best.disputed = true; continue; }
+      }
+      if (body || reason !== "content") {
+        consider(best, i, workScore, reason, titleKey);
+        consider(baseBest[i], j, baseScore, reason, titleKey);
+      }
     }
     return best;
   });
   const distinct = (best: ReturnType<typeof rank>) => best.score >= 0.30 && best.score - best.runnerUp >= Math.max(0.055, best.score * 0.13);
-  const matches = workBest.map((best, j) => distinct(best) && baseBest[best.index].index === j && distinct(baseBest[best.index]) ? best.index + 1 : null);
-  return matches.some(page => page !== null) ? matches : null;
+  return workBest.map((best, j) => {
+    const i = best.index;
+    const verified = i >= 0 && !best.conflictingBody && distinct(best) && baseBest[i].index === j && distinct(baseBest[i]);
+    const workLabel = workTitles[j].find(t=>t.key===best.titleKey), baseLabel = verified ? baseTitles[i].find(t=>t.key===best.titleKey) : undefined;
+    const title = workLabel?.text ?? working[j].title;
+    return { page: verified ? i+1 : null, reason: verified ? best.reason : best.score >= .30 || best.disputed || best.conflictingBody ? "ambiguous" : "insufficient",
+      title, printedPage: working[j].printedPage,
+      titleSource: workLabel?.source ?? working[j].titleSource,
+      baselineTitle: verified ? baseLabel?.text ?? baseline[i].title : "",
+      baselineTitleSource: verified ? baseLabel?.source ?? baseline[i].titleSource : undefined,
+      baselinePrintedPage: verified ? baseline[i].printedPage : null };
+  });
 }
 
 /** Per working page (index page − 1): baseline page minus working page, or null for a sheet whose counterpart could not be verified. */
@@ -119,8 +291,9 @@ export function resolveCircuitComparePage(page: number, comparePages: number, au
 
 /** A baseline sheet is used at most once. An explicit pin owns its sheet ahead of a range pin, then an automatic match.
  * Equal-priority conflicting pins require a person to correct the mapping. */
-export function resolveCircuitPagePairs(workingCount: number, baselineCount: number, auto: ReadonlyArray<number | null> | null, pins: readonly CircuitAlignPin[]): CircuitComparePage[] {
-  const pairs = Array.from({ length: workingCount }, (_, i) => resolveCircuitComparePage(i + 1, baselineCount, auto, pins));
+export function resolveCircuitPagePairs(workingCount: number, baselineCount: number, auto: ReadonlyArray<number | null> | null, pins: readonly CircuitAlignPin[], pinScope: "page" | "range" = "range"): CircuitComparePage[] {
+  const pinsByPage = new Map(pins.map(pin => [pin.from, [pin]]));
+  const pairs = Array.from({ length: workingCount }, (_, i) => resolveCircuitComparePage(i + 1, baselineCount, auto, pinScope === "page" ? pinsByPage.get(i + 1) ?? [] : pins));
   if (!pins.length) return pairs; // automatic matches are already one-to-one
   const groups = new Map<number, number[]>(), explicit = new Set(pins.map(pin => pin.from - 1));
   pairs.forEach((pair, i) => {
