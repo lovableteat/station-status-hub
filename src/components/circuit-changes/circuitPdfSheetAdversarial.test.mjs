@@ -110,10 +110,47 @@ test("a manual collision with another page's assignment never cascades to a sibl
   assert.deepEqual(result.map(r => r.page), [1,2,3,4,9,6,0,8]);
   assert.equal(result[4].source, "pin");
   assert.equal(result[6].conflict, true);
+  for (const i of [0,1,2,3,5,7]) assert.deepEqual(result[i], initial[i]);
+  assert.deepEqual(offsets, [0,0,0,0,0,0,2,0]);
+  assert.deepEqual(Array.from(resolveCircuitPagePairs(8,10,offsets,[],"page")), initial);
 });
 
 test("the last blank or unreadable sheet never acquires the only remaining baseline sheet", () => {
   const base = [S("AUDIO",1,2,AUDIO),S("USB",2,2,USB)];
   expectPages(base,[S("AUDIO",1,2,AUDIO),S("",2,2,[])],[1,null]);
   assert.deepEqual(run([S("",2,2,[])],[S("",2,2,[])]),[null]);
+  assert.deepEqual(run(base,[S("AUDIO",1,2,AUDIO),S("",null,null,["GND","VCC","NC"])]),[1,null]);
+});
+
+test("an independently sampled channel with one discriminating capacitor cannot switch to its sibling", () => {
+  const shared = ["R900","R901","C900","VREF_CA","GND","VDDQ"];
+  const a = ["U301","R310","R311","C320","DDR_A_DQ0"], b = ["U401","R410","R411","C420","DDR_B_DQ0"];
+  const base = [S("BLOCK DIAGRAM",1,220,["J1","U1"]),S("DDR4 CHANNEL",37,220,[...shared,...a]),
+    S("DDR4 CHANNEL",38,220,[...shared,...b]),S("USB HUB",39,220,["U500","J501","GND"])];
+  const work = [S("DDR4 CHANNEL",36,100,[...shared,...a]),S("DDR4 CHANNEL",37,100,[...shared,"C420"])];
+  // Of the two printed number 37s, only base 3 includes the working B instance's capacitor.
+  for (const selected of [[0,1],[1],[0],[1,0]]) {
+    const pages = run(base, selected.map(i => work[i]));
+    selected.forEach((i,j) => {
+      if (i === 0) assert.equal(pages[j], 2);
+      else assert.ok(pages[j] === 3 || pages[j] === null);
+    });
+  }
+});
+
+test("R1 newly inserted circuit reusing another sheet's component numbers cannot inherit that sheet", () => {
+  const base = [
+    S("DDR4 CH-A",37,220,["U301","R311","R312","C321","C322","MT40A512M16"]),
+    S("DDR4 CH-B",38,220,["U302","R313","R314","C323","C324","MT40A512M16"]),
+  ];
+  const work = [
+    S("NEW LDO",37,221,["U301","R311","R312","C321","C322","TPS7A02"]),
+    S("DDR4 CH-A",38,221,["U302","R313","R314","C323","C324","MT40A512M16"]),
+    S("DDR4 CH-B",39,221,["U303","R315","R316","C325","C326","MT40A512M16"]),
+  ];
+  const allowed = [[null], [1,null], [2,null]];
+  for (const selected of [[0,1,2],[0],[1],[2,1]]) {
+    const pages = run(base, selected.map(i => work[i]));
+    selected.forEach((i,j) => assert.ok(allowed[i].includes(pages[j]), `W${i + 1} with ${selected} incorrectly paired to B${pages[j]}`));
+  }
 });

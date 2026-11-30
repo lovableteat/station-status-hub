@@ -166,3 +166,12 @@ test("deleting the correct lettered memory channel leaves the other channel unma
   assert.equal(matchCircuitPdfSheets([a],[b])[0].page,null);
   assert.equal(matchCircuitPdfSheets([drawing("DDR memory",7,a.tokens)],[drawing("DDR memory",7,b.tokens)])[0].page,null);
 });
+
+test("a genuine renamed regulator can be confirmed by its nets while reused refdes alone cannot confirm a replacement",()=>{
+  const refs=["U301","R311","R312","C321","C322"];
+  const old=drawing("AUX PWR",37,[...refs,"LDO_OUT_PGOOD","AUX_FB_SENSE","TPS7A02"],220);
+  const equivalent=drawing("Standby Power Regulation",40,[...refs,"LDO_OUT_PGOOD","AUX_FB_SENSE","TPS7A02"],221);
+  assert.equal(matchCircuitPdfSheets([old],[equivalent])[0].page,1);
+  const unrelated=drawing("NEW MEMORY BANK",37,[...refs,"DDR_B_DQ0","DDR_B_DQ1","MT40A512M16"],221);
+  assert.equal(matchCircuitPdfSheets([old],[unrelated])[0].page,null);
+});

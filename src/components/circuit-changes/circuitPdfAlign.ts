@@ -1,4 +1,5 @@
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
+import { circuitTokenType } from "./circuitPdfLocalDiff";
 export { circuitPdfPageTokens, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 
 /** Match schematic pages by their distinguishing text, independently of PDF page order. */
@@ -88,6 +89,18 @@ function contradictoryInstances(left: Map<string, Set<string>>, right: Map<strin
     if (theirs && [...ours].every(value => !theirs.has(value))) return true;
   }
   return false;
+}
+
+/** A scoped ref such as C11_C0 supports the named CPU0 instance on the other edition.
+ * Bare sequential references (U301, R311...) can all be reused by a newly inserted drawing. */
+function namedRefInstance(left: string, right: string) {
+  const compactLeft = left.replace(/\s/g, ""), compactRight = right.replace(/\s/g, "");
+  for (const [name, suffix] of [["CPU", "C"], ["GPU", "G"], ["SOC", "S"]]) {
+    if (!compactLeft.includes(name) || !compactRight.includes(name)) continue;
+    const ids = new Set([...(compactLeft + " " + compactRight).matchAll(new RegExp(name + "(\\d+)", "g"))].map(match=>match[1]));
+    if (ids.size === 1) return suffix + [...ids][0];
+  }
+  return null;
 }
 
 /** Detect an explicit hierarchical instance, or a consistent family of named nets, that contradicts the sheet caption.
@@ -193,6 +206,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const best = rank(), scores = new Float64Array(base.length);
     const baseCoverage = new Float64Array(base.length), workCoverage = new Float64Array(base.length);
     const common = new Uint32Array(base.length), labelled = new Uint8Array(base.length);
+    const commonNets = new Uint32Array(base.length);
     const workIdentifiers = [...new Set(page.filter(circuitIdentifier))];
     const workInstances = drawingInstances(page);
     const workRefs = [...new Set(page.filter(refdes))];
@@ -206,10 +220,14 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     for (const title of workTitles[j]) for (const i of titleIndex.get(title.key) ?? []) if (!sameTitles.has(i)) sameTitles.set(i,title.key);
     const workField = workTitles[j].find(title => title.source !== "heading" && distinctiveTitle(title.key));
 
-    for (const [token, value] of vector(page)) for (const [i, other] of index.get(token) ?? []) {
-      scores[i] += value * other;
-      baseCoverage[i] += other * other; workCoverage[i] += value * value; common[i]++;
-      if (!/^[A-Z]\d{1,2}$/.test(token) && token.length >= 3) labelled[i] = 1;
+    for (const [token, value] of vector(page)) {
+      const namedNet = !refdes(token) && circuitTokenType(token) === "net";
+      for (const [i, other] of index.get(token) ?? []) {
+        scores[i] += value * other;
+        baseCoverage[i] += other * other; workCoverage[i] += value * value; common[i]++;
+        if (namedNet) commonNets[i]++;
+        if (!/^[A-Z]\d{1,2}$/.test(token) && token.length >= 3) labelled[i] = 1;
+      }
     }
     // Both pages must identify the other: a small shared block can be most of one page but a small fragment of its neighbour.
     // A handful of grid/pin labels such as F5, F6 alone cannot identify a schematic sheet.
@@ -236,8 +254,15 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           best.disputed = true; continue;
         }
       }
-      // Two conflicting captions require more than a common regulator and supply symbols to treat them as a renamed circuit.
-      if (!titleKey && workField && baseField && common[i]<3) { best.disputed=true; continue; }
+      if (!titleKey && workField && baseField) {
+        const scope = commonNets[i] < 2 ? namedRefInstance(workField.key, baseField.key) : null;
+        const sharedScopedRefs = scope ? workRefs.filter(ref=>ref.endsWith("_" + scope) && baseRefs[i].has(ref)).length : 0;
+        // Suppliers may reannotate a replacement circuit with exactly the same U/R/C numbers.
+        // A renamed sheet needs corroborating named nets or repeated refs explicitly identifying its named device.
+        if (common[i] < 3 || (commonNets[i] < 2 && sharedScopedRefs < 3)) {
+          best.disputed = true; continue;
+        }
+      }
       if (titleKey) {
         const samePrinted = baseline[i].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
         const uniqueTitle = baseTitleCount.get(titleKey) === 1;
