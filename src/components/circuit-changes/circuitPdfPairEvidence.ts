@@ -17,6 +17,7 @@ const reasons: Record<string, string> = {
   content: "圖內元件或訊號相符",
   ambiguous: "候選頁不唯一，或圖面線索有衝突，請人工核對",
   insufficient: "可辨識的圖名或圖面內容不足",
+  unreadable: "有圖頁讀取失敗，尚無法確認配對",
   manual: "使用者指定這一對圖頁",
   conflict: "配對依據互相矛盾，請人工核對",
 };
@@ -43,7 +44,7 @@ export function projectPairEvidence(workingPage: number, officialPage: number | 
     : !evidence ? "沒有這一對圖頁的配對依據"
     : Object.prototype.hasOwnProperty.call(reasons, reasonCode) ? reasons[reasonCode] : "配對依據未能辨識，請人工核對";
   const candidate = !officialPdf && accepted?.candidateDiagnostic;
-  const detail = accepted?.captionWarning || (candidate && `建議核對基準版第 ${candidate.baselinePage} 頁。${candidate.reason}`);
+  const detail = accepted?.readFailure || accepted?.captionWarning || (candidate && `建議核對基準版第 ${candidate.baselinePage} 頁。${candidate.reason}`);
   return {
     statusText: accepted?.captionWarning ? "已配對 · 圖名待核" : officialPdf ? "已配對" : "未配對", reasonText: detail ? reasonText + "。" + detail : reasonText, reasonCode,
     alternatives: !officialPdf ? (accepted?.candidateAlternatives ?? []).filter(other =>

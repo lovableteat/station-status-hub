@@ -8,6 +8,8 @@ interface ContentsEntry { first: number; last: number; title: string }
 export interface CircuitPdfSheetIdentity {
   /** Content words outside the identified title block; extracted headings are not counted twice as corroboration. */
   tokens: string[];
+  /** Physical PDF page whose text extraction failed twice. An empty but readable text layer has no error. */
+  textReadFailedPage?: number;
   artwork?: CircuitPdfArtworkSignature;
   title: string;
   printedPage: number | null;

@@ -42,7 +42,10 @@ test("one misplaced scoped net, repeated mentions, capacitors and matrix coordin
   assert.equal(match([base(0)],[w(0,[...bus(0),...noise])])[0].page,1);
   assert.equal(match([base(0,[])],[w(1,noise)])[0].page,1);
   const oneBus=Array.from({length:12},(_,i)=>"C1_DDR5_"+(i%3)+"_DQ"+i);
-  assert.equal(match([base(0,[])],[w(1,oneBus)])[0].page,1);
+  const weak=match([base(0,[])],[w(1,oneBus)])[0];
+  assert.equal(weak.page,null);
+  assert.match(weak.candidateDiagnostic.reason,/歸屬待核對/);
+  assert.equal(match([base(0,[])],[w(0,oneBus.map(n=>n.replace(/^C1/,"C0")))])[0].page,1);
 });
 test("a repeated chapter heading, detached contents entry or single-word net family does not establish a CPU",()=>{
   const intended=sheet("MCU MEMORY INTERFACE","field",["U881","U882","VREN_SHARED_SDA","VREN_SHARED_SCL"],1);
@@ -54,6 +57,11 @@ test("a repeated chapter heading, detached contents entry or single-word net fam
   assert.equal(match([intended,other],[work])[0].page,1);
   const noPrint=sheet("CPU0 DDR CHANNEL 3","contents",[...balls,...pins,...bus(1)],31);
   assert.equal(match([base(1)],[noPrint])[0].candidateDiagnostic?.reason?.includes("圖面標示 CPU0"),false);
+  const small=["DQ0","DQ1","DQS1_P","DQS1_N","CA0","ALERT_N","CK0_P"].map(n=>"C1_DDR5_0_"+n);
+  const bad=sheet("CPU0 DDR3 Partition","heading",[...balls,...pins,...small],132);
+  const neighbours=Array.from({length:4},(_,i)=>sheet(bad.title,"heading",["J"+(800+i),"AUDIO_OUT","USB_CLK"],140+i));
+  assert.equal(match([base(0,[])],[bad])[0].page,null);
+  assert.equal(match([base(0,[])],[bad,...neighbours])[0].page,null);
 });
 test("ambiguous shared-memory or duplicated scoped evidence cannot promote a private CPU page",()=>{
   const mixed=sheet("CPU0 DDR CHANNEL 3","field",[...balls,...pins,...bus(0),...bus(1)],82);

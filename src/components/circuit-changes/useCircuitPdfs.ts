@@ -216,16 +216,19 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       unique.add(number);
       return aligned.workRaw[number - 1];
     });
+    // A failed read can hide the real owner even if that sheet was omitted from the preview.
+    const completeBookRows = workingPhysicalPages.map(number => aligned.matches[number - 1]);
+    if (completeBookRows.some(row => row.readFailure)) return completeBookRows;
     return matchCircuitPdfSheets(aligned.baseRaw, subset).map((match, index) => {
       if (match.page === null) return match;
-      const full = aligned.matches[workingPhysicalPages[index] - 1];
+      const full = completeBookRows[index];
       if (full.page === match.page) return match;
       // Omitting the actual owner of a baseline sheet can make a copied title, circuit or
       // illustration appear unique. Known competition may veto the preview, never confirm it.
       const extracted = {baselinePage: match.page, score: 0, reason: "只抽這幾頁時出現此候選，整份文件未確認這個對應"};
-      const primary = full.candidateDiagnostic ?? (full.page === null ? extracted :
-        {baselinePage: full.page, score: 0, reason: "整份文件指向這張基準圖，抽頁時的線索指向另一張"});
-      const others = [...(full.candidateAlternatives ?? []), extracted].filter((candidate, index, all) =>
+      const primary = full.page === null ? full.candidateDiagnostic ?? extracted :
+        {baselinePage: full.page, score: 0, reason: "整份文件指向這張基準圖，抽頁時的線索指向另一張"};
+      const others = [extracted, ...(full.candidateAlternatives ?? [])].filter((candidate, index, all) =>
         candidate.baselinePage !== primary.baselinePage && all.findIndex(row => row.baselinePage === candidate.baselinePage) === index);
       return { ...match, page: null, reason: "ambiguous", captionWarning: undefined, baselineTitle: "", baselinePrintedPage: null, baselineTitleSource: undefined,
         candidateDiagnostic: primary, candidateAlternatives: others.slice(0, 2) } satisfies CircuitPdfSheetMatch;
@@ -373,7 +376,10 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
         signal.throwIfAborted();
         const byWork = matchCache.get(base) ?? new WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>();
         const matches = byWork.get(work) ?? matchCircuitPdfSheets(base, work);
-        byWork.set(work, matches); matchCache.set(base, byWork);
+        if (!matches.some(match => match.readFailure)) {
+          byWork.set(work, matches);
+          matchCache.set(base, byWork);
+        }
         setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: { baseline: applyCircuitPdfContentsTitles(base), baseRaw: base, workRaw: work, baseImages, workImages, matches } });
       }).catch(() => { if (!signal.aborted) setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: null }); });
     return () => controller.abort();

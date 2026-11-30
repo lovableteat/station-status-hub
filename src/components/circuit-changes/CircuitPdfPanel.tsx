@@ -616,6 +616,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
             stage={compareViewport} viewportRef={compareViewport} onScroll={linkedViews.onCompareScroll} onResize={() => linkedViews.afterResize("compare")} /> : <figure className="circuit-pdf-page circuit-pdf-unmatched" data-pane="compare">{compareHeader ? <figcaption className="circuit-pdf-pane-head">{compareHeader}</figcaption> : <figcaption>基準版 · 尚未對應頁面</figcaption>}<div role="status">
             {alignment?.aligning ? <strong>正在依圖面內容配對頁面…</strong>
               : alignment?.conflict ? <><strong>基準版頁碼重複</strong><span>同一張基準版圖面已對應其他頁。請核對兩頁的頁碼，再繼續比對。</span></>
+              : alignment?.match?.readFailure ? <><strong>有圖頁讀取失敗，配對待確認</strong><span>{alignment.match.readFailure}</span></>
               : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。{alignment.match?.candidateDiagnostic ? `建議先核對基準版第 ${alignment.match.candidateDiagnostic.baselinePage} 頁。${alignment.match.candidateDiagnostic.reason}。` : "請核對圖面後輸入基準版頁碼。"}</span></>
               : <><strong>基準版沒有對應的第 {page + pdfs.compareOffset} 頁</strong><span>{mode === "ai" ? `請在上方輸入基準版頁碼（1–${compare.pages}）。` : `請在「${comparePageLabel}」輸入 1–${compare.pages}，再比對或加入修改前截圖。`}</span></>}
           </div></figure>)}

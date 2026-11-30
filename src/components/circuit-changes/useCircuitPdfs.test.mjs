@@ -423,7 +423,7 @@ test("reopening retries a partial page-index read and reuses complete immutable 
   const sheets=[{title:"INPUT BUFFER",printed:32,body:"BUFFER_IN"},{title:"USB CONTROLLER",printed:41,body:"USB_CTRL"}, {title:"MEMORY PHY",printed:67,body:"DDR_DATA"}];
   const files=new Map([[base.path,makeDrawing(base.name,sheets)],[work.path,makeDrawing(work.name,[sheets[2],sheets[1]])]]);
   const reads={2:0,3:0};
-  let fail=true;
+  let failuresLeft=2;
   const openPdf=async bytes=>{
     const pdf=await openReal(bytes);
     return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:async n=>{
@@ -431,19 +431,45 @@ test("reopening retries a partial page-index read and reuses complete immutable 
       return {getViewport: options => page.getViewport(options), getOperatorList: () => page.getOperatorList(),
         getTextContent: () => {
           reads[pdf.numPages]++;
-          if(fail && pdf.numPages===3 && n===2) {fail=false;throw Error("temporary");}
+          if(failuresLeft && pdf.numPages===3 && n===2) {failuresLeft--;throw Error("temporary");}
           return page.getTextContent();
         }};
     }};
   };
   const view=await mount({openPdf,store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]}});
   try {
-    await untilMatched(view);assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[3,0]);assert.deepEqual(reads,{2:2,3:3});
+    await untilMatched(view);
+    assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[0,0],"an unread baseline page may be the competing drawing");
+    assert.equal(view.model.matchSubset([1])[0].page,null);
+    assert.deepEqual(reads,{2:2,3:4});
     await view.update({open:false});await view.update({open:true});
-    await untilMatched(view);assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[3,2]);assert.deepEqual(reads,{2:2,3:6});
+    await untilMatched(view);assert.deepEqual([1,2].map(n=>view.model.comparePageFor(n)),[3,2]);assert.deepEqual(reads,{2:2,3:7});
     await view.update({open:false});await view.update({open:true});
-    await untilMatched(view);assert.equal(view.model.comparePageFor(1),3);assert.deepEqual(reads,{2:2,3:6});
+    await untilMatched(view);assert.equal(view.model.comparePageFor(1),3);assert.deepEqual(reads,{2:2,3:7});
   } finally {await view.unmount();}
+});
+
+test("a preview that omits the unread working page still explains the missing competitor", async () => {
+  const base = doc("unread-work-base", "2026-11-24", { pages: 2 });
+  const work = doc("unread-work", "2026-11-25", { pages: 3 });
+  const sheets = [{title:"INPUT BUFFER",printed:30}, {title:"CLOCK BUFFER",printed:40}, {title:"DRIVE AMP",printed:50}];
+  const files = new Map([[base.path,makeDrawing(base.name,sheets.slice(0,2))], [work.path,makeDrawing(work.name,sheets)]]);
+  const openPdf = async bytes => {
+    const pdf = await openReal(bytes);
+    return {numPages:pdf.numPages, destroy:()=>pdf.destroy(), getPage:n=>{
+      if (pdf.numPages===3 && n===3) return Promise.reject(new Error("working page not readable"));
+      return pdf.getPage(n);
+    }};
+  };
+  const view = await mount({openPdf, store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]}});
+  try {
+    await untilMatched(view);
+    const [row] = view.model.matchSubset([1]);
+    assert.equal(row.page,null);
+    assert.equal(row.reason,"unreadable");
+    assert.equal(row.readFailure,view.model.matchFor(1).readFailure);
+    assert.match(row.readFailure,/3/);
+  } finally { await view.unmount(); }
 });
 
 test("a physically extracted single PDF sheet and the full-book subset preview agree on overlapping net names", async () => {

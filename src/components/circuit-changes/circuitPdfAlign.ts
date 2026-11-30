@@ -20,7 +20,7 @@ export interface CircuitComparePage {
   conflict?: boolean;
 }
 
-export type CircuitPdfSheetMatchReason = "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict";
+export type CircuitPdfSheetMatchReason = "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict" | "unreadable";
 export interface CircuitPdfCandidateDiagnostic {
   baselinePage: number;
   reason: string;
@@ -30,6 +30,7 @@ export interface CircuitPdfCandidateDiagnostic {
 }
 
 export interface CircuitPdfSheetMatch {
+  readFailure?: string;
   captionWarning?: string;
   candidateDiagnostic?: CircuitPdfCandidateDiagnostic;
   candidateAlternatives?: CircuitPdfCandidateDiagnostic[];
@@ -152,6 +153,15 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
 }
 
 export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentity[], workInput: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
+  const failedPages = (sheets: readonly CircuitPdfSheetIdentity[]) => sheets.flatMap(sheet => sheet.textReadFailedPage ?? []);
+  const badBase = failedPages(baseInput), badWork = failedPages(workInput);
+  if (badBase.length || badWork.length) {
+    const sides = [badBase.length && `基準版 PDF 第 ${badBase.join("、")} 頁`, badWork.length && `比對版 PDF 第 ${badWork.join("、")} 頁`].filter(Boolean);
+    const readFailure = `${sides.join("與")}的文字重讀後仍失敗。請重新開啟圖面，再執行配對。`;
+    // A missing baseline may be the real match; a missing working page may own the apparent match in reverse.
+    return workInput.map(sheet => ({page: null, reason: "unreadable", readFailure, title: sheet.title, titleSource: sheet.titleSource,
+      printedPage: sheet.printedPage, baselineTitle: "", baselinePrintedPage: null}));
+  }
   const baseline = applyCircuitPdfContentsTitles(baseInput), working = applyCircuitPdfContentsTitles(workInput);
   const bodyWords = (sheet: CircuitPdfSheetIdentity) => {
     const captions = new Set(titleCandidates(sheet).flatMap(title => [title.key,...title.key.split(" ")]));
@@ -309,7 +319,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       const memoryDispute = memory.work[j].conflict ? memory.work[j] : memory.base[i].conflict ? memory.base[i] : null;
       if (memoryDispute) {
         best.disputed = true;
-        remember(`圖面標示 CPU${memoryDispute.printedCpu}，記憶體線路卻指向 CPU${memoryDispute.bodyCpu}，請人工核對`);
+        remember(memoryDispute.dispute);
         continue;
       }
       if (workingConflict) { best.disputed = true; remember("比對版圖名與圖面標示衝突"); continue; }

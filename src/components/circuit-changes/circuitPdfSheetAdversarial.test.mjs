@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const { loader } = createRequire(import.meta.url)("../../../tests/support/renderHarness.cjs");
 const { matchCircuitPdfSheets: match, resolveCircuitPagePairs } = loader()("src/components/circuit-changes/circuitPdfAlign.ts");
+const { circuitMemoryEvidence } = loader()("src/components/circuit-changes/circuitPdfMemoryScope.ts");
 
 // Claude's independently authored synthetic sheet identity cases. Only a bound title is used as a title.
 const S = (title, printedPage, printedTotal, tokens) => ({ title, printedPage, printedTotal, tokens, isIndex: false, titleSource: "field" });
@@ -273,6 +274,30 @@ test("a copied processor heading and shared package pins never consume the wrong
   const wrong = sheet(0,8,"heading"), right = sheet(1,13,"field");
   const revised = {...right,title:wrong.title,titleAlternatives:[{text:wrong.title,source:"field"}]};
   const pad = S("SYSTEM CONTROL",5,null,["U79","PWR_MONITOR","PWR_ENABLE"]);
+  const headingOnly = {...revised,titleSource:"heading",titleAlternatives:[{source:"heading",text:wrong.title}]};
+  const sameHeading = Array.from({length:4},(_,i) => ({...headingOnly,printedPage:22+i,
+    tokens:[`J${800+i}`,"AUDIO_OUT","USB_CLK",`DIFFERENT_NET${i}`]}));
+  for (const pages of [[headingOnly],[headingOnly,...sameHeading],[...sameHeading,headingOnly]]) {
+    assert.equal(match([wrong],pages)[pages.indexOf(headingOnly)].page,null,
+      "adding unrelated pages carrying the same chapter heading cannot erase a physical channel conflict");
+  }
+  const fullBody = [...right.tokens,"C1_DDR5_0_DQ2","C1_DDR5_0_DQ3","C1_DDR5_0_DQ4"];
+  const fuller = {...right,tokens:fullBody};
+  for (const field of [null,wrong.title,right.title]) {
+    const w = {...headingOnly,tokens:fullBody,title:field ?? wrong.title,titleSource:field ? "field" : "heading",
+      titleAlternatives:[...(field ? [{source:"field",text:field}] : []),{source:"heading",text:wrong.title}]};
+    let original;
+    for (const pages of [[w],[w,...sameHeading],[...sameHeading,w]]) {
+      const j=pages.indexOf(w), base=[wrong,fuller];
+      const scope=circuitMemoryEvidence(base,pages).work[j], out=match(base,pages)[j];
+      assert.equal(scope.bodyCpu,"1");
+      assert.equal(scope.guardCpu,field===right.title ? "1" : "0");
+      assert.equal(scope.conflict,field!==right.title);
+      const decision=[out.page,out.reason,out.candidateDiagnostic?.baselinePage,...(out.candidateAlternatives ?? []).map(c=>c.baselinePage)];
+      if (original) assert.deepEqual(decision,original,"other headings cannot change the decision or the ticket's candidate order");
+      else original=decision;
+    }
+  }
   const crossing = {...revised,tokens:[...revised.tokens,"C0_DDR5_0_ALERT_N"]};
   const larger = [2,3,4].map(count => ({...revised,tokens:[...revised.tokens,
     ...Array.from({length:32},(_,i) => `C1_DDR5_0_DQ${i+2}`),...memory(0).slice(0,count)]}));
@@ -292,10 +317,17 @@ test("a copied processor heading and shared package pins never consume the wrong
   for (const weak of [
     ["C1","TX_C1","C1_DDR5_0_DQ0"],
     ["C1_DDR5_0_DQS0_P","C1_DDR5_0_DQS0_N"],
-    Array.from({length:64},(_,i) => `C1_DDR5_0_DQ${i}`),
-    Array.from({length:12},(_,i) => `C1_DDR5_${i%3}_DQ${i}`),
   ]) {
     const control = {...wrong,tokens:[...common,...weak]};
-    assert.equal(match([wrong],[control])[0].page,1,"one repeated function family must not veto an otherwise supported match");
+    assert.equal(match([wrong],[control])[0].page,1,"isolated cross-instance signals must not veto an otherwise supported match");
+  }
+  for (const width of [12,64]) {
+    const bus = Array.from({length:width},(_,i) => `C1_DDR5_${i%3}_DQ${i}`);
+    const suspect = {...wrong,tokens:[...common,...bus]};
+    for (const base of [[wrong],[wrong,right]]) {
+      const result = match(base,[suspect])[0];
+      assert.equal(result.page,null,"a wide bus may contradict the printed CPU but cannot identify a sheet by itself");
+      assert.doesNotMatch(result.candidateDiagnostic?.reason ?? "",/獨有記憶體|獨立記憶體/);
+    }
   }
 });

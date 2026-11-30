@@ -7,12 +7,19 @@ export async function readCircuitPdfRawSheetIdentities(pdf: PDFDocumentProxy, si
   const sheets: CircuitPdfSheetIdentity[] = [];
   for (let page = 1; page <= pdf.numPages; page++) {
     signal.throwIfAborted();
-    const items = await readCircuitPageTexts({ pdf, page }, signal, true).catch(() => {
-      signal.throwIfAborted();
+    let identity: CircuitPdfSheetIdentity | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const items = await readCircuitPageTexts({ pdf, page }, signal, true);
+        identity = buildCircuitPdfSheetIdentity(items);
+        break;
+      } catch { signal.throwIfAborted(); }
+    }
+    if (!identity) {
       onPageError?.(page);
-      return [];
-    });
-    sheets.push(buildCircuitPdfSheetIdentity(items));
+      identity = {...buildCircuitPdfSheetIdentity([]), textReadFailedPage: page};
+    }
+    sheets.push(identity);
     if (page % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
   }
   signal.throwIfAborted();

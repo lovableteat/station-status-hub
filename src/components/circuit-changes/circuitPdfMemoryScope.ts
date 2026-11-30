@@ -18,18 +18,27 @@ const labelsOf = (sheet: CircuitPdfSheetIdentity) =>
   sheet.titleAlternatives?.length ? sheet.titleAlternatives : [{ text: sheet.title, source: sheet.titleSource }];
 const captionKey = (text: string) => text.toUpperCase().replace(/[_\s]+/g, " ").trim();
 const memoryTitle = (text: string) => /\b(?:SOCAMM|DDR|LPDDR|DIMM)\d*\b|\bMEMORY\b/.test(text);
+function cpuLabels(titles: readonly string[]) {
+  const ids = new Set<string>();
+  for (const title of titles) {
+    for (const match of title.matchAll(/\bCPU\s*#?\s*(\d{1,2})(?![A-Z0-9])/g)) ids.add(match[1]);
+  }
+  return ids;
+}
 
 function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, number>) {
   const labels = labelsOf(sheet);
-  const fields = labels.filter(t => t.source === "field").map(t => captionKey(t.text)).filter(memoryTitle);
-  const headings = labels.filter(t => t.source === "heading").map(t => captionKey(t.text))
-    .filter(title => memoryTitle(title) && headingCounts.get(title) === 1);
+  const allFields = labels.filter(t => t.source === "field").map(t => captionKey(t.text));
+  const fields = allFields.filter(memoryTitle);
+  const allHeadings = labels.filter(t => t.source === "heading").map(t => captionKey(t.text)).filter(memoryTitle);
+  const headings = allHeadings.filter(title => headingCounts.get(title) === 1);
   // A repeated chapter header and a copied table of contents cannot identify this drawing.
-  const physicalTitles = fields.length ? fields : headings;
-  const printedCpus = new Set<string>();
-  for (const title of physicalTitles) {
-    for (const match of title.matchAll(/\bCPU\s*#?\s*(\d{1,2})(?![A-Z0-9])/g)) printedCpus.add(match[1]);
-  }
+  const physicalTitles = allFields.length ? fields : headings;
+  const printedCpus = cpuLabels(physicalTitles);
+  // A repeated heading cannot establish identity, but adding another copy to the PDF must
+  // never erase an already visible conflict. With no title field, retain it for a veto only.
+  const guardTitles = allFields.length ? fields : allHeadings;
+  const guardCpus = cpuLabels(guardTitles);
 
   const nets = new Set<string>();
   const groups = new Map<string, { nets: Set<string>; families: Set<string> }>();
@@ -49,7 +58,7 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   // prints of a differential signal are just one net for this identity check.
   const sustained = [...groups].filter(([, group]) =>
     group.nets.size >= 5 && group.families.size >= 2 &&
-    (physicalTitles.length > 0 || (group.nets.size >= 8 && group.nets.size >= .20 * functionalCount)));
+    (guardTitles.length > 0 || (group.nets.size >= 8 && group.nets.size >= .20 * functionalCount)));
   const majority = sustained.length === 1 ? sustained[0] : null;
   // A single incidental opposite-CPU alert must neither assign a CPU nor erase a coherent group.
   const minor = majority ? nets.size - majority[1].nets.size : 0;
@@ -59,8 +68,18 @@ function memoryScope(sheet: CircuitPdfSheetIdentity, headingCounts: Map<string, 
   const bodyCpu = dominant && printedCpus.size <= 1 ? majority[0] : null;
   const mixed = sustained.length > 1 || (majority !== null && !dominant) || printedCpus.size > 1;
   const printedCpu = printedCpus.size === 1 ? [...printedCpus][0] : null;
-  const conflict = bodyCpu !== null && printedCpu !== null && bodyCpu !== printedCpu;
-  return { nets, printedCpu, bodyCpu, mixed, conflict };
+  const guardCpu = guardCpus.size === 1 ? [...guardCpus][0] : null;
+  let dispute = "";
+  if (guardCpu !== null && bodyCpu !== null && bodyCpu !== guardCpu) {
+    dispute = `圖面標示 CPU${guardCpu}，記憶體線路卻指向 CPU${bodyCpu}，請人工核對`;
+  } else if (guardCpu !== null && bodyCpu === null && !mixed) {
+    // Many labelled bits of one bus can contradict the printed owner but cannot establish
+    // an alternative CPU. A pin repeated many times still contributes only one distinct name.
+    const otherBus = [...groups].find(([cpu, group]) =>
+      cpu !== guardCpu && group.nets.size >= 8 && group.nets.size >= .80 * nets.size);
+    if (otherBus) dispute = `圖面標示 CPU${guardCpu}，但同組記憶體線有 ${otherBus[1].nets.size} 個不同的 C${otherBus[0]} 網名，處理器歸屬待核對`;
+  }
+  return { nets, printedCpu, guardCpu, bodyCpu, mixed, dispute, conflict: Boolean(dispute) };
 }
 type Scope = ReturnType<typeof memoryScope>;
 
@@ -130,7 +149,7 @@ function reviewHints(base: Scope[], work: Scope[]) {
   });
   return (j: number) => {
     const w = work[j], candidate = forward[j], i = candidate.index;
-    if (!w.conflict || i < 0 || base[i].conflict || base[i].bodyCpu !== w.bodyCpu) return null;
+    if (!w.conflict || w.bodyCpu === null || i < 0 || base[i].conflict || base[i].bodyCpu !== w.bodyCpu) return null;
     if (reverse[i].index !== j || !decisive(candidate) || !decisive(reverse[i])) return null;
     const score = candidate.best / Math.max(workCoverage[j], baselineCoverage[i], 1);
     if (score < .45) return null;
@@ -139,7 +158,7 @@ function reviewHints(base: Scope[], work: Scope[]) {
     return {
       baselinePage: i + 1,
       score,
-      reason: `比對版圖名標示 CPU${w.printedCpu}，圖內有 ${candidate.best} 個 CPU${w.bodyCpu} 記憶體訊號與此頁相符（例如 ${terms.slice(0,2).join("、")}）。請核對處理器與圖框`,
+      reason: `比對版圖名標示 CPU${w.guardCpu}，圖內有 ${candidate.best} 個 CPU${w.bodyCpu} 記憶體訊號與此頁相符（例如 ${terms.slice(0,2).join("、")}）。請核對處理器與圖框`,
     };
   };
 }

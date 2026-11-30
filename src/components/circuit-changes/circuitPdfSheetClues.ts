@@ -10,7 +10,7 @@ export const circuitSheetClueColumns = [
   ["主插圖讀取狀態", 22], ["主插圖數", 14], ["主插圖像素尺寸", 25],
   ["主插圖位置（左、上、寬、高；頁面比例）", 45], ["主插圖 SHA-256", 72],
   ["排除候選（基準版 PDF 頁）", 26], ["排除原因", 48],
-  ["候選分數", 14], ["與次名分差", 14], ["其他候選與原因", 68],
+  ["候選分數", 14], ["與次名分差", 14], ["其他候選與原因", 68], ["文字讀取狀態", 22],
 ] as const;
 
 export type CircuitPdfSheetClue = (string | number | null)[];
@@ -59,6 +59,7 @@ export function circuitSheetClueRows(role: Role, raw: readonly CircuitPdfSheetId
       rows.map(image => image.sha256 ?? "無法取得").join("\n"),
       candidate?.baselinePage ?? null, candidate?.reason ?? "", candidate?.score ?? null, candidate?.margin ?? null,
       otherCandidates.slice(0, 3).map(item => `第 ${item.baselinePage} 頁 · ${item.reason}（${Number(item.score.toFixed(3))}）`).join("\n"),
+      sheet.textReadFailedPage ? "重讀後仍失敗" : "已讀取",
     ];
   });
 }
