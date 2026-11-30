@@ -27,6 +27,7 @@ export interface CircuitPdfCandidateDiagnostic {
 }
 
 export interface CircuitPdfSheetMatch {
+  captionWarning?: string;
   candidateDiagnostic?: CircuitPdfCandidateDiagnostic;
   candidateAlternatives?: CircuitPdfCandidateDiagnostic[];
   page: number | null;
@@ -206,9 +207,16 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   baseRefs.forEach((refs,i)=>{ for(const ref of refs) {
     const owners=refOwners.get(ref) ?? [];owners.push(i);refOwners.set(ref,owners);
   }});
+  const internallyMislabelled = (sheet: CircuitPdfSheetIdentity) => {
+    const field = sheet.titleAlternatives?.find(t => t.source === "field")?.text;
+    const headings = sheet.titleAlternatives?.filter(t => t.source === "heading") ?? [];
+    const other = field && headings.find(h => titlesConflict(circuitSheetTitleKey(field), circuitSheetTitleKey(h.text)));
+    return field && other ? `圖框「${field}」與頁首「${other.text}」標示不同，請核對頁首註記` : "";
+  };
   const hardConflict = (sheet: CircuitPdfSheetIdentity) => (sheet.titleConflict && !sheet.contentsDisagreesWithField) ||
     drawingContradictsTitle(circuitSheetTitleKey(sheet.title),sheet.tokens);
   const conflictingBase = baseline.map(hardConflict);
+  const wrongBaseHeading = baseline.map(internallyMislabelled);
 
   const rank = () => ({ index: -1, score: 0, runnerUp: 0, reason: "insufficient" as CircuitPdfSheetMatchReason, titleKey:"", sharedTokens:0, disputed:false, conflictingBody:false });
   const consider = (best: ReturnType<typeof rank>, i: number, score: number, reason: CircuitPdfSheetMatchReason, titleKey:string, sharedTokens: number) => {
@@ -232,6 +240,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const loneChipOwner = workRefs.length===1 && /^U\d{2,}$/.test(workRefs[0]) && refOwners.get(workRefs[0])?.length===1
       ? refOwners.get(workRefs[0])![0] : undefined;
     const workingConflict = hardConflict(working[j]);
+    const wrongWorkHeading = internallyMislabelled(working[j]);
     const sameTitles = new Map<number, string>();
     for (const title of workTitles[j]) for (const i of titleIndex.get(title.key) ?? []) if (!sameTitles.has(i)) sameTitles.set(i,title.key);
     const workField = workTitles[j].find(title => title.source !== "heading" && distinctiveTitle(title.key));
@@ -244,6 +253,19 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         if (namedNet) commonNets[i]++;
         if (!/^[A-Z]\d{1,2}$/.test(token) && token.length >= 3) labelled[i] = 1;
       }
+    }
+    // A separately extracted leaf may carry an outdated index with no observable neighbours.
+    // When the circuits themselves are indistinguishable, that unchecked index cannot break the tie.
+    let catalogCannotSeparate = false;
+    if (working[j].titleSource === "contents" && !working[j].contentsCheckedAroundPage) {
+      let highest = 0, next = 0;
+      for (let i=0;i<base.length;i++) {
+        if (common[i]<2 || baseline[i].isIndex!==working[j].isIndex || Boolean(baseline[i].referenceOnly)!==Boolean(working[j].referenceOnly)) continue;
+        const evidence = Math.sqrt(baseCoverage[i]*workCoverage[i]);
+        if (evidence>highest) { next=highest; highest=evidence; }
+        else if (evidence>next) next=evidence;
+      }
+      catalogCannotSeparate = next>=.35 && next>=highest*.90;
     }
     // Both pages must identify the other: a small shared block can be most of one page but a small fragment of its neighbour.
     // A handful of grid/pin labels such as F5, F6 alone cannot identify a schematic sheet.
@@ -260,6 +282,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         list.sort((a, b) => b.score - a.score || a.baselinePage - b.baselinePage);
         if (list.length > 3) list.pop();
       };
+      if (catalogCannotSeparate) { best.disputed=true; remember("只有未經鄰頁核實的目錄圖名，至少兩張基準圖的正文都相近"); continue; }
       if (workingConflict) { best.disputed = true; remember("比對版圖名與圖面標示衝突"); continue; }
       if (baseline[i].isIndex !== working[j].isIndex) { remember("一側為目錄，另一側為圖紙"); continue; }
       if (Boolean(baseline[i].referenceOnly) !== Boolean(working[j].referenceOnly)) {
@@ -271,6 +294,12 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       if (workField && baseField && titlesConflict(workField.key, baseField.key)) { best.disputed = true; remember("兩頁圖名標示不同的通道或單元"); continue; }
       let workScore = 0.7 * workCoverage[i] + 0.3 * scores[i], baseScore = 0.7 * baseCoverage[i] + 0.3 * scores[i];
       let reason: CircuitPdfSheetMatchReason = "content";
+      if (wrongWorkHeading || wrongBaseHeading[i]) {
+        const anchored = titleKey && baseField?.key === titleKey && workField?.key === titleKey &&
+          commonNets[i] >= 3 && Math.min(workScore, baseScore) >= .59 &&
+          workRefs.filter(ref => baseRefs[i].has(ref) && refOwners.get(ref)?.length === 1).length >= 4;
+        if (!anchored) { best.disputed = true; remember("同頁圖框與頁首標示不同通道，獨立位號或功能訊號不足"); continue; }
+      }
       const contentsConflict = Boolean(baseline[i].contentsDisagreesWithField || working[j].contentsDisagreesWithField);
       if (contentsConflict) {
         const bothPrintedTitles = titleKey && baseField?.source === "field" && workField?.source === "field" &&
@@ -359,7 +388,19 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         : "基準頁另有相似的工作頁，無法雙向確認";
       return { ...candidate, reason, ...(candidate.baselinePage === i + 1 ? { margin: best.score - best.runnerUp } : {}) };
     }) : [];
-    return { ...(candidates.length ? { candidateDiagnostic: candidates[0], candidateAlternatives: candidates.slice(1) } : {}),
+    const captionNotes: string[] = [];
+    if (verified) {
+      if (wrongBaseHeading[i]) captionNotes.push("基準版" + wrongBaseHeading[i]);
+      const workWarning = internallyMislabelled(working[j]);
+      if (workWarning) captionNotes.push("比對版" + workWarning);
+      const alternative = working[j].disputedContentsTitle;
+      if (alternative && baseTitles[i].some(t => t.key === circuitSheetTitleKey(alternative)) &&
+          circuitSheetTitleKey(working[j].title) !== circuitSheetTitleKey(alternative)) {
+        captionNotes.push(`比對版圖框寫「${working[j].title}」，圖內線路對應基準版「${alternative}」，請核對圖框`);
+      }
+    }
+    return { ...(captionNotes.length ? { captionWarning: captionNotes.join("。") } : {}),
+      ...(candidates.length ? { candidateDiagnostic: candidates[0], candidateAlternatives: candidates.slice(1) } : {}),
       page: verified ? i+1 : null, reason: verified ? best.reason : best.score >= .30 || best.disputed || best.conflictingBody ? "ambiguous" : "insufficient",
       title, printedPage: working[j].printedPage,
       titleSource: workLabel?.source ?? working[j].titleSource,
@@ -368,8 +409,16 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       baselinePrintedPage: verified ? baseline[i].printedPage : null };
   });
   return matchCircuitArtwork(baseline, working, matched, (left, right) => {
-    if (hardConflict(left) || hardConflict(right) || contradictoryInstances(drawingInstances(left.tokens), drawingInstances(right.tokens))) return true;
-    return titlesConflict(circuitSheetTitleKey(left.title), circuitSheetTitleKey(right.title));
+    if (internallyMislabelled(left) || internallyMislabelled(right) || hardConflict(left) || hardConflict(right) || contradictoryInstances(drawingInstances(left.tokens), drawingInstances(right.tokens))) return true;
+    const leftKey = circuitSheetTitleKey(left.title), rightKey = circuitSheetTitleKey(right.title);
+    if (titlesConflict(leftKey, rightKey)) return true;
+    const leftField = left.titleAlternatives?.find(t => t.source === "field")?.text ?? (left.titleSource === "field" ? left.title : "");
+    const rightField = right.titleAlternatives?.find(t => t.source === "field")?.text ?? (right.titleSource === "field" ? right.title : "");
+    if (leftField && rightField && circuitSheetTitleKey(leftField) !== circuitSheetTitleKey(rightField)) return true;
+    const identifiers = (sheet: CircuitPdfSheetIdentity) => sheet.tokens.filter(t =>
+      circuitIdentifier(t) && !/^(?:NO_STUFF|NV_PN)$/.test(t));
+    const l = new Set(identifiers(left)), r = identifiers(right);
+    return l.size >= 2 && r.length >= 2 && r.every(t => !l.has(t));
   });
 }
 

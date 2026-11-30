@@ -11,7 +11,7 @@ export function CircuitPdfPairEvidence({ value }: { value: PairEvidenceView }) {
 function Side({ side }: { side: PairSideView }) {
   return <section className="circuit-pair-side" aria-label={side.label}>
     <h4>{side.label}</h4>
-    {side.pdfPage === null ? <p>無對應頁</p> : <dl>
+    {side.pdfPage === null ? <p>尚未確認對應頁</p> : <dl>
       <dt>圖名</dt><dd>{side.title ?? "未辨識"}{side.titleSource && <small>（{side.titleSource}）</small>}</dd>
       <dt>圖上頁碼</dt><dd>{side.printedPage ?? "未辨識"}</dd>
       <dt>PDF 實體頁</dt><dd>{side.pdfPage}</dd>

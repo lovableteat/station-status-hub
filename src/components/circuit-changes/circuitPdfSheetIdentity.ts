@@ -21,6 +21,8 @@ export interface CircuitPdfSheetIdentity {
   contentsDisagreesWithField?: boolean;
   /** Conflicting contents name retained only for tracing, never indexed as a second direct title. */
   disputedContentsTitle?: string;
+  /** A direct title on either side of this printed page agrees with this edition's index. */
+  contentsCheckedAroundPage?: boolean;
   referenceOnly?: boolean;
 }
 
@@ -241,13 +243,14 @@ export function applyCircuitPdfContentsTitles(pages: readonly CircuitPdfSheetIde
     contradictory: number;
     observations: Map<number, boolean>;
     staleNumbers: Set<number>;
+    checkedIntervals: Array<[number, number]>;
   }
   const catalogs = new Map<number | null, Catalog>();
   for (const page of pages) {
     if (!page.contentsEntries?.length) continue;
     let catalog = catalogs.get(page.printedTotal);
     if (!catalog) {
-      catalog = { total: page.printedTotal, last: 0, entries: new Map(), consistent: 0, contradictory: 0, observations: new Map(), staleNumbers: new Set() };
+      catalog = { total: page.printedTotal, last: 0, entries: new Map(), consistent: 0, contradictory: 0, observations: new Map(), staleNumbers: new Set(), checkedIntervals: [] };
       catalogs.set(page.printedTotal, catalog);
     }
     for (const entry of page.contentsEntries) {
@@ -287,22 +290,37 @@ export function applyCircuitPdfContentsTitles(pages: readonly CircuitPdfSheetIde
   // A copied contents table from an older edition is not evidence against a directly printed title.
   const credible = [...catalogs.values()].filter(catalog=>catalog.contradictory<3 || catalog.contradictory <= 2*catalog.consistent);
   // A copied index can accurately describe a long identical prefix but be shifted for the rest
-  // of the drawing. Detect consecutive disagreements by printed identifier, even on reordered PDFs.
+  // of the drawing. Only an agreeing observation can end an observed run of disagreements.
+  // A sheet without a title supplies no evidence that the index has realigned after an insertion.
   for (const catalog of credible) {
     let run: number[] = [];
+    let lastConfirmed: number | null = null;
     const flush = () => {
-      if (run.length>=3) for (let n=run[0];n<=run[run.length-1];n++) catalog.staleNumbers.add(n);
+      if (run.length>=2) {
+        const first = run[0], last = run[run.length-1];
+        for (const number of catalog.entries.keys()) {
+          if (number<first || number>last) continue;
+          if (run.length>=3 || !catalog.observations.has(number)) catalog.staleNumbers.add(number);
+        }
+      }
       run = [];
     };
     for (const [n,agrees] of [...catalog.observations].sort((a,b)=>a[0]-b[0])) {
-      if (agrees || (run.length && n-run[run.length-1]>3)) flush();
-      if (!agrees) run.push(n);
+      if (agrees) {
+        flush();
+        if (lastConfirmed !== null) catalog.checkedIntervals.push([lastConfirmed,n]);
+        lastConfirmed = n;
+      } else {
+        run.push(n);
+        lastConfirmed = null;
+      }
     }
     flush();
   }
   return pages.map(page=>{
     if (page.printedPage===null || counts.get(page.printedPage)!==1 || page.isIndex) return page;
-    const entries = credible.filter(catalog=>samePrinting(page,catalog) && !catalog.staleNumbers.has(page.printedPage!)).flatMap(catalog=>catalog.entries.get(page.printedPage!) ?? []);
+    const catalogsForPage = credible.filter(catalog=>samePrinting(page,catalog) && !catalog.staleNumbers.has(page.printedPage!) && catalog.entries.has(page.printedPage!));
+    const entries = catalogsForPage.flatMap(catalog=>catalog.entries.get(page.printedPage!) ?? []);
     if (!entries?.length) return page;
     if (new Set(entries.map(entry=>circuitSheetTitleKey(entry.title))).size>1) return {...page,titleConflict:true};
     const entry = entries[0], candidate:TitleCandidate = { text:entry.title, source:"contents", range:entries.every(row=>row.first!==row.last) };
@@ -310,7 +328,8 @@ export function applyCircuitPdfContentsTitles(pages: readonly CircuitPdfSheetIde
     const direct = existing.find(title=>title.source==="field");
     if (direct && !titleKeysEquivalent(direct.text,entry.title)) return {...page,titleConflict:true,contentsDisagreesWithField:true,disputedContentsTitle:entry.title};
     const alternatives = direct ? [...existing,candidate] : [candidate,...existing];
-    return {...page,title:alternatives[0].text,titleSource:alternatives[0].source,titleAlternatives:alternatives};
+    const contentsCheckedAroundPage = catalogsForPage.some(catalog=>catalog.checkedIntervals.some(([first,last])=>first<page.printedPage! && last>page.printedPage!));
+    return {...page,title:alternatives[0].text,titleSource:alternatives[0].source,titleAlternatives:alternatives,contentsCheckedAroundPage};
   });
 }
 

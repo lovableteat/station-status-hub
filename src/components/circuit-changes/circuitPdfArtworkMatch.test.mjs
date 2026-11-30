@@ -25,8 +25,8 @@ const sheet = (artwork,title = "POWER TOPOLOGY") => ({ artwork, title, titleSour
 const unresolved = { page:null, reason:"insufficient", title:"", printedPage:null, baselineTitle:"", baselinePrintedPage:null };
 
 test("embedded drawings re-encoded with different colours map by their internal details when pages are shuffled", () => {
-  const baseline = [sheet(drawing(101)), sheet(drawing(202)), sheet(drawing(303))];
-  const working = [sheet(drawing(303,4)), sheet(drawing(101,4))];
+  const baseline = [sheet(drawing(101),"USB UPSTREAM"), sheet(drawing(202),"FAN CONTROL"), sheet(drawing(303),"STANDBY SUPPLY")];
+  const working = [sheet(drawing(303,4),"STANDBY SUPPLY"), sheet(drawing(101,4),"USB UPSTREAM")];
   assert.ok(baseline.every(row => row.artwork));
   const matches = matchCircuitPdfSheets(baseline,working);
   assert.deepEqual(Array.from(matches,m => [m.page,m.reason]), [[3,"artwork"],[1,"artwork"]]);
@@ -44,4 +44,28 @@ test("a visual candidate cannot displace an accepted assignment or pair a refere
   assert.deepEqual(Array.from(rows,x=>x.page),[1,null]);
   assert.equal(matchCircuitPdfSheets([{...a,referenceOnly:true}],[w])[0].page,null);
   assert.equal(summarizeCircuitArtwork(new Uint8Array(320*200*4).fill(255),320,200,"flat"),undefined);
+});
+
+test("a reused illustration cannot validate unrelated printed circuit titles, contrary device identifiers, or a solitary unnamed extract", () => {
+  const artwork = drawing(401), same = drawing(401,1);
+  assert.equal(matchCircuitPdfSheets([sheet(artwork,"CLOCK DISTRIBUTION")],[sheet(same,"MEMORY OVERVIEW")])[0].page,null);
+  assert.equal(matchCircuitPdfSheets([{...sheet(artwork,""),tokens:["U770","XTAL_OUT"]}],[{...sheet(same,""),tokens:["U990","PMIC_EN"]}])[0].page,null);
+  assert.equal(matchCircuitPdfSheets([sheet(artwork,"")],[sheet(same,"")])[0].page,null);
+});
+
+test("two versions of the same catalog and generic title-block fields do not corroborate a reused picture",()=>{
+  const a={...sheet(drawing(22),"CLOCK DISTRIBUTION"),titleSource:"contents",tokens:["DOC_NO","SHEET_TITLE"]};
+  const b={...a,artwork:drawing(22,1)};
+  const result=matchCircuitArtwork([a, sheet(drawing(85),"THERMAL MAP")],[b],[unresolved],()=>false)[0];
+  assert.equal(result.page,null);
+  assert.equal(result.candidateDiagnostic.baselinePage,1);
+});
+
+test("a reused dominant illustration and its vector component labels do not establish a new unnamed sheet's identity",()=>{
+  const shared=["U776","J177"];
+  const a={...sheet(drawing(42),""),tokens:shared};
+  const b={...a,tokens:[...shared,"NEW_WIRE"]};
+  const result=matchCircuitPdfSheets([a,sheet(drawing(115),"THERMAL MAP")],[b])[0];
+  assert.equal(result.page,null);
+  assert.equal(result.candidateDiagnostic.baselinePage,1);
 });

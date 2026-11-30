@@ -475,8 +475,8 @@ test("a physically extracted single PDF sheet and the full-book subset preview a
   } finally { await full.unmount(); }
 });
 
-test("image-only PDFs pair from native artwork in full, subset and separate uploads, without rereading pixels to export", async () => {
-  function artwork(seed, grey = 10) {
+test("native artwork with a circuit caption pairs across full/subset uploads; blank or numbered artwork stays a candidate", async () => {
+  function artwork(seed, grey = 10, printed, title) {
     const width = 432, height = 270;
     const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
     const random = limit => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % limit; };
@@ -489,25 +489,27 @@ test("image-only PDFs pair from native artwork in full, subset and separate uplo
       const x = random(width-55), y = random(height-35), w = 5+random(45), h = 5+random(23);
       fill(x,y,w,2); fill(x,y,2,h); fill(x+w,y,2,h); fill(x,y+h,w,2);
     }
-    return {draw(pdf) { pdf.addImage({data:pixels,width,height}, "RGBA", 60,45,670,415); }};
+    return {printed, title, draw(pdf) { pdf.addImage({data:pixels,width,height}, "RGBA", 60,45,670,415); }};
   }
   const base = doc("art-base","2026-11-24",{pages:3});
   const work = doc("art-work","2026-11-25",{pages:2});
   const single = doc("art-single","2026-11-25",{pages:1});
-  const baseFile = makeDrawing(base.name,[artwork(81),artwork(403),artwork(1701)]);
-  const openPair = (w, file, openPdf) => mount({openPdf,store:{row:{version:1,documents:[base,w],pages:{},positions:{}},
-    files:new Map([[base.path,baseFile],[w.path,file]]),saves:[],uploads:[],removed:[]}});
+  const baseFile = makeDrawing(base.name,[artwork(81,10,1,"POWER TOPOLOGY"),artwork(403,10,2,"I2C BUS MAP"),artwork(1701,10,3,"USB ROUTING")]);
+  const openPair = (w, file, openPdf, baseline = base, baselineFile = baseFile) => mount({openPdf,store:{row:{version:1,documents:[baseline,w],pages:{},positions:{}},
+    files:new Map([[baseline.path,baselineFile],[w.path,file]]),saves:[],uploads:[],removed:[]}});
   let reads = 0;
   const watchedPdf = async bytes => {
     const pdf = await openReal(bytes);
     return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:n=>{reads++;return pdf.getPage(n);}};
   };
-  const full = await openPair(work,makeDrawing(work.name,[artwork(1701,16),artwork(81,14)]),watchedPdf);
+  const full = await openPair(work,makeDrawing(work.name,[artwork(1701,16,3,"USB ROUTING"),artwork(81,14,1,"POWER TOPOLOGY")]),watchedPdf);
   try {
     await untilMatched(full);
     assert.deepEqual([1,2].map(page=>full.model.comparePageFor(page)),[3,1]);
     const hit = full.model.matchFor(1);
     assert.equal(hit.reason,"artwork");
+    assert.equal(hit.title,"USB ROUTING"); assert.equal(hit.baselineTitle,"USB ROUTING");
+    assert.equal(hit.printedPage,3); assert.equal(hit.baselinePrintedPage,3);
     assert.deepEqual(json(full.model.matchSubset([2,1]).map(row=>row.page)),[1,3]);
     const before = reads;
     const clues = await full.model.loadSheetClues(new AbortController().signal);
@@ -515,12 +517,29 @@ test("image-only PDFs pair from native artwork in full, subset and separate uplo
     assert.equal(clues.length,5);
     assert.notEqual(clues[2][15],clues[3][15],"the B3/W1 artwork differs in exact decoded RGB");
     assert.match(clues[2][15],/^[0-9a-f]{64}$/);
-    const one = await openPair(single,makeDrawing(single.name,[artwork(1701,16)]),openReal);
+    const one = await openPair(single,makeDrawing(single.name,[artwork(1701,16,3,"USB ROUTING")]),openReal);
     try {
       await untilMatched(one);
       assert.deepEqual(json(one.model.matchFor(1)),json(full.model.matchSubset([1])[0]));
     } finally {await one.unmount();}
   } finally {await full.unmount();}
+  for (const kind of ["unlabelled", "page-number", "numbered-caption"]) {
+    const bareBase = doc(`art-${kind}-base`,"2026-11-24",{pages:3});
+    const bareWork = doc(`art-${kind}-extract`,"2026-11-25",{pages:1});
+    const numbered = (seed, ink, number) => artwork(seed,ink,kind === "unlabelled" ? undefined : number,
+      kind === "numbered-caption" ? "FIGURE "+number : undefined);
+    const bare = await openPair(bareWork,makeDrawing(bareWork.name,[numbered(1701,16,3)]),openReal,
+      bareBase,makeDrawing(bareBase.name,[numbered(81,10,1),numbered(403,10,2),numbered(1701,10,3)]));
+    try {
+      await untilMatched(bare);
+      const result = bare.model.matchFor(1);
+      assert.equal(result.printedPage,kind === "unlabelled" ? null : 3);
+      assert.equal(result.page,null,kind+" must not establish the source of a similar drawing");
+      assert.equal(result.candidateDiagnostic?.baselinePage,3,"manual review retains the real artwork candidate rather than physical page one");
+      assert.equal(bare.model.comparePageFor(1),0);
+      assert.deepEqual(json(bare.model.matchSubset([1])[0]),json(result));
+    } finally {await bare.unmount();}
+  }
 });
 
 test("changing working PDFs mid-image decode discards the first file's late result", async () => {

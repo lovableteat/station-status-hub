@@ -154,3 +154,34 @@ test("R1 newly inserted circuit reusing another sheet's component numbers cannot
     selected.forEach((i,j) => assert.ok(allowed[i].includes(pages[j]), `W${i + 1} with ${selected} incorrectly paired to B${pages[j]}`));
   }
 });
+
+test("a long correct index prefix cannot validate a stale name on the first untitled DDR sibling after an insert", () => {
+  const drawing = (title, number, clues) => ({
+    ...S(title,number,null,clues),
+    titleAlternatives: title ? [{text:title,source:"field"}] : [],
+  });
+  const ddr = ["U1","R1","R2","C1","C2","MT40A512M16","DQS_P","VREF_CA"];
+  const prefix = Array.from({length:8}, (_,i) => drawing(`Verified circuit ${i}`,30+i,[`U${120+i}`]));
+  const base = [drawing("DDR4 CH-A",37,ddr),drawing("DDR4 CH-B",38,ddr)];
+  const work = [
+    drawing("USB",40,["U50","J51"]),drawing("NEW PMIC",41,["U60","L61"]),
+    drawing("",42,ddr),drawing("",43,ddr),drawing("",44,["U70","J71"]),drawing("",45,["U80","J81"]),
+    drawing("LAN",46,["U90"]),drawing("GPIO",47,["U91"]),drawing("HDMI",48,["U92"]),
+  ];
+  const stale = ["USB","DDR4 CH-A","DDR4 CH-B","PCIE","AUDIO","LAN","GPIO","HDMI","SATA"];
+  const current = ["USB","NEW PMIC","DDR4 CH-A","DDR4 CH-B","PCIE","AUDIO","LAN","GPIO","HDMI"];
+  for (const leading of [[],prefix]) {
+    for (const entries of [stale,current]) {
+      const catalog = {...drawing("INDEX",1,[]),isIndex:true,contentsEntries:[
+        ...leading.map(s => ({first:s.printedPage,last:s.printedPage,title:s.title})),
+        ...entries.map((title,i) => ({first:40+i,last:40+i,title})),
+      ]};
+      const sheets = [catalog,...leading,...work];
+      const out = run(base,sheets);
+      const siblings = [42,43].map(n=>out[sheets.findIndex(s=>s.printedPage===n)]);
+      if (entries === current) assert.deepEqual(siblings,[1,2], "a current independently checked contents table maps both");
+      else assert.ok((siblings[0] === null || siblings[0] === 1) && (siblings[1] === null || siblings[1] === 2),
+        `outdated contents with ${leading.length} correct leading entries assigned ${siblings}`);
+    }
+  }
+});

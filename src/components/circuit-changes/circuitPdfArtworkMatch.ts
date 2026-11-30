@@ -68,26 +68,39 @@ export function matchCircuitArtwork(baseline: readonly CircuitPdfSheetIdentity[]
     else r.second = Math.max(r.second, score);
   };
   work.forEach(({ art }, j) => base.forEach(({ art: other }, i) => {
-    const aspect = (art.width / art.height) / (other.width / other.height);
-    if (aspect < .95 || aspect > 1.05) return;
     const s = similarity(art, other);
     record(forward[j], i, s); record(reverse[i], j, s);
   }));
-  const reserved = new Set(textual.map(row => row.page));
-  const result = [...textual];
+  const result = textual.map((row,j): CircuitPdfSheetMatch => {
+    // A few labels over a reused illustration travel with the illustration. Their text alone cannot establish page identity.
+    if (row.page === null || row.reason !== "content" || !working[j].artwork || !baseline[row.page-1]?.artwork) return row;
+    return { ...row, page:null, reason:"ambiguous", baselineTitle:"", baselinePrintedPage:null, baselineTitleSource:undefined,
+      candidateDiagnostic:{baselinePage:row.page,reason:"主插圖內的共用標示缺少獨立圖名佐證",score:0} };
+  });
+  const reserved = new Set(result.map(row => row.page));
   work.forEach(({ i: j, art }, k) => {
     const r = forward[k];
-    if (textual[j].page !== null || r.best < 0 || r.score < .65) return;
+    if (result[j].page !== null || r.best < 0 || r.score < .65) return;
     const { i, art: other } = base[r.best], opposing = reverse[r.best];
     const candidate = i + 1;
     const conflict = incompatible(baseline[i], working[j]);
     const exactSize = art.width === other.width && art.height === other.height;
+    const aspect = (art.width / art.height) / (other.width / other.height);
     const threshold = exactSize ? .93 : .975;
-    const decisive = r.score >= threshold && r.score - r.second >= .10 && opposing.best === k && opposing.score - opposing.second >= .10;
+    const caption = (sheet: CircuitPdfSheetIdentity) => sheet.title.trim().toUpperCase().replace(/[_\s]+/g, " ");
+    const name = caption(working[j]);
+    const specific = name.length >= 4 && !/^(?:(?:FIG(?:URE)?|PAGE|SHEET|圖|頁|第)\s*#?\s*\d+\s*[頁圖]?|OVERVIEW|POWER|BLOCK DIAGRAM|SCHEMATIC|UNTITLED)$/iu.test(name);
+    const confirmedCaption = specific && name === caption(baseline[i])
+      && (working[j].titleSource !== "contents" || baseline[i].titleSource !== "contents");
+    const samePrintedPage = working[j].printedPage !== null && working[j].printedPage === baseline[i].printedPage;
+    const captionUnique = confirmedCaption && baseline.filter(sheet => caption(sheet) === name).length === 1;
+    const independent = confirmedCaption && (captionUnique || samePrintedPage);
+    const comparable = aspect >= .95 && aspect <= 1.05 && independent;
+    const decisive = comparable && r.score >= threshold && r.score - r.second >= .10 && opposing.best === k && opposing.score - opposing.second >= .10;
     if (reserved.has(candidate) || !decisive || conflict) {
-      const hint = { baselinePage: candidate, score: r.score, margin: r.score - r.second, reason: conflict ? "主插圖相近，但晶片單元或通道線索矛盾" : "主插圖相近，尚未達到唯一配對條件" };
-      const original = textual[j].candidateDiagnostic;
-      result[j] = { ...textual[j], candidateDiagnostic: hint, candidateAlternatives: [original, ...(textual[j].candidateAlternatives ?? [])].filter(x => x && x.baselinePage !== candidate).slice(0,2) as NonNullable<CircuitPdfSheetMatch["candidateAlternatives"]> };
+      const hint = { baselinePage: candidate, score: r.score, margin: r.score - r.second, reason: conflict ? "主插圖相近，但圖名或線路線索矛盾" : !independent ? "主插圖相近，缺少獨立且可確認的圖名" : "主插圖相近，尚未達到唯一配對條件" };
+      const original = result[j].candidateDiagnostic;
+      result[j] = { ...result[j], candidateDiagnostic: hint, candidateAlternatives: [original, ...(result[j].candidateAlternatives ?? [])].filter(x => x && x.baselinePage !== candidate).slice(0,2) as NonNullable<CircuitPdfSheetMatch["candidateAlternatives"]> };
       return;
     }
     const left = baseline[i], right = working[j];

@@ -42,8 +42,10 @@ export function projectPairEvidence(workingPage: number, officialPage: number | 
   const reasonText = evidence && !consistent ? "配對依據對應到其他頁，請重新確認"
     : !evidence ? "沒有這一對圖頁的配對依據"
     : Object.prototype.hasOwnProperty.call(reasons, reasonCode) ? reasons[reasonCode] : "配對依據未能辨識，請人工核對";
+  const candidate = !officialPdf && accepted?.candidateDiagnostic;
+  const detail = accepted?.captionWarning || (candidate && `建議核對基準版第 ${candidate.baselinePage} 頁。${candidate.reason}`);
   return {
-    statusText: officialPdf ? "已配對" : "未配對", reasonText, reasonCode,
+    statusText: accepted?.captionWarning ? "已配對 · 圖名待核" : officialPdf ? "已配對" : "未配對", reasonText: detail ? reasonText + "。" + detail : reasonText, reasonCode,
     official: pairSide("基準版", officialPdf, accepted?.baselineTitle, accepted?.baselinePrintedPage, accepted?.baselineTitleSource),
     working: pairSide("比對版", validPage(workingPage), accepted?.title, accepted?.printedPage, accepted?.titleSource),
   };

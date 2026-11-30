@@ -188,13 +188,16 @@ test("real E1.S numbered titles retain a digit-leading engineering name; widely 
   assert.equal(sheet.printedPage,172);assert.equal(sheet.printedTotal,185);
 });
 
-test("secondary chip and channel headings cannot veto a true primary title with unique body evidence",()=>{
+test("a package name is a secondary heading while truly conflicting channels need review",()=>{
   const id=(title,heading,n,tokens)=>({...drawing(title,n,tokens),titleAlternatives:[{text:title,source:"field"},{text:heading,source:"heading"}]});
   const a=id("MCU1 POWER","MCXN556TCDFT",13,["U1301","R1311","C1320","MCU1H","VDD_P2"]);
   const b=id("MCU2 POWER","CHIP HEADING",15,["U1509","C1523","R1511","MCU2H","VDD_P2"]);
   const c=id("Power Diagram","MCU1 POWER",32,["VOLT_RAIL","PSU_EN","ADC_BUS"]);
-  const work=id("MCU1 POWER","MCU2 POWER",13,a.tokens);
+  const work=id("MCU1 POWER","MCXN556TCDFT",13,a.tokens);
   assert.equal(matchCircuitPdfSheets([a,b,c],[work])[0].page,1);
+  const ch2=id("CPU1 OVR-M CH2","CPU1 OVR-M CH2",23,["R7208","C9320","CPU1_CVDD_INPUT_IMON"]);
+  const mixed=id("CPU1 OVR-M CH2","CPU1 OVR-M CH1",23,ch2.tokens);
+  assert.equal(matchCircuitPdfSheets([ch2],[mixed])[0].page,null);
 });
 
 test("a copied index with a long correct prefix cannot overwrite a shifted CPU suffix without a known print total",()=>{
@@ -229,6 +232,28 @@ test("copied neighbouring connector title does not win over the drawing and inde
   assert.deepEqual(pure(matchCircuitPdfSheets(base,work).slice(1).map(r=>r.page)),[1,2]);
 });
 
+test("an extract containing just an old index and one untitled duplicate circuit cannot silently inherit a sibling's name",()=>{
+  const ddr=["U1","R1","R2","MT40A512M16","DQS_P","VREF_CA"];
+  const base=[drawing("DDR4 CH-A",37,ddr),drawing("DDR4 CH-B",38,ddr)];
+  const index=contents(374,[[42,"DDR4 CH-B"],[43,"PCIE PHY"]]);
+  const only=drawing("",42,ddr);
+  for (const pair of [[index,only],[only,index]]) {
+    const result=matchCircuitPdfSheets(base,pair)[pair.indexOf(only)];
+    assert.equal(result.page,null);
+    assert.match(result.candidateDiagnostic.reason,/目錄/);
+  }
+  const distinctive=drawing("DDR4 CH-B",38,["DDR_B_DQ1","DDR_B_CLK","U401"]);
+  assert.equal(matchCircuitPdfSheets([base[0],distinctive],[index,drawing("",42,distinctive.tokens)])[1].page,2);
+});
+
 test("unfilled CAD title templates do not override drawing or contents evidence", () => {
   assert.notEqual(drawing("<Title>", 36, ["J361", "UART_DIAG"]).title, "<Title>");
+});
+test("a conflicting channel caption remains visible after independent circuit nets and unique component numbers establish identity",()=>{
+  const title="CPU1 OVR-M CH2", others=["CPU1_MSVDD_INPUT_IMON","CPU1_CVDD_INPUT_IMON","CPU1_PFM_CH2_FILTER_SH_O2","AGND_C1_O2","R7209","R7211","R7212","C7786","C7787"];
+  const base=drawing(title,23,others,374);
+  const work={...drawing(title,23,others,185),titleAlternatives:[{text:title,source:"field"},{text:"CPU1 OVR-M CH1",source:"heading"}]};
+  const result=matchCircuitPdfSheets([base],[work])[0];
+  assert.equal(result.page,1);
+  assert.match(result.captionWarning,/CH2.*CH1/);
 });
