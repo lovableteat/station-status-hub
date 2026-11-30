@@ -231,6 +231,9 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   const baseBest = base.map(rank);
   // Keep just the leading alternatives per working sheet, including candidates rejected before scoring.
   const diagnostics: CircuitPdfCandidateDiagnostic[][] = work.map(() => []);
+  // Rank circuit evidence separately for a review hint. A reused caption can otherwise
+  // drown out an almost identical drawing even after the automatic match has abstained.
+  const drawingHints = work.map(() => ({ page: -1, score: 0, next: 0, evidence: false }));
   const workBest = work.map((page, j) => {
     const best = rank(), scores = new Float64Array(base.length);
     const baseCoverage = new Float64Array(base.length), workCoverage = new Float64Array(base.length);
@@ -281,6 +284,15 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       const textScore = Math.sqrt(Math.max(0, baseCoverage[i] * workCoverage[i]));
       sense.observe(i, j, textScore);
       const strength = (titleKey ? 1 : 0) + textScore;
+      if (body && !baseline[i].isIndex && !working[j].isIndex &&
+          Boolean(baseline[i].referenceOnly) === Boolean(working[j].referenceOnly)) {
+        const hint = drawingHints[j];
+        if (textScore > hint.score) {
+          hint.next = hint.score; hint.score = textScore; hint.page = i;
+          hint.evidence = commonNets[i] >= 2 && (refVotes.get(i) ?? 0) >= 4 &&
+            working[j].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
+        } else hint.next = Math.max(hint.next, textScore);
+      }
       const remember = (reason: string) => {
         const list = diagnostics[j];
         if (list.length >= 3 && strength <= list[2].score) return;
@@ -420,7 +432,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     if (i >= 0 && best.conflictingBody && best.reason === "content" &&
         working[j].titleSource === "field" && baseline[i].titleSource === "field" &&
         working[j].printedPage !== null && working[j].printedPage === baseline[i].printedPage &&
-        best.score >= .68 && baseBest[i].score >= .68) {
+        best.score >= .45 && baseBest[i].score >= .45) {
       const words = circuitSheetTitleKey(baseline[i].title).split(/[^A-Z0-9]+/)
         .filter(word => word.length >= 3 && !/^(?:POWER|SUPPLY|BLOCK|BOARD|SIGNAL|CONTROL|CIRCUIT|SHEET|MODULE|VDD|GND)$/.test(word));
       const refs = work[j].filter(ref => refOwners.get(ref)?.length === 1 && baseRefs[i].has(ref));
@@ -445,7 +457,8 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       const sharedDrawn = distinctiveDrawn.filter(token => observed.has(token)).length;
       const uniqueCaption = [...captioned].filter(token => !drawn.has(token));
       const sharedCaption = uniqueCaption.filter(token => observed.has(token)).length;
-      bodyExplainsCaption = copiedCaptionCandidate && sharedDrawn >= .80 * distinctiveDrawn.length &&
+      bodyExplainsCaption = copiedCaptionCandidate && best.score >= .68 && baseBest[i].score >= .68 &&
+        sharedDrawn >= .80 * distinctiveDrawn.length &&
         sharedDrawn >= .70 * distinctiveObserved.length && sharedCaption <= .10 * uniqueCaption.length &&
         sharedDrawn >= 4 * sharedCaption && best.runnerUp < .8 * best.score &&
         baseBest[i].runnerUp < .8 * baseBest[i].score && printedCompetitors.every(other => {
@@ -474,6 +487,17 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       const other = candidates.filter(c => c.baselinePage !== i + 1);
       candidates.splice(0, candidates.length, {baselinePage: i + 1, score: likely?.score ?? best.score,
         reason: `圖框寫「${working[j].title}」，位號與訊號較符合「${baseline[i].title}」。請同時核對圖框所指的原頁`}, ...other.slice(0, 2));
+    }
+    const hint = drawingHints[j];
+    if (!verified && !copiedCaptionCandidate && hint.evidence && hint.score >= .5 && hint.score - hint.next >= .14 &&
+        candidates[0] && candidates[0].baselinePage !== hint.page + 1) {
+      const original = candidates.find(c => c.baselinePage === hint.page + 1);
+      const other = candidates.filter(c => c.baselinePage !== hint.page + 1);
+      const caption = baseline[hint.page].title;
+      const example = work[j].filter(ref => refOwners.get(ref)?.length === 1 && baseRefs[hint.page].has(ref)).slice(0, 2).join("、");
+      const caution = original?.reason && original.reason !== "其他基準頁也有相近的圖名或線路" ? original.reason : "請與圖框線索交叉核對";
+      candidates.splice(0, candidates.length, {baselinePage: hint.page + 1, score: hint.score,
+        reason: `多個獨有位號與訊號指向此頁${caption ? `「${caption}」` : ""}（例如 ${example}）。${caution}`}, ...other.slice(0, 2));
     }
     const captionNotes: string[] = [];
     if (verified) {

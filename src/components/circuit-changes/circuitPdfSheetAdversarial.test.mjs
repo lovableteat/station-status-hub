@@ -235,3 +235,15 @@ test("a section prefix in the official index cannot hide the matching printed ch
   assert.equal(result.page, 1);
   assert.match(result.captionWarning, /CH2.*CH1/);
 });
+
+test("show the physical circuit candidate before a copied title without accepting a conflicting channel", () => {
+  const titlePage = S("CPU0 DDR CHANNEL 3", 82, null, ["U810", "R812", "C813", "DDR0_RX_EN", "DDR0_TX_EN"]);
+  const circuitPage = S("CPU1 DDR CHANNEL 3", 132, null,
+    ["U1330", "R1321", "R1322", "C1323", "R1326", "CPU1_DDR_ADDR", "CPU1_DDR_EN", "CPU1_DDR_ROUTE"]);
+  const work = {...circuitPage, title: titlePage.title, tokens: [...circuitPage.tokens.slice(0, -1), "DDR0_RX_EN"] };
+  const row = match([titlePage,circuitPage], [work])[0];
+  assert.equal(row.page, null);
+  assert.equal(row.candidateDiagnostic.baselinePage, 2);
+  assert.match(row.candidateDiagnostic.reason, /獨有位號與訊號/);
+  assert.equal(row.candidateAlternatives[0].baselinePage, 1);
+});
