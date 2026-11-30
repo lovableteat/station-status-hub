@@ -8,9 +8,21 @@ const k = { ...load("src/components/circuit-changes/circuitPdfAiReport.ts"), ...
 const plain = value => JSON.parse(JSON.stringify(value));
 const side = (id, page) => ({ id, name: `${id}.pdf`, page });
 const item = (str, x, y) => ({ str, x, y, width: 0.05, height: 0.012 });
-const same = { textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [] };
+const same = { fullPaint: { state: "equal", width: 800, height: 600 }, textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [] };
 const changed = { ...same, textChanges: [{ kind: "changed", before: item("USB_DP", 0.3, 0.2), after: item("USB_D_P", 0.3, 0.2) }], regions: [{ box: { x: 0.6, y: 0.6, width: 0.1, height: 0.02 }, base: false, work: true }] };
 const local = (page, diff) => k.buildCircuitLocalReport({ official: side("official", page), working: side("working", page), userName: "RD", diff });
+
+test("unassigned 10k labels on a redrawn CPU sheet remain visible as an uncertain difference", () => {
+  const tenK = item("10K", .31, .46);
+  const report = local(159, { ...same, redrawn: "layout", graphicsComparable: false, contentChanges: [],
+    valueLeftovers: { base: [], work: [{ key: "R:10000", item: tenK }, { key: "R:10000", item: { ...tenK, x: .58 } }] } });
+  const row = { officialPage: 159, workingPage: 159, report };
+  assert.equal(k.describeCircuitAiPage(row).outcome, "different");
+  assert.equal(report.findings[0].certainty, "unclear");
+  assert.match(report.findings[0].title, /10KΩ 多 2 個/);
+  assert.ok(report.findings[0].workingBox);
+  assert.doesNotMatch(report.summary, /未找到差異|都一樣/);
+});
 
 test("every page is described by what it turned out to be", () => {
   const describe = page => plain(k.describeCircuitAiPage(page));
@@ -19,6 +31,8 @@ test("every page is described by what it turned out to be", () => {
   assert.deepEqual(describe({ workingPage: 3, officialPage: 3, error: "AI 回應逾時" }), { outcome: "failed", label: "比對失敗", method: "" });
   assert.deepEqual(describe({ workingPage: 4, officialPage: 4 }), { outcome: "pending", label: "尚未比對", method: "" });
   assert.deepEqual(describe({ workingPage: 5, officialPage: null }), { outcome: "unmatched", label: "無對應頁，沒有比對", method: "" });
+  const prior = local(1, same);
+  assert.equal(describe({ workingPage: 1, officialPage: 1, report: { ...prior, local: { ...prior.local, method: 8 } } }).outcome, "unverified");
   const reviewed = { ...local(6, changed), source: "ai", modelLabel: "GPT＋本機比對", usage: { input: 5000, output: 400 } };
   assert.equal(describe({ workingPage: 6, officialPage: 6, report: reviewed }).method, "本機比對＋AI");
   // Only the title block changed (the same spot on most sheets): its own outcome, never "相同".
@@ -64,7 +78,7 @@ test("a redrawn sheet is labelled by its parts and nets, not by every word that 
   const value = { side: "work", token: "4.7K", type: "other", count: 1, item: item("4.7K", 0.4, 0.4) };
   const frame = { side: "work", token: "REV", type: "other", count: 1, item: item("REV", 0.9, 0.95), frame: true };
   const clean = local(7, redrawn([value, frame]));
-  assert.deepEqual(plain(k.describeCircuitAiPage({ workingPage: 7, officialPage: 7, report: clean })), { outcome: "clean", label: "重畫的圖：零件、線路名稱和數值都一樣", method: "本機比對" });
+  assert.deepEqual(plain(k.describeCircuitAiPage({ workingPage: 7, officialPage: 7, report: clean })), { outcome: "unverified", label: "圖形待核對（線條與符號未能可靠疊合）", method: "本機比對" });
   const missing = local(7, redrawn([{ side: "base", token: "R99", type: "refdes", count: 1, item: item("R99", 0.5, 0.5) }, value, frame]));
-  assert.deepEqual(plain(k.describeCircuitAiPage({ workingPage: 7, officialPage: 7, report: missing })), { outcome: "different", label: "重畫的圖：1 處不一樣（零件、線路名稱或數值）", method: "本機比對" });
+  assert.deepEqual(plain(k.describeCircuitAiPage({ workingPage: 7, officialPage: 7, report: missing })), { outcome: "different", label: "重畫的圖：1 項待核對；圖形未能完整比對", method: "本機比對" });
 });

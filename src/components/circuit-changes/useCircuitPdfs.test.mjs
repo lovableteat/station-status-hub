@@ -15,7 +15,7 @@ const json = value => JSON.parse(JSON.stringify(value));
 const wait = ms => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 
 /** The hook with an in-memory store standing in for the shared row and the PDF bucket. */
-async function mount({ stored = null, props: overrides = {}, store: shared, localPosition } = {}) {
+async function mount({ stored = null, props: overrides = {}, store: shared, localPosition, pageTokens } = {}) {
   const window = browser();
   if (localPosition) window.localStorage.setItem(`circuit-pdf-position:v1:${overrides.userId || "qa-A"}:board`, JSON.stringify(localPosition));
   const store = shared || { row: stored, saves: [], uploads: [], removed: [], failNext: null, files: new Map() };
@@ -32,7 +32,7 @@ async function mount({ stored = null, props: overrides = {}, store: shared, loca
   };
   const render = {
     isPdfFile: async file => /\.pdf$/.test(file.name),
-    openCircuitPdf: async bytes => { const pages = Number(/pages=(\d+)/.exec(new TextDecoder().decode(bytes))?.[1] || 1); return { numPages: pages, destroy: async () => {} }; },
+    openCircuitPdf: async bytes => { const pages = Number(/pages=(\d+)/.exec(new TextDecoder().decode(bytes))?.[1] || 1); return { numPages: pages, destroy: async () => {}, getPage: async n => ({ getTextContent: async () => ({ items: (pageTokens?.(pages, n) ?? []).map(str => ({ str })) }) }) }; },
   };
   const officialStorage = {
     loadCircuitPdfOfficial: async () => store.official || null,
@@ -118,6 +118,7 @@ test("a PDF over 50 MB opens here without being uploaded, and another visit asks
     await act(async () => { await first.model.upload(big); });
     const row = store.row.documents[0];
     assert.equal(row.localOnly, true); assert.equal(row.path, ""); assert.equal(store.uploads.length, 0);
+    assert.match(row.sha256, /^[0-9a-f]{64}$/);
     assert.match(first.model.error, /50 MB/);
     assert.equal(first.model.activePdf.numPages, 30, "it is open on this computer");
   } finally { await first.unmount(); }
@@ -125,8 +126,14 @@ test("a PDF over 50 MB opens here without being uploaded, and another visit asks
   try {
     assert.equal(other.model.needsLocalFile, true, "another browser has no copy of the file");
     await assert.rejects(async () => { await act(async () => { await other.model.openLocal(pdfFile("other.pdf", 30, 1000)); }); }, /大小與/);
+    const substituted = new File(["%PDF-1.5 pages=30"], big.name, { type: big.type });
+    Object.defineProperty(substituted, "size", { value: big.size });
+    await assert.rejects(async () => { await act(async () => { await other.model.openLocal(substituted); }); }, /內容與.*原檔不同/);
+    assert.equal(other.model.activePdf, null);
+    assert.equal(other.model.needsLocalFile, true);
     await act(async () => { await other.model.openLocal(big); });
     assert.equal(other.model.activePdf.numPages, 30);
+    assert.equal(other.model.localIdentityWarning, undefined);
   } finally { await other.unmount(); }
 });
 
@@ -234,6 +241,8 @@ test("both selected local PDFs can be reopened from their matching files", async
     assert.equal(view.model.openError, "");
     assert.equal(view.model.comparePdf.numPages, 6);
     assert.equal(view.model.activePdf.numPages, 7);
+    assert.match(view.model.localIdentityWarning, /只能查閱圖紙與歷史紀錄/);
+    assert.ok(view.store.row.documents.every(row => !row.sha256), "a reselected file cannot establish the original legacy bytes");
   } finally { await view.unmount(); }
 });
 test("the reading position this browser kept wins when it is newer than the shared one", async () => {
@@ -246,4 +255,27 @@ test("the reading position this browser kept wins when it is newer than the shar
   const older = await mount({ stored: shared, localPosition: { documentId: "d1", page: 1, at: "2026-11-08T02:00:00.000Z" } });
   try { assert.equal(older.model.page, 3, "an older local position does not win"); } finally { await older.unmount(); }
   void window;
+});
+
+test("the live hook reads both 374/185-page PDFs before exposing numbered comparisons", async () => {
+  const active = doc("custom-185", "2026-11-25", { pages: 185 }), base = doc("reference-374", "2026-11-24", { pages: 374 });
+  const pagesRead = new Set();
+  const view = await mount({
+    store: { row: { version: 1, documents: [active, base], pages: {}, positions: {} }, saves: [], uploads: [], removed: [],
+      files: new Map([active, base].map(row => [row.path, pdfFile(row.name, row.pages)])) },
+    pageTokens: (count, n) => {
+      pagesRead.add(`${count}:${n}`);
+      return sheetText(count === 374 ? n : n * 2);
+    },
+  });
+  function sheetText(n) { return [`REF_${n}`, `NET_${n}`, "PROJECT", "COPYRIGHT"]; }
+  try {
+    assert.equal(view.model.alignment.aligning, true);
+    assert.equal(view.model.comparePageFor(12), 0, "while loading the old positional result cannot be reused");
+    for (let i = 0; i < 150 && view.model.alignment.aligning; i++) await wait(50);
+    assert.equal(view.model.alignment.aligning, false);
+    assert.equal(pagesRead.size, 559);
+    assert.equal(view.model.comparePageFor(12), 24);
+    assert.equal(view.model.comparePageFor(185), 370);
+  } finally { await view.unmount(); }
 });

@@ -11,6 +11,84 @@ const reader = () => load("src/components/circuit-changes/circuitPdfLocalDiffRea
 const item = (str, x, y, width = 0.03, height = 0.006) => ({ str, x, y, width, height });
 const plain = value => JSON.parse(JSON.stringify(value));
 
+test("numbered CPU signals retain their identity on a redrawn sheet", () => {
+  const k = diffs();
+  const signal = token => item(token, 0.2, 0.4);
+  const { changes } = k.diffCircuitPageContents([signal("CPU_RESET")], [signal("CPU_RESET_1")]);
+  assert.deepEqual(plain(changes.filter(change => !change.alias).map(change => change.token)), ["CPU_RESET", "CPU_RESET_1"]);
+});
+
+test("a section of an explicitly sectioned CPU symbol can disappear while the rest of the chip remains", () => {
+  const k = diffs();
+  const shared = item("U42A", 0.2, 0.4), removed = item("U42B", 0.6, 0.4);
+  const { changes, contents } = k.diffCircuitPageContents([shared, removed], [shared]);
+  assert.deepEqual(plain(changes.map(({ token, side, item }) => [token, side, item.x])), [["U42B", "base", 0.6]]);
+  assert.ok(contents.base.includes("U42B") && !contents.work.includes("U42B"), "a section can also be looked up across pages");
+  assert.ok(contents.work.includes("U42"), "an unsectioned chip can still be looked up");
+  const bare = item("U42", 0.5, 0.1);
+  assert.deepEqual(plain(k.diffCircuitPageContents([bare, shared, removed], [bare, shared]).changes.map(change => change.token)), ["U42B"], "a repeated bare label cannot hide a unit exclusive to one page");
+});
+
+test("a longer numbered identifier in place is not an ordering suffix", () => {
+  const k = diffs();
+  for (const [before, after] of [["R12345", "R12345A"], ["GPIO12", "GPIO123"], ["CPUCLK1", "CPUCLK12"]]) {
+    const { changes } = k.diffCircuitPageTexts([item(before, 0.2, 0.4)], [item(after, 0.2, 0.4)]);
+    assert.deepEqual(plain(changes.map(change => change.kind)), ["changed"], before);
+  }
+});
+
+test("a Ref Des split across touching PDF text runs matches its complete spelling in the other drawing", () => {
+  const k = diffs(), whole = item("U4200", 0.2, 0.4, 0.015);
+  const pieces = [item("U", 0.2, 0.4, 0.003), item("42", 0.203, 0.4, 0.006), item("00", 0.209, 0.4, 0.006)];
+  const known = k.circuitRefdesWords([whole]);
+  const joined = k.splitCircuitLabels(pieces, known);
+  assert.deepEqual(plain(joined.map(entry => entry.str)), ["U4200"]);
+  assert.ok(Math.abs(joined[0].width - whole.width) < 1e-8);
+  assert.equal(k.diffCircuitPageContents([whole], joined).changes.length, 0);
+  const reconstructed=k.diffCircuitPageTexts([whole],joined).changes;
+  assert.equal(reconstructed.length,1);
+  assert.equal(reconstructed[0].checkPlacement,"inferred-ref");
+  const reconstructedSummary=k.summarizeCircuitLocalDiff({textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:reconstructed,regions:[]});
+  assert.match(reconstructedSummary.findings[0].workingEvidence,/U、42、00/);
+  assert.equal(reconstructedSummary.findings[0].certainty,"unclear");
+  for (const different of [item("00", 0.22, 0.4, 0.006), item("00", 0.209, 0.405, 0.006)]) {
+    assert.equal(k.splitCircuitLabels([...pieces.slice(0, 2), different], known).length, 3, "nearby separate labels stay separate");
+  }
+  assert.equal(k.splitCircuitLabels(pieces, new Set()).length, 3, "requires the complete spelling on the other sheet");
+  const printed = [item("K1", .2, .4, .006), item("2", .206, .4, .003)];
+  const other = [item("K12", .2, .4, .009)];
+  const separate = k.splitCircuitLabels(printed, k.circuitRefdesWords(other));
+  assert.deepEqual(plain(separate.map(part => part.str)), ["K1", "2"], "a complete K1 and a terminal 2 cannot be inferred to be K12");
+  assert.ok(k.diffCircuitPageContents(other, separate).changes.some(change => change.token === "K1" && !change.alias));
+  assert.deepEqual(plain(k.splitCircuitLabels(pieces, new Set(["U42", "U4200"])).map(part => part.str)), ["U", "42", "00"], "competing complete spellings are ambiguous");
+});
+
+test("wire and terminal label swaps stay actionable with evidence at the two original slots", () => {
+  const k = diffs();
+  for (const [old, next] of [["24V_1","24V_2"],["L1","L2"],["W101","W102"]]) {
+    assert.equal(k.diffCircuitPageTexts([item(old,.2,.4)],[item(next,.2,.4)]).changes[0]?.kind,"changed");
+    assert.deepEqual(plain(k.diffCircuitPageContents([item(old,.2,.4)],[item(next,.2,.4)]).changes.filter(change=>!change.alias).map(change=>change.token)),[old,next]);
+  }
+  for (const [first, second, separation] of [["13", "14", .012], ["L1", "L2", .003], ["101", "102", .02]]) {
+    const before = [item(first, .2, .3, .009), item(second, .2, .3 + separation, .009)];
+    const after = [{ ...before[0], str: second }, { ...before[1], str: first }];
+    const diff = k.diffCircuitPageTexts(before, after);
+    const input = {textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:diff.changes,regions:[]};
+    for (const page of [input, {...input, redrawn:"layout",contentChanges:[],graphicsComparable:false}]) {
+      const findings = k.summarizeCircuitLocalDiff(page).findings.filter(finding => !k.isCircuitReferenceFinding(finding));
+      assert.equal(findings.length, 2, first);
+      assert.ok(findings.every(finding => finding.officialBox && finding.workingBox && finding.title.includes("位置")));
+    }
+  }
+  for (const [x,y] of [[.2,.33],[.23,.30]]) {
+    const changes=k.diffCircuitPageTexts([item("101",.2,.30)],[item("101",x,y)]).changes;
+    const result=k.summarizeCircuitLocalDiff({textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:changes,regions:[]});
+    const finding=result.findings.find(finding=>!k.isCircuitReferenceFinding(finding));
+    assert.ok(finding?.workingBox && finding?.officialBox);
+    assert.equal(finding.certainty,"unclear", "PDF text alone does not tell which wire it labels, including a move along a wire");
+  }
+});
+
 test("a value written as a part code and as a value is one value; a different value is not", () => {
   const k = diffs();
   const same = [["10KR2F-2-GP", "10KOhm"], ["4K7R2F-GP", "4.7Kohm"], ["0R2J-25-GP", "0ohm"], ["D005R3F-11-GP", "5mohm"], ["1MR2F-GP", "1MOHM"], ["2K21R2F-7-GP", "2.21Kohm"],
@@ -68,8 +146,9 @@ test("a clean swap of values no part explains is counted with how many parts; an
   assert.equal(swap.own, 3);
   // Beads and chokes printed as part codes on one side and as values on the other are not values that changed.
   const unread = k.summarizeCircuitLocalDiff(page([], [{ side: "work", token: "R:120", type: "other", count: 7, value: true }, { side: "work", token: "R:90", type: "other", count: 4, value: true }]));
-  assert.equal(unread.own, 0);
-  assert.match(unread.findings[0].title, /^參考：電阻的標示數量不一樣/);
+  assert.equal(unread.own, 1);
+  assert.equal(unread.findings[0].certainty, "unclear");
+  assert.match(unread.findings[0].title, /^電阻的標示數量不一樣/);
 });
 
 test("marks someone drew, a frame the content moved against, a symbol a little off, moved text and pin names are never counted", () => {

@@ -8,8 +8,8 @@ import { isPdfFile, openCircuitPdf } from "./pdfRender";
 import { downloadCircuitPdf, loadCircuitPdfRegistry, saveCircuitPdfRegistry, uploadCircuitPdf } from "./pdfStorage";
 import { loadCircuitPdfOfficial, saveCircuitPdfOfficial, type CircuitPdfOfficial } from "./officialPdfStorage";
 import {
-  CIRCUIT_ALIGN_MAX_PAGES, alignCircuitPdfPages, circuitAlignOffsets, clearCircuitAlignPin, invertCircuitAlignPins, normalizeCircuitAlignPins,
-  readCircuitPdfPageTokens, resolveCircuitComparePage, setCircuitAlignPin, type CircuitAlignPin, type CircuitAlignSource,
+  alignCircuitPdfPages, circuitAlignOffsets, clearCircuitAlignPin, invertCircuitAlignPins, normalizeCircuitAlignPins,
+  readCircuitPdfPageTokens, resolveCircuitPagePairs, setCircuitAlignPin, type CircuitAlignPin, type CircuitAlignSource,
 } from "./circuitPdfAlign";
 
 export interface CircuitPdfModel {
@@ -19,11 +19,12 @@ export interface CircuitPdfModel {
   official: CircuitPdfDocument | null; officialPdf: PDFDocumentProxy | null; officialPage: number;
   activePdf: PDFDocumentProxy | null; comparePdf: PDFDocumentProxy | null;
   opening: boolean; openError: string; needsLocalFile: boolean;
+  localIdentityWarning?: string;
   page: number; comparePage: number; compareOffset: number;
   /** The baseline page shown beside a working page (0: none). Pages are matched by content, then by the user's pins. */
   comparePageFor: (page: number) => number;
   /** How the baseline page on screen was found, and whether the two PDFs are still being read to match their pages. */
-  alignment: { source: CircuitAlignSource; offset: number | null; aligning: boolean };
+  alignment: { source: CircuitAlignSource; offset: number | null; aligning: boolean; conflict?: boolean };
   /** Changes whenever any page's match changes; for work that keeps results per matched page pair. */
   alignmentKey: string;
   /** "This working page is that baseline page": holds for the following pages too, until the next pin or content step. */
@@ -56,15 +57,15 @@ function remember(path: string, bytes: ArrayBuffer) {
 const localFiles = new Map<string, File>();
 const positionKey = (userId: string, seriesId: string) => `circuit-pdf-position:v1:${userId}:${seriesId}`;
 // The words on each page of a version (versions never change), and the page match of a pair, kept for this browser session.
-const pageWords = new Map<string, Promise<string[][]>>();
+const pageWords = new Map<string, string[][]>();
 const alignments = new Map<string, Array<number | null> | null>();
 const NO_PINS: CircuitAlignPin[] = [];
-function wordsOf(id: string, pdf: PDFDocumentProxy) {
-  let words = pageWords.get(id);
-  if (!words) {
-    words = readCircuitPdfPageTokens(pdf, new AbortController().signal);
+async function wordsOf(id: string, pdf: PDFDocumentProxy, signal: AbortSignal) {
+  const stored = pageWords.get(id);
+  if (stored) return stored;
+  const words = await readCircuitPdfPageTokens(pdf, signal);
+  if (!signal.aborted) {
     pageWords.set(id, words);
-    words.catch(() => { if (pageWords.get(id) === words) pageWords.delete(id); });
     while (pageWords.size > 12) pageWords.delete(pageWords.keys().next().value as string);
   }
   return words;
@@ -93,7 +94,6 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   // Pins per version pair ("baseline>working"), and the automatic page match per pair.
   const [pinBook, setPinBook] = useState<Record<string, CircuitAlignPin[]>>({});
   const [autoBook, setAutoBook] = useState<Record<string, Array<number | null> | null>>({});
-  const [aligning, setAligning] = useState("");
   const [page, setPage] = useState(1);
   const pageRef = useRef(page); pageRef.current = page;
   const [pdfs, setPdfs] = useState<Record<string, PDFDocumentProxy>>({});
@@ -121,7 +121,8 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const pairKey = active && compare ? `${compare.id}>${active.id}` : "";
   const pins = useMemo(() => pinBook[pairKey] ?? readPins(seriesId, pairKey), [pinBook, pairKey, seriesId]);
   const autoOffsets = pairKey ? autoBook[pairKey] ?? null : null;
-  const resolveFor = useCallback((target: number) => compare ? resolveCircuitComparePage(target, compare.pages, autoOffsets, pins) : null, [compare, autoOffsets, pins]);
+  const pairs = useMemo(() => resolveCircuitPagePairs(active?.pages ?? 0, compare?.pages ?? 0, autoOffsets, pins), [active?.pages, compare?.pages, autoOffsets, pins]);
+  const resolveFor = useCallback((target: number) => pairs[target - 1] ?? null, [pairs]);
   const resolved = resolveFor(page);
   const comparePage = resolved?.page || 0;
   const compareOffset = resolved?.offset ?? 0;
@@ -251,33 +252,24 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     return () => { current = false; };
   }, [open, active, compare, load, openRetry]);
 
-  // Which baseline page shows the same sheet: read both PDFs' words in the background once the pages are on screen, then
-  // match them. Until then (and when there is no usable text) the same page numbers are used.
+  // The comparison can start only after the content of these two immutable versions has been matched.
   const activeProxy = active ? pdfs[active.id] || null : null, compareProxy = compare ? pdfs[compare.id] || null : null;
+  const aligning = Boolean(pairKey && activeProxy && compareProxy && !(pairKey in autoBook));
   useEffect(() => {
     if (!open || !pairKey || !active || !compare || !activeProxy || !compareProxy) return;
-    const known = alignments.get(pairKey);
-    if (known !== undefined || active.pages > CIRCUIT_ALIGN_MAX_PAGES || compare.pages > CIRCUIT_ALIGN_MAX_PAGES) {
-      const offsets = known ?? null;
-      setAutoBook(book => pairKey in book && book[pairKey] === offsets ? book : { ...book, [pairKey]: offsets });
-      return;
-    }
-    let current = true;
-    setAligning(pairKey);
-    const timer = setTimeout(() => {
-      void Promise.all([wordsOf(compare.id, compareProxy), wordsOf(active.id, activeProxy)])
-        .then(([base, work]) => { const map = alignCircuitPdfPages(base, work); return map ? circuitAlignOffsets(map) : null; })
-        .catch(() => null)
-        .then(offsets => {
-          if (!current) return;
-          alignments.set(pairKey, offsets);
-          setAutoBook(book => ({ ...book, [pairKey]: offsets }));
-          setAligning(value => value === pairKey ? "" : value);
-        });
-    }, 800);
-    return () => { current = false; clearTimeout(timer); setAligning(value => value === pairKey ? "" : value); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- the ids and page counts decide the match, not each new copy of the rows
-  }, [open, pairKey, active?.id, active?.pages, compare?.id, compare?.pages, activeProxy, compareProxy]);
+    const apply = (offsets: Array<number | null> | null) => setAutoBook(book => pairKey in book && book[pairKey] === offsets ? book : { ...book, [pairKey]: offsets });
+    const cached = alignments.get(pairKey);
+    if (cached !== undefined) { apply(cached); return; }
+    const controller = new AbortController(), { signal } = controller;
+    void Promise.all([wordsOf(compare.id, compareProxy, signal), wordsOf(active.id, activeProxy, signal)])
+      .then(([base, work]) => {
+        if (signal.aborted) return;
+        const map = alignCircuitPdfPages(base, work), offsets = map ? circuitAlignOffsets(map) : null;
+        alignments.set(pairKey, offsets); apply(offsets);
+      }).catch(() => { if (!signal.aborted) apply(null); });
+    return () => controller.abort();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- ids and PDF proxies identify immutable documents
+  }, [open, pairKey, activeProxy, compareProxy]);
 
   // The first time a version is shown, it opens where this person stopped (yesterday's page on today's PDF).
   useEffect(() => {
@@ -349,16 +341,18 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     if (!canEdit) throw new Error("目前為檢視權限，無法上傳 PDF。");
     if (!/\.pdf$/i.test(file.name) && !/pdf/i.test(file.type)) throw new Error(`${file.name} 不是 PDF。`);
     if (!(await isPdfFile(file))) throw new Error(`${file.name} 不是有效的 PDF。`);
-    const pdf = await openCircuitPdf(await file.arrayBuffer());
+    const bytes = await file.arrayBuffer();
+    const localOnly = file.size > CIRCUIT_PDF_MAX_BYTES;
+    const sha256 = localOnly ? await localPdfDigest(bytes) : undefined;
+    const pdf = await openCircuitPdf(bytes);
     const pages = pdf.numPages;
     if (pages > CIRCUIT_PDF_MAX_PAGES) { void pdf.destroy(); throw new Error(`PDF 共 ${pages} 頁，超過 ${CIRCUIT_PDF_MAX_PAGES} 頁上限。`); }
     const id = crypto.randomUUID(), at = now();
-    const localOnly = file.size > CIRCUIT_PDF_MAX_BYTES;
     const path = localOnly ? "" : await uploadCircuitPdf(seriesId, id, file);
-    if (localOnly) localFiles.set(id, file); else remember(path, await file.arrayBuffer());
+    if (localOnly) localFiles.set(id, file); else remember(path, bytes);
     opened.current.set(id, Promise.resolve(pdf)); setPdfs(previous => ({ ...previous, [id]: pdf }));
     const row: CircuitPdfDocument = { id, name: file.name.slice(0, CIRCUIT_PDF_NAME_LIMIT) || "schematic.pdf", date: circuitPdfDateFromFile(file), label: "", path, localOnly,
-      size: file.size, pages, uploadedAt: at, uploadedBy: userId, uploadedByName: userName, updatedAt: at, ...(kind ? { kind } : {}) };
+      size: file.size, pages, uploadedAt: at, uploadedBy: userId, uploadedByName: userName, updatedAt: at, ...(sha256 ? { sha256 } : {}), ...(kind ? { kind } : {}) };
     await queue({ documents: [row] }, true);
     return { row, localOnly };
   }, [canEdit, seriesId, userId, userName, queue]);
@@ -388,7 +382,10 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     if (!(await isPdfFile(file))) throw new Error(`${file.name} 不是有效的 PDF。`);
     if (file.size !== target.size) throw new Error(`選擇的檔案大小與「${target.name}」不同，請選擇同一個檔案。`);
     if (scopeRef.current !== captured) return;
-    const pdf = await openCircuitPdf(await file.arrayBuffer());
+    const bytes = await file.arrayBuffer();
+    if (target.sha256 && await localPdfDigest(bytes) !== target.sha256) throw new Error(`選擇的 PDF 內容與「${target.name}」原檔不同。請選原檔，或將修改過的圖紙新增為另一個版本。`);
+    if (scopeRef.current !== captured) return;
+    const pdf = await openCircuitPdf(bytes);
     if (pdf.numPages !== target.pages || scopeRef.current !== captured) {
       void pdf.destroy();
       if (scopeRef.current === captured) throw new Error(`選擇的檔案頁數與「${target.name}」不同，請選擇同一個檔案。`);
@@ -449,13 +446,20 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     official, officialPdf: official ? pdfs[official.id] || null : null, officialPage,
     activePdf: active ? pdfs[active.id] || null : null, comparePdf: compare ? pdfs[compare.id] || null : null,
     opening, openError, needsLocalFile: Boolean(localFileId), page, comparePage, compareOffset,
-    comparePageFor, alignment: { source: resolved?.source || "same", offset: resolved?.offset ?? 0, aligning: Boolean(pairKey) && aligning === pairKey }, alignmentKey,
+    localIdentityWarning: [active, compare].some(row => row?.localOnly && !row.sha256)
+      ? "早期本機版本沒有原檔指紋，只能查閱圖紙與歷史紀錄。要重新比對，請將原檔新增為版本。" : undefined,
+    comparePageFor, alignment: { source: resolved?.source || "same", offset: resolved?.offset ?? 0, aligning, conflict: resolved?.conflict }, alignmentKey,
     setComparePage: target => { if (Number.isInteger(target)) setCompareOffset(target - pageRef.current); },
     clearComparePin: () => { if (pairKey) savePins(pairKey, clearCircuitAlignPin(pins, pageRef.current)); },
     upload, openLocal, show, select, setCompare: id => { if (id === activeId) return; setCompareId(id); }, setCompareOffset, swapComparison,
     setOfficial, compareOfficial: () => { setCompareId(official?.id || ""); },
     goTo, setChecked, updateDocument, removeDocument, restoreDocument, reload, clearError: () => setError(""),
   };
+}
+
+async function localPdfDigest(bytes: ArrayBuffer) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** This person's reading position: the newer of what is shared and what this browser remembers (a save may not have gone out). */

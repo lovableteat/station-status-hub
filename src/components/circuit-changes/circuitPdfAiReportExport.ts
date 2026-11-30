@@ -3,6 +3,7 @@
  * drawings with the differences boxed. Everything is built in the browser from the saved results and the open PDFs.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { unpairedCircuitBaselinePages } from "./circuitPdfAlign";
 import type { CircuitCropRect } from "./circuitPdf";
 import type { CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import { buildCircuitAiReportData, type CircuitAiReportPage } from "./circuitPdfAiReport";
@@ -53,6 +54,9 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
   summary.columns = [{ width: 26 }, { width: 110 }];
   summary.addRow([data.title]); summary.mergeCells("A1:B1");
   for (const row of data.summary) summary.addRow(row);
+  const unpaired = unpairedCircuitBaselinePages(official.pdf.numPages, pages.map(page => page.officialPage));
+  summary.addRow(["基準版未配對", `${unpaired.length} 頁`]);
+  if (unpaired.length) summary.addRow(["未配對的基準版頁碼", unpaired.join("、")]);
 
   const differences = workbook.addWorksheet("差異清單", { views: [{ state: "frozen", ySplit: 1 }] });
   differences.addRow(data.findingHeader); differences.addRows(data.findingRows);

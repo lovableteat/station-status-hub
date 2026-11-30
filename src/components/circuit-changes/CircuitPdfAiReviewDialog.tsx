@@ -1,3 +1,4 @@
+import { unpairedCircuitBaselinePages } from "./circuitPdfAlign";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Clock3, Download, Files, LoaderCircle, RotateCcw, Sparkles, WifiOff, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -5,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { loadSpecFillModels, type SpecFillModel } from "../material-requests/materialSpecFillService";
-import { buildCircuitLocalReport, CIRCUIT_AI_CATEGORY_LABELS, circuitPdfAiReviewKey, isCircuitLocalReportOutdated, isCircuitReportIdentical, runCircuitPdfAiReview, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport, type CircuitPdfReviewPage } from "./circuitPdfAiReview";
+import { buildCircuitLocalReport, circuitLocalReviewSettled, hasOldCircuitLocalEvidence, CIRCUIT_AI_CATEGORY_LABELS, circuitPdfAiReviewKey, isCircuitLocalReportOutdated, isCircuitReportIdentical, runCircuitPdfAiReview, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport, type CircuitPdfReviewPage } from "./circuitPdfAiReview";
 import { buildCircuitPdfAiBatchPages, CIRCUIT_PDF_AI_BATCH_CONCURRENCY, CircuitPdfAiBatchStop, parseCircuitPdfAiPageSelection, restoreCircuitPdfAiBatchPages, runCircuitPdfAiBatchReview, type CircuitPdfAiBatchPage, type CircuitPdfAiBatchPolicy, type CircuitPdfAiBatchWait } from "./circuitPdfAiBatchReview";
 import { findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
@@ -17,6 +18,7 @@ export interface CircuitPdfAiReviewProps {
   open: boolean; onOpenChange: (open: boolean) => void;
   official: CircuitPdfReviewPage | null; working: CircuitPdfReviewPage | null;
   userName: string; disabled?: boolean; savedReport?: CircuitPdfAiReviewReport | null;
+  historyOnlyReason?: string;
   previousReports?: CircuitPdfAiReviewReport[];
   onSave: (report: CircuitPdfAiReviewReport) => Promise<void>;
   /** A finding chosen on the drawing: it opens unfolded once this page's result is shown. */
@@ -77,7 +79,7 @@ function WaitNote({ wait }: { wait: CircuitPdfAiBatchWait }) {
   </p>;
 }
 
-export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficial, working: sourceWorking, userName, disabled = false, savedReport, previousReports = [], onSave, allPages, focusFinding, batchPolicy }: CircuitPdfAiReviewProps) {
+export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficial, working: sourceWorking, userName, disabled = false, historyOnlyReason, savedReport, previousReports = [], onSave, allPages, focusFinding, batchPolicy }: CircuitPdfAiReviewProps) {
   const [reviewPage, setReviewPage] = useState(sourceWorking?.page ?? 1);
   const sourceKey = sourceOfficial && sourceWorking ? circuitPdfAiReviewKey({ officialVersionId: sourceOfficial.id, workingVersionId: sourceWorking.id, officialPage: sourceOfficial.page, workingPage: sourceWorking.page }) : "";
   const officialOffset = allPages?.officialOffset ?? ((sourceOfficial?.page ?? 1) - (sourceWorking?.page ?? 1));
@@ -102,7 +104,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   /** Why the batch stopped by itself (止損, or a connection that did not come back). */
   const [stop, setStop] = useState<{ reason: CircuitPdfAiBatchStop["reason"]; message: string } | null>(null);
   const [tokens, setTokens] = useState({ input: 0, output: 0 });
-  /** 有差異的頁再用 AI 說明: off compares in the browser only and spends nothing. */
+  /** 用 AI 複查差異與待核對頁: off compares in the browser only and spends nothing. */
   const [useAi, setUseAi] = useState(true);
   /** Compare again pages that already have a saved result. */
   const [redo, setRedo] = useState(false);
@@ -112,6 +114,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const batchRef = useRef(batch);
   /** 本機比對 of each working page for the pair and page matching on screen, kept so a resumed run does not read a page twice. */
   const localRef = useRef(new Map<number, CircuitLocalPageDiff>());
+  const relistedRef = useRef(new Set<number>());
   /** The stored results were looked up for the batch on screen (false after a failed or stopped look-up). */
   const savedChecked = useRef(false);
   const exportRequest = useRef<AbortController | null>(null);
@@ -130,6 +133,14 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const officialCount = sourceOfficial?.pdf.numPages ?? 0;
   const pageSelection = useMemo(() => parseCircuitPdfAiPageSelection(pageInput, workingCount), [pageInput, workingCount]);
   const selectedPlan = useMemo(() => pageSelection.pages ? buildCircuitPdfAiBatchPages(officialCount, workingCount, officialPageFor, pageSelection.pages) : [], [pageSelection, officialCount, workingCount, officialPageFor]);
+  const coverage = useMemo(() => {
+    const plan = buildCircuitPdfAiBatchPages(officialCount, workingCount, officialPageFor);
+    return {
+      paired: plan.filter(row => row.officialPage !== null).length,
+      working: plan.filter(row => row.officialPage === null).map(row => row.workingPage),
+      baseline: unpairedCircuitBaselinePages(officialCount, plan.map(row => row.officialPage)),
+    };
+  }, [officialCount, workingCount, officialPageFor]);
   const selectedUnmatched = selectedPlan.filter(page => page.officialPage === null).length;
   const batchLabel = batchScope === "selected" ? "指定頁面" : "全部頁面";
   const stopBatchLabel = batchScope === "selected" ? "停止指定比對" : "停止全部比對";
@@ -141,6 +152,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const failedCount = batch.filter(item => item.status === "failed").length;
   const identicalCount = batch.filter(item => item.status === "complete" && item.report && isCircuitReportIdentical(item.report)).length;
   const commonCount = batch.filter(item => item.status === "complete" && item.report && describeCircuitAiPage(item).outcome === "common").length;
+  const unverifiedCount = batch.filter(item => item.status === "complete" && item.report && describeCircuitAiPage(item).outcome === "unverified").length;
   const differentCount = batch.filter(item => item.status === "complete" && item.report && describeCircuitAiPage(item).outcome === "different").length;
   const analysingPages = batch.filter(item => item.status === "analysing").map(item => item.workingPage);
   const savingPages = batch.filter(item => item.status === "saving").map(item => item.workingPage);
@@ -153,7 +165,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   useEffect(() => {
     setReviewPage(sourceWorking?.page ?? 1); setBatch([]); batchRef.current = []; setBatchRunning(false); setBatchStopped(false); setLoadingPage(false); setDeadline(null); setRetryAt(null);
     setPageInput(""); setBatchScope("all"); setPhase(null); setWait(null); setStop(null); setNotice(""); setTokens({ input: 0, output: 0 });
-    localRef.current = new Map(); commonRef.current = null; savedChecked.current = false;
+    localRef.current = new Map(); commonRef.current = null; crossRef.current = null; relistedRef.current.clear(); savedChecked.current = false;
     return () => { request.current?.abort(); exportRequest.current?.abort(); };
   }, [sourceKey, mappingKey, open]);
 
@@ -174,7 +186,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         (officialPage, workingPage) => circuitPdfAiReviewKey({ officialVersionId: officialId, workingVersionId: workingId, officialPage, workingPage }));
       if (pages.some(page => page.status === "complete")) { batchRef.current = pages; setBatch(pages); }
       const outdated = pages.filter(page => page.status === "complete" && page.report && isCircuitLocalReportOutdated(page.report)).length;
-      if (outdated) setNotice(`有 ${outdated} 頁是舊的比對方式列的（整塊搬移的區塊會拆成很多項），按「全部頁面比對」會重新比對這些頁，免費、不用 AI。`);
+      if (outdated) setNotice(`有 ${outdated} 頁使用舊版比對。按「全部頁面比對」可用新版在本機重新核對。先前的 AI 結果、人工判讀與備註保留在歷次紀錄。`);
     }).catch(() => { if (present) setSavedLoad(value => ({ ...value, state: "failed" })); });
     return () => { present = false; };
   // officialPageFor changes together with mappingKey.
@@ -250,7 +262,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
     batchRef.current = pages; setBatch(pages);
     if (!resume) savedChecked.current = false;
     const aiModel = useAi ? model : undefined;
-    const relisted = new Set<number>();
+    const relisted = relistedRef.current;
+    if (!resume) relisted.clear();
     try {
       // Pages compared before keep their result: an interrupted run only does what is left, and nothing is paid for twice.
       // A run resumed after this look-up failed or was stopped does it now.
@@ -262,8 +275,12 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         // A page with an answer in hand (stored or waiting to be stored) keeps it.
         // A page listed by an older 本機比對 that nobody judged is compared again (free, no AI), so it is listed the current way.
         pages = pages.map(page => {
-          const report = page.officialPage === null || page.report ? undefined : latest.get(targetKey(page));
-          if (report && isCircuitLocalReportOutdated(report)) relisted.add(page.workingPage);
+          if (page.officialPage === null || page.status === "unsaved") return page;
+          const report = page.report ?? latest.get(targetKey(page));
+          if (report && isCircuitLocalReportOutdated(report)) {
+            relisted.add(page.workingPage);
+            return { ...page, status: "pending" as const, report: undefined, error: undefined };
+          }
           return report && !isCircuitLocalReportOutdated(report) ? { ...page, status: "complete" as const, report, error: undefined } : page;
         });
         batchRef.current = pages; setBatch(pages);
@@ -296,13 +313,9 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       pages = batchRef.current.map(page => {
         if (page.status !== "pending" && page.status !== "failed") return page;
         const diff = localRef.current.get(page.workingPage);
-        if (!diff) return aiModel ? { ...page, status: "pending" as const, error: undefined } : { ...page, status: "failed" as const, error: unreadable.get(page.workingPage) ?? "這一頁無法在本機比對，請選擇 AI 服務後再試。" };
+        if (!diff) return aiModel && !relisted.has(page.workingPage) ? { ...page, status: "pending" as const, error: undefined } : { ...page, status: "failed" as const, error: unreadable.get(page.workingPage) ?? "這一頁無法在本機比對，請選擇 AI 服務後再試。" };
         const summary = summarizeCircuitLocalDiff(diff, common, 40, cross);
-        // Settled here: the drawings were laid over each other and the page has no difference of its own (changes that
-        // many sheets share, like the title block date, are listed but need no AI). A redrawn sheet (公版 vs one's own
-        // drawing) is always settled here: its parts and nets were compared by name, and an AI reading the picture would
-        // only add the drawing-style differences back (2026-11-24: 「600多項不同每頁都這樣子」).
-        const settled = Boolean(diff.redrawn && diff.contentChanges) || (summary.own === 0 && summary.omitted === 0 && diff.graphicsComparable);
+        const settled = circuitLocalReviewSettled(diff, summary);
         // Only pages that really differ are worth an AI explanation; the rest are finished here.
         // A page only listed again (see isCircuitLocalReportOutdated) was settled without AI before and stays free.
         if (aiModel && !settled && !relisted.has(page.workingPage)) return { ...page, status: "pending" as const, error: undefined };
@@ -316,7 +329,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       await runCircuitPdfAiBatchReview({ pages: pages.filter(page => page.status !== "failed"), signal, ...(batchPolicy ? { policy: batchPolicy } : {}),
         analyse: async (page, attemptNumber) => {
           const diff = localRef.current.get(page.workingPage);
-          const report = await runCircuitPdfAiReview({ ...pageSource(page.workingPage, page.officialPage!), model: aiModel!, userName, signal, attemptNumber, local: diff ? { diff, common: commonRef.current } : undefined });
+          const report = await runCircuitPdfAiReview({ ...pageSource(page.workingPage, page.officialPage!), model: aiModel!, userName, signal, attemptNumber, local: diff ? { diff, common: commonRef.current, cross: crossRef.current } : undefined });
           if (live()) count(report);
           return report;
         },
@@ -399,10 +412,10 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       catch (failure) { if (controller.signal.aborted) return; if (!model || !useAi) throw failure instanceof Error ? failure : new Error("這一頁無法在本機比對。"); }
       if (!active.current || current.current !== captured || controller.signal.aborted) return;
       const summary = diff ? summarizeCircuitLocalDiff(diff, commonRef.current, 40, crossRef.current) : null;
-      const settled = Boolean(diff && summary && ((diff.redrawn && diff.contentChanges) || (summary.own === 0 && summary.omitted === 0 && diff.graphicsComparable)));
+      const settled = Boolean(diff && summary && circuitLocalReviewSettled(diff, summary));
       const report = diff && (settled || !model || !useAi)
         ? buildCircuitLocalReport({ official, working, userName, diff, common: commonRef.current, cross: crossRef.current })
-        : await runCircuitPdfAiReview({ official, working, model: model!, userName, signal: controller.signal, local: diff ? { diff, common: commonRef.current } : undefined,
+        : await runCircuitPdfAiReview({ official, working, model: model!, userName, signal: controller.signal, local: diff ? { diff, common: commonRef.current, cross: crossRef.current } : undefined,
           onRequestStart: timeoutMs => { if (request.current === controller && !controller.signal.aborted) setDeadline(performance.now() + timeoutMs); } });
       if (!active.current || current.current !== captured || controller.signal.aborted) return;
       count(report);
@@ -415,7 +428,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
 
   /** 下載報告: every page of the pair as it stands now, compared in this window or earlier. */
   async function exportReport() {
-    if (!sourceOfficial || !sourceWorking || !validSources || busy) return;
+    if (!sourceOfficial || !sourceWorking || !validSources || busy || historyOnlyReason) return;
     const captured = key, controller = new AbortController(); exportRequest.current = controller; setExporting({ done: 0, total: 0 }); setError(""); setNotice("");
     try {
       const latest = new Map<string, CircuitPdfAiReviewReport>();
@@ -462,19 +475,19 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const pageError = batch.find(item => item.workingPage === reviewPage)?.error;
 
   return <Dialog open={open} onOpenChange={close}><DialogContent hideCloseButton className="circuit-pdf-ai-dialog" data-testid="circuit-pdf-ai-review" onInteractOutside={event => event.preventDefault()}>
-    <header className="circuit-pdf-ai-heading"><div><DialogTitle><Sparkles aria-hidden="true" />AI 比對新舊版</DialogTitle><DialogDescription>先在這台電腦逐頁比對（不用 AI、不耗 token），只有真的不一樣的頁才請 AI 說明。每頁結果自動儲存，完成後可下載報告。</DialogDescription></div><Button title="關閉 AI 比對；還沒儲存的判讀要先儲存" type="button" variant="ghost" aria-label="關閉 AI 比對" disabled={savingReview} onClick={() => close(false)}><X aria-hidden="true" /></Button></header>
+    <header className="circuit-pdf-ai-heading"><div><DialogTitle><Sparkles aria-hidden="true" />AI 比對新舊版</DialogTitle><DialogDescription>{historyOnlyReason || "先在本機配對圖紙並比對內容。可選擇用 AI 複查差異與無法確認的頁面。每頁自動儲存，完成後可下載報告。"}</DialogDescription></div><Button title="關閉 AI 比對；還沒儲存的判讀要先儲存" type="button" variant="ghost" aria-label="關閉 AI 比對" disabled={savingReview} onClick={() => close(false)}><X aria-hidden="true" /></Button></header>
     <section className="circuit-pdf-ai-targets" aria-label="本次比對來源"><p><strong>基準版</strong><span title={sourceOfficial?.name}>{sourceOfficial?.name ?? "尚未設定"}</span><b>{official ? `第 ${official.page} 頁` : "無對應頁"}</b></p><p><strong>比對版</strong><span title={working?.name}>{working?.name ?? "尚未選擇"}</span><b>第 {working?.page ?? "—"} 頁</b></p></section>
     <div className="circuit-pdf-ai-toolbar">
-      <label>AI 服務<select title="選擇要用哪一個 AI 服務說明有差異的頁；沒有 AI 服務也能做本機比對" aria-label="AI 初審服務" value={modelId} disabled={disabled || busy || loadingModels} onChange={event => setModelId(event.target.value)}><option value="">{loadingModels ? "讀取 AI 服務中…" : models.length ? "選擇 AI 服務" : "沒有 AI 服務（只做本機比對）"}</option>{models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-      <Button title="只比對目前這一頁：先本機比對，有差異才送 AI" type="button" variant="outline" disabled={!validPair || disabled || busy || dirty || Boolean(historyId)} onClick={() => void analyse()}><Sparkles aria-hidden="true" />{result ? "重新比對這一頁" : "只比對這一頁"}</Button>
-      <Button title="逐頁比對所選的兩份 PDF：相同的頁直接完成，有差異的頁才送 AI；比對過的頁不會重做" type="button" variant="outline" disabled={cannotStartBatch} onClick={() => void analyseBatch("all")}><Files aria-hidden="true" />全部頁面比對</Button>
-      <Button title="把目前所有頁的比對結果做成 Excel 報告：摘要、各頁結果、差異清單與標了框的圖面" type="button" variant="outline" data-circuit-tone="done" disabled={!validSources || busy} aria-busy={Boolean(exporting)} onClick={() => void exportReport()}>{exporting ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? (exporting.total ? `製作報告 ${exporting.done}／${exporting.total}` : "製作報告…") : "下載報告"}</Button>
+      <label>AI 服務<select title="選擇複查差異與待核對頁面的 AI 服務" aria-label="AI 初審服務" value={modelId} disabled={disabled || busy || loadingModels} onChange={event => setModelId(event.target.value)}><option value="">{loadingModels ? "讀取 AI 服務中…" : models.length ? "選擇 AI 服務" : "沒有 AI 服務（只做本機比對）"}</option>{models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+      <Button title="比對目前這一頁，依所選設定複查差異與疑點" type="button" variant="outline" disabled={!validPair || disabled || busy || dirty || Boolean(historyId)} onClick={() => void analyse()}><Sparkles aria-hidden="true" />{result ? "重新比對這一頁" : "只比對這一頁"}</Button>
+      <Button title="依已確認的頁面配對逐頁核對，沿用目前版本的已儲存結果" type="button" variant="outline" disabled={cannotStartBatch || !coverage.paired} onClick={() => void analyseBatch("all")}><Files aria-hidden="true" />全部頁面比對</Button>
+      <Button title={historyOnlyReason || "把目前所有頁的比對結果做成 Excel 報告：摘要、各頁結果、差異清單與標了框的圖面"} type="button" variant="outline" data-circuit-tone="done" disabled={!validSources || busy || Boolean(historyOnlyReason)} aria-busy={Boolean(exporting)} onClick={() => void exportReport()}>{exporting ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? (exporting.total ? `製作報告 ${exporting.done}／${exporting.total}` : "製作報告…") : "下載報告"}</Button>
       {(analysing || batchRunning) && <Button title="停止比對；已完成的頁面會保留" type="button" variant="outline" onClick={() => request.current?.abort()}>{batchRunning ? stopBatchLabel : "取消初審"}</Button>}
-      {previousReports.some(item => item.key === key && item.id !== savedCurrent?.id) && <label className="circuit-pdf-ai-history">歷次 AI 初審<select title="查看這一頁以前跑過的 AI 比對結果" aria-label="歷次 AI 初審" value={historyId} disabled={busy} onChange={event => { if (dirty) { setError("請先儲存人工判讀，再切換初審紀錄。"); return; } const id = event.target.value; setHistoryId(id); setError(""); if (id) setResult(previousReports.find(item => item.id === id && item.key === key) ?? null); }}><option value="">目前結果</option>{previousReports.filter(item => item.key === key && item.id !== savedCurrent?.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString("zh-TW")} · {item.generatedBy} · {item.modelLabel}</option>)}</select></label>}
+      {previousReports.some(item => item.key === key && item.id !== savedCurrent?.id) && <label className="circuit-pdf-ai-history">歷次 AI 初審<select title="查看這一對圖紙先前儲存的 AI 發現、人工判讀與備註" aria-label="歷次 AI 初審" value={historyId} disabled={busy} onChange={event => { if (dirty) { setError("請先儲存人工判讀，再切換初審紀錄。"); return; } const id = event.target.value; setHistoryId(id); setError(""); if (id) setResult(previousReports.find(item => item.id === id && item.key === key) ?? null); }}><option value="">目前結果</option>{previousReports.filter(item => item.key === key && item.id !== savedCurrent?.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString("zh-TW")} · {item.generatedBy} · {item.modelLabel}</option>)}</select></label>}
     </div>
     <main className="circuit-pdf-ai-body">
       {allPages && validSources && <div className="circuit-pdf-ai-options" role="group" aria-label="比對方式">
-        <label title="打勾：有差異的頁會送給上面選的 AI 服務說明差異的意義，相同的頁不送。取消：只做本機比對，完全不花 token"><input type="checkbox" checked={useAi} disabled={disabled || busy} onChange={event => setUseAi(event.target.checked)} /><span>有差異的頁再用 AI 說明<small>{model ? "只送有差異的頁，相同的頁不花 token" : "目前沒有可用的 AI 服務，只做本機比對"}</small></span></label>
+        <label title="勾選後，差異頁及無法可靠比對圖形的頁面會交給所選 AI；取消可只用本機比對"><input type="checkbox" checked={useAi} disabled={disabled || busy} onChange={event => setUseAi(event.target.checked)} /><span>用 AI 複查差異與待核對頁<small>{model ? "只傳差異頁或無法確認的頁面" : "目前沒有可用的 AI 服務，只做本機比對"}</small></span></label>
         <label title="預設不打勾：比對過、已經有結果的頁會沿用，中斷後再按一次只做還沒比對的頁。打勾：全部重新比對"><input type="checkbox" checked={redo} disabled={disabled || busy} onChange={event => setRedo(event.target.checked)} /><span>比對過的頁也重新比對<small>不打勾時只做還沒有結果的頁</small></span></label>
       </div>}
       {allPages && validSources && <form className="circuit-pdf-ai-selection" onSubmit={event => { event.preventDefault(); void analyseBatch("selected"); }}>
@@ -495,8 +508,13 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         const page = index + 1, mapped = officialPageFor(page), matched = mapped > 0 && mapped <= (sourceOfficial?.pdf.numPages ?? 0);
         return <option key={page} value={page} disabled={!matched}>比對版 {page} · {matched ? `基準版 ${mapped}` : "無對應頁"}</option>;
       })}</select></label></div>}
+      {allPages && validSources && (coverage.working.length > 0 || coverage.baseline.length > 0) && <details className="circuit-pdf-ai-batch-note">
+        <summary>已配對 {coverage.paired} 組 · 基準版 {coverage.baseline.length}／{officialCount} 頁、比對版 {coverage.working.length}／{workingCount} 頁未配對</summary>
+        {coverage.baseline.length > 0 && <p>未配對的基準版頁碼：{coverage.baseline.join("、")}</p>}
+        {coverage.working.length > 0 && <p>未配對的比對版頁碼：{coverage.working.join("、")}</p>}
+      </details>}
       {batch.length > 0 && <section className="circuit-pdf-ai-batch" aria-label={`${batchLabel}比對進度`} data-stopped={Boolean(stop)}>
-        <header><div><h3>{batchTitle}</h3><p role="status">已儲存 {completeCount}／{batch.length - unmatchedCount} 頁{identicalCount > 0 && ` · 相同 ${identicalCount} 頁`}{commonCount > 0 && ` · 只有不算錯的地方 ${commonCount} 頁`}{differentCount > 0 && ` · 有差異 ${differentCount} 頁`}{failedCount > 0 && ` · 失敗 ${failedCount} 頁`}{unsavedCount > 0 && ` · 尚未儲存 ${unsavedCount} 頁`}{unmatchedCount > 0 && ` · 無對應 ${unmatchedCount} 頁`}{analysingPages.length > 0 && ` · 正在比對第 ${analysingPages.join("、")} 頁`}{savingPages.length > 0 && savingPages.length <= 6 && ` · 正在儲存第 ${savingPages.join("、")} 頁`}{tokens.input + tokens.output > 0 && ` · 本次 AI 用量約 ${(tokens.input + tokens.output).toLocaleString()} tokens`}</p></div>
+        <header><div><h3>{batchTitle}</h3><p role="status">已儲存 {completeCount}／{batch.length - unmatchedCount} 頁{identicalCount > 0 && ` · 相同 ${identicalCount} 頁`}{commonCount > 0 && ` · 只有不算錯的地方 ${commonCount} 頁`}{differentCount > 0 && ` · 有差異 ${differentCount} 頁`}{unverifiedCount > 0 && ` · 待核對 ${unverifiedCount} 頁`}{failedCount > 0 && ` · 失敗 ${failedCount} 頁`}{unsavedCount > 0 && ` · 尚未儲存 ${unsavedCount} 頁`}{unmatchedCount > 0 && ` · 無對應 ${unmatchedCount} 頁`}{analysingPages.length > 0 && ` · 正在比對第 ${analysingPages.join("、")} 頁`}{savingPages.length > 0 && savingPages.length <= 6 && ` · 正在儲存第 ${savingPages.join("、")} 頁`}{tokens.input + tokens.output > 0 && ` · 本次 AI 用量約 ${(tokens.input + tokens.output).toLocaleString()} tokens`}</p></div>
           {!batchRunning && unfinished && <Button title="接著比對還沒完成的頁面；已完成的不會重做" type="button" variant="outline" disabled={disabled || busy || dirty && !canResumeDirty || Boolean(historyId)} onClick={() => void analyseBatch("resume")}>繼續未完成頁面</Button>}
           {!batchRunning && unsavedCount > 0 && <Button title="放棄還沒儲存的頁面結果" type="button" variant="ghost" disabled={busy} onClick={discardUnsaved}>捨棄未儲存結果</Button>}
         </header>
@@ -513,13 +531,13 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       {historyId && <p className="circuit-pdf-ai-message">正在查看歷史初審，內容唯讀。請在「歷次 AI 初審」選回「目前結果」，再執行初審或記錄人工判讀。</p>}
       {error && error !== stop?.message && <p role="alert" className="circuit-pdf-ai-error">{error}</p>}
       {notice && <p role="status" className="circuit-pdf-ai-notice"><Check aria-hidden="true" />{notice}</p>}
-      {analysing && <p role="status" className="circuit-pdf-ai-progress"><LoaderCircle aria-hidden="true" />正在比對這一頁：先在本機逐字、逐點比對，有差異才送 AI…</p>}
+      {analysing && <p role="status" className="circuit-pdf-ai-progress"><LoaderCircle aria-hidden="true" />正在核對這一頁的文字與圖形…</p>}
       {!result && !batch.length && !analysing && !batchRunning && validPair && (savedLoad.state === "loading"
         ? <div className="circuit-pdf-ai-empty" role="status"><LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /><h3>正在讀取已存的比對結果…</h3><p>在任何一台電腦比對過的頁都存在系統裡，讀完就會列出來。</p></div>
         : savedLoad.state === "failed"
           ? <div className="circuit-pdf-ai-empty" role="alert"><WifiOff aria-hidden="true" /><h3>已存的比對結果讀不到</h3><p>可能是網路中斷；結果都還在系統裡。<Button type="button" variant="outline" size="sm" title="重新讀取這兩個版本已存的比對結果" onClick={() => setSavedLoad(value => ({ state: "idle", attempt: value.attempt + 1 }))}><RotateCcw aria-hidden="true" />重新讀取</Button></p></div>
-          : <div className="circuit-pdf-ai-empty"><Sparkles aria-hidden="true" /><h3>還沒有比對結果</h3><p>這兩個版本還沒有人比對過（每台電腦比對的結果都會存在系統裡，這裡會直接列出）。按「全部頁面比對」：相同的頁直接完成，有差異的頁才送 AI。每頁結果自動儲存，中斷後再按一次只會接著做還沒比對的頁；完成後按「下載報告」。</p></div>)}
-      {result && <section className="circuit-pdf-ai-results" aria-label="本頁 AI 初審結果"><header><h3>比對版第 {result.workingPage} 頁 · 基準版第 {result.officialPage} 頁初審摘要</h3><p>{result.summary}</p><small>{result.generatedBy} · {new Date(result.createdAt).toLocaleString("zh-TW")} · {result.modelLabel}{result.usage ? ` · ${(result.usage.input + result.usage.output).toLocaleString()} tokens` : ""}</small></header>
+          : <div className="circuit-pdf-ai-empty"><Sparkles aria-hidden="true" /><h3>還沒有比對結果</h3><p>這兩個版本還沒有人比對過（每台電腦比對的結果都會存在系統裡，這裡會直接列出）。按「全部頁面比對」：相同頁直接完成；若已勾選 AI，會複查差異與無法確認的頁面。每頁結果自動儲存，中斷後再按一次只會接著做還沒比對的頁；完成後按「下載報告」。</p></div>)}
+      {result && <section className="circuit-pdf-ai-results" aria-label="本頁 AI 初審結果"><header><h3>比對版第 {result.workingPage} 頁 · 基準版第 {result.officialPage} 頁初審摘要</h3>{hasOldCircuitLocalEvidence(result) && <p role="status">這是舊版比對結果，部分圖形或名稱可能漏列。可重新比對這一頁，原判讀保留在歷次紀錄。</p>}<p>{result.summary}</p>{!historyId && previousReports.some(item => item.key === result.key && item.id !== result.id && hasOldCircuitLocalEvidence(item)) && <p>舊版 AI 發現與人工判讀可從「歷次 AI 初審」查看。此次結果需獨立核對。</p>}<small>{result.generatedBy} · {new Date(result.createdAt).toLocaleString("zh-TW")} · {result.modelLabel}{result.usage ? ` · ${(result.usage.input + result.usage.output).toLocaleString()} tokens` : ""}</small></header>
         <dl className="circuit-pdf-ai-checks">{result.checks.map(item => <div key={item.category} data-state={item.state}><dt>{CIRCUIT_AI_CATEGORY_LABELS[item.category]}<strong>{checkLabels[item.state]}</strong></dt><dd>{item.note}</dd></div>)}</dl>
         {result.key === key && official && working && <CircuitPdfAiAnnotations report={result} official={official} working={working} onFinding={id => { openFinding(id); }} />}
         <h3>待核對項目 <span>{result.findings.filter(item => item.decision === "pending").length} 項未判讀／共 {result.findings.length} 項</span></h3>

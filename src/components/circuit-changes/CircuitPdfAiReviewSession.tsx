@@ -19,7 +19,8 @@ export function CircuitPdfAiReviewSession({ open, onOpenChange, seriesId, userId
   // The drawing matches every page by content and the user's pins; without that (older callers) one offset applies to all.
   const matchedPageFor = pdfs.comparePageFor;
   const mappingKey = pdfs.alignmentKey ?? String(officialOffset);
-  const scope = `${open}:${seriesId}:${userId}:${canEdit}:${baseline?.id}:${working?.id}:${working?.page}:${key}:${mappingKey}`;
+  const readOnly = !canEdit || Boolean(pdfs.localIdentityWarning);
+  const scope = `${open}:${seriesId}:${userId}:${readOnly}:${baseline?.id}:${working?.id}:${working?.page}:${key}:${mappingKey}`;
   const current = useRef(scope); current.current = scope;
   const [loaded, setLoaded] = useState("");
   const [rows, setRows] = useState<SavedCircuitPdfAiReview[]>([]);
@@ -42,7 +43,7 @@ export function CircuitPdfAiReviewSession({ open, onOpenChange, seriesId, userId
     return circuitPdfAiReviewKey({ officialVersionId: baseline.id, workingVersionId: working.id, officialPage, workingPage: page });
   };
   const savePage = async (report: CircuitPdfAiReviewReport) => {
-    if (!canEdit || current.current !== scope || report.key !== pageKey(report.workingPage)) throw new Error("版本、頁碼或權限已變更，請重新開啟初審。");
+    if (readOnly || current.current !== scope || report.key !== pageKey(report.workingPage)) throw new Error("版本、頁碼或權限已變更，請重新開啟初審。");
     const previous = rowsRef.current.find(row => row.report.id === report.id);
     let value: SavedCircuitPdfAiReview;
     try { value = await saveCircuitPdfAiReview(seriesId, report, previous?.revision ?? 0); }
@@ -84,8 +85,9 @@ export function CircuitPdfAiReviewSession({ open, onOpenChange, seriesId, userId
     return next.map(row => row.report);
   };
   if (!open) return null;
+  if (validSources && pdfs.alignment?.aligning) return <Dialog open onOpenChange={onOpenChange}><DialogContent><DialogTitle>AI 比對新舊版</DialogTitle><DialogDescription role="status">正在讀取兩份 PDF，依圖面內容配對頁面…</DialogDescription></DialogContent></Dialog>;
   if (!validSources || loaded !== scope) return <Dialog open onOpenChange={onOpenChange}><DialogContent><DialogTitle>AI 比對新舊版</DialogTitle><DialogDescription>{!validSources ? "請先開啟兩份不同的 PDF。" : error || "正在讀取這兩個版本的初審紀錄…"}</DialogDescription>{error && <Button type="button" onClick={() => setRetry(value => value + 1)}>重試讀取</Button>}</DialogContent></Dialog>;
-  return <CircuitPdfAiReview open onOpenChange={onOpenChange} official={baseline} working={working} userName={userName} disabled={!canEdit}
+  return <CircuitPdfAiReview open onOpenChange={onOpenChange} official={baseline} working={working} userName={userName} disabled={readOnly} historyOnlyReason={pdfs.localIdentityWarning}
     savedReport={rows.find(row => row.report.key === key)?.report} previousReports={rows.map(row => row.report)} onSave={save} focusFinding={focusFinding}
     allPages={{ officialOffset, officialPageFor: matchedPageFor, mappingKey, onLoadPage: loadPage, onSave: savePage, onLoadAll: loadAll }} />;
 }

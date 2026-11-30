@@ -318,7 +318,7 @@ test("an answer that cannot be stored because the connection is gone waits for i
 });
 
 // 2026-11-23 「我在另一個電腦比對完成，為何換一個電腦看不到了」: the list must come from what is stored, not from this window.
-test("opening the review lists every stored result of the pair, also one saved against another baseline page", () => {
+test("opening the review restores only exact current page pairs; a different pin or stale sequential result stays in history", () => {
   const { restoreCircuitPdfAiBatchPages: restore } = service();
   const key = (officialPage, workingPage) => `A>B:${officialPage}:${workingPage}`;
   const saved = (officialPage, workingPage, createdAt, id = `${officialPage}:${workingPage}:${createdAt}`) => ({ id, key: key(officialPage, workingPage), officialPage, workingPage, createdAt });
@@ -330,7 +330,8 @@ test("opening the review lists every stored result of the pair, also one saved a
   ];
   const pages = plain(restore(5, 5, page => page, reports, key));
   assert.deepEqual(pages.map(page => [page.workingPage, page.officialPage, page.status, page.report?.id ?? null]), [
-    [1, 1, "complete", "new"], [2, 2, "complete", "2:2:2026-11-23T01:00:00Z"], [3, 4, "complete", "pinned"], [4, 4, "pending", null], [5, 5, "pending", null],
+    [1, 1, "complete", "new"], [2, 2, "complete", "2:2:2026-11-23T01:00:00Z"], [3, 3, "pending", null], [4, 4, "pending", null], [5, 5, "pending", null],
   ]);
+  assert.deepEqual(plain(restore(5, 3, page => page === 3 ? 0 : page + 2, reports, key)).map(page => page.status), ["pending", "pending", "unmatched"]);
   assert.deepEqual(plain(restore(3, 3, page => page, [], key)).map(page => page.status), ["pending", "pending", "pending"], "nothing stored: nothing complete");
 });

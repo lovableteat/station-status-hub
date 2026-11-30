@@ -15,7 +15,12 @@ function schematic(label) {
   for (let page = 1; page <= 500; page++) {
     if (page > 1) pdf.addPage([1190, 842], 'landscape');
     pdf.setFontSize(20); pdf.text(`${label} - page ${page}`, 60, 60);
-    pdf.setFontSize(11); pdf.rect(100, 150, 90, 50); pdf.text('R2301', 110, 170); pdf.line(190, 175, 400, 175); pdf.text('P12V_EN', 250, 165);
+    let sheet = page;
+    if (label.startsWith('WORKING')) {
+      if (page === 1 || page === 493) sheet = 494 - page;
+      if (page === 300) sheet = 900; // An unrelated new sheet must remain unmatched.
+    }
+    pdf.setFontSize(11); pdf.rect(100, 150, 90, 50); pdf.text(`R${2300 + sheet}`, 110, 170); pdf.line(190, 175, 400, 175); pdf.text(`P12V_EN_${sheet}`, 250, 165);
   }
   return Buffer.from(pdf.output('arraybuffer'));
 }
@@ -86,7 +91,7 @@ async function managerFits(page, label) {
       { find: '@/integrations/supabase/client', replacement: path.resolve('tests/support/circuitChangesSupabaseMock.js') },
       { find: /^\.\/(materialBomStorage|useMaterialBomPresence|materialRequestAudit)$/, replacement: materialMock },
       { find: '@', replacement: path.resolve('src') },
-    ] }, worker: { format: 'es' }, optimizeDeps: { entries: ['tests/support/circuitChangesFixture.jsx'], include: ['react/jsx-dev-runtime', 'exceljs', 'pdfjs-dist'] }, server: { host: '127.0.0.1', port: 0, fs: { allow: [process.cwd(), evidence, fs.realpathSync('node_modules')] } }, plugins: [
+    ] }, worker: { format: 'es' }, optimizeDeps: { entries: ['tests/support/circuitChangesFixture.jsx'], include: ['react/jsx-dev-runtime', 'exceljs', 'pdfjs-dist'] }, server: { host: '127.0.0.1', port: 0, watch: null, fs: { allow: [process.cwd(), evidence, fs.realpathSync('node_modules')] } }, plugins: [
       { name: 'official-pdf-storage', enforce: 'pre', resolveId(source, importer) { if (!importer?.replaceAll('\\', '/').includes('/circuit-changes/')) return; if (source === './storage') return path.resolve('tests/support/circuitChangesStorageMock.js'); if (source === './pdfStorage') return path.resolve('tests/support/circuitChangesPdfStorageMock.js'); if (source === './officialPdfStorage') return path.resolve('tests/support/circuitPdfOfficialMock.js'); } },
       { name: 'official-pdf-http', configureServer(vite) { vite.middlewares.use(fixture.middleware); vite.middlewares.use((req, res, next) => { if (req.url?.split('?')[0] !== '/') return next(); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html lang="zh-Hant"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/tests/support/circuitChangesFixture.jsx"></script></html>'); }); } },
     ] });
@@ -161,6 +166,8 @@ async function managerFits(page, label) {
       await dialog(page).getByRole('tab', { name: /^AI 比對/ }).click();
       await panel(page).locator('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]').waitFor();
       assert.match(await panel(page).locator('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]').getAttribute('aria-label'), /Official_20261101\.pdf/);
+      // The uploaded working file moved its first drawing to/from page 493. A same-number fallback would compare the wrong sheet.
+      assert.equal(await panel(page).getByLabel('基準版頁碼', { exact: true }).inputValue(), '493');
       await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click();
       await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').waitFor({ state: 'detached' });
     }
@@ -244,11 +251,29 @@ async function managerFits(page, label) {
     assert.equal(await panel(page).locator('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]').getAttribute('aria-label'), 'Official_20261101.pdf 第 500 頁');
     const aiButton = panel(page).getByTestId('circuit-pdf-ai-bar').getByRole('button', { name: 'AI 比對新舊版', exact: true });
     assert.equal(await aiButton.isEnabled(), true, 'Matching the last official page must resolve the out-of-range offset and enable review');
+    // Model a saved result of the previous release that compared only text after a redraw.
+    await page.evaluate(({ baselineId, workingId }) => {
+      const target = { officialVersionId: baselineId, workingVersionId: workingId, officialPage: 500, workingPage: 500 };
+      const key = `v1:${baselineId}:${workingId}:500:500`, at = new Date().toISOString();
+      const report = { version: 1, id: crypto.randomUUID(), key, ...target, officialName: 'baseline.pdf', workingName: 'work.pdf',
+        createdAt: at, updatedAt: at, generatedBy: 'QA', modelLabel: '本機比對', summary: 'Legacy text-only result',
+        checks: ['connectivity','net-name','label-name'].map(category => ({ category, state: 'unverifiable', note: 'QA' })), findings: [], source: 'local',
+        local: { identical: false, changed: 0, removed: 0, added: 0, moved: 0, graphic: 0, omitted: 0, common: 0, redrawn: 'layout' } };
+      window.__circuitAiReviews = [{ series_id: 'series:qa', target_key: key, created_at: at, report, revision: 1 }];
+    }, { baselineId, workingId: registry().documents.find(row => row.name === 'Working_20261109.pdf').id });
     await aiButton.click();
     const aiDialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'AI 比對新舊版', exact: true }) });
     await aiDialog.waitFor();
+    const coverage = aiDialog.locator('details').filter({ has: page.locator('summary', { hasText: /已配對 .*組.*頁未配對/ }) });
+    await coverage.locator('summary').click();
+    assert.match(await coverage.innerText(), /基準版頁碼：\d/);
+    assert.match(await coverage.innerText(), /比對版頁碼：.*300/);
+    await coverage.locator('summary').click();
     await aiDialog.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click();
     await aiDialog.waitFor({ state: 'hidden' });
+    await panel(page).locator('.circuit-pdf-ai-status[data-kind="unverified"]').filter({hasText:'圖形待核對'}).waitFor();
+    assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-ai'), 'unverified');
+    assert.match(await strip.getAttribute('aria-valuetext'), /圖形待核對/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
     const compareBounds = await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').boundingBox(), workingBounds = await panel(page).locator('.circuit-pdf-page[data-pane="active"]').boundingBox();

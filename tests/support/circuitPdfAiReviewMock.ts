@@ -34,5 +34,27 @@ export async function trackedProviderFetch(request: {init:RequestInit}) {
     {category:'connectivity',priority:'medium',title:'接點是否實際連通無法確認',location:'位置無法定位',officialEvidence:'未見可判定的接點',workingEvidence:'未見可判定的接點',suggestion:'請人工核對連接性。',certainty:'unclear',officialBox:{x:.98,y:.55,width:.15,height:.06},workingBox:null},
     {category:'connectivity',priority:'low',title:'A1 接點需確認',location:'右側 A1 接腳',officialEvidence:'無法定位接點',workingEvidence:'A1',suggestion:'確認線段是否接上 A1。',certainty:'unclear',officialBox:null,workingBox:{x:.77,y:.33,width:.10,height:.07}},
   ]};
+  if (qa.mode === 'redraw-gap') {
+    content.summary = '下方水平線在比對版中央留有空隙，請放大核對。';
+    content.checks = [
+      {category:'connectivity',state:'possible-issue',note:'下方線段疑似中斷'},
+      {category:'net-name',state:'no-visible-issue',note:'可見網名相同'},
+      {category:'label-name',state:'no-visible-issue',note:'可見零件標示相同'},
+    ];
+    content.findings = [{
+      category:'connectivity',priority:'high',certainty:'suspected',title:'下方水平線中央有空隙',location:'頁面下方中央偏左',
+      officialEvidence:'基準版線段連續',workingEvidence:'比對版線段中央出現間隙',suggestion:'核對兩版水平線是否應連續。',
+      officialBox:{x:0.30,y:0.72,width:0.07,height:0.06},workingBox:{x:0.32,y:0.68,width:0.06,height:0.06},
+    }];
+  }
+  if (qa.mode === 'redraw-unclear') {
+    content.summary = '這頁只有文字標示，可讀的名字相同，接線仍無法確認。';
+    content.checks = [
+      {category:'connectivity',state:'unverifiable',note:'頁面未提供可供核對的接線'},
+      {category:'net-name',state:'no-visible-issue',note:'可讀網名相同'},
+      {category:'label-name',state:'no-visible-issue',note:'可讀零件編號相同'},
+    ];
+    content.findings = [];
+  }
   return {ok:true,status:200,headers:new Headers(),json:async()=>({usage:{prompt_tokens:4200,completion_tokens:380},choices:[{finish_reason:qa.mode==='truncate'?'length':'stop',message:{content:qa.mode==='invalid'?'{}':JSON.stringify(content)}}]})};
 }

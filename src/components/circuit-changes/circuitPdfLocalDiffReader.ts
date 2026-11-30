@@ -10,6 +10,22 @@ import {
 } from "./circuitPdfLocalDiff";
 
 export interface CircuitDiffPageSource { pdf: PDFDocumentProxy; page: number }
+type PaintFilter = (index: number) => boolean;
+type RenderSource = CircuitDiffPageSource & {
+  operationsFilter?: PaintFilter;
+  textAreas?: { filter: PaintFilter; boxes: CircuitCropRect[] };
+};
+
+/** PDF.js paint operations for selectable text can be excluded without covering a nearby wire with a text rectangle. */
+async function drawingFilter(source: CircuitDiffPageSource): Promise<PaintFilter> {
+  const [{ OPS }, page] = await Promise.all([import("pdfjs-dist"), source.pdf.getPage(source.page)]);
+  const operators = await page.getOperatorList();
+  const textPaint = new Set<number>([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+  // Glyphs which clip subsequent paths and Type 3 glyph programs may paint parts of the drawing itself.
+  if (operators.fnArray.some((op, i) => op === OPS.setTextRenderingMode && operators.argsArray[i]?.[0] >= 4)) return () => true;
+  return index => !textPaint.has(operators.fnArray[index]) ||
+    operators.argsArray[index]?.[0]?.some?.((glyph: { operatorListId?: string } | null) => glyph?.operatorListId);
+}
 /**
  * Pixels per PDF point of the drawings laid over each other, so a junction dot (about 3.6 pt) is five pixels wide on any
  * sheet size; very large sheets are held to LONG_EDGE_MAX so the comparison still fits in memory.
@@ -38,57 +54,52 @@ export async function readCircuitPageTexts({ pdf, page: pageNumber }: CircuitDif
   return items;
 }
 
-/** Clearly darker than paper (coloured lines included), and whether that ink is coloured rather than grey or black. */
-const dark = (pixels: Uint8ClampedArray, offset: number) => pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 690;
-const coloured = (pixels: Uint8ClampedArray, offset: number) => Math.max(pixels[offset], pixels[offset + 1], pixels[offset + 2]) - Math.min(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 60;
+const hasInk = (pixels: Uint8ClampedArray, offset: number) => pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 750;
+const wholePage = { x: 0, y: 0, width: 1, height: 1 };
 
-/** One page drawn `width` × `height` pixels on white: 1 where there is ink. `stats` learns how much of the ink is coloured. */
-async function inkMask({ pdf, page: pageNumber }: CircuitDiffPageSource, width: number, height: number, signal?: AbortSignal, stats?: { ink: number; coloured: number }): Promise<Uint8Array> {
-  const page = await pdf.getPage(pageNumber);
-  const base = page.getViewport({ scale: 1 });
-  const viewport = page.getViewport({ scale: width / base.width });
+/** Draw both versions onto the same normalized grid, including their confirmation crops if the physical paper sizes differ. */
+async function renderPixels(source: CircuitDiffPageSource, box: CircuitCropRect, gridWidth: number, gridHeight: number, signal?: AbortSignal, operationsFilter?: PaintFilter) {
+  signal?.throwIfAborted();
+  const page = await source.pdf.getPage(source.page);
+  const width = Math.max(1, Math.round(box.width * gridWidth)), height = Math.max(1, Math.round(box.height * gridHeight));
+  const viewport = page.getViewport({ scale: gridWidth / page.getViewport({ scale: 1 }).width });
+  const transform = [1, 0, 0, gridHeight / viewport.height, -box.x * gridWidth, -box.y * gridHeight];
   const canvas = document.createElement("canvas");
   canvas.width = width; canvas.height = height;
   try {
-    const task = page.render({ canvas, viewport }), cancel = () => task.cancel();
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("無法建立比對用的圖面。");
+    signal?.throwIfAborted();
+    const task = page.render({ canvas, viewport, transform, operationsFilter, background: "#fff" }), cancel = () => task.cancel();
     signal?.addEventListener("abort", cancel, { once: true });
     try { await task.promise; } finally { signal?.removeEventListener("abort", cancel); }
     signal?.throwIfAborted();
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("無法建立比對用的圖面。");
-    const pixels = context.getImageData(0, 0, width, height).data;
-    const mask = new Uint8Array(width * height);
-    for (let index = 0, offset = 0; index < mask.length; index++, offset += 4) {
-      // Anything clearly darker than paper counts, coloured lines included.
-      if (!dark(pixels, offset)) continue;
-      mask[index] = 1;
-      if (stats) { stats.ink++; if (coloured(pixels, offset)) stats.coloured++; }
-    }
-    return mask;
+    return context.getImageData(0, 0, width, height).data;
   } finally { canvas.width = canvas.height = 0; }
 }
 
-/** Part of a page (`box` in fractions of the page) drawn at `scale` pixels per point: 0 paper, 1 grey ink, 2 coloured ink. */
-async function regionInk({ pdf, page: pageNumber }: CircuitDiffPageSource, box: CircuitCropRect, scale: number, signal?: AbortSignal) {
-  const page = await pdf.getPage(pageNumber);
-  const size = page.getViewport({ scale: 1 });
-  const width = Math.max(1, Math.round(box.width * size.width * scale)), height = Math.max(1, Math.round(box.height * size.height * scale));
-  const viewport = page.getViewport({ scale, offsetX: -box.x * size.width * scale, offsetY: -box.y * size.height * scale });
-  const canvas = document.createElement("canvas");
-  canvas.width = width; canvas.height = height;
-  try {
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("無法建立比對用的圖面。");
-    context.fillStyle = "#fff"; context.fillRect(0, 0, width, height);
-    const task = page.render({ canvas, viewport }), cancel = () => task.cancel();
-    signal?.addEventListener("abort", cancel, { once: true });
-    try { await task.promise; } finally { signal?.removeEventListener("abort", cancel); }
-    signal?.throwIfAborted();
-    const pixels = context.getImageData(0, 0, width, height).data;
-    const mask = new Uint8Array(width * height);
-    for (let index = 0, offset = 0; index < mask.length; index++, offset += 4) if (dark(pixels, offset)) mask[index] = coloured(pixels, offset) ? 2 : 1;
-    return { mask, width, height };
-  } finally { canvas.width = canvas.height = 0; }
+async function renderInk(source: RenderSource, box: CircuitCropRect, gridWidth: number, gridHeight: number, signal?: AbortSignal) {
+  const width = Math.max(1, Math.round(box.width * gridWidth)), height = Math.max(1, Math.round(box.height * gridHeight));
+  const pixels = await renderPixels(source, box, gridWidth, gridHeight, signal, source.operationsFilter);
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < mask.length; i++) if (hasInk(pixels, 4 * i)) mask[i] = 1;
+  // A changed text box still contains real geometry: restore its paths and images from a second render
+  // with only normal text paint suppressed. Coordinates are local to this version and this crop.
+  if (source.textAreas) {
+    const areas = source.textAreas.boxes.map(area => ({
+      left: Math.max(0, Math.floor((area.x - box.x) * gridWidth)),
+      top: Math.max(0, Math.floor((area.y - box.y) * gridHeight)),
+      right: Math.min(width, Math.ceil((area.x + area.width - box.x) * gridWidth)),
+      bottom: Math.min(height, Math.ceil((area.y + area.height - box.y) * gridHeight)),
+    })).filter(area => area.right > area.left && area.bottom > area.top);
+    if (areas.length) {
+      const graphics = await renderPixels(source, box, gridWidth, gridHeight, signal, source.textAreas.filter);
+      for (const { left, top, right, bottom } of areas) for (let y = top; y < bottom; y++) {
+        for (let i = y * width + left; i < y * width + right; i++) mask[i] = Number(hasInk(graphics, 4 * i));
+      }
+    }
+  }
+  return { mask, width, height };
 }
 
 /**
@@ -192,7 +203,7 @@ const PAPER_EDGE = 0.015;
  * drawing does not. What stays is told apart: a box drawn around what is already there is a mark ("annotation"); the
  * sheet border, or what either alignment explains when the content moved against its frame, is the "frame".
  */
-async function confirmRegions(base: CircuitDiffPageSource, work: CircuitDiffPageSource, regions: CircuitGraphicRegion[], shift: { dx: number; dy: number }, size: { width: number; height: number }, texts: readonly CircuitCropRect[], signal?: AbortSignal) {
+async function confirmRegions(base: RenderSource, work: RenderSource, regions: CircuitGraphicRegion[], shift: { dx: number; dy: number }, size: { width: number; height: number }, signal?: AbortSignal) {
   const kept: CircuitGraphicRegion[] = [];
   const moved = Boolean(shift.dx || shift.dy);
   for (const [index, region] of regions.entries()) {
@@ -206,19 +217,17 @@ async function confirmRegions(base: CircuitDiffPageSource, work: CircuitDiffPage
     // The base is drawn with room around it so it can be laid where the content moved (and where the frame stayed).
     const content = { dx: Math.round(shift.dx * size.width * scale), dy: Math.round(shift.dy * size.height * scale) };
     const margin = Math.ceil(Math.max(Math.abs(content.dx), Math.abs(content.dy), moved ? 0.012 * Math.max(size.width, size.height) * scale : 0, NUDGE_POINTS * scale)) + reach + 2;
-    const workInk = await regionInk(work, box, scale, signal);
+    const workInk = await renderInk(work, box, size.width * scale, size.height * scale, signal);
     const pad = margin / scale;
-    const baseInk = await regionInk(base, { x: box.x - pad / size.width, y: box.y - pad / size.height, width: box.width + 2 * pad / size.width, height: box.height + 2 * pad / size.height }, scale, signal);
-    // The letters of strings already compared as text (rewritten, moved), on either side, are not lines.
-    const skip = new Uint8Array(workInk.width * workInk.height);
-    for (const text of texts) {
-      const left = Math.max(0, Math.floor((text.x - box.x) * size.width * scale) - reach), top = Math.max(0, Math.floor((text.y - box.y) * size.height * scale) - reach);
-      const right = Math.min(workInk.width, Math.ceil((text.x + text.width - box.x) * size.width * scale) + reach), bottom = Math.min(workInk.height, Math.ceil((text.y + text.height - box.y) * size.height * scale) + reach);
-      for (let yy = top; yy < bottom; yy++) skip.fill(1, yy * workInk.width + left, Math.max(yy * workInk.width + left, yy * workInk.width + right));
-    }
-    const lay = (alignments: ReadonlyArray<{ dx: number; dy: number }>) => cropDifference(baseInk.mask, baseInk.width, margin, workInk.mask, workInk.width, workInk.height, reach, alignments, skip);
+    const baseInk = await renderInk(base, { x: box.x - pad / size.width, y: box.y - pad / size.height, width: box.width + 2 * pad / size.width, height: box.height + 2 * pad / size.height }, size.width * scale, size.height * scale, signal);
+    const lay = (alignments: ReadonlyArray<{ dx: number; dy: number }>, radius = reach) => cropDifference(baseInk.mask, baseInk.width, margin, workInk.mask, workInk.width, workInk.height, radius, alignments);
     const primary = lay([content]);
-    if (primary.count < CONFIRM_MIN) continue; // a speck of the coarse drawing: gone when drawn sharp
+    if (primary.count < CONFIRM_MIN) {
+      // A short new branch may fit entirely within a nearby wire's tolerance. Only discard if the sharp render
+      // also agrees at the exact pixels. Keep a surviving difference as a faint location for inspection.
+      if (lay([content], 0).count > 0) kept.push({ ...region, faint: true });
+      continue;
+    }
     let difference = primary;
     if (moved) {
       // The content moved against its frame: what the frame (not moved) explains is the frame. Near the paper's edge, where
@@ -234,11 +243,86 @@ async function confirmRegions(base: CircuitDiffPageSource, work: CircuitDiffPage
     // The same symbol or line a little off (a library symbol placed 1–2 px elsewhere): one small offset explains every
     // pixel left. Less than a quarter of a pin pitch (7.2 pt), so it cannot reach another pin (2026-11-25, the real E1.S
     // pair: capacitor symbols beside each connector).
-    const nudge = bestAlignment(baseInk.mask, baseInk.width, margin, workInk.mask, workInk.width, workInk.height, Math.min(Math.floor(margin - reach - 2), Math.round(NUDGE_POINTS * scale)), difference.unmatched);
-    if ((nudge.dx || nudge.dy) && lay([content, ...(moved ? [{ dx: 0, dy: 0 }] : []), nudge]).count < CONFIRM_MIN) { kept.push({ ...region, kind: "nudged" }); continue; }
+    if (region.base && region.work) {
+      const nudge = bestAlignment(baseInk.mask, baseInk.width, margin, workInk.mask, workInk.width, workInk.height, Math.min(Math.floor(margin - reach - 2), Math.round(NUDGE_POINTS * scale)), difference.unmatched);
+      if ((nudge.dx || nudge.dy) && lay([content, ...(moved ? [{ dx: 0, dy: 0 }] : []), nudge]).count < CONFIRM_MIN) { kept.push({ ...region, kind: "nudged" }); continue; }
+    }
     kept.push(region);
   }
   return kept;
+}
+
+/** Check *all* default paint, including font programs, images and RGB changes that leave the binary ink mask
+ * unchanged. Known boxes only suppress duplicate location markers; every pixel participates in the equality check. */
+async function compareFullPaint(base: CircuitDiffPageSource, work: CircuitDiffPageSource, width: number, height: number, covered: readonly CircuitCropRect[], signal?: AbortSignal) {
+  type PaintResult = NonNullable<CircuitLocalPageDiff["fullPaint"]>;
+  const result = (state: PaintResult["state"], regions: CircuitGraphicRegion[] = []) => ({ fullPaint: { state, width, height }, regions });
+  try {
+    const a = await renderPixels(base, wholePage, width, height, signal);
+    const b = await renderPixels(work, wholePage, width, height, signal);
+    if (a.length !== width * height * 4 || b.length !== a.length) return result("unavailable");
+    const as = new Uint32Array(a.buffer, a.byteOffset, width * height), bs = new Uint32Array(b.buffer, b.byteOffset, width * height);
+    const skip = covered.length ? new Uint8Array(as.length) : null;
+    if (skip) for (const box of covered) {
+      const left = Math.max(0, Math.floor(box.x * width)), top = Math.max(0, Math.floor(box.y * height));
+      const right = Math.min(width, Math.ceil((box.x + box.width) * width)), bottom = Math.min(height, Math.ceil((box.y + box.height) * height));
+      if (left >= right || top >= bottom) continue;
+      for (let y = top; y < bottom; y++) skip.fill(1, y * width + left, y * width + right);
+    }
+    // Bound each residual group to the pixels actually changed. Rendering artifacts and color changes remain
+    // appearance evidence, even if they surround a connector or cross an existing wire.
+    const groups = Array.from({ length: 16 }, () => ({ left: width, right: -1, top: height, bottom: -1, base: false, work: false }));
+    let different = false, baseHasDetail = false, workHasDetail = false;
+    for (let y = 0; y < height; y++) {
+      const row = Math.floor(y * 4 / height) * 4;
+      for (let x = 0, i = y * width; x < width; x++, i++) {
+        if (a[4 * i + 3] !== 255 || b[4 * i + 3] !== 255) return result("unavailable");
+        const ai = as[i], bi = bs[i];
+        // A uniform page of any color has no visible detail with which to validate the drawing.
+        if (ai !== as[0]) baseHasDetail = true;
+        if (bi !== bs[0]) workHasDetail = true;
+        if (ai === bi) continue;
+        different = true;
+        if (skip?.[i]) continue;
+        const group = groups[row + Math.floor(x * 4 / width)];
+        group.left = Math.min(group.left, x); group.right = Math.max(group.right, x);
+        group.top = Math.min(group.top, y); group.bottom = y;
+        if (ai !== 0xffffffff) group.base = true;
+        if (bi !== 0xffffffff) group.work = true;
+      }
+    }
+    const residuals = groups.filter(group => group.right >= 0).map(group => ({
+      paintOnly: true, base: group.base, work: group.work,
+      box: { x: group.left / width, y: group.top / height, width: (group.right - group.left + 1) / width, height: (group.bottom - group.top + 1) / height },
+    }));
+    return result(!baseHasDetail || !workHasDetail ? "blank" : different ? "different" : "equal", residuals);
+  } catch {
+    signal?.throwIfAborted();
+    return result("unavailable");
+  }
+}
+
+/** A heavily rearranged page gives no trustworthy one-to-one overlay. Keep all its evidence in up to 4 × 4
+ * locations. The two versions keep separate bounds, even when the regions fall in the same grid square. */
+function groupUnregistered(regions: readonly CircuitGraphicRegion[]): CircuitGraphicRegion[] {
+  const grid = 4;
+  const cells = new Map<number, { base?: CircuitCropRect; work?: CircuitCropRect }>();
+  const include = (a: CircuitCropRect | undefined, b: CircuitCropRect) => {
+    if (!a) return b;
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+    return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+  };
+  for (const region of regions) {
+    const { box } = region;
+    const col = Math.min(grid - 1, Math.floor((box.x + box.width / 2) * grid));
+    const row = Math.min(grid - 1, Math.floor((box.y + box.height / 2) * grid));
+    const key = row * grid + col;
+    const cell = cells.get(key) ?? {};
+    if (region.base) cell.base = include(cell.base, region.baseBox ?? box);
+    if (region.work) cell.work = include(cell.work, box);
+    cells.set(key, cell);
+  }
+  return Array.from(cells.values(), cell => ({ box: (cell.work ?? cell.base)!, baseBox: cell.base, base: Boolean(cell.base), work: Boolean(cell.work), unregistered: true }));
 }
 
 /** 本機比對 of one page pair: text matched string by string, drawings laid over each other. */
@@ -262,42 +346,68 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const { changes: valueChanges, leftovers: valueLeftovers } = textComparable ? matchCircuitPartValues(baseTexts, workTexts) : { changes: [], leftovers: { base: [], work: [] } };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
-    // The same circuit drawn again (公版 vs one's own drawing, another layout): placing strings and lines over each other
-    // marks the whole sheet. Compare what is on it instead, and do not spend time drawing it (2026-11-24).
-    if (content && isCircuitLayoutRedrawn(matched)) {
-      return { textComparable, graphicsComparable: false, textChanges: [], regions: [], sizeChanged: !sameShape, redrawn: "layout", contentChanges: content.changes, pages, contents: content.contents, titleBlock, valueChanges, valueCounts, valueLeftovers };
-    }
-    if (!sameShape) return { textComparable, graphicsComparable: false, textChanges: changes, regions: [], sizeChanged: true, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}) };
+    let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;
+    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}) };
     const longEdge = Math.min(LONG_EDGE_MAX, Math.max(baseSize.width, baseSize.height) * DENSITY), scale = longEdge / Math.max(baseSize.width, baseSize.height);
     const width = Math.max(1, Math.round(baseSize.width * scale)), height = Math.max(1, Math.round(baseSize.height * scale));
-    const offset = { dx: Math.round(shift.dx * width), dy: Math.round(shift.dy * height) }, ignore = circuitTextChangeBoxes(changes);
-    let share = 0;
-    const stats = { ink: 0, coloured: 0 };
-    const lay = async () => {
-      // One page after the other: two drawings under way at once now and then came out a few pixels different.
-      const baseMask = await inkMask(base, width, height, signal, stats), workMask = await inkMask(work, width, height, signal, stats);
-      signal?.throwIfAborted();
-      share = circuitInkDifferenceShare(baseMask, workMask, width, height, offset);
-      return diffCircuitInkMasks(baseMask, workMask, width, height, offset, ignore);
+    // A very large translation clips the content and makes confirmation crops impractically large.
+    const largeShift = Math.abs(shift.dx) > 0.08 || Math.abs(shift.dy) > 0.08;
+    if (largeShift && content) redrawn = "layout";
+    const drawingShift = largeShift ? { dx: 0, dy: 0 } : shift;
+    const offset = { dx: Math.round(drawingShift.dx * width), dy: Math.round(drawingShift.dy * height) };
+    let baseDrawing: RenderSource = base, workDrawing: RenderSource = work;
+    let filters: PaintFilter[] | undefined;
+    const separateText = async (whole: boolean) => {
+      filters ??= await Promise.all([drawingFilter(base), drawingFilter(work)]);
+      if (whole) {
+        baseDrawing = { ...base, operationsFilter: filters[0] };
+        workDrawing = { ...work, operationsFilter: filters[1] };
+      } else {
+        const boxes = circuitTextChangeBoxes(changes.map(change => ({ ...change, before: change.before && { ...change.before, x: change.before.x + drawingShift.dx, y: change.before.y + drawingShift.dy } })));
+        baseDrawing = { ...base, textAreas: { filter: filters[0], boxes: boxes.map(box => ({ ...box, x: box.x - drawingShift.dx, y: box.y - drawingShift.dy })) } };
+        workDrawing = { ...work, textAreas: { filter: filters[1], boxes } };
+      }
     };
-    let regions = await lay();
-    // The strings stayed but most lines differ: the lines are drawn another way (width, colour, another PDF printer). Every
-    // box would be the whole sheet; the parts and nets are what can be compared (2026-11-24). A sheet without text (a scan)
-    // has nothing else to compare, so it keeps its drawing differences.
-    if (content && share > REDRAW_STYLE_SHARE) {
-      return { textComparable, graphicsComparable: false, textChanges: changes, regions: [], sizeChanged: false, redrawn: "style", contentChanges: content.changes, pages, contents: content.contents, titleBlock, valueChanges, valueCounts, valueLeftovers };
+    const lay = async () => {
+      const { mask: baseMask } = await renderInk(baseDrawing, wholePage, width, height, signal);
+      const { mask: workMask } = await renderInk(workDrawing, wholePage, width, height, signal);
+      signal?.throwIfAborted();
+      return {
+        share: circuitInkDifferenceShare(baseMask, workMask, width, height, offset),
+        regions: diffCircuitInkMasks(baseMask, workMask, width, height, offset),
+      };
+    };
+    if (textComparable && (redrawn || changes.length)) await separateText(Boolean(redrawn));
+    let overlay = await lay();
+    if (!redrawn && content && overlay.share > REDRAW_STYLE_SHARE) {
+      redrawn = "style";
+      await separateText(true);
+      overlay = await lay();
     }
-    if (regions.length) {
-      // A difference is only reported when a second drawing of both pages shows it again in the same place: a real
-      // difference always does, a drawing glitch does not. (The opposite cannot happen: a glitch never makes two
-      // different sheets pixel for pixel the same.)
-      const again = await lay();
-      const near = (a: CircuitCropRect, b: CircuitCropRect) => a.x <= b.x + b.width + 0.01 && b.x <= a.x + a.width + 0.01 && a.y <= b.y + b.height + 0.01 && b.y <= a.y + a.height + 0.01;
-      regions = again.filter(region => regions.some(first => near(region.box, first.box)));
-      // A sheet drawn mostly in colour has no "coloured marks" to tell apart.
-      regions = await confirmRegions(base, work, regions, shift, { width: workSize.width, height: workSize.height }, ignore, signal);
+    let regions = overlay.regions;
+    // A wholesale redraw cannot be registered from labels alone. Give the caller the incomplete-graphics status
+    // instead of flooding the report with unrelated locations on the two versions.
+    if (!sameShape || (redrawn && overlay.share > REDRAW_STYLE_SHARE && regions.length > 16)) regions = groupUnregistered(regions);
+    else if (regions.length) {
+      regions = await confirmRegions(baseDrawing, workDrawing, regions, drawingShift, workSize, signal);
     }
-    return { textComparable, graphicsComparable: true, textChanges: changes, regions, sizeChanged: false, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}) };
+    if (offset.dx || offset.dy) regions = regions.map(region => {
+      if (!region.base || region.kind === "frame") return region;
+      const source = region.baseBox ?? region.box;
+      const left = source.x - offset.dx / width, top = source.y - offset.dy / height;
+      const x = Math.max(0, left), y = Math.max(0, top);
+      return { ...region, baseBox: { x, y, width: Math.min(1, left + source.width) - x, height: Math.min(1, top + source.height) - y } };
+    });
+    // 216 dpi on ordinary sheets, capped by the actual long-edge resolution on very large sheets. Compare the
+    // raw page coordinates, without text filters, thresholding, translation, crop confirmation or skipped pixels.
+    const paintScale = Math.min(3, LONG_EDGE_MAX / Math.max(baseSize.width, baseSize.height));
+    const known = [...circuitTextChangeBoxes(changes), ...regions.flatMap(region => [region.box, ...(region.baseBox ? [region.baseBox] : [])])];
+    const paint = await compareFullPaint(base, work, Math.max(1, Math.round(baseSize.width * paintScale)), Math.max(1, Math.round(baseSize.height * paintScale)), known, signal);
+    // Text-shaped pins and custom glyphs may be painted by a font. Graphics-only findings are positive evidence,
+    // but absence of a finding on a redrawn page cannot establish that every wire and symbol matches.
+    return { ...common, fullPaint: paint.fullPaint, graphicsComparable: !redrawn && paint.fullPaint.state !== "blank" && paint.fullPaint.state !== "unavailable",
+      textChanges: redrawn === "layout" ? changes.filter(change => change.checkPlacement) : changes, regions: [...regions, ...paint.regions],
+      sizeChanged: !sameShape, ...(redrawn ? { redrawn, contentChanges: content?.changes ?? [] } : {}) };
   } finally {
     // Release what the pages keep after drawing, or a few hundred sheets stay in memory.
     basePage.cleanup(); workPage.cleanup();

@@ -148,7 +148,7 @@ test('token usage reported by the provider is kept on the report and survives re
 });
 
 const item=(str,x,y)=>({str,x,y,width:.05,height:.012});
-const sameDiff={textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:[],regions:[]};
+const sameDiff={fullPaint:{state:"equal",width:800,height:600},textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:[],regions:[]};
 const changedDiff={textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:[{kind:'changed',before:item('PCIE_RX_P',.3,.2),after:item('PCIE_RX_N',.3,.2)}],regions:[{box:{x:.6,y:.6,width:.1,height:.02},base:false,work:true}]};
 const side=(id,page)=>({id,name:`${id}.pdf`,page});
 
@@ -177,7 +177,7 @@ test('with the differences already known the model is shown them enlarged, and t
   const result=await k.runCircuitPdfAiReview({...input,local:{diff:changedDiff}});
   const body=JSON.parse(sent[0].init.body), images=body.messages.flatMap(message=>message.content).filter(part=>part.type==='image_url');
   assert.equal(images.length,6,'two whole pages and two changed areas from both versions');
-  assert.match(JSON.stringify(body),/已經確定的差異/);assert.match(JSON.stringify(body),/1\. 字改了：PCIE_RX_P → PCIE_RX_N/);assert.match(JSON.stringify(body),/不要重複列出/);
+  assert.match(JSON.stringify(body),/程式列出的項目/);assert.match(JSON.stringify(body),/1\. 字改了：PCIE_RX_P → PCIE_RX_N/);assert.match(JSON.stringify(body),/不要重複列出/);
   assert.equal(renders.filter(item=>item.width===2048).length,2);
   assert.deepEqual([...result.findings.map(finding=>finding.title)],['字改了：PCIE_RX_P → PCIE_RX_N','這裡的線或符號不一樣','參考：AI 補充：A1 改接到 B1']);
   // 2026-11-25: what the model adds is its reading of the picture: listed for reference, never counted.
@@ -229,15 +229,32 @@ test('a redrawn sheet is reported by its parts and nets, never claims the wiring
     contentChanges:[{side:'base',token:'R99',type:'refdes',count:1,item:item('R99',.5,.5)},{side:'work',token:'NEW_NET',type:'net',count:1,item:item('NEW_NET',.3,.7)},{side:'work',token:'4.7K',type:'other',count:1,item:item('4.7K',.4,.4)}]};
   const result=k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
   assert.equal(result.source,'local');assert.equal(result.local.redrawn,'layout');assert.equal(result.local.identical,false);
-  assert.match(result.summary,/重畫的圖/);assert.match(result.summary,/不比位置和線/);assert.match(result.summary,/電腦只比名字/);
+  assert.match(result.summary,/重畫的圖/);assert.match(result.summary,/圖形無法可靠疊合/);
   assert.deepEqual(Object.fromEntries(result.checks.map(check=>[check.category,check.state])),{connectivity:'unverifiable','net-name':'possible-issue','label-name':'possible-issue'});
-  assert.deepEqual([...result.findings.map(finding=>finding.title)],['基準版有、比對版沒有的零件編號：R99','比對版多出來的線路名稱：NEW_NET','參考：其他字不一樣 1 個（數值、腳位名稱或備註）']);
+  assert.deepEqual([...result.findings.map(finding=>finding.title)],['本頁只在基準版讀到的零件編號：R99','本頁只在比對版讀到的線路名稱：NEW_NET','參考：其他字不一樣 1 個（數值、腳位名稱或備註）']);
   const reopened=k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(result)));
   assert.deepEqual(JSON.parse(JSON.stringify(reopened)),JSON.parse(JSON.stringify(result)),'the redraw mark survives a save and reopen');
   assert.equal(k.normalizeCircuitPdfAiReviewReport({...JSON.parse(JSON.stringify(result)),local:{...result.local,redrawn:'guess'}}),null);
   const style=k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff:{...diff,redrawn:'style',contentChanges:[]}});
-  assert.match(style.summary,/兩版的線畫法不一樣/);
+  assert.match(style.summary,/請核對接線與符號/);
   assert.deepEqual(Object.fromEntries(style.checks.map(check=>[check.category,check.state])),{connectivity:'unverifiable','net-name':'no-visible-issue','label-name':'no-visible-issue'});
+});
+
+test('a redrawn page with matching names preserves side-specific ink evidence through storage', () => {
+  const k = service();
+  const baseBox = { x: .2, y: .25, width: .1, height: .05 };
+  const box = { ...baseBox, x: .45 };
+  const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], redrawn: 'layout', contentChanges: [],
+    regions: [{ box, baseBox, base: false, work: true }] };
+  const output = k.buildCircuitLocalReport({ official: side('official',2), working: side('working',3), userName: 'RD', diff });
+  const restored = k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(output)));
+  assert.equal(restored.local.identical, false);
+  assert.equal(restored.local.graphicsComparable, false);
+  assert.equal(restored.local.graphic, 1);
+  assert.equal(restored.checks.find(check => check.category === 'connectivity').state, 'possible-issue');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.findings[0].officialBox)), baseBox);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.findings[0].workingBox)), box);
+  assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0 }), false);
 });
 
 test('a local report made before blocks were grouped is compared again in the next batch, unless someone judged it (2026-11-24)',()=>{
@@ -246,9 +263,9 @@ test('a local report made before blocks were grouped is compared again in the ne
   assert.deepEqual(JSON.parse(JSON.stringify(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(fresh))))),JSON.parse(JSON.stringify(fresh)),'the method comes back unchanged');
   const {method:_method,...older}=fresh.local, old={...fresh,local:older};
   assert.equal(k.isCircuitLocalReportOutdated(old),true);
-  assert.equal(k.isCircuitLocalReportOutdated({...old,findings:old.findings.map((finding,index)=>index?finding:{...finding,decision:'confirmed'})}),false,'a judged page is kept');
-  assert.equal(k.isCircuitLocalReportOutdated({...old,local:{...older,identical:true}}),false,'an identical page stays identical');
+  assert.equal(k.isCircuitLocalReportOutdated({...old,findings:old.findings.map((finding,index)=>index?finding:{...finding,decision:'confirmed'})}),true,'a new analysis is due even when the older report has a human decision');
+  assert.equal(k.isCircuitLocalReportOutdated({...old,local:{...older,identical:true}}),true,'a previous false negative must be checked with the new method');
   assert.equal(k.isCircuitLocalReportOutdated({...old,local:{...older,redrawn:'layout'}}),true,'a redrawn sheet is listed in plain words now too');
-  assert.equal(k.isCircuitLocalReportOutdated({...old,source:'ai'}),false,'an AI reading is never redone for free');
+  assert.equal(k.isCircuitLocalReportOutdated({...old,source:'ai'}),true,'AI-assisted reports also contain evidence from the previous method');
   assert.equal(k.normalizeCircuitPdfAiReviewReport({...JSON.parse(JSON.stringify(fresh)),local:{...fresh.local,method:1.5}}),null);
 });

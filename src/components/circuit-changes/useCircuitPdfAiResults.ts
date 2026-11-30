@@ -56,9 +56,8 @@ export function useCircuitPdfAiResults({ open, seriesId, baselineId, workingId, 
       // review but are not the page's differences: the overview would turn every redrawn sheet red (2026-11-24).
       // The title block and changes on every sheet are not an error either (2026-11-24 「右下角的我要換成我們公司跟我這個作者，
       // 但他也報錯?」): still marked on the drawing, in grey, but never counted.
-      const aside = (item: CircuitPdfAiFinding) => isCircuitReferenceFinding(item) || (report.source === "local" && Boolean(report.local?.redrawn) && item.priority === "low");
       const shown = report.findings.filter(item => item.decision !== "dismissed");
-      const live = shown.filter(item => !aside(item)), reference = shown.filter(aside);
+      const live = shown.filter(item => !isCircuitReferenceFinding(item)), reference = shown.filter(isCircuitReferenceFinding);
       result.set(page, { report, live, reference, pending: live.filter(item => item.decision === "pending").length, confirmed: live.filter(item => item.decision === "confirmed").length });
     }
     return result;

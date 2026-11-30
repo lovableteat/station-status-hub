@@ -15,7 +15,8 @@ import type { CircuitPdfInkStroke } from "./circuitPdfInk";
 import { CircuitPdfInkLayer, type CircuitPdfTool } from "./CircuitPdfInkLayer";
 import { useLinkedPdfViews } from "./useLinkedPdfViews";
 import { CircuitBusyIcon, CircuitProgress, CircuitSpinner } from "./CircuitFeedback";
-import type { CircuitPdfAiResults } from "./useCircuitPdfAiResults";
+import { describeCircuitAiPage, hasUnverifiedCircuitGraphics } from "./circuitPdfAiReport";
+import type { CircuitPdfAiPageResult, CircuitPdfAiResults } from "./useCircuitPdfAiResults";
 import { circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
 import "./circuitPdf.css";
 import "./circuitPdfMarks.css";
@@ -24,7 +25,18 @@ export interface CircuitPdfCapture { side: CircuitImageSide; file: File; source:
 export interface CircuitPdfCrop { id: string; side: CircuitImageSide; documentId: string; page: number; rect: CircuitCropRect }
 type Pane = "active" | "compare";
 /** What AI 比對 knows about a page: AI found differences still to judge, all judged with some confirmed, nothing found, not compared yet, no baseline page. */
-type AiPageState = "diff" | "confirmed" | "clear" | "none" | "new";
+type AiPageState = "diff" | "confirmed" | "clear" | "none" | "new" | "unverified";
+function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; words: string } {
+  const { report, pending, confirmed } = result;
+  const { outcome, label } = describeCircuitAiPage({ officialPage: report.officialPage, workingPage: report.workingPage, report });
+  const coverage = hasUnverifiedCircuitGraphics(report);
+  const decisions = [pending && `${pending} 處待判讀`, confirmed && `${confirmed} 處已確認`].filter(Boolean).join("、");
+  if (decisions) return { state: coverage ? "unverified" : pending ? "diff" : "confirmed", words: coverage ? `${decisions} · 圖形待核對` : decisions };
+  if (coverage || outcome === "unverified") return { state: "unverified", words: coverage ? "圖形待核對" : "證據不足，待核對" };
+  if (report.local?.omitted) return { state: "unverified", words: `尚有 ${report.local.omitted} 處未列出，待核對` };
+  if (report.findings.some(item => item.decision === "dismissed")) return { state: "clear", words: "已判讀，沒有採用的差異" };
+  return { state: "clear", words: label };
+}
 interface AiStrip { cells: Array<{ state: AiPageState; words: string }>; title: string }
 /** check: to be judged; unclear: not enough evidence; confirmed: judged a real difference; reference: not an error (title block). */
 type AiMarkKind = "check" | "unclear" | "confirmed" | "reference";
@@ -119,19 +131,18 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const comparePageAt = (target: number) => pdfs.comparePageFor ? pdfs.comparePageFor(target) : compare && target + pdfs.compareOffset >= 1 && target + pdfs.compareOffset <= compare.pages ? target + pdfs.compareOffset : 0;
   const aiStrip = useMemo<AiStrip | null>(() => {
     if (mode !== "ai" || !active || !compare) return null;
-    let compared = 0, differing = 0;
+    let compared = 0, differing = 0, unverified = 0;
     const cells = Array.from({ length: active.pages }, (_, index) => {
       const target = index + 1, basePage = comparePageAt(target), result = aiResults?.pages.get(target);
-      const state: AiPageState = !basePage ? "new" : !result ? "none" : result.pending ? "diff" : result.confirmed ? "confirmed" : "clear";
-      if (result) { compared += 1; if (result.live.length) differing += 1; }
-      const words = state === "new" ? "基準版沒有對應頁" : state === "none" ? `基準版第 ${basePage} 頁 · 還沒比對`
-        : state === "diff" ? `基準版第 ${basePage} 頁 · 找到 ${result!.live.length} 處不同，${result!.pending} 處待判讀`
-        : state === "confirmed" ? `基準版第 ${basePage} 頁 · ${result!.confirmed} 處差異已確認`
-          // A page settled by 本機比對 was never read by an AI; it says so.
-          : `基準版第 ${basePage} 頁 · ${result!.reference.length ? "只有不算錯的地方（標題欄等）" : result!.report.source !== "local" ? "AI 未見差異" : result!.report.local?.redrawn ? "重畫的圖：零件、線路名稱和數值都一樣（電腦比對）" : "兩版相同（電腦比對）"}`;
-      return { state, words };
+      if (!basePage) return { state: "new" as const, words: "基準版頁碼待確認" };
+      if (!result) return { state: "none" as const, words: `基準版第 ${basePage} 頁 · 還沒比對` };
+      const status = drawingResult(result);
+      compared++;
+      if (result.live.length) differing++;
+      if (status.state === "unverified") unverified++;
+      return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}` };
     });
-    return { cells, title: `已比對 ${compared} / ${active.pages} 頁，${differing} 頁有差異（紅：待判讀，青：已確認，空心：未見差異，橘框：基準版沒有這頁）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
+    return { cells, title: `已比對 ${compared} / ${active.pages} 頁，${differing} 頁列有差異，${unverified} 頁待核對（紅：待判讀，青：已確認，黃：證據不足，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the page match is summed up by alignmentKey
   }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.compareOffset, aiResults?.pages]);
   const pageState = active ? circuitPdfPageState(registry, active.id, page) : "none";
@@ -474,13 +485,15 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     const kind: AiMarkKind = reference ? "reference" : item.decision === "confirmed" ? "confirmed" : item.certainty === "unclear" ? "unclear" : "check";
     return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, kind }] : [];
   });
+  const aiPageStatus = aiPage ? drawingResult(aiPage) : null;
   const aiStatus = mode !== "ai" || !compare ? null
+    : pdfs.localIdentityWarning ? <span className="circuit-pdf-ai-status" data-kind="error" role="status">{pdfs.localIdentityWarning}</span>
     : aiResults?.error ? <span className="circuit-pdf-ai-status" data-kind="error" role="status" title={aiResults.error}>AI 結果讀不到<Button type="button" variant="ghost" title="重新讀取這兩個版本的 AI 比對結果" onClick={aiResults.retry}>重試</Button></span>
     : aiResults?.loading && !aiResults.pages.size ? <span className="circuit-pdf-ai-status" role="status"><CircuitSpinner />讀取 AI 結果…</span>
     : !pdfs.comparePage ? null
-    : <span className="circuit-pdf-ai-status" role="status" data-kind={aiPage ? aiPage.pending ? "diff" : aiPage.confirmed ? "confirmed" : "clear" : "none"}
+    : <span className="circuit-pdf-ai-status" role="status" data-kind={aiPageStatus?.state ?? "none"}
       title={aiPage ? "這一頁比對的結果；點圖上的框可直接看那一項的兩版證據並判讀" : "這一頁還沒比對；按「AI 比對新舊版」開始"}>
-      {aiPage ? aiPage.pending ? `本頁 ${aiPage.pending} 處待判讀` : aiPage.confirmed ? `本頁 ${aiPage.confirmed} 處差異已確認` : aiPage.reference.length ? "本頁只有不算錯的地方（標題欄等）" : aiPage.report.source === "local" ? "本頁兩版相同" : "本頁 AI 未見差異" : "本頁還沒比對"}
+      {aiPageStatus ? `本頁 ${aiPageStatus.words}` : "本頁還沒比對"}
     </span>;
   // The baseline page, typed where it is shown; how it was found.
   const basePageField = mode === "ai" && compare ? <BasePageField value={pdfs.comparePage} pages={compare.pages} working={page} onCommit={target => { setFailure(""); (pdfs.setComparePage ?? ((value: number) => pdfs.setCompareOffset(value - page)))(target); }} /> : null;
@@ -489,7 +502,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     : alignment.aligning ? <span className="circuit-pdf-align" data-kind="busy" role="status" title="正在讀兩份 PDF 的文字，找出每一頁在另一版的哪一頁"><CircuitSpinner />對齊中</span>
     : alignment.source === "pin" ? <button type="button" className="circuit-pdf-align" data-kind="pin" aria-label="改回自動對齊" title="從這頁起是你指定的對應頁；按一下改回依內容自動對齊" onClick={() => pdfs.clearComparePin?.()}>手動對齊<X aria-hidden="true" /></button>
     : alignment.source === "auto" ? <span className="circuit-pdf-align" data-kind="auto" title={`依頁面文字自動對齊：比對版第 ${page} 頁的內容在基準版第 ${pdfs.comparePage} 頁`}>依內容對齊</span>
-    : alignment.source === "new" ? <span className="circuit-pdf-align" data-kind="new" title="這一頁的內容在基準版找不到，應是新版新增的頁">新增的頁</span>
+    : alignment.source === "unmatched" ? <span className="circuit-pdf-align" data-kind="new" title="無法從頁面內容確認唯一對應，請核對基準版頁碼">待指定頁碼</span>
     : null;
   const pageInputField = <input aria-label="目前頁碼" inputMode="numeric" value={pageInput} onChange={event => setPageInput(event.target.value.replace(/[^0-9]/g, ""))}
     onBlur={() => { pdfs.goTo(Number(pageInput) || page); setPageInput(String(page)); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); pdfs.goTo(Number(pageInput) || page); } }} />;
@@ -593,7 +606,9 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
             onAddInk={points => ink?.add(compare.id, pdfs.comparePage, points)} onRemoveInk={id => ink?.remove(compare.id, pdfs.comparePage, id)} onInkTarget={() => setInkPane("compare")}
             crops={crops.filter(crop => crop.documentId === compare.id && crop.page === pdfs.comparePage)} flash={flash && flash.documentId === compare.id && flash.page === pdfs.comparePage ? flash : null} selection={selection} cropMode={cropMode} onSelection={setSelection}
             stage={compareViewport} viewportRef={compareViewport} onScroll={linkedViews.onCompareScroll} onResize={() => linkedViews.afterResize("compare")} /> : <figure className="circuit-pdf-page circuit-pdf-unmatched" data-pane="compare">{compareHeader ? <figcaption className="circuit-pdf-pane-head">{compareHeader}</figcaption> : <figcaption>基準版 · 尚未對應頁面</figcaption>}<div role="status">
-            {alignment?.source === "new" ? <><strong>基準版沒有這一頁</strong><span>比對版第 {page} 頁的內容在基準版找不到，應是新版新增的頁。若其實有對應，請在上方輸入基準版頁碼。</span></>
+            {alignment?.aligning ? <strong>正在依圖面內容配對頁面…</strong>
+              : alignment?.conflict ? <><strong>基準版頁碼重複</strong><span>同一張基準版圖面已對應其他頁。請核對兩頁的頁碼，再繼續比對。</span></>
+              : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。請核對圖面後輸入基準版頁碼。</span></>
               : <><strong>基準版沒有對應的第 {page + pdfs.compareOffset} 頁</strong><span>{mode === "ai" ? `請在上方輸入基準版頁碼（1–${compare.pages}）。` : `請在「${comparePageLabel}」輸入 1–${compare.pages}，再比對或加入修改前截圖。`}</span></>}
           </div></figure>)}
           <PdfPage key={`active:${active!.id}`} pane="active" pdf={pdfs.activePdf} row={active!} page={page} scale={scale} header={activeHeader} aiMarks={aiMarks("workingBox")} onAiMark={id => onAiReview?.(id)} heading={compare ? `比對版${active.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(active)} 第 ${page} 頁` : ""}

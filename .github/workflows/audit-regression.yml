@@ -73,6 +73,11 @@ jobs:
         id: install-browser
         if: ${{ !cancelled() && steps.qa-dependencies.outcome == 'success' }}
         run: '"$AUDIT_QA_DIR/node_modules/.bin/playwright" install --with-deps chromium'
+      - name: Compare PDF wire, symbol and full-color regression drawings
+        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
+        run: |
+          timeout 120s node tests/circuitPdfGraphicsRegression.browser.cjs
+          timeout 120s node tests/circuitPdfAnnotations.browser.cjs
       - name: PCB session recovery, authorization denial and draft preservation
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.install-browser.outcome == 'success' }}
         env:

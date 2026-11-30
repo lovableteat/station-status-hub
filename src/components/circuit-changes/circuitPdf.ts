@@ -14,6 +14,8 @@ export interface CircuitPdfDocument {
   date: string; label: string;
   /** Storage path; empty for a PDF that was too large for the server and is only opened on its uploader's computer. */
   path: string; localOnly: boolean;
+  /** Identifies the original bytes when a local-only drawing must be selected again. */
+  sha256?: string;
   size: number; pages: number; uploadedAt: string; uploadedBy: string; uploadedByName: string;
   updatedAt: string; removedAt?: string;
   /**
@@ -51,7 +53,8 @@ function document(value: unknown): CircuitPdfDocument | null {
   if (!localOnly && !path) return null;
   const uploadedAt = stamp(row.uploadedAt), updatedAt = stamp(row.updatedAt) || uploadedAt, removedAt = stamp(row.removedAt);
   const kind = row.kind === "official" || row.kind === "own" ? row.kind : undefined;
-  return { id, name, date, label: text(row.label, CIRCUIT_PDF_LABEL_LIMIT), path, localOnly, size, pages, uploadedAt,
+  const sha256 = localOnly && typeof row.sha256 === "string" && /^[0-9a-f]{64}$/i.test(row.sha256) ? row.sha256.toLowerCase() : undefined;
+  return { id, name, date, label: text(row.label, CIRCUIT_PDF_LABEL_LIMIT), path, localOnly, ...(sha256 ? { sha256 } : {}), size, pages, uploadedAt,
     uploadedBy: text(row.uploadedBy, 100), uploadedByName: text(row.uploadedByName, 200), updatedAt, ...(removedAt ? { removedAt } : {}), ...(kind ? { kind } : {}) };
 }
 
@@ -118,7 +121,9 @@ export function mergeCircuitPdfRegistry(base: CircuitPdfRegistry, incoming: Circ
   const documents = new Map(base.documents.map(row => [row.id, row]));
   for (const row of incoming.documents) {
     const known = documents.get(row.id);
-    if (!known || later(row.updatedAt, known.updatedAt) || (row.updatedAt === known.updatedAt && Boolean(row.removedAt) && !known.removedAt)) documents.set(row.id, row);
+    if (!known || later(row.updatedAt, known.updatedAt) || (row.updatedAt === known.updatedAt && Boolean(row.removedAt) && !known.removedAt)) {
+      documents.set(row.id, known?.sha256 ? { ...row, sha256: known.sha256 } : row);
+    }
   }
   const pages = { ...base.pages };
   for (const [page, mark] of Object.entries(incoming.pages)) if (!pages[page] || later(mark.at, pages[page].at)) pages[page] = mark;

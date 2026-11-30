@@ -108,7 +108,7 @@ test("the findings of a page say what changed and where, most telling first, wit
   assert.equal(summary.findings[2].officialBox, null);
   for (const finding of summary.findings) for (const box of [finding.officialBox, finding.workingBox]) if (box) assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1 && box.y + box.height <= 1 && box.width > 0 && box.height > 0);
   assert.equal(k.isCircuitPageIdentical(diff), false);
-  assert.equal(k.isCircuitPageIdentical({ ...diff, textChanges: [], regions: [] }), true);
+  assert.equal(k.isCircuitPageIdentical({ ...diff, fullPaint: { state: "equal" }, textChanges: [], regions: [] }), true);
 });
 
 test("a full list keeps a finding of every kind and counts what it left out", () => {
@@ -149,7 +149,7 @@ test("the same frame spot changing on most sheets is the title block: listed las
 test("a sheet whose drawings could not be laid over each other is never called the same", () => {
   const k = service();
   assert.equal(k.isCircuitPageIdentical({ textComparable: true, graphicsComparable: false, sizeChanged: true, textChanges: [], regions: [] }), false);
-  assert.equal(k.isCircuitPageIdentical({ textComparable: false, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [] }), true, "scanned sheets that are pixel for pixel the same");
+  assert.equal(k.isCircuitPageIdentical({ fullPaint: { state: "equal" }, textComparable: false, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [] }), true, "scanned sheets that are pixel for pixel the same");
 });
 
 test("reference designators, pins and values are labels; everything else is a net name", () => {
@@ -223,22 +223,31 @@ test("a redrawn sheet is compared by what is on it: a missing part and a new net
   const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", contentChanges: changes, pages: { base: 4, work: 4 }, contents };
   const summary = k.summarizeCircuitLocalDiff(diff);
   assert.deepEqual(plain(summary.findings.map(finding => [finding.priority, finding.title])), [
-    ["high", "基準版有、比對版沒有的零件編號：R99"], ["medium", "比對版多出來的線路名稱：NEW_NET"],
+    ["high", "本頁只在基準版讀到的零件編號：R99"], ["medium", "本頁只在比對版讀到的線路名稱：NEW_NET"],
     ["low", "參考：其他字不一樣 2 個（數值、腳位名稱或備註）"], ["low", "不算錯：標題欄或圖框的字不一樣 1 個（公司、作者、日期等）"]]);
   assert.equal(summary.own, 2, "values and the title block are listed but are not this sheet's own differences");
   assert.deepEqual(plain(summary.counts), { changed: 0, removed: 1, added: 1, moved: 0, graphic: 0 });
   assert.ok(summary.findings[0].officialBox && !summary.findings[0].workingBox, "the part is boxed where it is, on the side that has it");
 });
 
-test("a part the redraw put on another sheet is listed as drawn there, not as missing", () => {
+test("a same-name hit on another sampled sheet remains unresolved; absence from a partial index never proves an entire PDF lacks a part", () => {
   const k = service();
   const page = (base, work, baseNames, workNames) => ({ textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", pages: { base, work }, contents: { base: baseNames, work: workNames } });
   const cross = k.indexCircuitPageContents([page(4, 4, ["R99", "R1"], ["R1"]), page(5, 6, ["R2"], ["R2", "R99"])]);
   assert.deepEqual(plain(cross.work.get("R99")), [6]);
   const { changes, contents } = k.diffCircuitPageContents([...grid(sheetNames), item("R99", 0.5, 0.5)], grid(sheetNames, 0.02, 0.95));
   const summary = k.summarizeCircuitLocalDiff({ ...page(4, 4, contents.base, contents.work), contentChanges: changes }, null, 40, cross);
-  assert.deepEqual(plain(summary.findings.map(finding => [finding.priority, finding.title])), [["low", "參考：R99 畫到比對版第 6 頁了"]]);
-  assert.equal(summary.own, 0); assert.equal(summary.counts.removed, 0);
+  const candidate = summary.findings.find(finding => finding.title.includes("R99"));
+  assert.match(candidate.title, /本頁未對到 R99，比對版第 6 頁有同名標示/);
+  assert.equal(candidate.certainty, "unclear");
+  assert.equal(k.isCircuitReferenceFinding(candidate), false);
+  assert.match(candidate.suggestion, /核對/);
+  assert.ok(candidate.officialBox);
+  assert.equal(summary.own, 1);
+  const incomplete = k.indexCircuitPageContents([page(4, 4, ["R99", "R1"], ["R1"])]);
+  const unmatched = k.summarizeCircuitLocalDiff({ ...page(4, 4, contents.base, contents.work), contentChanges: changes }, null, 40, incomplete).findings.find(finding => finding.title.includes("R99"));
+  assert.match(unmatched.workingEvidence, /比對版這一頁的可讀文字未找到 R99/);
+  assert.doesNotMatch(JSON.stringify(unmatched), /整份|漏接了/);
 });
 
 test("lines drawn another way all over the sheet are measured as such; a single changed wire is not", () => {
@@ -276,7 +285,7 @@ test("a block moved or redrawn as a whole is one finding; a part it lost and a r
   assert.equal(summary.areas, 1);
   assert.equal(summary.findings.length, 3, titles.join(" | "));
   assert.ok(titles.includes("字改了：C1306 → C1316"), titles.join(" | "));
-  assert.ok(titles.includes("基準版有、比對版沒有的零件編號：U7"), titles.join(" | "));
+  assert.ok(titles.includes("本頁只在基準版讀到的零件編號：U7"), titles.join(" | "));
   // 2026-11-25: the block itself is said for reference (a layout change, like a redrawn sheet); what it lost is counted.
   const block = summary.findings.find(finding => finding.title.startsWith("參考：這一塊整個搬走或重畫了"));
   assert.equal(summary.own, 2, titles.join(" | "));
@@ -354,7 +363,7 @@ test("a part drawn in sections, numbered repeated pins and pull marks are the sa
   const { changes, contents } = k.diffCircuitPageContents(before, after);
   const summary = k.summarizeCircuitLocalDiff({ textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", contentChanges: changes, pages: { base: 44, work: 44 }, contents });
   const titles = plain(summary.findings.map(finding => finding.title));
-  assert.deepEqual(titles.filter(title => !/^(不算錯|參考)：/.test(title)), ["基準版有、比對版沒有的零件編號：R4410", "比對版多出來的零件編號：R5416"], "only the renumbered part is a difference");
+  assert.deepEqual(titles.filter(title => !/^(不算錯|參考)：/.test(title)), ["本頁只在基準版讀到的零件編號：R4410", "本頁只在比對版讀到的零件編號：R5416"], "only the renumbered part is a difference");
   const same = summary.findings.find(finding => finding.title.startsWith("不算錯：寫法不一樣"));
   assert.ok(same, "the names written another way are listed once");
   assert.ok(!titles.some(title => title.includes("OE3#")), "a pin with two functions, a pull mark in front, is the same pin");

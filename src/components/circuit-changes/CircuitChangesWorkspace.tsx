@@ -21,7 +21,7 @@ export default function CircuitChangesWorkspace({ open, onOpenChange, context, c
   const [aiFocus, setAiFocus] = useState("");
   const [aiRound, setAiRound] = useState(0);
   useEffect(() => { setAiOpen(false); setAiFocus(""); }, [open, context.seriesId, userId]);
-  const aiResults = useCircuitPdfAiResults({ open: open && task === "ai", seriesId: context.seriesId, baselineId: pdfs.compare?.id, workingId: pdfs.active?.id,
+  const aiResults = useCircuitPdfAiResults({ open: open && task === "ai" && !pdfs.localIdentityWarning, seriesId: context.seriesId, baselineId: pdfs.compare?.id, workingId: pdfs.active?.id,
     workingPages: pdfs.active?.pages || 0, comparePageFor: pdfs.comparePageFor, alignmentKey: pdfs.alignmentKey, refresh: aiRound });
   const changeTask = (next: CircuitTask) => { setTask(next); writeCircuitTask(next); };
   const changeAiOpen = (next: boolean) => { setAiOpen(next); if (!next) { setAiFocus(""); setAiRound(value => value + 1); } };

@@ -149,6 +149,19 @@ test("read-only sessions display loaded reports with generation and manual saves
   } finally { view.unmount(); }
 });
 
+test("a reattached legacy local PDF can show history but cannot store a fresh comparison under an unverified document identity", async () => {
+  const localIdentityWarning = "早期本機版本沒有原檔指紋";
+  const old = report();
+  const view = await mount({ pdfs: { ...pdfs(), localIdentityWarning }, rows: [{ report: old, revision: 4 }] });
+  try {
+    assert.equal(view.review.savedReport.id, old.id);
+    assert.equal(view.review.disabled, true);
+    assert.equal(view.review.historyOnlyReason, localIdentityWarning);
+    await assert.rejects(view.review.allPages.onSave(report("new")), /權限已變更/);
+    assert.equal(view.saves.length, 0);
+  } finally { view.unmount(); }
+});
+
 test("all-pages saves retain each mapped page and its revision without replacing the initial page", async () => {
   const first = report(), view = await mount({ rows: [{ report: first, revision: 7 }] });
   try {
@@ -247,5 +260,17 @@ test("a conflict on a record somebody else really changed is still refused", asy
     const fresh = report("brand-new");
     view.setLoad(() => []);
     await assert.rejects(view.review.onSave(fresh), CircuitAiReviewConflict, "nothing with that id is stored, so it is a real refusal");
+  } finally { view.unmount(); }
+});
+
+test("batch actions remain unavailable until the document pair has finished matching", async () => {
+  const input = { ...pdfs(), comparePage: 0, alignment: { aligning: true }, alignmentKey: "reading", comparePageFor: () => 0 };
+  const view = await mount({ pdfs: input });
+  try {
+    assert.equal(view.review, undefined);
+    assert.match(view.text(), /依圖面內容配對頁面/);
+    await view.update({ pdfs: { ...input, comparePage: 17, comparePageFor: () => 17, alignment: { aligning: false }, alignmentKey: "ready" } });
+    assert.equal(view.review.allPages.officialPageFor(3), 17);
+    assert.equal(view.review.official.page, 17);
   } finally { view.unmount(); }
 });

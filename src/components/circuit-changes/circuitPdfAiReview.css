@@ -169,6 +169,7 @@
 .circuit-pdf-ai-batch[data-stopped="true"] { border-color: hsl(var(--destructive) / .45); }
 .circuit-pdf-ai-batch-pages [data-status="checking"] strong { color: hsl(202 70% 66%); }
 .circuit-pdf-ai-batch-pages [data-outcome="identical"] strong, .circuit-pdf-ai-batch-pages [data-outcome="clean"] strong, .circuit-pdf-ai-batch-pages [data-outcome="common"] strong { color: hsl(var(--muted-foreground)); }
+.circuit-pdf-ai-batch-pages [data-outcome="unverified"] strong { color: hsl(var(--warning)); }
 .circuit-pdf-ai-batch-pages [data-outcome="different"] { border-color: hsl(var(--warning) / .5); }
 .circuit-pdf-ai-batch-pages [data-outcome="different"] strong { color: hsl(var(--warning)); font-weight: 700; }
 .circuit-pdf-ai-annotations > h3 > button { margin-left: auto; min-height: 36px; gap: 6px; font-size: 13px; font-weight: 500; }
