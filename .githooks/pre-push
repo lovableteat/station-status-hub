@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs scripts/prePushCheck.mjs before a push to main (installed with: git config core.hooksPath <main checkout>/.githooks).
+# A worktree made before the check existed uses the main checkout's copy of the script.
+top="$(git rev-parse --show-toplevel)"
+script="$top/scripts/prePushCheck.mjs"
+if [ ! -f "$script" ]; then
+  script="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/prePushCheck.mjs"
+fi
+[ -f "$script" ] || exit 0
+exec node "$script" "$@"
