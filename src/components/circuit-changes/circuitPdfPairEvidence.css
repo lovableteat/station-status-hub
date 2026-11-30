@@ -37,3 +37,6 @@
   .circuit-pair-side dl { grid-template-columns: minmax(0,1fr); gap: 0; }
   .circuit-pair-side dt { margin-top: .18rem; font-size: .72rem; }
 }
+
+.circuit-pair-alternatives { margin: 0; padding-inline-start: 1.2rem; color: hsl(var(--muted-foreground)); font-size: .82rem; overflow-wrap: anywhere; }
+.circuit-pair-alternatives strong { color: hsl(var(--foreground)); }

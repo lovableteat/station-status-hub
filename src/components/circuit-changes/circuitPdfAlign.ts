@@ -1,4 +1,5 @@
 import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
+import { createCircuitSenseMatcher, isCircuitSenseResistor, needsVoltageSenseProof } from "./circuitPdfSensePair";
 import { circuitRailBank, identifyCircuitRailBanks, isRailBankPair } from "./circuitPdfRailBanks";
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
 import { circuitTokenType } from "./circuitPdfLocalDiff";
@@ -43,7 +44,7 @@ export interface CircuitPdfSheetMatch {
 const noSheetMetadata = (tokens: readonly string[]): CircuitPdfSheetIdentity => ({ tokens: [...tokens], title: "", printedPage: null, printedTotal: null, isIndex: false });
 const genericSheetName = /^(?:(?:MAIN |SYSTEM |BOARD )?(?:POWER(?: SUPPL(?:Y|IES))?|BLOCK DIAGRAM|OVERVIEW|CONNECTORS?|SCHEMATIC|CONTROL|NOTES|COVER(?: PAGE)?|DEBUG|TEST POINTS?|POWER TREE)|供電|電源|方塊圖|說明)$/i;
 // Parts and named nets are independent circuit evidence. Grid coordinates, bare numbers and default power symbols are not.
-const circuitIdentifier = (token: string) => /^[A-Z][A-Z\d_.#/+-]*$/.test(token) && /\d|_/.test(token) &&
+const circuitIdentifier = (token: string) => (/^[A-Z][A-Z\d_.#/+-]*$/.test(token) || /^\d+(?:\.\d+)?V\d*_[A-Z][A-Z\d_]*$/.test(token)) && /\d|_/.test(token) &&
   !/^(?:[A-Z]{1,2}\d{1,2}|(?:A|V|G)?(?:GND|VCC|VDD)(?:_?\d+)?)$/.test(token);
 
 function titleCandidates(page: CircuitPdfSheetIdentity) {
@@ -156,6 +157,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     return sheet.tokens.filter(token => !captions.has(circuitSheetTitleKey(token)));
   };
   const base = baseline.map(bodyWords), work = working.map(bodyWords);
+  const sense = createCircuitSenseMatcher(baseline, working);
   const baseBanks = baseline.map(circuitRailBank), workBanks = working.map(circuitRailBank);
   const { pages: verifiedBanks, rejection: rejectedBankReason } = identifyCircuitRailBanks(baseBanks, workBanks);
   const frequency = (pages: readonly (readonly string[])[]) => {
@@ -204,7 +206,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   }});
   const baseIdentifiers = base.map(tokens=>new Set(tokens.filter(circuitIdentifier)));
   const baseInstances = base.map(drawingInstances);
-  const refdes = (token:string) => /^(?:[URCQLDJFK]\d{2,6})(?:_[A-Z]\d+)?$/.test(token);
+  const refdes = (token:string) => /^[URCQLDJFK]\d{2,6}(?:_[A-Z]\d+)?$/.test(token) || isCircuitSenseResistor(token);
   const refOwners = new Map<string,number[]>();
   const baseRefs=base.map(tokens=>new Set(tokens.filter(refdes)));
   baseRefs.forEach((refs,i)=>{ for(const ref of refs) {
@@ -277,6 +279,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       const body = common[i] >= 2 && Boolean(labelled[i]);
       if (!titleKey && !body) continue;
       const textScore = Math.sqrt(Math.max(0, baseCoverage[i] * workCoverage[i]));
+      sense.observe(i, j, textScore);
       const strength = (titleKey ? 1 : 0) + textScore;
       const remember = (reason: string) => {
         const list = diagnostics[j];
@@ -323,6 +326,14 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         remember("與其他候選比較");
         consider(best, i, 3 + workScore, "title-and-content", titleKey, common[i]);
         consider(baseBest[i], j, 3 + baseScore, "title-and-content", titleKey, common[i]);
+        continue;
+      }
+      const senseRejection = sense.compare(i, j);
+      if (senseRejection !== undefined) {
+        if (senseRejection) { best.disputed = true; remember(senseRejection); continue; }
+        remember("與其他候選比較");
+        consider(best, i, workScore + .8, "title-and-content", titleKey, common[i]);
+        consider(baseBest[i], j, baseScore + .8, "title-and-content", titleKey, common[i]);
         continue;
       }
       if (contentsConflict) {
@@ -445,13 +456,14 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           original.sharedTokens >= 4 && distinct(original) && distinct(baseBest[other]);
       });
     }
-    const verified = i >= 0 && (!best.conflictingBody || bodyExplainsCaption) && distinct(best) &&
+    const verified = i >= 0 && sense.separated(i, j) && (!best.conflictingBody || bodyExplainsCaption) && distinct(best) &&
       baseBest[i].index === j && distinct(baseBest[i]);
     const workLabel = workTitles[j].find(t=>t.key===best.titleKey), baseLabel = verified ? baseTitles[i].find(t=>t.key===best.titleKey) : undefined;
     const title = workLabel?.text ?? working[j].title;
     const candidates = !verified ? diagnostics[j].map(candidate => {
       if (candidate.reason !== "與其他候選比較") return candidate;
-      const reason = candidate.baselinePage !== i + 1 ? "有其他候選更接近"
+      const reason = candidate.baselinePage !== i + 1 ? "其他基準頁也有相近的圖名或線路"
+        : !sense.separated(i, j) ? "感測電路與其他頁的相似度接近，無法雙向確認"
         : best.conflictingBody ? "圖名與其他頁的元件線索衝突"
         : !distinct(best) ? "工作頁的證據或與次名的分差不足"
         : "基準頁另有相似的工作頁，無法雙向確認";
@@ -483,7 +495,9 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       baselineTitleSource: verified ? baseLabel?.source ?? baseline[i].titleSource : undefined,
       baselinePrintedPage: verified ? baseline[i].printedPage : null };
   });
+  const acceptedBySheet = new Map(working.map((sheet,j) => [sheet, matched[j].page === null ? undefined : baseline[matched[j].page!-1]] as const));
   return matchCircuitArtwork(baseline, working, matched, (left, right) => {
+    if (needsVoltageSenseProof(left, right)) return acceptedBySheet.get(right) !== left;
     // Similar or copied capacitor arrays can look identical on unrelated rails. The
     // independent native references and rail name take precedence over image similarity.
     if (isRailBankPair(circuitRailBank(left), circuitRailBank(right))) return true;

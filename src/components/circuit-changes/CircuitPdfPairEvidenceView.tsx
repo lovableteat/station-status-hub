@@ -4,6 +4,9 @@ import "./circuitPdfPairEvidence.css";
 export function CircuitPdfPairEvidence({ value }: { value: PairEvidenceView }) {
   return <div role="group" aria-label="本頁配對依據" className="circuit-pair-evidence">
     <p className="circuit-pair-reason"><strong data-paired={Boolean(value.official.pdfPage)}>{value.statusText}</strong><span>{value.reasonText}</span></p>
+    {value.alternatives.length > 0 && <ul aria-label="其他需要核對的基準頁" className="circuit-pair-alternatives">
+      {value.alternatives.map(other => <li key={other.baselinePage}><strong>另核對基準第 {other.baselinePage} 頁</strong> · {other.reason}</li>)}
+    </ul>}
     <div className="circuit-pair-sides"><Side side={value.official} /><Side side={value.working} /></div>
   </div>;
 }
