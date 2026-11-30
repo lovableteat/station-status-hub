@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+const {loader}=createRequire(import.meta.url)("../../../tests/support/renderHarness.cjs");
+const match=loader()("src/components/circuit-changes/circuitPdfAlign.ts").matchCircuitPdfSheets;
+const balls=["AF77","AG76","AG79","AG78","AF79",...Array.from({length:65},(_,i)=>"DG"+i)];
+const pins=Array.from({length:40},(_,i)=>"DDR_XM3_B"+i+"D0");
+const bus=(cpu,slot=6)=>Array.from({length:24},(_,i)=>"C"+cpu+"_SOCAMM"+slot+"_0_"+(i%3?"DQ1_":"DQS1_")+i);
+const sheet=(title, source, tokens,printedPage)=>({title,titleSource:source,titleAlternatives:[{text:title,source}],
+  printedPage,printedTotal:null,tokens,isIndex:false});
+const base=(cpu,signals=bus(cpu))=>({
+  ...sheet("CPU"+cpu+" DDR CHANNEL 3","contents",[...balls,...pins,...signals],82+cpu*50),
+  titleAlternatives:[{text:"CPU"+cpu+" DDR CHANNEL 3",source:"contents"},{text:"CPU"+cpu+" DDR3 Partition",source:"heading"}]
+});
+const w=(cpu,signals=bus(cpu))=>sheet("CPU0 DDR CHANNEL 3","field",[...balls,...pins,...signals],82+cpu*50);
+const unrelated=sheet("CPU1 SOC POWER","field",["RS58","CPU1_PWR_EN","C3201"],120);
+test("a detached memory drawing with CPU0 in its frame but sustained CPU1 memory nets cannot pair with the CPU0 package",()=>{
+  const b0=base(0), b1=base(1), wrong=w(1), right=w(0);
+  for(const work of [[wrong],[wrong,unrelated],[unrelated,wrong],[right,wrong]]){
+    const row=match([b0,b1],work)[work.indexOf(wrong)];
+    assert.equal(row.page,null);
+    assert.equal(row.candidateDiagnostic?.baselinePage,2);
+    assert.match(row.candidateDiagnostic.reason,/CPU1|C1_SOCAMM/);
+  }
+  assert.equal(match([b0],[wrong])[0].page,null);
+  assert.equal(match([base(0,[])],[wrong])[0].page,null);
+  assert.equal(match([b1],[wrong])[0].page,null);
+  assert.equal(match([b0,b1],[right])[0].page,1);
+  const oneStray=w(1,[...bus(1),"C0_SOCAMM7_0_DQ0_0"]);
+  assert.equal(match([b0,b1],[oneStray])[0].page,null);
+  assert.equal(match([b0,b1],[oneStray])[0].candidateDiagnostic.baselinePage,2);
+  const six=["DQ0","DQ1","DQS1_P","DQS1_N","CA0","ALERT_N","CK0_P"].map(name=>"C1_DDR5_0_"+name);
+  assert.equal(match([b0],[w(1,[...six,"C0_DDR5_0_ALERT_N"])])[0].page,null);
+  for (const count of [2,3,4]) {
+    const minor=Array.from({length:count},(_,i)=>"C0_DDR5_0_DQ"+i);
+    assert.equal(match([b0,b1],[w(1,[...bus(1),...minor])])[0].page,null);
+    assert.equal(match([b0,b1],[w(1,[...bus(1),...minor])])[0].candidateDiagnostic.baselinePage,2);
+  }
+});
+test("one misplaced scoped net, repeated mentions, capacitors and matrix coordinates do not identify a CPU",()=>{
+  const noise=["C1","C2","C21_C1","AF77","DG88",...new Array(12).fill("C1_SOCAMM6_0_DQ1_4")];
+  assert.equal(match([base(0)],[w(0,[...bus(0),...noise])])[0].page,1);
+  assert.equal(match([base(0,[])],[w(1,noise)])[0].page,1);
+  const oneBus=Array.from({length:12},(_,i)=>"C1_DDR5_"+(i%3)+"_DQ"+i);
+  assert.equal(match([base(0,[])],[w(1,oneBus)])[0].page,1);
+});
+test("a repeated chapter heading, detached contents entry or single-word net family does not establish a CPU",()=>{
+  const intended=sheet("MCU MEMORY INTERFACE","field",["U881","U882","VREN_SHARED_SDA","VREN_SHARED_SCL"],1);
+  const wrongHeading={text:"CPU0 DDR bridge",source:"heading"};
+  intended.titleAlternatives.push(wrongHeading);
+  const other=sheet("MCU MEMORY RESET","field",["U101","U102","RESET_N"],2);
+  other.titleAlternatives.push(wrongHeading);
+  const work={...intended,tokens:[...intended.tokens,...bus(1)],titleAlternatives:[{text:intended.title,source:"field"}]};
+  assert.equal(match([intended,other],[work])[0].page,1);
+  const noPrint=sheet("CPU0 DDR CHANNEL 3","contents",[...balls,...pins,...bus(1)],31);
+  assert.equal(match([base(1)],[noPrint])[0].candidateDiagnostic?.reason?.includes("圖面標示 CPU0"),false);
+});
+test("ambiguous shared-memory or duplicated scoped evidence cannot promote a private CPU page",()=>{
+  const mixed=sheet("CPU0 DDR CHANNEL 3","field",[...balls,...pins,...bus(0),...bus(1)],82);
+  assert.equal(match([base(0),base(1)],[mixed])[0].page,null);
+  const duplicate={...base(1),printedPage:133};
+  const result=match([base(0),base(1),duplicate],[w(1)])[0];
+  assert.equal(result.page,null);
+  assert.doesNotMatch(result.candidateDiagnostic.reason,/獨有記憶體|獨立記憶體/);
+});

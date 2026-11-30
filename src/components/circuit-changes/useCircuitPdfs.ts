@@ -217,13 +217,18 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       return aligned.workRaw[number - 1];
     });
     return matchCircuitPdfSheets(aligned.baseRaw, subset).map((match, index) => {
-      if (match.reason !== "artwork" || match.page === null) return match;
+      if (match.page === null) return match;
       const full = aligned.matches[workingPhysicalPages[index] - 1];
       if (full.page === match.page) return match;
-      // Dropping another working sheet can hide the real owner of a reused figure. The complete book's
-      // visual competition was already ranked: it may veto a preview, but cannot supply a missing title.
-      return { ...match, page: null, reason: "ambiguous", baselineTitle: "", baselinePrintedPage: null, baselineTitleSource: undefined,
-        candidateDiagnostic: full.candidateDiagnostic, candidateAlternatives: full.candidateAlternatives } satisfies CircuitPdfSheetMatch;
+      // Omitting the actual owner of a baseline sheet can make a copied title, circuit or
+      // illustration appear unique. Known competition may veto the preview, never confirm it.
+      const extracted = {baselinePage: match.page, score: 0, reason: "只抽這幾頁時出現此候選，整份文件未確認這個對應"};
+      const primary = full.candidateDiagnostic ?? (full.page === null ? extracted :
+        {baselinePage: full.page, score: 0, reason: "整份文件指向這張基準圖，抽頁時的線索指向另一張"});
+      const others = [...(full.candidateAlternatives ?? []), extracted].filter((candidate, index, all) =>
+        candidate.baselinePage !== primary.baselinePage && all.findIndex(row => row.baselinePage === candidate.baselinePage) === index);
+      return { ...match, page: null, reason: "ambiguous", captionWarning: undefined, baselineTitle: "", baselinePrintedPage: null, baselineTitleSource: undefined,
+        candidateDiagnostic: primary, candidateAlternatives: others.slice(0, 2) } satisfies CircuitPdfSheetMatch;
     });
   }, [aligned]);
   const resolved = resolveFor(page);

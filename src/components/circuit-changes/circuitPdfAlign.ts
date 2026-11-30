@@ -1,4 +1,5 @@
 import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
+import { circuitMemoryEvidence } from "./circuitPdfMemoryScope";
 import { createCircuitSenseMatcher, isCircuitSenseResistor, needsVoltageSenseProof } from "./circuitPdfSensePair";
 import { circuitRailBank, identifyCircuitRailBanks, isRailBankPair } from "./circuitPdfRailBanks";
 import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
@@ -158,6 +159,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   };
   const base = baseline.map(bodyWords), work = working.map(bodyWords);
   const sense = createCircuitSenseMatcher(baseline, working);
+  const memory = circuitMemoryEvidence(baseline, working);
   const baseBanks = baseline.map(circuitRailBank), workBanks = working.map(circuitRailBank);
   const { pages: verifiedBanks, rejection: rejectedBankReason } = identifyCircuitRailBanks(baseBanks, workBanks);
   const frequency = (pages: readonly (readonly string[])[]) => {
@@ -291,6 +293,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
           hint.next = hint.score; hint.score = textScore; hint.page = i;
           hint.evidence = commonNets[i] >= 2 && (refVotes.get(i) ?? 0) >= 4 &&
             !contradictoryInstances(workInstances, baseInstances[i]) &&
+            !memory.incompatible(i, j) &&
             working[j].printedPage !== null && baseline[i].printedPage === working[j].printedPage;
         } else hint.next = Math.max(hint.next, textScore);
       }
@@ -302,6 +305,13 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         if (list.length > 3) list.pop();
       };
       if (catalogCannotSeparate) { best.disputed=true; remember("只有未經鄰頁核實的目錄圖名，至少兩張基準圖的正文都相近"); continue; }
+      if (memory.incompatible(i, j)) { best.disputed = true; remember("兩頁記憶體線路所屬的處理器不同，不能以相同的封裝球位配對"); continue; }
+      const memoryDispute = memory.work[j].conflict ? memory.work[j] : memory.base[i].conflict ? memory.base[i] : null;
+      if (memoryDispute) {
+        best.disputed = true;
+        remember(`圖面標示 CPU${memoryDispute.printedCpu}，記憶體線路卻指向 CPU${memoryDispute.bodyCpu}，請人工核對`);
+        continue;
+      }
       if (workingConflict) { best.disputed = true; remember("比對版圖名與圖面標示衝突"); continue; }
       if (baseline[i].isIndex !== working[j].isIndex) { remember("一側為目錄，另一側為圖紙"); continue; }
       if (Boolean(baseline[i].referenceOnly) !== Boolean(working[j].referenceOnly)) {
@@ -500,6 +510,11 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       candidates.splice(0, candidates.length, {baselinePage: hint.page + 1, score: hint.score,
         reason: `多個獨有位號與訊號指向此頁${caption ? `「${caption}」` : ""}（例如 ${example}）。${caution}`}, ...other.slice(0, 2));
     }
+    const memoryHint = !verified && memory.hint(j);
+    if (memoryHint) {
+      const other = candidates.filter(c => c.baselinePage !== memoryHint.baselinePage);
+      candidates.splice(0, candidates.length, memoryHint, ...other.slice(0,2));
+    }
     const captionNotes: string[] = [];
     if (verified) {
       if (wrongBaseHeading[i]) captionNotes.push("基準版" + wrongBaseHeading[i]);
@@ -522,6 +537,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   });
   const acceptedBySheet = new Map(working.map((sheet,j) => [sheet, matched[j].page === null ? undefined : baseline[matched[j].page!-1]] as const));
   return matchCircuitArtwork(baseline, working, matched, (left, right) => {
+    if (memory.conflictsWithArtwork(left, right)) return true;
     if (needsVoltageSenseProof(left, right)) return acceptedBySheet.get(right) !== left;
     // Similar or copied capacitor arrays can look identical on unrelated rails. The
     // independent native references and rail name take precedence over image similarity.

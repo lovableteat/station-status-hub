@@ -259,3 +259,43 @@ test("opposing channels printed in the circuitry cannot be promoted by copied co
   assert.equal(row.candidateDiagnostic.baselinePage, 1);
   assert.equal(row.candidateAlternatives.some(c => c.baselinePage === 2), true);
 });
+
+test("a copied processor heading and shared package pins never consume the wrong memory instance on extraction", () => {
+  const common = [
+    ...Array.from({length:32},(_,i) => `U${100+i}`),
+    "MEM_AUX_BIAS", "MEM_VPP_EN", "MEM_PWR_GOOD", "MEM_STANDBY", "VTT_FEEDBACK", "MEM_RESET_N",
+  ];
+  const memory = index => ["DQ0","DQ1","DQS1_P","DQS1_N","CA0","ALERT_N","CK0_P"].map(pin => `C${index}_DDR5_0_${pin}`);
+  const sheet = (index,number,source) => {
+    const title = `CPU${index} DDR3 PARTITION`;
+    return {...S(title,number,null,[...common,...memory(index)]),titleSource:source,titleAlternatives:[{text:title,source}]};
+  };
+  const wrong = sheet(0,8,"heading"), right = sheet(1,13,"field");
+  const revised = {...right,title:wrong.title,titleAlternatives:[{text:wrong.title,source:"field"}]};
+  const pad = S("SYSTEM CONTROL",5,null,["U79","PWR_MONITOR","PWR_ENABLE"]);
+  const crossing = {...revised,tokens:[...revised.tokens,"C0_DDR5_0_ALERT_N"]};
+  const larger = [2,3,4].map(count => ({...revised,tokens:[...revised.tokens,
+    ...Array.from({length:32},(_,i) => `C1_DDR5_0_DQ${i+2}`),...memory(0).slice(0,count)]}));
+  for (const working of [revised,crossing,...larger]) {
+    for (const base of [[wrong], [wrong,right], [right,wrong]]) {
+      for (const pages of [[working],[pad,working],[working,pad]]) {
+        const result = match(base,pages)[pages.indexOf(working)];
+        assert.equal(result.page,null,"a copied caption on the working sheet requires review even with one cross-instance signal");
+      }
+    }
+  }
+  const duplicate = {...right,printedPage:19};
+  assert.equal(match([right,duplicate],[{...right,printedPage:null}])[0].page,null,
+    "the same channel is not enough to select between two indistinguishable candidates");
+  const bridge = S("CPU0 CPU1 DDR BRIDGE",9,null,["U601","U602","R604","C605","DDR_BRIDGE_REQ","DDR_BRIDGE_ACK",...memory(0),...memory(1)]);
+  assert.equal(match([bridge],[bridge])[0].page,1,"a real two-socket bridge is not a mislabeled single-socket sheet");
+  for (const weak of [
+    ["C1","TX_C1","C1_DDR5_0_DQ0"],
+    ["C1_DDR5_0_DQS0_P","C1_DDR5_0_DQS0_N"],
+    Array.from({length:64},(_,i) => `C1_DDR5_0_DQ${i}`),
+    Array.from({length:12},(_,i) => `C1_DDR5_${i%3}_DQ${i}`),
+  ]) {
+    const control = {...wrong,tokens:[...common,...weak]};
+    assert.equal(match([wrong],[control])[0].page,1,"one repeated function family must not veto an otherwise supported match");
+  }
+});

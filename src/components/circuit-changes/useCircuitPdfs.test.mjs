@@ -605,3 +605,20 @@ test("changing working PDFs mid-image decode discards the first file's late resu
     assert.equal((await view.model.loadSheetClues(new AbortController().signal)).length,5);
   } finally {unblock();await view.unmount();}
 });
+
+test("a subset cannot acquire another working sheet's electrical match when two drawings reuse labels and nets", async () => {
+  const original = {title:"CURRENT MONITOR",printed:7,body:"U871 R872 C873 ADC_CURRENT ADC_RETURN SPI_MONITOR"};
+  const second = {...original};
+  const other = {title:"PORT SENSE",printed:8,body:"U411 R412 R413 PORT_VMON LINK_OUTPUT"};
+  const base = doc("electric-owner-base","2026-11-24",{pages:2}), work=doc("electric-owner-work","2026-11-25",{pages:3});
+  const files=new Map([[base.path,makeDrawing(base.name,[original,other])], [work.path,makeDrawing(work.name,[original,second,other])]]);
+  const view=await mount({store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]},openPdf:openReal});
+  try {
+    await untilMatched(view);
+    assert.equal(view.model.matchFor(2).page,null);
+    const [pending, accepted]=view.model.matchSubset([2,3]);
+    assert.equal(pending.page,null);
+    assert.equal(pending.candidateDiagnostic.baselinePage,1);
+    assert.equal(accepted.page,2);
+  } finally {await view.unmount();}
+});
