@@ -1,3 +1,4 @@
+import type { CircuitPdfArtworkSignature } from "./circuitPdfArtworkMatch";
 import { findCircuitTitleBlock, type CircuitDiffText } from "./circuitPdfLocalDiff";
 
 export type CircuitPdfSheetText = CircuitDiffText;
@@ -7,6 +8,7 @@ interface ContentsEntry { first: number; last: number; title: string }
 export interface CircuitPdfSheetIdentity {
   /** Content words outside the identified title block; extracted headings are not counted twice as corroboration. */
   tokens: string[];
+  artwork?: CircuitPdfArtworkSignature;
   title: string;
   printedPage: number | null;
   printedTotal: number | null;
@@ -17,6 +19,8 @@ export interface CircuitPdfSheetIdentity {
   titleConflict?: boolean;
   /** The drawing has a printed title that disagrees only with its own contents table. */
   contentsDisagreesWithField?: boolean;
+  /** Conflicting contents name retained only for tracing, never indexed as a second direct title. */
+  disputedContentsTitle?: string;
   referenceOnly?: boolean;
 }
 
@@ -114,7 +118,7 @@ export function buildCircuitPdfSheetIdentity(input: readonly CircuitPdfSheetText
   const add = (text:string, source:TitleCandidate["source"], cell:CircuitDiffText) => {
     text = clean(text);
     if (frameValues.has(circuitSheetTitleKey(text))) return;
-    const embedded = source === "field" ? /^(\d{2,4})_+(\p{L}.{1,145})$/u.exec(text) : null;
+    const embedded = source === "field" ? /^(\d{2,4})_+((?=[\s\S]*\p{L})[\p{L}\d].{1,145})$/u.exec(text) : null;
     if (embedded) { numberedTitles.push(Number(embedded[1])); text = embedded[2]; }
     if (!plausibleTitle(text) || alternatives.some(other => circuitSheetTitleKey(other.text) === circuitSheetTitleKey(text))) return;
     alternatives.push({ text, source }); sources.push(cell);
@@ -129,7 +133,7 @@ export function buildCircuitPdfSheetIdentity(input: readonly CircuitPdfSheetText
     }
     // The numeric prefix is a drawing's printed identifier only in a sheet caption.
     // Keep the body of titles such as 049_P1V8_MP2333 and distinguish CPU0 / CPU1.
-    const numbered = /^(\d{2,4})[_\s]*_\s*(\p{L}.{1,145})$/u.exec(clean(cell.str));
+    const numbered = /^(\d{2,4})[_\s]*_\s*((?=[\s\S]*\p{L})[\p{L}\d].{1,145})$/u.exec(clean(cell.str));
     if (numbered && (inFrame(cell) || (cell.y > .77 && cell.x > .50)) && !/\.(?:DSN|PDF|BRD|SCH)$/i.test(numbered[2])) {
       add(numbered[2], "field", cell); numberedTitles.push(Number(numbered[1]));
     }
@@ -161,6 +165,24 @@ export function buildCircuitPdfSheetIdentity(input: readonly CircuitPdfSheetText
     !frameValues.has(circuitSheetTitleKey(item.str))).map(item=>item.str));
   // A page can contain references to several other sheets. Conflicting labels are not a printed page identity.
   if (!numbers.length && numberedTitles.length) numbers.push(...numberedTitles.map(page=>({page,total:null})));
+  // CAD may create the static "Sheet" and "of" labels separately and print the two
+  // number values in other text objects. Do not use PDF order, or absorb nearby dates/revisions.
+  if (!numbers.some(number=>number.total)) {
+    const footer = located.filter(item=>inFrame(item) || item.y>.78);
+    for (const anchor of footer.filter(item=>/^(?:SHEET|PAGE)(?:\s+(?:NO\.?|NUMBER))?\s*[:#]?\s*(?:\d+)?$/i.test(clean(item.str)))) {
+      const right = Math.min(1,anchor.x+.43);
+      const nearby = footer.filter(item=>item.x>=anchor.x-.008 && item.x<right && Math.abs(item.y-anchor.y)<Math.max(.032,anchor.height*3));
+      for (const entry of nearby.filter(item=>/\bOF\b|\//i.test(item.str))) {
+        const line = nearby.filter(item=>Math.abs((item.y+item.height/2)-(entry.y+entry.height/2))<
+          Math.max(.003,Math.min(item.height,entry.height)*.88)).sort((a,b)=>a.x-b.x);
+        const text = line.map(item=>clean(item.str)).join(" ");
+        const explicit = /\b(?:SHEET|PAGE)(?:\s+(?:NO\.?|NUMBER))?\s*[:#]?\s*(\d{1,5})\s*(?:OF|\/)\s*(\d{1,5})(?![\d/])/i.exec(text) ??
+          /^\s*(\d{1,5})\s+OF\s+(\d{1,5})\b/i.exec(text);
+        const number = explicit ? pageNumber(explicit[1]+" OF "+explicit[2]) : null;
+        if (number && (!numbers.length || numbers.some(known=>known.page===number.page))) numbers.push(number);
+      }
+    }
+  }
   const printed = new Set(numbers.map(n=>n.page)).size===1 && new Set(numbers.flatMap(n=>n.total ? [n.total] : [])).size<=1 ? numbers.find(n=>n.total) ?? numbers[0] : null;
   const namedIndex = alternatives.some(candidate=>indexName.test(candidate.text)) || located.some(item=>indexName.test(clean(item.str)) && !inFrame(item) && item.y<.48);
   const headers = located.filter(item => /^(?:PAGE|SHEET|頁碼|頁次)\s*(?:NO\.?|NUMBER)?$/i.test(clean(item.str)) && !inFrame(item));
@@ -217,13 +239,15 @@ export function applyCircuitPdfContentsTitles(pages: readonly CircuitPdfSheetIde
     entries: Map<number, ContentsEntry[]>;
     consistent: number;
     contradictory: number;
+    observations: Map<number, boolean>;
+    staleNumbers: Set<number>;
   }
   const catalogs = new Map<number | null, Catalog>();
   for (const page of pages) {
     if (!page.contentsEntries?.length) continue;
     let catalog = catalogs.get(page.printedTotal);
     if (!catalog) {
-      catalog = { total: page.printedTotal, last: 0, entries: new Map(), consistent: 0, contradictory: 0 };
+      catalog = { total: page.printedTotal, last: 0, entries: new Map(), consistent: 0, contradictory: 0, observations: new Map(), staleNumbers: new Set() };
       catalogs.set(page.printedTotal, catalog);
     }
     for (const entry of page.contentsEntries) {
@@ -255,21 +279,36 @@ export function applyCircuitPdfContentsTitles(pages: readonly CircuitPdfSheetIde
     for (const catalog of catalogs.values()) {
       const entries = catalog.entries.get(page.printedPage);
       if (!samePrinting(page,catalog) || !entries?.length || entries.some(e=>e.first!==e.last)) continue;
-      if (entries.some(entry=>titleKeysEquivalent(entry.title,direct.text))) catalog.consistent++;
-      else catalog.contradictory++;
+      const agrees = entries.some(entry=>titleKeysEquivalent(entry.title,direct.text));
+      catalog.observations.set(page.printedPage,agrees);
+      if (agrees) catalog.consistent++; else catalog.contradictory++;
     }
   }
   // A copied contents table from an older edition is not evidence against a directly printed title.
   const credible = [...catalogs.values()].filter(catalog=>catalog.contradictory<3 || catalog.contradictory <= 2*catalog.consistent);
+  // A copied index can accurately describe a long identical prefix but be shifted for the rest
+  // of the drawing. Detect consecutive disagreements by printed identifier, even on reordered PDFs.
+  for (const catalog of credible) {
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length>=3) for (let n=run[0];n<=run[run.length-1];n++) catalog.staleNumbers.add(n);
+      run = [];
+    };
+    for (const [n,agrees] of [...catalog.observations].sort((a,b)=>a[0]-b[0])) {
+      if (agrees || (run.length && n-run[run.length-1]>3)) flush();
+      if (!agrees) run.push(n);
+    }
+    flush();
+  }
   return pages.map(page=>{
     if (page.printedPage===null || counts.get(page.printedPage)!==1 || page.isIndex) return page;
-    const entries = credible.filter(catalog=>samePrinting(page,catalog)).flatMap(catalog=>catalog.entries.get(page.printedPage!) ?? []);
+    const entries = credible.filter(catalog=>samePrinting(page,catalog) && !catalog.staleNumbers.has(page.printedPage!)).flatMap(catalog=>catalog.entries.get(page.printedPage!) ?? []);
     if (!entries?.length) return page;
     if (new Set(entries.map(entry=>circuitSheetTitleKey(entry.title))).size>1) return {...page,titleConflict:true};
     const entry = entries[0], candidate:TitleCandidate = { text:entry.title, source:"contents", range:entries.every(row=>row.first!==row.last) };
     const existing = page.titleAlternatives?.filter(title=>title.source!=="contents") ?? [];
     const direct = existing.find(title=>title.source==="field");
-    if (direct && !titleKeysEquivalent(direct.text,entry.title)) return {...page,titleConflict:true,contentsDisagreesWithField:true};
+    if (direct && !titleKeysEquivalent(direct.text,entry.title)) return {...page,titleConflict:true,contentsDisagreesWithField:true,disputedContentsTitle:entry.title};
     const alternatives = direct ? [...existing,candidate] : [candidate,...existing];
     return {...page,title:alternatives[0].text,titleSource:alternatives[0].source,titleAlternatives:alternatives};
   });

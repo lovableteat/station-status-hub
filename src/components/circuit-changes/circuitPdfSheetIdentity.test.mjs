@@ -176,6 +176,59 @@ test("a genuine renamed regulator can be confirmed by its nets while reused refd
   assert.equal(matchCircuitPdfSheets([old],[unrelated])[0].page,null);
 });
 
+test("real E1.S numbered titles retain a digit-leading engineering name; widely spaced CAD Sheet N of M stays together",()=>{
+  for (const [n,title] of [[36,"10GBE_PHY"],[45,"10GBE_BF"],[46,"10G_RJ45"]]){
+    const old=identity.buildCircuitPdfSheetIdentity([cell("Title: "+String(n).padStart(3,"0")+"_"+title,.66,.88,.3),...frame(n,56)]);
+    assert.equal(old.title,title);
+    assert.equal(matchCircuitPdfSheets([{...old,tokens:["PHY_RESET_N","AVDD09_CEN","U3601"]}],
+      [drawing(title,n,["PHY_RESET_N","AVDD09_CEN","U3601"],56)])[0].page,1);
+  }
+  const sheet=identity.buildCircuitPdfSheetIdentity([cell("Sheet",.58,.94,.035),cell("172",.682,.939,.024),
+    cell("of",.792,.945,.012),cell("185",.907,.939,.022),cell("REV",.63,.89,.02),cell("2026/09/30",.73,.89,.09)]);
+  assert.equal(sheet.printedPage,172);assert.equal(sheet.printedTotal,185);
+});
+
+test("secondary chip and channel headings cannot veto a true primary title with unique body evidence",()=>{
+  const id=(title,heading,n,tokens)=>({...drawing(title,n,tokens),titleAlternatives:[{text:title,source:"field"},{text:heading,source:"heading"}]});
+  const a=id("MCU1 POWER","MCXN556TCDFT",13,["U1301","R1311","C1320","MCU1H","VDD_P2"]);
+  const b=id("MCU2 POWER","CHIP HEADING",15,["U1509","C1523","R1511","MCU2H","VDD_P2"]);
+  const c=id("Power Diagram","MCU1 POWER",32,["VOLT_RAIL","PSU_EN","ADC_BUS"]);
+  const work=id("MCU1 POWER","MCU2 POWER",13,a.tokens);
+  assert.equal(matchCircuitPdfSheets([a,b,c],[work])[0].page,1);
+});
+
+test("a copied index with a long correct prefix cannot overwrite a shifted CPU suffix without a known print total",()=>{
+  const earlier=Array.from({length:13},(_,i)=>[i+3,"Topology "+(i+3)]);
+  const bad=[[172,"CLOCK"],[173,"CPU0 CLOCK"],[174,"Summary Clock"],[179,"CLK CPU1 UPHY BUFFER"]];
+  const toc=contents(374,[...earlier,...bad]);
+  const candidates=earlier.map(([n,t])=>({...drawing(t,n),printedTotal:null}));
+  const work=[toc,...candidates,...bad.map(([n])=>({...drawing("VDDCPU",n),printedTotal:null}))];
+  const enriched=identity.applyCircuitPdfContentsTitles(work);
+  assert.ok(!enriched.find(sheet=>sheet.printedPage===172).titleConflict);
+  assert.equal(enriched.find(sheet=>sheet.printedPage===172).title,"VDDCPU");
+  assert.equal(enriched[1].title,"Topology 3");
+});
+
+test("field CPU capacitor bank recovers under an isolated stale index using cross-edition named instance and body",()=>{
+  const cap=inst=>Array.from({length:30},(_,i)=>"C"+(i+10)+"_C"+inst);
+  const baseToc=contents(374,[[328,"VDDCPU"],[347,"VDDCPU"]]);
+  const base=[baseToc,drawing("",328,cap(0)),drawing("",347,cap(1))];
+  const badToc=contents(374,[[172,"CLOCK"],[179,"CLK CPU1 UPHY BUFFER"]]);
+  const work=[badToc,{...drawing("VDDCPU",179,cap(1)),printedTotal:null},{...drawing("VDDCPU",172,cap(0)),printedTotal:null}];
+  assert.deepEqual(pure(matchCircuitPdfSheets(base,work).slice(1).map(r=>r.baselinePrintedPage)),[347,328]);
+  assert.equal(matchCircuitPdfSheets([baseToc,base[1]],[badToc,work[1]])[1].page,null);
+});
+
+test("copied neighbouring connector title does not win over the drawing and independent fault-LED catalog entry",()=>{
+  const common=["U3805","R3808","VCC3_SYS"];
+  const connector=[...common,"PANEL_STATUS","CONN_DETECT","J3812","R3818","D3803","USB_D_P","USB_D_N"];
+  const led=["U3905","R3901","R3911","C3905","R3909","C3901","FAULT_LED_EN","CPLD_LED_ACTIVE","LED_DRIVE_N"];
+  const base=[drawing("IO-PANEL CONNECTOR",38,connector),drawing("FAULT_LED",39,led)];
+  const toc=contents(374,[[39,"FAULT_LED"]]);
+  const work=[toc,drawing("IO-PANEL CONNECTOR",38,connector),drawing("IO-PANEL CONNECTOR",39,[...led,"R3997"])];
+  assert.deepEqual(pure(matchCircuitPdfSheets(base,work).slice(1).map(r=>r.page)),[1,2]);
+});
+
 test("unfilled CAD title templates do not override drawing or contents evidence", () => {
   assert.notEqual(drawing("<Title>", 36, ["J361", "UART_DIAG"]).title, "<Title>");
 });

@@ -1,4 +1,5 @@
-import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
+import { matchCircuitArtwork } from "./circuitPdfArtworkMatch";
+import { applyCircuitPdfContentsTitles, circuitPdfPageTokens, circuitSheetTitleKey, titleKeysEquivalent, type CircuitPdfSheetIdentity, type CircuitSheetTitleSource } from "./circuitPdfSheetIdentity";
 import { circuitTokenType } from "./circuitPdfLocalDiff";
 export { circuitPdfPageTokens, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 
@@ -16,7 +17,7 @@ export interface CircuitComparePage {
   conflict?: boolean;
 }
 
-export type CircuitPdfSheetMatchReason = "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict";
+export type CircuitPdfSheetMatchReason = "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict";
 export interface CircuitPdfCandidateDiagnostic {
   baselinePage: number;
   reason: string;
@@ -45,7 +46,10 @@ const circuitIdentifier = (token: string) => /^[A-Z][A-Z\d_.#/+-]*$/.test(token)
 
 function titleCandidates(page: CircuitPdfSheetIdentity) {
   const candidates = page.titleAlternatives?.length ? page.titleAlternatives : page.title ? [{ text: page.title, source: page.titleSource ?? "field" }] : [];
-  return candidates.flatMap(candidate => {
+  const hasNamedField = candidates.some(candidate => candidate.source !== "heading");
+  // A circuit can mention a sibling channel in a prominent heading. Its actual sheet
+  // name or verified catalog label takes precedence over subheadings and chip names.
+  return candidates.filter(candidate=>!hasNamedField || candidate.source!=="heading").flatMap(candidate => {
     const key = circuitSheetTitleKey(candidate.text);
     if (key.length < 3) return [];
     const values = [{...candidate,key}];
@@ -272,7 +276,19 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
         const bothPrintedTitles = titleKey && baseField?.source === "field" && workField?.source === "field" &&
           baseField.key === titleKey && workField.key === titleKey;
         const sharedIdentifiers = workIdentifiers.filter(id=>baseIdentifiers[i].has(id)).length;
-        if (!bothPrintedTitles || sharedIdentifiers < 2 || workScore < .3 || baseScore < .3) {
+        const sharedRefs = workRefs.filter(ref=>baseRefs[i].has(ref));
+        const instanceRefs = sharedRefs.filter(ref=>/_[A-Z]\d+$/.test(ref)).length;
+        // On a shortened redraw a copied index can name CLOCK on a sheet holding an entire
+        // decoupling bank. The other edition must independently corroborate the actual title
+        // or the disputed name, with circuitry spread beyond one shared symbol.
+        const sameEditionNames = baseline[i].title && working[j].title && baseline[i].titleSource !== "heading" &&
+          working[j].titleSource !== "heading" && titleKeysEquivalent(baseline[i].title,working[j].title);
+        const supportingTitle = titleKey || sameEditionNames || Boolean(working[j].disputedContentsTitle && baseField &&
+          titleKeysEquivalent(working[j].disputedContentsTitle!,baseField.text)) ||
+          Boolean(baseline[i].disputedContentsTitle && workField && titleKeysEquivalent(baseline[i].disputedContentsTitle!,workField.text));
+        const corroboratedDrawing = supportingTitle && sharedIdentifiers>=6 && sharedRefs.length>=3 && workScore>=.60 && baseScore>=.60 &&
+          (commonNets[i]>=2 || instanceRefs>=12);
+        if (!(bothPrintedTitles && sharedIdentifiers>=2 && workScore>=.3 && baseScore>=.3) && !corroboratedDrawing) {
           best.disputed = true; remember("目錄與圖框矛盾，缺少雙方一致的圖框與正文線索"); continue;
         }
       }
@@ -330,7 +346,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const margin = best.reason === "content" && best.sharedTokens <= 3 ? .25 : .13;
     return best.score >= .30 && best.score - best.runnerUp >= Math.max(.055, best.score * margin);
   };
-  return workBest.map((best, j) => {
+  const matched: CircuitPdfSheetMatch[] = workBest.map((best, j) => {
     const i = best.index;
     const verified = i >= 0 && !best.conflictingBody && distinct(best) && baseBest[i].index === j && distinct(baseBest[i]);
     const workLabel = workTitles[j].find(t=>t.key===best.titleKey), baseLabel = verified ? baseTitles[i].find(t=>t.key===best.titleKey) : undefined;
@@ -350,6 +366,10 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       baselineTitle: verified ? baseLabel?.text ?? baseline[i].title : "",
       baselineTitleSource: verified ? baseLabel?.source ?? baseline[i].titleSource : undefined,
       baselinePrintedPage: verified ? baseline[i].printedPage : null };
+  });
+  return matchCircuitArtwork(baseline, working, matched, (left, right) => {
+    if (hardConflict(left) || hardConflict(right) || contradictoryInstances(drawingInstances(left.tokens), drawingInstances(right.tokens))) return true;
+    return titlesConflict(circuitSheetTitleKey(left.title), circuitSheetTitleKey(right.title));
   });
 }
 

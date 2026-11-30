@@ -14,6 +14,7 @@ import {
 import { readCircuitPdfRawSheetIdentities } from "./circuitPdfSheetReader";
 import { applyCircuitPdfContentsTitles, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 import { circuitSheetClueRows, type CircuitPdfSheetClue } from "./circuitPdfSheetClues";
+import { readCircuitPdfSheetImageEvidence, type CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
 
 export interface CircuitPdfModel {
   registry: CircuitPdfRegistry; documents: CircuitPdfDocument[];
@@ -67,7 +68,12 @@ const positionKey = (userId: string, seriesId: string) => `circuit-pdf-position:
 const identityCache = new Map<string, CircuitPdfSheetIdentity[]>();
 const localIdentities = new WeakMap<PDFDocumentProxy, CircuitPdfSheetIdentity[]>();
 const matchCache = new WeakMap<CircuitPdfSheetIdentity[], WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>>();
-interface SheetAlignment { baseline: CircuitPdfSheetIdentity[]; baseRaw: CircuitPdfSheetIdentity[]; workRaw: CircuitPdfSheetIdentity[]; matches: CircuitPdfSheetMatch[] }
+interface SheetArtwork { raw: CircuitPdfSheetIdentity[]; images: CircuitPdfSheetImageEvidence[] }
+const artworkCache = new WeakMap<CircuitPdfSheetIdentity[], SheetArtwork>();
+interface SheetAlignment {
+  baseline: CircuitPdfSheetIdentity[]; baseRaw: CircuitPdfSheetIdentity[]; workRaw: CircuitPdfSheetIdentity[]; matches: CircuitPdfSheetMatch[];
+  baseImages: CircuitPdfSheetImageEvidence[]; workImages: CircuitPdfSheetImageEvidence[];
+}
 const NO_PINS: CircuitAlignPin[] = [];
 async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, signal: AbortSignal) {
   const key = row.localOnly ? row.sha256 : row.path;
@@ -82,6 +88,31 @@ async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, sign
     } else localIdentities.set(pdf, sheets);
   }
   return sheets;
+}
+async function sheetArtwork(pdf: PDFDocumentProxy, raw: CircuitPdfSheetIdentity[], signal: AbortSignal): Promise<SheetArtwork> {
+  signal.throwIfAborted();
+  const cached = artworkCache.get(raw);
+  if (cached) return cached;
+  // Inspect each sheet using only clues printed on that sheet, even when the complete PDF includes a contents table.
+  let images: CircuitPdfSheetImageEvidence[];
+  try { images = await readCircuitPdfSheetImageEvidence(pdf, raw, signal); }
+  catch {
+    signal.throwIfAborted();
+    images = raw.map((_, index) => ({page: index + 1, state: "unavailable", images: []}));
+  }
+  signal.throwIfAborted();
+  const sheets = raw.map((sheet, index) => {
+    const page = images[index];
+    const artwork = page?.page === index + 1 && page.state === "read" && page.images.length === 1 ? page.images[0].signature : undefined;
+    return artwork ? {...sheet, artwork} : sheet;
+  });
+  const result = {raw: sheets, images};
+  // The raw-array key is shared only by immutable versions (path/fingerprint) or by the same open local PDF.
+  // A temporary PDF.js decode failure must not permanently remove evidence for an otherwise readable sheet.
+  if (images.every(page => page.state !== "unavailable" && page.images.every(image => image.kind === "mask" || image.sha256 !== null))) {
+    artworkCache.set(raw, result);
+  }
+  return result;
 }
 const pinsKey = (seriesId: string, pair: string) => `circuit-pdf-align:v1:${seriesId}:${pair}`;
 function readPins(seriesId: string, pair: string): CircuitAlignPin[] {
@@ -169,13 +200,11 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     return match;
   }, [pairs, aligned]);
   const loadSheetClues = useCallback(async (signal: AbortSignal) => {
+    signal.throwIfAborted();
     if (!aligned || !activeProxy || !compareProxy) throw new Error("尚未讀到兩份 PDF 的圖頁線索，請重新開啟圖面。");
-    const { readCircuitPdfSheetImageEvidence } = await import("./circuitPdfSheetImages");
     const working = applyCircuitPdfContentsTitles(aligned.workRaw);
-    const baseImages = await readCircuitPdfSheetImageEvidence(compareProxy, aligned.baseline, signal);
-    const workImages = await readCircuitPdfSheetImageEvidence(activeProxy, working, signal);
-    return [...circuitSheetClueRows("基準版", aligned.baseRaw, aligned.baseline, baseImages),
-      ...circuitSheetClueRows("比對版", aligned.workRaw, working, workImages, matchFor)];
+    return [...circuitSheetClueRows("基準版", aligned.baseRaw, aligned.baseline, aligned.baseImages),
+      ...circuitSheetClueRows("比對版", aligned.workRaw, working, aligned.workImages, matchFor)];
   }, [aligned, activeProxy, compareProxy, matchFor]);
   const matchSubset = useCallback((workingPhysicalPages: readonly number[]) => {
     if (!aligned) throw new Error("請等兩份 PDF 的圖紙資料讀取完成。");
@@ -324,12 +353,15 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     if (!open || !pairKey || !active || !compare || !activeProxy || !compareProxy) return;
     const controller = new AbortController(), { signal } = controller;
     void Promise.all([identitiesOf(compare, compareProxy, signal), identitiesOf(active, activeProxy, signal)])
-      .then(([base, work]) => {
-        if (signal.aborted) return;
+      .then(async ([baseText, workText]) => {
+        // Decode one document at a time so the native pixel buffers of both books do not compete for memory.
+        const {raw: base, images: baseImages} = await sheetArtwork(compareProxy, baseText, signal);
+        const {raw: work, images: workImages} = await sheetArtwork(activeProxy, workText, signal);
+        signal.throwIfAborted();
         const byWork = matchCache.get(base) ?? new WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>();
         const matches = byWork.get(work) ?? matchCircuitPdfSheets(base, work);
         byWork.set(work, matches); matchCache.set(base, byWork);
-        setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: { baseline: applyCircuitPdfContentsTitles(base), baseRaw: base, workRaw: work, matches } });
+        setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: { baseline: applyCircuitPdfContentsTitles(base), baseRaw: base, workRaw: work, baseImages, workImages, matches } });
       }).catch(() => { if (!signal.aborted) setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: null }); });
     return () => controller.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ids and PDF proxies identify immutable documents

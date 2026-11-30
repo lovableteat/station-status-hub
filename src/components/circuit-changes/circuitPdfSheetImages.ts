@@ -1,9 +1,11 @@
+import { summarizeCircuitArtwork, type CircuitPdfArtworkSignature } from "./circuitPdfArtworkMatch";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
 import { circuitTokenType } from "./circuitPdfLocalDiff";
 import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 
-interface CircuitPdfSheetImage {
+export interface CircuitPdfSheetImage {
+  signature?: CircuitPdfArtworkSignature;
   width: number;
   height: number;
   box: CircuitCropRect;
@@ -28,14 +30,14 @@ const illustrationName = /TOPOLOG|DIAGRAM|BLOCK|MAPPING|GUIDE|ROUTING|架構|方
 
 function inspectArtwork(sheet?: CircuitPdfSheetIdentity) {
   if (!sheet || sheet.isIndex || sheet.referenceOnly) return false;
-  const limit = illustrationName.test(sheet.title) ? 24 : 6;
+  const limit = !sheet.title || illustrationName.test(sheet.title) ? 24 : 6;
   let anchors = 0;
   for (const token of sheet.tokens) {
     if (/^[A-Z]\d{1,2}$/.test(token)) continue; // Printed grid coordinates.
     const type = circuitTokenType(token);
     if ((type === "net" || type === "refdes") && ++anchors > limit) return false;
   }
-  return sheet.tokens.length <= (limit === 24 ? 250 : 120);
+  return sheet.tokens.length <= 320;
 }
 
 type Matrix = readonly number[];
@@ -85,18 +87,19 @@ function canonicalPixels(image: NativeImage): Uint8Array | null {
   } finally { canvas.width = canvas.height = 0; }
 }
 
-async function imageDigest(image: NativeImage): Promise<string | null> {
+async function artworkEvidence(image: NativeImage, dominant: boolean): Promise<{sha256: string | null; signature?: CircuitPdfArtworkSignature}> {
   try {
     const bytes = canonicalPixels(image);
-    if (!bytes) return null;
+    if (!bytes) return { sha256: null };
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
-    return Array.from(digest,byte=>byte.toString(16).padStart(2,"0")).join("");
-  } catch { return null; }
+    const sha256 = Array.from(digest,byte=>byte.toString(16).padStart(2,"0")).join("");
+    return { sha256, ...(dominant ? { signature: summarizeCircuitArtwork(bytes, image.width, image.height, sha256) } : {}) };
+  } catch { return {sha256:null}; }
 }
 
 async function readArtwork(page: PDFPageProxy, ops: typeof import("pdfjs-dist").OPS, signal?: AbortSignal) {
   const {fnArray,argsArray} = await page.getOperatorList();
-  const stack: Matrix[] = [], images: CircuitPdfSheetImage[] = [], cached = new WeakMap<object,string | null>();
+  const stack: Matrix[] = [], images: CircuitPdfSheetImage[] = [], cached = new WeakMap<object, Awaited<ReturnType<typeof artworkEvidence>>>();
   let matrix = identityMatrix, annotation = false;
   for (let i=0;i<fnArray.length;i++) {
     signal?.throwIfAborted();
@@ -119,14 +122,16 @@ async function readArtwork(page: PDFPageProxy, ops: typeof import("pdfjs-dist").
     const mask = op === ops.paintImageMaskXObject;
     const kind = mask ? "mask" : image?.kind === 1 ? "gray" : image?.kind === 2 ? "rgb" : image?.kind === 3 || image?.bitmap ? "rgba" : "unknown";
     // An image mask is coloured by its surrounding graphics state; its bits do not describe an RGB illustration.
-    if (image && !mask && !cached.has(image)) cached.set(image,await imageDigest(image));
+    const dominant = box.width * box.height >= .24 && box.width >= .35 && box.height >= .33;
+    if (image && !mask && (!cached.has(image) || (dominant && !cached.get(image)?.signature))) cached.set(image,await artworkEvidence(image,dominant));
     signal?.throwIfAborted();
-    images.push({width,height,kind,box,sha256:image && !mask ? cached.get(image) ?? null : null});
+    const evidence = image && !mask ? cached.get(image) : undefined;
+    images.push({width,height,kind,box,sha256:evidence?.sha256 ?? null, ...(dominant && evidence?.signature ? {signature:evidence.signature} : {})});
   }
   return images;
 }
 
-/** Called only by the explicit evidence export. Never scans dense circuit pages or changes automatic page pairing. */
+/** Inspect sparse drawing pages. Each image is released after extracting its compact signature. */
 export async function readCircuitPdfSheetImageEvidence(pdf: PDFDocumentProxy, identities: readonly CircuitPdfSheetIdentity[], signal?: AbortSignal): Promise<CircuitPdfSheetImageEvidence[]> {
   signal?.throwIfAborted();
   const { OPS } = await import("pdfjs-dist");

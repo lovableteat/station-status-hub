@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
 const require = createRequire(import.meta.url);
 const { React, create, act, loader, browser } = require("../../../tests/support/renderHarness.cjs");
 const { mergeCircuitPdfRegistry, normalizeCircuitPdfRegistry } = loader()("src/components/circuit-changes/circuitPdf.ts");
@@ -48,7 +49,7 @@ async function mount({ stored = null, props: overrides = {}, store: shared, loca
       store.official = { documentId, document: json(document), revision: (store.official?.revision || 0) + 1, at: new Date().toISOString(), by: "qa-A", byName: "QA" }; return store.official;
     },
   };
-  const load = loader({ window, mocks: { "./pdfStorage": storage, "./pdfRender": render, "./officialPdfStorage": officialStorage }, globals: { File, Blob, TextDecoder, Error, localStorage: window.localStorage } });
+  const load = loader({ window, mocks: { "./pdfStorage": storage, "./pdfRender": render, "./officialPdfStorage": officialStorage, "pdfjs-dist": { OPS } }, globals: { File, Blob, TextDecoder, Error, localStorage: window.localStorage } });
   const { useCircuitPdfs } = load("src/components/circuit-changes/useCircuitPdfs.ts");
   let latest, root, props = { open: true, seriesId: "board", canEdit: true, userId: "qa-A", userName: "QA", ...overrides };
   function Probe(value) { latest = useCircuitPdfs(value); return null; }
@@ -426,9 +427,13 @@ test("reopening retries a partial page-index read and reuses complete immutable 
   const openPdf=async bytes=>{
     const pdf=await openReal(bytes);
     return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:async n=>{
-      reads[pdf.numPages]++;
-      if(fail && pdf.numPages===3 && n===2) {fail=false;throw Error("temporary");}
-      return pdf.getPage(n);
+      const page = await pdf.getPage(n);
+      return {getViewport: options => page.getViewport(options), getOperatorList: () => page.getOperatorList(),
+        getTextContent: () => {
+          reads[pdf.numPages]++;
+          if(fail && pdf.numPages===3 && n===2) {fail=false;throw Error("temporary");}
+          return page.getTextContent();
+        }};
     }};
   };
   const view=await mount({openPdf,store:{row:{version:1,documents:[base,work],pages:{},positions:{}},files,saves:[],uploads:[],removed:[]}});
@@ -468,4 +473,88 @@ test("a physically extracted single PDF sheet and the full-book subset preview a
       } finally { await isolated.unmount(); }
     }
   } finally { await full.unmount(); }
+});
+
+test("image-only PDFs pair from native artwork in full, subset and separate uploads, without rereading pixels to export", async () => {
+  function artwork(seed, grey = 10) {
+    const width = 432, height = 270;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    const random = limit => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed % limit; };
+    const fill = (x, y, w, h) => {
+      for (let j = y; j < Math.min(height, y+h); j++) for (let i = x; i < Math.min(width,x+w); i++) {
+        const offset = (j*width+i)*4; pixels[offset] = pixels[offset+1] = pixels[offset+2] = grey;
+      }
+    };
+    for (let k = 0; k < 65; k++) {
+      const x = random(width-55), y = random(height-35), w = 5+random(45), h = 5+random(23);
+      fill(x,y,w,2); fill(x,y,2,h); fill(x+w,y,2,h); fill(x,y+h,w,2);
+    }
+    return {draw(pdf) { pdf.addImage({data:pixels,width,height}, "RGBA", 60,45,670,415); }};
+  }
+  const base = doc("art-base","2026-11-24",{pages:3});
+  const work = doc("art-work","2026-11-25",{pages:2});
+  const single = doc("art-single","2026-11-25",{pages:1});
+  const baseFile = makeDrawing(base.name,[artwork(81),artwork(403),artwork(1701)]);
+  const openPair = (w, file, openPdf) => mount({openPdf,store:{row:{version:1,documents:[base,w],pages:{},positions:{}},
+    files:new Map([[base.path,baseFile],[w.path,file]]),saves:[],uploads:[],removed:[]}});
+  let reads = 0;
+  const watchedPdf = async bytes => {
+    const pdf = await openReal(bytes);
+    return {numPages:pdf.numPages,destroy:()=>pdf.destroy(),getPage:n=>{reads++;return pdf.getPage(n);}};
+  };
+  const full = await openPair(work,makeDrawing(work.name,[artwork(1701,16),artwork(81,14)]),watchedPdf);
+  try {
+    await untilMatched(full);
+    assert.deepEqual([1,2].map(page=>full.model.comparePageFor(page)),[3,1]);
+    const hit = full.model.matchFor(1);
+    assert.equal(hit.reason,"artwork");
+    assert.deepEqual(json(full.model.matchSubset([2,1]).map(row=>row.page)),[1,3]);
+    const before = reads;
+    const clues = await full.model.loadSheetClues(new AbortController().signal);
+    assert.equal(reads,before, "normal evidence export reuses the actual native image read made for pairing");
+    assert.equal(clues.length,5);
+    assert.notEqual(clues[2][15],clues[3][15],"the B3/W1 artwork differs in exact decoded RGB");
+    assert.match(clues[2][15],/^[0-9a-f]{64}$/);
+    const one = await openPair(single,makeDrawing(single.name,[artwork(1701,16)]),openReal);
+    try {
+      await untilMatched(one);
+      assert.deepEqual(json(one.model.matchFor(1)),json(full.model.matchSubset([1])[0]));
+    } finally {await one.unmount();}
+  } finally {await full.unmount();}
+});
+
+test("changing working PDFs mid-image decode discards the first file's late result", async () => {
+  const base = doc("art-race-base","2026-11-21",{pages:3});
+  const slow = doc("art-race-slow","2026-11-23",{pages:1});
+  const next = doc("art-race-next","2026-11-22",{pages:2});
+  const pages = ["USB HOST A","USB HOST B","MEMORY CONTROL"].map((title,i) => ({title,printed:53+i,body:`MODULE_${i}_SIGNAL`}));
+  const files = new Map([[base.path,makeDrawing(base.name,pages)],[slow.path,makeDrawing(slow.name,[pages[0]])],
+    [next.path,makeDrawing(next.name,[pages[2],pages[1]])]]);
+  let unblock, started = false;
+  const gate = new Promise(resolve => {unblock = resolve;});
+  const openPdf = async bytes => {
+    const pdf = await openReal(bytes);
+    if (pdf.numPages !== 1) return pdf;
+    return {numPages:1,destroy:()=>pdf.destroy(),getPage:async n=>{
+      const page = await pdf.getPage(n);
+      return {getViewport:opts=>page.getViewport(opts),getTextContent:()=>page.getTextContent(),getOperatorList:async()=>{
+        started = true; await gate; return page.getOperatorList();
+      }};
+    }};
+  };
+  const store={row:{version:1,documents:[base,slow,next],pages:{},positions:{}},official:{documentId:base.id,document:base},
+    files,saves:[],uploads:[],removed:[]};
+  const view = await mount({openPdf,store});
+  try {
+    for(let i=0; i<50 && !started; i++) await wait(20);
+    assert.ok(started);
+    assert.equal(view.model.alignment.aligning,true);
+    act(()=>view.model.select(next.id));
+    await untilMatched(view);
+    assert.equal(view.model.active.id,next.id);
+    assert.deepEqual([1,2].map(p=>view.model.matchFor(p)?.page),[3,2]);
+    unblock(); await wait(45);
+    assert.deepEqual([1,2].map(p=>view.model.matchFor(p)?.page),[3,2]);
+    assert.equal((await view.model.loadSheetClues(new AbortController().signal)).length,5);
+  } finally {unblock();await view.unmount();}
 });

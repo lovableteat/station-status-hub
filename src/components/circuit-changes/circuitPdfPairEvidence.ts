@@ -11,6 +11,7 @@ export interface PairSideView {
 }
 
 const reasons: Record<string, string> = {
+  artwork: "主插圖多處線條與圖案吻合，兩版都只對應這一頁",
   "title-and-content": "圖名與圖內元件或訊號相符",
   "title-and-number": "圖名與圖上頁碼相符",
   content: "圖內元件或訊號相符",
