@@ -552,11 +552,14 @@ function joinNoStuff(items: readonly CircuitDiffText[]): CircuitDiffText[] {
   const follows = (a: CircuitDiffText, b: CircuitDiffText) => b.x >= a.x + a.width - a.height * 0.2 && b.x - a.x - a.width <= a.height * 1.2;
   // A word of a sentence: letters only, three or more, not a Ref Des (1%, 0402 and R990 are no sentence).
   const plain = (word: string) => /^[A-Z][A-Z:.,]{2,}$/i.test(word) && circuitTokenType(word.replace(/[:.,]$/, "")) !== "refdes";
+  // Words that make a note by themselves (CHECK NOSTUFF beside a part: ChatGPT review 2026-12-02).
+  const noteWord = (word: string) => /^(NOTE|NOTES|CHECK|PLEASE|SEE|REFER|IF|WHEN|OPTION|OPTIONAL|TBD|REMOVE|ADD)[:.,]?$/i.test(word);
   // Two plain words with the mark (NOTE NO STUFF REQUIRED, ChatGPT review 2026-12-02) make a note, not a not-fitted mark;
-  // one beside it (COMMON) does not.
-  const inNote = (first: CircuitDiffText, last: CircuitDiffText, skip: ReadonlySet<number>, own: readonly string[]) =>
-    own.filter(plain).length + items.filter((other, at) => !skip.has(at) && sameLine(first, other) && (follows(other, first) || follows(last, other)))
-      .flatMap(other => collapse(other.str).split(" ")).filter(plain).length >= 2;
+  // one beside it (COMMON) does not, unless it is a note word.
+  const inNote = (first: CircuitDiffText, last: CircuitDiffText, skip: ReadonlySet<number>, own: readonly string[]) => {
+    const words = [...own, ...items.filter((other, at) => !skip.has(at) && sameLine(first, other) && (follows(other, first) || follows(last, other))).flatMap(other => collapse(other.str).split(" "))];
+    return words.filter(plain).length >= 2 || words.some(noteWord);
+  };
   const box = (a: CircuitDiffText, b: CircuitDiffText) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }; };
   items.forEach((item, index) => {
     if (used.has(index)) return;
@@ -1288,7 +1291,8 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     for (const pin of own.pins ?? []) {
       const theirs = farPins.get(pin.ref);
       if (!theirs || theirs.has(pin.pin) || around.has(pin.ref)) continue;
-      const mates = (own.pins ?? []).filter(item => item.net === pin.net && item !== pin && farPins.has(item.ref)).map(item => `${item.ref}.${item.pin}`);
+      // Joined to any other pin of that drawing (also of a part only it has: ChatGPT review 2026-12-02).
+      const mates = (own.pins ?? []).filter(item => item.net === pin.net && item !== pin).map(item => `${item.ref}.${item.pin}`);
       const names = (own.names ?? []).find(entry => entry.net === pin.net)?.names ?? [];
       if (!mates.length && !names.length) continue;
       // Unsure too when the other drawing's pins of this part were numbered by guess (an unnumbered pin 3 read as 1 or 2).
@@ -1671,10 +1675,15 @@ function pairFindings(diff: CircuitLocalPageDiff, names: CircuitLineNames | null
     const differing = new Set((diff.pins?.differences ?? []).map(key)), workNet = new Map(work.pins.map(item => [key(item), item.net]));
     // Pieces of one line drawn apart under one name are one line; a resistor numbered the other way round says nothing
     // about which line its pin 1 is on (the comparison turned it), so the half's other pins decide (ChatGPT review 2026-12-02).
-    const sameLine = new Map<number, number>(), firstNamed = new Map<string, number>();
-    for (const item of work.names) for (const named of item.names) { const first = firstNamed.get(named); if (first === undefined) firstNamed.set(named, item.net); else if (!sameLine.has(item.net)) sameLine.set(item.net, sameLine.get(first) ?? first); }
-    const lineOf = (net: number | undefined) => net === undefined ? -1 : sameLine.get(net) ?? net;
-    const halfPins = halfNet === undefined ? [] : base.pins.filter(item => item.net === halfNet && workNet.has(key(item)));
+    // Joined through any shared name, however many pieces (X, Y and X/Y are one line: ChatGPT review 2026-12-02), on both sides.
+    const joinedByName = (list: ReadonlyArray<{ net: number; names: string[] }>) => {
+      const parent = new Map<number, number>(), firstNamed = new Map<string, number>();
+      const find = (net: number): number => { let at = net; while (parent.has(at) && parent.get(at) !== at) at = parent.get(at)!; return at; };
+      for (const item of list) for (const named of item.names) { const first = firstNamed.get(named); if (first === undefined) firstNamed.set(named, item.net); else { const a = find(first), b = find(item.net); if (a !== b) parent.set(b, a); } }
+      return (net: number | undefined) => net === undefined ? -1 : find(net);
+    };
+    const lineOf = joinedByName(work.names), baseLineOf = joinedByName(base.names);
+    const halfPins = halfNet === undefined ? [] : base.pins.filter(item => baseLineOf(item.net) === baseLineOf(halfNet) && workNet.has(key(item)));
     const fixedPins = halfPins.filter(item => !circuitEitherWay(item.ref));
     const halfNets = new Set((fixedPins.length ? fixedPins : halfPins).map(item => lineOf(workNet.get(key(item)))));
     if (halfPins.length && !halfPins.some(item => differing.has(key(item))) && halfNets.size === 1 && !halfNets.has(lineOf(entry.net))) continue;

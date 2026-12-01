@@ -431,6 +431,10 @@ test("a differential pair the reference draws on this sheet needs both halves in
   const pieces = pagePair(k, 4, [{ names: ["PCIE_RX1_P"], pins: ["U3.A7"] }, { names: ["PCIE_RX1_N"], pins: ["U3.A8", "U9.3"] }],
     [{ names: ["SSD_RX1_P"], pins: ["U3.A7"] }, { names: ["LANE1_MINUS"], pins: ["U3.A8"] }, { names: ["LANE1_MINUS"], pins: ["U9.3"] }]);
   assert.ok(!local.summarizeCircuitLocalDiff(pageDiff(pieces), null, 40, null).findings.some(finding => finding.title.startsWith("差動對少一條")), "two pieces, one name: not missing");
+  // Three pieces named X, Y and X/Y are one line (ChatGPT review 2026-12-02).
+  const chain = pagePair(k, 4, [{ names: ["PCIE_RX1_P"], pins: ["U3.A7"] }, { names: ["PCIE_RX1_N"], pins: ["U3.A8", "U9.3", "U9.4"] }],
+    [{ names: ["SSD_RX1_P"], pins: ["U3.A7"] }, { names: ["LANE_X"], pins: ["U3.A8"] }, { names: ["LANE_Y"], pins: ["U9.3"] }, { names: ["LANE_X", "LANE_Y"], pins: ["U9.4"] }]);
+  assert.ok(!local.summarizeCircuitLocalDiff(pageDiff(chain), null, 40, null).findings.some(finding => finding.title.startsWith("差動對少一條")), "X, Y, X/Y: not missing");
 });
 
 // ChatGPT review 2026-12-02: only the pins both drawings have are compared, so a connected pin the checked drawing left out

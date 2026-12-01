@@ -710,7 +710,8 @@ test("案例 40 一條接了兩顆零件的線上有三個字：其中一個也�
 test("案例 41 電容標示那一列的容值下面印 12V（不是常見耐壓），剛好壓在一條經過的線上：還是那顆電容的耐壓，不是那條線的名字", () => {
   const k = netlist(), s = sheet();
   s.resistor("C12", 300, 200, { refAt: [262, 196] });
-  s.word("0.1uF", 271, 196); s.word("12V", 271, 200.4);
+  // 12V centred under 0.1uF (its left edge 2.6 pt in: ChatGPT review 2026-12-02).
+  s.word("0.1uF", 271, 196); s.word("12V", 273.64, 200.4);
   // Another line passes just under the 12V, from U12 round to U13, touching nothing of C12.
   const u12 = s.chip("U12", 150, 226, ["1"]), u13 = s.chip("U13", 320, 236, ["1"]);
   s.wire(u12["1"], [120, 230], [120, 201], [285, 201], [285, 240], u13["1"]);
@@ -728,6 +729,7 @@ test("案例 42 兩版只差在遠處多了幾行大字註解：同一頁的兩�
   const build = notes => {
     const s = sheet(), u = s.chip("U1", 300, 100, ["1", "2"]), r = s.resistor("R1", 200, u["1"][1]);
     s.wire(r.right, u["1"]); s.wire(r.left, [150, u["1"][1]]); s.word("SIG_A", 160, u["1"][1] - 1, OWN.name);
+    s.wire(u["2"], [150, u["2"][1]]); s.word("SIG_B", 160, u["2"][1] - 1, OWN.name);
     // A not-fitted cross over R1, its strokes 6.2 pt long.
     s.line(203.8, 101.8, 208.2, 106.2, OWN.name, 0.36, 9700); s.line(203.8, 106.2, 208.2, 101.8, OWN.name, 0.36, 9701);
     for (let i = 0; i < notes; i++) s.word("NOTE", 600, 400 + i * 8, OWN.text, 6);
@@ -741,6 +743,18 @@ test("案例 42 兩版只差在遠處多了幾行大字註解：同一頁的兩�
   k.shareCircuitPageScale(pair);
   const [left, right] = pair.map(page => k.readCircuitPageNetlist(page, 1, ROLES));
   assert.deepEqual(crossed(left), crossed(right));
+  // The same pages printed all black (the reference): told apart by drawing order on a copy, which keeps the ruler.
+  const black = notes => {
+    const page = build(notes), wires = page.segments.filter(s => s.colour === OWN.wire);
+    page.segments = [...wires.map((s, i) => ({ ...s, path: i, width: 0.29 })), ...page.segments.filter(s => s.colour !== OWN.wire).map(s => ({ ...s, path: s.path + 100 }))].map(s => ({ ...s, colour: "#000000" }));
+    page.dots.push({ x: 160, y: 104, size: 1.8, colour: "#000000" }, { x: 175, y: 104, size: 1.8, colour: "#000000" });
+    return page;
+  };
+  const blackPair = [black(0), black(12)];
+  k.shareCircuitPageScale(blackPair);
+  const [b0, b1] = blackPair.map(page => k.readCircuitPageNetlist(page, 1));
+  assert.equal(b0.roles.wire, "#wire", "read by drawing order");
+  assert.deepEqual(crossed(b0), crossed(b1));
 });
 
 test("案例 43 電阻的腳旁邊印著隔壁電晶體的腳號 5（閘極畫成導線、沒有腳）：電阻的腳只有 1 和 2，不是第 5 腳", () => {
@@ -755,6 +769,19 @@ test("案例 43 電阻的腳旁邊印著隔壁電晶體的腳號 5（閘極畫�
   const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
   assert.deepEqual(pinsOf(read, "R43"), ["1", "2"]);
   assert.deepEqual(lineOf(read, "U43.1"), ["R43.1", "U43.1"]);
+});
+
+test("案例 44 電阻一端印著真的 1、另一端旁邊也有別人的 1：同一顆零件不會有兩個第 1 腳", () => {
+  const k = netlist(), s = sheet(), cx = 200;
+  s.line(cx - 1.2, 202, cx + 1.2, 202, OWN.body, 0.36, 9900); s.line(cx + 1.2, 202, cx + 1.2, 214, OWN.body, 0.36, 9900);
+  s.line(cx + 1.2, 214, cx - 1.2, 214, OWN.body, 0.36, 9900); s.line(cx - 1.2, 214, cx - 1.2, 202, OWN.body, 0.36, 9900);
+  s.line(cx, 198.2, cx, 202, OWN.pin); s.line(cx, 214, cx, 217.7, OWN.pin);
+  s.word("1", cx - 4.3, 199.3, OWN.text, 2.6); s.word("1", cx + 1.5, 218.5, OWN.text, 2.6);
+  s.word("R44", cx + 3.9, 208.6, OWN.text, 3.5);
+  const u = s.chip("U44", 300, 186, ["1"]);
+  s.wire([cx, 198.2], [cx, 190], u["1"]); s.wire([cx, 217.7], [cx, 230]);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.deepEqual(pinsOf(read, "R44"), ["1", "2"]);
 });
 
 test("案例 39 一片電容板旁邊有兩片可以配：配法不只一種就不合併，不會三片變一顆", () => {

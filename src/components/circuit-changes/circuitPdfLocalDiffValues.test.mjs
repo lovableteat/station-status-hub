@@ -113,7 +113,7 @@ test("NO STUFF is one not-fitted mark however the PDF splits it, but not inside 
   const k = diffs();
   const part = (name, x, y) => item(name, x, y, 0.011, 0.005);
   const label = (text, x, y) => item(text, x, y + 0.006, 0.03, 0.005);
-  const refs = ["R951", "R952", "R953", "R954", "R955", "R956"], xs = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85];
+  const refs = ["R951", "R952", "R953", "R954", "R955", "R956", "R957"], xs = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95];
   const before = refs.flatMap((ref, i) => [part(ref, xs[i], 0.1), label("10KR2F-2-GP", xs[i], 0.1)]);
   const after = [
     part("R951", 0.1, 0.1), label("10Kohm", 0.1, 0.1), item("NO STUFF", 0.1, 0.118, 0.022, 0.005),
@@ -124,7 +124,9 @@ test("NO STUFF is one not-fitted mark however the PDF splits it, but not inside 
     part("R954", 0.55, 0.1), label("10Kohm", 0.55, 0.1), item("NOTE NO STUFF REQUIRED", 0.55, 0.118, 0.06, 0.005),
     part("R955", 0.7, 0.1), label("10Kohm", 0.7, 0.1), item("NOTE NOSTUFF REQUIRED", 0.7, 0.118, 0.06, 0.005),
     // NO, then STUFF and a value in the next text.
-    item("R956 NO", 0.85, 0.1, 0.018, 0.005), item("STUFF COMMON", 0.869, 0.1, 0.03, 0.005), label("10Kohm", 0.85, 0.1)];
+    item("R956 NO", 0.85, 0.1, 0.018, 0.005), item("STUFF COMMON", 0.869, 0.1, 0.03, 0.005), label("10Kohm", 0.85, 0.1),
+    // CHECK beside it makes a note.
+    part("R957", 0.95, 0.1), label("10Kohm", 0.95, 0.1), item("CHECK NOSTUFF", 0.95, 0.118, 0.03, 0.005)];
   const changes = k.diffCircuitPartValues(before, after).filter(change => !change.unsure);
   assert.deepEqual(plain(changes.map(change => [change.refdes, change.before, change.after])), [["R951", [], ["DNP"]], ["R952", [], ["DNP"]], ["R953", [], ["DNP"]], ["R956", [], ["DNP"]]]);
 });

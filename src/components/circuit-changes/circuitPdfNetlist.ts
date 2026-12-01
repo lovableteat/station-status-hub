@@ -210,6 +210,9 @@ function separateByOrder(page: CircuitVectorPage): CircuitVectorPage {
       const run = new Set(paths.slice(first, last + 1));
       if (page.segments.every(s => !run.has(s.path) || (!s.curved && axial(s)))) {
         result = { ...page, segments: page.segments.map(s => ({ ...s, colour: run.has(s.path) ? WIRE_INK : PART_INK })) };
+        // The recoloured copy keeps the ruler its page was given (shared with the other page of a pair: ChatGPT review 2026-12-02).
+        const scale = pageScales.get(page);
+        if (scale) pageScales.set(result, scale);
       }
     }
   }
@@ -403,8 +406,8 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     const one = heading.get(a), two = heading.get(b);
     if (!one || !two || one.dx * two.dx + one.dy * two.dy >= -0.9) return false;
     const ex = two.x - one.x, ey = two.y - one.y, across = Math.abs(ex * one.dy - ey * one.dx);
-    const boxA = sizes.get(a)!, boxB = sizes.get(b)!, thin = Math.min(boxA.x1 - boxA.x0, boxA.y1 - boxA.y0, boxB.x1 - boxB.x0, boxB.y1 - boxB.y0);
-    return ex * one.dx + ey * one.dy < 0 && across <= Math.max(1.5 * reach, thin / 2);
+    // On the pin axis within 1.5 pt: two square test points 3 pt off the axis are two parts however big (ChatGPT review 2026-12-02).
+    return ex * one.dx + ey * one.dy < 0 && across <= 1.5 * reach;
   };
   // Each half pairs once: a plate that could pair with two others (one plate left, two offset 1 pt up and down on the
   // right) stays apart rather than making one part of three (ChatGPT review 2026-12-02).
@@ -569,7 +572,9 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   // part its number went to: 16V named lines next to rows of decoupling capacitors on the reference CPU module (2026-12-02).
   page.texts.forEach((text, index) => {
     if (usedTexts.has(index) || takenRefs.has(index) || partLabels.has(index) || !/^\d+(\.\d+)?V$/i.test(text.str.trim())) return;
-    const above = page.texts.findIndex(upper => upper.colour === text.colour && /^\d+(\.\d+)?[pnuµ]F$/i.test(upper.str.trim()) && Math.abs(upper.x0 - text.x0) <= 2 && upper.y1 <= text.y0 + 1 && text.y0 - upper.y1 <= 2);
+    // In one column: lined up on the left, or centred under it (half the shorter word overlapping: ChatGPT review 2026-12-02).
+    const column = (upper: CircuitVectorText) => Math.abs(upper.x0 - text.x0) <= 2 || Math.min(upper.x1, text.x1) - Math.max(upper.x0, text.x0) >= Math.min(upper.x1 - upper.x0, text.x1 - text.x0) * 0.5;
+    const above = page.texts.findIndex(upper => upper.colour === text.colour && /^\d+(\.\d+)?[pnuµ]F$/i.test(upper.str.trim()) && column(upper) && upper.y1 <= text.y0 + 1 && text.y0 - upper.y1 <= 2);
     if (above < 0) return;
     // Under a part's own capacitance it is that part's rating even beside another line's end (ChatGPT review 2026-12-02).
     if (partLabels.has(above)) { partLabels.add(index); return; }
@@ -663,10 +668,15 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
   // The labels of the same row decide for that row; a row without such a label follows the sheet only when at least three
   // labels and four in five agree, so one far resistor printed the other way round does not turn a dense row (ChatGPT
   // review, 2026-12-02).
-  const evidence: Array<{ y0: number; y1: number; opposite: boolean; side: string; kind: string }> = [];
+  const evidence: Array<{ y0: number; y1: number; opposite: boolean }> = [];
+  // The side clear labels sit on, row by row, whether or not their part prints pin numbers (ChatGPT review 2026-12-02).
+  const sideEvidence: Array<{ y0: number; y1: number; side: string; kind: string }> = [];
   for (const list of byRef.values()) {
-    const near = list.filter(pair => pair.gap <= 10 * reach), side = near.length === 1 ? numberSide.get(near[0].shape) : undefined;
-    if (side && (near[0].side === "left" || near[0].side === "right")) { const symbol = symbols.get(near[0].shape)!; evidence.push({ y0: symbol.y0, y1: symbol.y1, opposite: near[0].side !== side, side: near[0].side, kind: near[0].kind }); }
+    const near = list.filter(pair => pair.gap <= 10 * reach);
+    if (near.length !== 1 || (near[0].side !== "left" && near[0].side !== "right")) continue;
+    const symbol = symbols.get(near[0].shape)!, side = numberSide.get(near[0].shape);
+    sideEvidence.push({ y0: symbol.y0, y1: symbol.y1, side: near[0].side, kind: near[0].kind });
+    if (side) evidence.push({ y0: symbol.y0, y1: symbol.y1, opposite: near[0].side !== side });
   }
   const opposite = evidence.filter(entry => entry.opposite).length, sheetWide = opposite >= 3 && opposite >= evidence.length * 0.8;
   const facing = (shape: string) => {
@@ -692,7 +702,7 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
   // A row with clear labels of its own goes by their side; the sheet's habit only where a row has none (ChatGPT review
   // 2026-12-02: one label on the pin-number side in a dense row, three the other way in other rows).
   const rowSide = (shape: string, kind: string) => {
-    const symbol = symbols.get(shape)!, row = evidence.filter(entry => entry.kind === kind && entry.y0 < symbol.y1 && symbol.y0 < entry.y1);
+    const symbol = symbols.get(shape)!, row = sideEvidence.filter(entry => entry.kind === kind && entry.y0 < symbol.y1 && symbol.y0 < entry.y1);
     const left = row.filter(entry => entry.side === "left").length, right = row.length - left;
     return left > right ? "left" : right > left ? "right" : undefined;
   };
@@ -856,7 +866,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   let pinRootSet: Set<string> | null = null, lengthByRoot: Map<string, number> | null = null;
   const pinRoots = () => pinRootSet ??= new Set(structure.pins.filter(item => item.shape).map(item => nets.find(item.key)));
   const wireLength = () => { if (!lengthByRoot) { lengthByRoot = new Map(); structure.wires.forEach((s, index) => { const root = nets.find(wireKey(index)); lengthByRoot!.set(root, (lengthByRoot!.get(root) ?? 0) + length(s)); }); } return lengthByRoot; };
-  type Found = { name: string; root: string | null; end: boolean; size: number; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string; byOwnEnd?: boolean };
+  type Found = { name: string; root: string | null; end: boolean; size: number; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string; byOwnEnd?: boolean; port?: boolean };
   const candidates: Found[] = [];
   for (const [index, text] of page.texts.entries()) {
     if (usedTexts.has(index) || takenRefs.has(index) || structure.partLabels.has(index) || (text.colour === pinNameColour && nearChip(text))) continue;
@@ -869,12 +879,14 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     if (PORT_TYPE.test(name) && target) {
       const ends = structure.freeEnds.filter(end => textGap(text, end.x, end.y) <= 12 * structure.scale.reach);
       const outline = (root: string) => !pinRoots().has(root) && (wireLength().get(root) ?? 0) < 6 * text.size;
-      // Taken by a line end at all (16 pt past it is still the connector's word: ChatGPT review 2026-12-02), or beside one.
-      if (how.end || ends.some(end => { const root = nets.find(wireKey(end.wire)); return root === nets.find(target) || outline(root); })) continue;
+      // Beside its own line's end or a port outline: the connector's word. Taken by a line end it is decided once the ends
+      // are shared out (below): one it wins is the connector's, even 16 pt past it; one a nearer name took sends it back
+      // to the line it is printed along (ChatGPT review 2026-12-02).
+      if (ends.some(end => { const root = nets.find(wireKey(end.wire)); return root === nets.find(target) || outline(root); })) continue;
     }
     // Printed right by a free end of the line it names (6 pt), though taken along the line.
     const byOwnEnd = Boolean(target) && structure.freeEnds.some(end => nets.find(wireKey(end.wire)) === nets.find(target!) && textGap(text, end.x, end.y) <= 6 * structure.scale.reach);
-    if (target) candidates.push({ name, root: nets.find(target), end: how.end, size: text.size, ends: how.ends, fallback: how.fallback, byOwnEnd });
+    if (target) candidates.push({ name, root: nets.find(target), end: how.end, size: text.size, ends: how.ends, fallback: how.fallback, byOwnEnd, port: PORT_TYPE.test(name) });
   }
   // A title over a block of the sheet is printed far bigger than the line names (12V_MAIN at 3 times their size on the
   // reference CPU module, 2026-12-01): it names no line. Power names printed smaller than the rest stay (0V, GND). Titles
@@ -885,7 +897,8 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   // off-page name 14 pt past its own arrow and 9 pt from the stem of a ground symbol takes its own end once the
   // symbol's GND has the stem (the user's sheet, 2026-12-02). A name that loses every end it could take names no line
   // (it no longer stays on the end it lost: ChatGPT review), unless it was hanging under a line, which it then names.
-  const endPairs = found.flatMap((item, index) => (item.ends ?? []).map(option => ({ index, ...option }))).sort((a, b) => a.gap - b.gap);
+  // Real names first: a connector's direction word only takes an end no name wants (it is dropped there anyway).
+  const endPairs = found.flatMap((item, index) => (item.ends ?? []).map(option => ({ index, ...option }))).sort((a, b) => Number(Boolean(found[a.index].port)) - Number(Boolean(found[b.index].port)) || a.gap - b.gap);
   const holder = new Map<number, number>(), placedAt = new Map<number, { at: number; wire: number }>();
   for (const pair of endPairs) {
     if (holder.has(pair.at) || placedAt.has(pair.index)) continue;
@@ -896,7 +909,9 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const takeBack = (index: number, seen: Set<number>): boolean => {
     for (const option of found[index].ends ?? []) {
       const held = holder.get(option.at);
-      if (held !== undefined && (seen.has(held) || (seen.add(held), !takeBack(held, seen)))) continue;
+      // A real name takes an end from a direction word outright.
+      if (held !== undefined && !(found[held].port && !found[index].port) && (seen.has(held) || (seen.add(held), !takeBack(held, seen)))) continue;
+      if (held !== undefined && found[held].port && !found[index].port) placedAt.delete(held);
       holder.set(option.at, index); placedAt.set(index, option);
       return true;
     }
@@ -904,7 +919,8 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   };
   found.forEach((item, index) => { if (item.ends?.length && !placedAt.has(index)) takeBack(index, new Set([index])); });
   const placed = new Set(placedAt.keys());
-  for (const [index, option] of placedAt) found[index].root = nets.find(wireKey(option.wire));
+  // A connector's direction word that won a line end is the connector's, not the line's name.
+  for (const [index, option] of placedAt) found[index].root = found[index].port ? null : nets.find(wireKey(option.wire));
   found.forEach((item, index) => {
     if (!item.ends?.length || placed.has(index)) return;
     if (item.fallback) { item.root = nets.find(item.fallback); item.end = false; } else item.root = null;
@@ -944,7 +960,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     // line's end: a note among two real names was the only name of two other lines (ChatGPT review 2026-12-02).
     // Printed at the line's end (taken by it, or along the line right by its free end: ChatGPT review 2026-12-02) it stays.
     if ((partPinsOn.get(root) ?? 0) >= 2) { for (const name of [...set]) if ((linesNamed.get(name) ?? 0) > 1 && !byOwnEnd.has(`${root} ${name}`)) set.delete(name); continue; }
-    const ends = [...set].filter(name => atEnd.has(`${root} ${name}`));
+    const ends = [...set].filter(name => byOwnEnd.has(`${root} ${name}`));
     if (ends.length === 1) named.set(root, new Set(ends)); else named.delete(root);
   }
   for (const [root, set] of named) if (!set.size) named.delete(root);
@@ -966,7 +982,10 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     // A resistor's or capacitor's two pins are 1 and 2: another number by one of them is a neighbour's (pin 5 of a
     // transistor whose gate is drawn as a wire gave a resistor a pin 5 on the user's E1.S sheet, 2026-12-02), read as none.
     const plainTwo = symbol.pins.length === 2 && circuitEitherWay(name.key);
-    const numberOf = (item: Pin) => plainTwo && item.number && item.number !== "1" && item.number !== "2" ? "" : item.number;
+    // A number read on two pins of one part belongs to neither for sure (a real 1 and a neighbour's 1: ChatGPT review 2026-12-02).
+    const seen = new Map<string, number>();
+    for (const item of symbol.pins) if (item.number) seen.set(item.number, (seen.get(item.number) ?? 0) + 1);
+    const numberOf = (item: Pin) => (plainTwo && item.number && item.number !== "1" && item.number !== "2") || (seen.get(item.number) ?? 0) > 1 ? "" : item.number;
     const unnumbered = symbol.pins.filter(item => !numberOf(item));
     const guessable = symbol.pins.length === 2 && unnumbered.length > 0 && !POLARISED.test(name.key);
     const have = symbol.pins.map(numberOf).find(Boolean);
