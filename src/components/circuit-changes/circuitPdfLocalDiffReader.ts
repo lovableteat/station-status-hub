@@ -9,7 +9,7 @@ import { compareCircuitNetlists } from "./circuitPdfNetlist";
 import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
-  circuitInkDifferenceShare, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
+  circuitInkDifferenceShare, circuitPageNames, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
   type CircuitGraphicRegion, type CircuitLocalPageDiff,
 } from "./circuitPdfLocalDiff";
 
@@ -346,7 +346,10 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;
-    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}), ...connections };
+    // A side with words beside a scanned one is not compared, but its names are still searched across sheets.
+    const indexNames = !textComparable && (baseTexts.length || workTexts.length)
+      ? { ...(baseTexts.length ? { base: circuitPageNames(baseTexts) } : {}), ...(workTexts.length ? { work: circuitPageNames(workTexts) } : {}) } : null;
+    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}), ...(indexNames ? { indexNames } : {}), ...connections };
     const longEdge = Math.min(LONG_EDGE_MAX, Math.max(baseSize.width, baseSize.height) * DENSITY), scale = longEdge / Math.max(baseSize.width, baseSize.height);
     const width = Math.max(1, Math.round(baseSize.width * scale)), height = Math.max(1, Math.round(baseSize.height * scale));
     // A very large translation clips the content and makes confirmation crops impractically large.

@@ -10,7 +10,7 @@ import { buildCircuitLocalReport, circuitLocalReviewSettled, hasOldCircuitLocalE
 import { buildCircuitPdfAiBatchPages, CIRCUIT_PDF_AI_BATCH_CONCURRENCY, CircuitPdfAiBatchStop, isCircuitPageInRun, parseCircuitPdfAiPageSelection, planCircuitPdfAiBatchRun, restoreCircuitPdfAiBatchPages, runCircuitPdfAiBatchReview, type CircuitPdfAiBatchPage, type CircuitPdfAiBatchPolicy, type CircuitPdfAiBatchWait } from "./circuitPdfAiBatchReview";
 import { CIRCUIT_DECISION_HINTS, CIRCUIT_DECISION_LABELS, CIRCUIT_RUN_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitCheckRule, circuitFailureKind, circuitFindingRule, circuitFindingSeverity, circuitFindingText, describeCircuitCheckRule, explainCircuitAiFailure, type CircuitSeverity } from "./circuitCheckRules";
 import { CircuitCheckRulesView } from "./CircuitCheckRulesView";
-import { findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
+import { circuitSideIndexed, findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
 import { checkCircuitSheetLinks, compareCircuitLineNames } from "./circuitPdfNetlist";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
@@ -167,6 +167,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   /** 只比對這一頁 failed on a page no list row stands for yet: its explanation (ChatGPT review 2026-12-02). */
   const [singleFailure, setSingleFailure] = useState<CircuitPdfAiBatchPage | null>(null);
   const singleFailureRef = useRef(singleFailure); singleFailureRef.current = singleFailure;
+  // Kept in the ref at once: a stored list arriving before the next render still finds it (ChatGPT review, round 4).
+  const recordSingleFailure = (value: CircuitPdfAiBatchPage | null) => { singleFailureRef.current = value; setSingleFailure(value); };
   const selectionId = useId();
   const batchRef = useRef(batch);
   /** 本機比對 of each working page for the pair and page matching on screen, kept so a resumed run does not read a page twice. */
@@ -256,7 +258,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         const listed = failure ? pages.map(page => page.workingPage === failure.workingPage && page.officialPage === failure.officialPage
           ? { ...page, error: failure.error, failureKind: failure.failureKind, fresh: false, inRun: true, status: page.report ? page.status : "failed" as const } : page) : pages;
         batchRef.current = listed; setBatch(listed);
-        if (failure) setSingleFailure(null);
+        if (failure) recordSingleFailure(null);
       }
       const outdated = pages.filter(page => page.status === "complete" && page.report && isCircuitLocalReportOutdated(page.report)).length;
       if (outdated) setNotice(`有 ${outdated} 頁使用舊版比對。按「全部頁面比對」可用新版在本機重新核對。先前的 AI 結果、人工判讀與備註保留在歷次紀錄。`);
@@ -267,7 +269,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   }, [open, sourceKey, mappingKey, validSources, officialCount, workingCount, savedLoad.attempt]);
 
   useEffect(() => {
-    request.current?.abort(); request.current = null; setAnalysing(false); setDirty(false); setError(""); setHistoryId(""); setSeverityFilter(null); setSingleFailure(null);
+    request.current?.abort(); request.current = null; setAnalysing(false); setDirty(false); setError(""); setHistoryId(""); setSeverityFilter(null); recordSingleFailure(null);
     const unsaved = batchRef.current.find(item => item.report?.key === key && item.status === "unsaved");
     setResult(unsaved?.report ?? (savedCurrent?.key === key ? savedCurrent : null)); setDirty(Boolean(unsaved));
   }, [key, open]); // The report belongs to the exact immutable version pair and page mapping.
@@ -395,8 +397,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       // Pages of each PDF not read with words in this window (pages not chosen, a scanned sheet, pages paired with nothing,
       // such as a reference twice as long as the redraw): a part or line name not found may be on one of them (C1 / N6).
       // Per PDF, since a name only the redraw has is looked for in the reference and the other way round.
-      const readWithWords = diffs.filter(diff => diff.textComparable && diff.pages);
-      const partial = { base: new Set(readWithWords.map(diff => diff.pages!.base)).size < officialCount, work: new Set(readWithWords.map(diff => diff.pages!.work)).size < workingCount };
+      const searched = (side: "base" | "work") => new Set(diffs.filter(diff => circuitSideIndexed(diff, side)).map(diff => diff.pages![side])).size;
+      const partial = { base: searched("base") < officialCount, work: searched("work") < workingCount };
       const cross = { ...indexCircuitPageContents(diffs), names, links: checkCircuitSheetLinks(diffs, names), partial };
       crossRef.current = cross;
       pages = batchRef.current.map(page => {
@@ -504,7 +506,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   }
   async function analyse() {
     if (!official || !working || disabled || busy || dirty || !validPair || historyId) return;
-    const controller = new AbortController(), captured = key; request.current = controller; setAnalysing(true); setError(""); setNotice(""); setDeadline(null); setSingleFailure(null);
+    const controller = new AbortController(), captured = key; request.current = controller; setAnalysing(true); setError(""); setNotice(""); setDeadline(null); recordSingleFailure(null);
     // This page is the run now; every other page keeps its earlier result, marked as not part of it.
     if (batchRef.current.length) {
       const next = batchRef.current.map(item => ({ ...item, inRun: item.workingPage === working.page, fresh: item.workingPage === working.page ? item.fresh : false }));
@@ -538,7 +540,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         const page = batchRef.current.find(item => item.workingPage === working.page);
         const failed = { failureKind: circuitFailureKind(kind, message), error: message, fresh: false };
         if (page) updateBatch({ ...page, ...failed, status: page.report ? page.status : "failed", inRun: true });
-        else setSingleFailure({ workingPage: working.page, officialPage: official.page, status: "failed", ...failed });
+        else recordSingleFailure({ workingPage: working.page, officialPage: official.page, status: "failed", ...failed });
       }
     } finally { if (request.current === controller) { request.current = null; if (active.current && current.current === captured) setAnalysing(false); } }
   }
@@ -560,7 +562,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       const pages: CircuitAiReportPage[] = Array.from({ length: workingCount }, (_, index) => {
         const workingPage = index + 1, mapped = officialPageFor(workingPage), matched = Number.isInteger(mapped) && mapped >= 1 && mapped <= officialCount;
         const row = batchRef.current.find(item => item.workingPage === workingPage) ?? (singleFailure?.workingPage === workingPage ? singleFailure : undefined);
-        return { workingPage, officialPage: matched ? mapped : null, pairing: allPages?.matchFor?.(workingPage), error: row && pageFailed(row) ? row.error : undefined, failureKind: row && pageFailed(row) ? row.failureKind : undefined,
+        return { workingPage, officialPage: matched ? mapped : null, pairing: allPages?.matchFor?.(workingPage), error: row && (pageFailed(row) || row.status === "unsaved") ? row.error : undefined, failureKind: row && (pageFailed(row) || row.status === "unsaved") && row.error ? row.failureKind ?? "save" : undefined,
           report: matched ? latest.get(circuitPdfAiReviewKey({ officialVersionId: sourceOfficial.id, workingVersionId: sourceWorking.id, officialPage: mapped, workingPage })) : undefined };
       });
       const { exportCircuitPdfAiReport } = await import("./circuitPdfAiReportExport");

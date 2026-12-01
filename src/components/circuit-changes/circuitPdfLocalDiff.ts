@@ -54,6 +54,11 @@ export interface CircuitLocalPageDiff {
   pages?: { base: number; work: number };
   /** The Ref Des and net names of each side, for the same look-up across sheets. */
   contents?: { base: string[]; work: string[] };
+  /**
+   * The names of a side that has words when the other side has none (a scanned sheet beside a drawn one): not compared,
+   * but searched across sheets like `contents`, so that side counts as read (ChatGPT review 2026-12-02, round 4).
+   */
+  indexNames?: { base?: string[]; work?: string[] };
   /** Where each side's title block is (findCircuitTitleBlock); absent: only the far corner counts. */
   titleBlock?: { base: CircuitCropRect | null; work: CircuitCropRect | null };
   /**
@@ -900,10 +905,15 @@ export function diffCircuitPageContents(beforeItems: readonly CircuitDiffText[],
   }
   const rank = { refdes: 0, net: 1, other: 2 };
   changes.sort((left, right) => rank[left.type] - rank[right.type] || left.token.localeCompare(right.token));
-  const named = (tokens: typeof before) => [...new Set(tokens.filter(entry => entry.type !== "other" && !entry.frame).flatMap(entry =>
-    entry.type === "refdes" && entry.raw !== entry.token ? [entry.token, entry.raw] : [entry.token]))];
-  return { changes, contents: { base: named(before), work: named(after) } };
+  return { changes, contents: { base: pageNames(before), work: pageNames(after) } };
 }
+/** The Ref Des and net names of one side's tokens, as the cross-sheet index keeps them. */
+function pageNames(tokens: ReturnType<typeof pageTokens>) {
+  return [...new Set(tokens.filter(entry => entry.type !== "other" && !entry.frame).flatMap(entry =>
+    entry.type === "refdes" && entry.raw !== entry.token ? [entry.token, entry.raw] : [entry.token]))];
+}
+/** The names of one side's words, for a side read alone (its partner has no words). */
+export const circuitPageNames = (items: readonly CircuitDiffText[]) => pageNames(pageTokens(items));
 
 /** Which sheets of each PDF hold every Ref Des and net name, from the pages a batch compared. */
 export interface CircuitContentIndex {
@@ -959,12 +969,14 @@ const PARTIAL_HINT = "其他頁這次沒有一起比對，所以沒有到別頁�
 export function indexCircuitPageContents(diffs: readonly CircuitLocalPageDiff[]): CircuitContentIndex {
   const base = new Map<string, number[]>(), work = new Map<string, number[]>();
   for (const diff of diffs) {
-    if (!diff.contents || !diff.pages) continue;
-    for (const token of diff.contents.base) base.set(token, [...(base.get(token) ?? []), diff.pages.base]);
-    for (const token of diff.contents.work) work.set(token, [...(work.get(token) ?? []), diff.pages.work]);
+    if (!diff.pages) continue;
+    for (const token of diff.contents?.base ?? diff.indexNames?.base ?? []) base.set(token, [...(base.get(token) ?? []), diff.pages.base]);
+    for (const token of diff.contents?.work ?? diff.indexNames?.work ?? []) work.set(token, [...(work.get(token) ?? []), diff.pages.work]);
   }
   return { base, work };
 }
+/** Whether a side of a page was searched for names (compared, or read alone beside a scanned sheet). */
+export const circuitSideIndexed = (diff: CircuitLocalPageDiff, side: "base" | "work") => Boolean(diff.pages && (diff.contents || diff.indexNames?.[side]));
 
 /** Share of the ink of two drawings that differs (lines moved by a rounding step tolerated). */
 export function circuitInkDifferenceShare(base: Uint8Array, work: Uint8Array, width: number, height: number, shift: { dx: number; dy: number } = { dx: 0, dy: 0 }) {

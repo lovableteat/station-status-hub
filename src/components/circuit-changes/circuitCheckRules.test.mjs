@@ -171,6 +171,21 @@ test("titles stay filed when a part has many pins, and only the comparison's own
   assert.equal(k.circuitFindingSeverity({ title: "SCL 名稱和官方版不同", category: "net-name" }, aiOnly), "judge");
 });
 
+test("a page beside a scanned sheet still has its own names searched, so its PDF counts as read (round 4)", () => {
+  const d = load("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const item = (str, x, y) => ({ str, x, y, width: 0.05, height: 0.012 });
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(d.circuitPageNames([item("R5 10K", 0.4, 0.4), item("NET_A", 0.5, 0.5)])), ["R5", "NET_A"]);
+  const compared = { pages: { base: 1, work: 1 }, textComparable: true, contents: { base: ["R1"], work: ["R1"] } };
+  const besideScan = { pages: { base: 2, work: 2 }, textComparable: false, indexNames: { work: ["R5", "NET_A"] } };
+  const index = d.indexCircuitPageContents([compared, besideScan]);
+  assert.deepEqual(plain(index.work.get("R5")), [2]);
+  assert.equal(index.base.get("R5"), undefined);
+  assert.equal(d.circuitSideIndexed(besideScan, "work"), true, "the drawn side was searched");
+  assert.equal(d.circuitSideIndexed(besideScan, "base"), false, "the scanned side was not");
+  assert.equal(d.circuitSideIndexed(compared, "base"), true);
+});
+
 test("counts leave out findings judged 不是錯誤, and sorting puts the most serious first", () => {
   const findings = [
     { title: "字改了：10K → 4.7K", category: "label-name" },
