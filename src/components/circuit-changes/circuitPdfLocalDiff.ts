@@ -1195,9 +1195,32 @@ type PinView = NonNullable<ReturnType<typeof pinView>>;
 const pinList = (pins: readonly string[]) => `${pins.slice(0, 8).join("、")}${pins.length > 8 ? ` 等 ${pins.length} 支腳` : ""}`;
 /** The parts of this page with pins joined elsewhere in the two drawings: one finding per part, its pins boxed. */
 function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
-  const byPart = new Map<string, CircuitPinDifference[]>();
-  for (const entry of view.pins.differences) byPart.set(entry.ref, [...(byPart.get(entry.ref) ?? []), entry]);
-  return [...byPart].map(([ref, entries]) => {
+  // A part drawn with other pins in the two drawings (a four-terminal shunt with sense pins T1 / T2 in the reference, a
+  // two-pin resistor in the redraw, 2026-12-01): every part around it reads as joined elsewhere. Said once, by that part.
+  const pinSets = (side: "base" | "work") => { const sets = new Map<string, Set<string>>(); for (const pin of diff.netlists?.[side].pins ?? []) sets.set(pin.ref, (sets.get(pin.ref) ?? new Set()).add(pin.pin)); return sets; };
+  const basePins = pinSets("base"), workPins = pinSets("work");
+  const redrawn = new Set([...basePins].filter(([ref, pins]) => { const other = workPins.get(ref); return other && pins.size >= 2 && other.size >= 2 && ([...pins].some(pin => !other.has(pin)) || [...other].some(pin => !pins.has(pin))); }).map(([ref]) => ref));
+  const rootOf = (entry: CircuitPinDifference) => [...entry.base.with, ...entry.work.with].map(key => key.split(".")[0]).find(ref => redrawn.has(ref) && ref !== entry.ref);
+  const around = new Map<string, CircuitPinDifference[]>(), byPart = new Map<string, CircuitPinDifference[]>();
+  for (const entry of view.pins.differences) {
+    const root = redrawn.has(entry.ref) ? entry.ref : rootOf(entry);
+    if (root) around.set(root, [...(around.get(root) ?? []), entry]);
+    else byPart.set(entry.ref, [...(byPart.get(entry.ref) ?? []), entry]);
+  }
+  const shown = (pins: Set<string> | undefined) => [...(pins ?? [])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、");
+  const redrawnFindings = [...around].map(([ref, entries]) => {
+    const parts = [...new Set(entries.map(entry => entry.ref).filter(other => other !== ref))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const box = (side: "base" | "work") => { const bounds = boundsOf(entries.map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
+    const officialBox = box("base"), workingBox = box("work");
+    return { category: "connectivity" as const, priority: "high" as const, certainty: "suspected" as const,
+      title: clip(`${ref} 兩版畫的腳不一樣，旁邊的接法跟著不同${parts.length ? `（${pinList(parts)}）` : ""}`, 280),
+      location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+      officialEvidence: clip(`基準版的 ${ref} 有這些腳：${shown(basePins.get(ref))}。`, 1900),
+      workingEvidence: clip(`比對版的 ${ref} 有這些腳：${shown(workPins.get(ref))}。${parts.length ? `所以接在它旁邊的 ${pinList(parts)} 接法也不同。` : ""}`, 1900),
+      suggestion: `${ref} 在兩版用了不同的符號（腳的名稱或數量不同，例如四腳的量測電阻畫成兩腳）。請確認這是故意的，並核對它旁邊的接線。`,
+      officialBox, workingBox };
+  });
+  return [...redrawnFindings, ...[...byPart].map(([ref, entries]) => {
     // No pin of the part where the other drawing has it: most likely another part carries this number there.
     const every = !(view.pins.agreeing[ref] > 0) && entries.length > 1, guessed = entries.some(entry => entry.guessed);
     const pinName = (entry: CircuitPinDifference) => guessed ? "一端" : `第 ${entry.pin} 腳`;
@@ -1216,7 +1239,7 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
         ? `${ref} 的每一支腳在兩版接到的地方都不同：比對版的 ${ref} 可能是另一顆零件（編號換了），或整顆接錯。請放大兩邊的框核對零件編號和接線。`
         : "線名可以和基準版不一樣，但同一顆零件的同一支腳，應該接到同樣的零件腳位。請放大兩邊的框，看這支腳接到哪裡。",
       officialBox, workingBox };
-  });
+  })];
 }
 /** Lines of this page whose names send them somewhere else than the reference (SCL and SDA swapped): one finding each. */
 const pinLabel = (key: string) => { const [ref, pin] = key.split("."); return `${ref} 第 ${pin} 腳`; };

@@ -236,3 +236,173 @@ test("案例 16 地線符號的 GND 剛好印在別條線上方：GND 屬於地�
   assert.deepEqual(namesOf(read, "U18.12"), ["MON_CH1_P"]);
   assert.deepEqual(namesOf(read, "U18.17"), ["GND"]);
 });
+
+test("案例 17 四腳量測電阻（T1、T2）畫成兩腳：只報那顆一條，不把旁邊每顆小電阻各報一條", () => {
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const box = { x: 0.1, y: 0.1, width: 0.01, height: 0.01 };
+  const net = (page, lines) => ({ page, roles: {}, stats: { dots: 0, unnumberedPins: 0 }, names: lines.map((line, index) => ({ net: index, names: line.names })),
+    pins: lines.flatMap((line, index) => line.pins.map(key => { const [ref, pin] = key.split("."); return { ref, pin, net: index, box }; })) });
+  const base = net(16, [{ names: ["P12V"], pins: ["RS9.1", "U5.1"] }, { names: ["P12V_OUT"], pins: ["RS9.2", "U5.2"] },
+    { names: ["SENSE_P"], pins: ["RS9.T1", "R41.2"] }, { names: ["SENSE_N"], pins: ["RS9.T2", "R40.2"] }, { names: ["MON_P"], pins: ["R41.1", "U9.1"] }, { names: ["MON_N"], pins: ["R40.1", "U9.2"] }]);
+  const work = net(16, [{ names: ["P12V"], pins: ["RS9.1", "U5.1", "R41.2"] }, { names: ["P12V_OUT"], pins: ["RS9.2", "U5.2", "R40.2"] },
+    { names: ["MON_P"], pins: ["R41.1", "U9.1"] }, { names: ["MON_N"], pins: ["R40.1", "U9.2"] }]);
+  const pins = k.compareCircuitNetlists([base], [work]);
+  const titles = local.summarizeCircuitLocalDiff({ textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 16, work: 16 }, netlists: { base, work }, pins }, null, 40, null)
+    .findings.map(finding => finding.title).filter(title => /RS9|R40|R41/.test(title));
+  assert.equal(titles.length, 1, titles.join(" | "));
+  assert.match(titles[0], /^RS9 兩版畫的腳不一樣/);
+});
+
+/**
+ * A row of resistors standing up, each Ref Des printed on its right and almost touching the next resistor (2.9 pt from
+ * its own, 2.7 pt from the next: the reference CPU module's strap resistors). Each bottom pin goes down to its own line,
+ * named at the far left; the top pins share a rail.
+ */
+function strapRow(s, refs, { x = 200, y = 100 } = {}) {
+  const pitch = 20.06;
+  refs.forEach((ref, i) => {
+    const cx = x + i * pitch, id = 5000 + i;
+    s.line(cx - 1.95, y, cx + 1.95, y, OWN.body, 0.36, id); s.line(cx + 1.95, y, cx + 1.95, y + 12, OWN.body, 0.36, id);
+    s.line(cx + 1.95, y + 12, cx - 1.95, y + 12, OWN.body, 0.36, id); s.line(cx - 1.95, y + 12, cx - 1.95, y, OWN.body, 0.36, id);
+    s.line(cx, y, cx, y - 6, OWN.pin); s.line(cx, y + 12, cx, y + 18, OWN.pin);
+    s.word(ref, cx + 1.95 + 2.9, y + 3.4);
+    const lineY = y + 22 + i * 5;
+    s.wire([cx, y + 18], [cx, lineY], [100, lineY]);
+    s.word(`GPIO_STRAP${i}`, 102, lineY - 1, OWN.name);
+    if (i) s.wire([cx - pitch, y - 6], [cx, y - 6]);
+    if (i && i < refs.length - 1) s.dot(cx, y - 6);
+  });
+  s.word("P1V8_RAIL", x + 2, y - 7, OWN.name);
+}
+const namesOfPart = (read, ref) => plain([...new Set(read.pins.filter(pin => pin.ref === ref).flatMap(pin => read.names.find(entry => entry.net === pin.net)?.names ?? []))].sort());
+
+test("案例 18 一排很密的電阻：編號印在自己右邊、幾乎貼到下一顆，不能整排錯開一位（官方 CPU 板的 strap 電阻）", () => {
+  const refs = ["R801", "R802", "R803", "R804", "R805"];
+  // With other resistors on the sheet whose number is clearly theirs (printed on their right): the sheet's habit decides.
+  const k = netlist(), s = sheet();
+  strapRow(s, refs);
+  for (const [i, ref] of ["R901", "R902", "R903"].entries()) {
+    const cx = 500 + i * 60, id = 6000 + i;
+    s.line(cx - 1.95, 300, cx + 1.95, 300, OWN.body, 0.36, id); s.line(cx + 1.95, 300, cx + 1.95, 312, OWN.body, 0.36, id);
+    s.line(cx + 1.95, 312, cx - 1.95, 312, OWN.body, 0.36, id); s.line(cx - 1.95, 312, cx - 1.95, 300, OWN.body, 0.36, id);
+    s.line(cx, 300, cx, 294, OWN.pin); s.line(cx, 312, cx, 318, OWN.pin);
+    s.word(ref, cx + 4.85, 303.4);
+  }
+  const read = k.readCircuitPageNetlist(s.page, 68, ROLES);
+  refs.forEach((ref, i) => assert.deepEqual(namesOfPart(read, ref), [`GPIO_STRAP${i}`, "P1V8_RAIL"], ref));
+  assert.equal(read.stats.unnamedParts, 0);
+  // The row alone: the last number has no other resistor near it, so the row takes the numbers back from that end.
+  const k2 = netlist(), s2 = sheet();
+  strapRow(s2, refs);
+  const alone = k2.readCircuitPageNetlist(s2.page, 68, ROLES);
+  refs.forEach((ref, i) => assert.deepEqual(namesOfPart(alone, ref), [`GPIO_STRAP${i}`, "P1V8_RAIL"], ref));
+  assert.equal(alone.stats.unnamedParts, 0);
+});
+
+test("案例 19 每顆零件旁印的零件值、耐壓、參數（VIRTUAL_SHORT、16V、MAX_CURRENT=1A、SOT23）不是線名，不能把各有名字的線接成一條", () => {
+  const k = netlist(), s = sheet();
+  ["A", "B", "C"].forEach((tag, i) => {
+    const y = 100 + i * 40, r = s.resistor(`VS${i + 1}`, 300, y);
+    s.wire(r.left, [200, y]); s.word(`SRC_${tag}`, 205, y - 1, OWN.name);
+    s.wire(r.right, [400, y]); s.word(`DST_${tag}`, 340, y - 1, OWN.name);
+    // The part's value printed by every one of them, on its left line next to the part.
+    s.word("VIRTUAL_SHORT", 262, y - 1, OWN.name);
+  });
+  s.word("MAX_CURRENT=1A", 220, 219, OWN.name); s.word("SOT23_3P", 330, 219, OWN.name);
+  s.wire([200, 220], [400, 220]);
+  const read = k.readCircuitPageNetlist(s.page, 22, ROLES);
+  ["A", "B", "C"].forEach((tag, i) => assert.deepEqual(namesOfPart(read, `VS${i + 1}`), [`DST_${tag}`, `SRC_${tag}`]));
+  assert.ok(!read.names.some(entry => entry.names.some(name => /=|^SOT\d/.test(name))), "ratings and packages are no names");
+});
+
+test("案例 20 線名剛好印在電阻編號正上方：那是線的名字，不是電阻的標示字；電阻自己那條線隔開的才是它自己的字", () => {
+  const k = netlist(), s = sheet();
+  // A line with its name on top (black, as on the reference); a resistor hangs under it with its number just below.
+  const u = s.chip("U5", 360, 96, ["7"]);
+  s.wire([200, 100], [250, 100]); s.wire([250, 100], u["7"]); s.dot(250, 100);
+  s.word("FILTER_OUT_A", 230, 99);
+  const r = s.resistor("R53", 262, 110, { refAt: [262, 106] });
+  s.wire([250, 100], [250, 110], r.left);
+  s.wire(r.right, [330, 110]); s.word("SENSE_RET_A", 300, 109, OWN.name);
+  // A resistor whose own line runs between its number and its value: the value is still the resistor's.
+  const r2 = s.resistor("R51", 100, 200, { refAt: [100, 199.5] });
+  s.wire([60, 200], r2.left); s.wire(r2.right, [150, 200]);
+  s.word("SHORT_PIN", 110, 205.4);
+  const read = k.readCircuitPageNetlist(s.page, 22, ROLES);
+  assert.deepEqual(namesOf(read, "U5.7"), ["FILTER_OUT_A"]);
+  assert.ok(lineOf(read, "U5.7").some(key => key.startsWith("R53.")), "R53 hangs on U5 pin 7's line");
+  assert.ok(!read.names.some(entry => entry.names.includes("SHORT_PIN")), "R51's value is no name");
+});
+
+test("案例 21 晶片的藍色腳位名印到外框外面、剛好在 GND 那條線上：是腳位名不是線名，也不能因此把 GND 拿掉", () => {
+  const k = netlist(), s = sheet(), BLUE = "#0000cc";
+  const numbers = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"];
+  const u = s.chip("U1", 300, 100, numbers);
+  numbers.forEach((number, i) => s.word(`GNDBALL_01${i}`, 302, u[number][1] + 1.2, BLUE, 3.5));
+  // Three ground buses, each gathering three balls and ending in its own GND symbol; a ball's name sits on each bus.
+  [240, 230, 220].forEach((x, bus) => {
+    const ys = numbers.slice(bus * 3, bus * 3 + 3).map(number => u[number][1]);
+    ys.forEach((y, i) => { s.wire([u[numbers[bus * 3 + i]][0], y], [x, y]); if (i) s.wire([x, ys[i - 1]], [x, y]); if (i === 1) s.dot(x, y); });
+    s.wire([x, ys[2]], [x, 190]);
+    s.word("GND", x - 4, 196);
+    s.word(`GNDBALL_000${bus * 3 + 1}`, 250, ys[0] - 0.8, BLUE, 3.5);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 77, ROLES);
+  for (const key of ["U1.A1", "U1.A4", "U1.A7"]) assert.deepEqual(namesOf(read, key), ["GND"], key);
+});
+
+test("案例 22 區塊標題（大字的 12V_MAIN、CPU1 CORE）和佈線備註（PLEASE MINIMIZE THE STUB）拆成一個個字，也不是線名", () => {
+  const k = netlist(), s = sheet();
+  const tags = ["A", "B", "C", "D", "E", "F", "G", "H"];
+  tags.forEach((tag, i) => { s.wire([100, 100 + i * 12], [300, 100 + i * 12]); s.word(`LINE_${tag}`, 110, 99 + i * 12); });
+  s.word("12V_MAIN", 200, 99, OWN.text, 13.2);
+  let x = 150;
+  for (const word of ["PLEASE", "MINIMIZE", "THE", "STUB"]) { s.word(word, x, 111); x += word.length * 4.4 * 0.6 + 1.6; }
+  s.word("CPU1", 160, 123, OWN.text, 8.2); s.word("CORE", 160 + 4 * 8.2 * 0.6 + 2, 123, OWN.text, 8.2);
+  // The user's sheets print line names in black, like their notes and titles.
+  const read = k.readCircuitPageNetlist(s.page, 19, { ...ROLES, name: OWN.text });
+  const all = plain(read.names.map(entry => entry.names.join("/")).sort());
+  assert.deepEqual(all, tags.map(tag => `LINE_${tag}`));
+});
+
+test("案例 23 接地符號旁的字：晶片框內的腳位名 A0 不是接地符號的編號；電阻標示字 COMMON 剛好排在 GND 旁也不算一句話", () => {
+  const k = netlist(), s = sheet();
+  const u = s.chip("U7", 300, 100, ["4", "5", "6"]);
+  ["VS", "A0", "SDA"].forEach((name, i) => s.word(name, 302, u[["4", "5", "6"][i]][1] + 1.2, OWN.text, 3.5));
+  // Pin 5 goes down to a ground symbol: a stem drawn like a pin and three bars, GND under it.
+  s.wire(u["5"], [281, u["5"][1]], [281, 116.2]);
+  s.line(281, 116.2, 281, 121, OWN.pin);
+  s.line(276.2, 121, 285.8, 121, OWN.body, 0.36, 7000); s.line(277.6, 122.4, 284.4, 122.4, OWN.body, 0.36, 7000); s.line(279.1, 123.9, 282.9, 123.9, OWN.body, 0.36, 7000);
+  s.word("GND", 277, 129);
+  // A resistor standing beside it, its number on its right and COMMON under the number, ending just before GND.
+  s.line(260.05, 118, 263.95, 118, OWN.body, 0.36, 7001); s.line(263.95, 118, 263.95, 130, OWN.body, 0.36, 7001);
+  s.line(263.95, 130, 260.05, 130, OWN.body, 0.36, 7001); s.line(260.05, 130, 260.05, 118, OWN.body, 0.36, 7001);
+  s.line(262, 118, 262, 112, OWN.pin); s.line(262, 130, 262, 136, OWN.pin);
+  s.word("R9", 264.95, 124.6); s.word("COMMON", 260.2, 129, OWN.text, 4.3);
+  const read = k.readCircuitPageNetlist(s.page, 18, ROLES);
+  assert.deepEqual(namesOf(read, "U7.5"), ["GND"]);
+});
+
+test("案例 24 虛擬短路（VS）、跳線兩腳在兩版編號相反：電路一樣，不算接法不同", () => {
+  const k = netlist(), box = { x: 0.1, y: 0.1, width: 0.01, height: 0.01 };
+  const net = (page, lines) => ({ page, roles: {}, stats: { dots: 0, unnumberedPins: 0 }, names: lines.map((line, index) => ({ net: index, names: line.names })),
+    pins: lines.flatMap((line, index) => line.pins.map(key => { const [ref, pin] = key.split("."); return { ref, pin, net: index, box }; })) });
+  const base = net(23, [{ names: ["AGND_A"], pins: ["VS4.1", "C1.1", "C2.1"] }, { names: ["GND"], pins: ["VS4.2", "C3.1", "R5.1"] }]);
+  const work = net(23, [{ names: ["AGND_A"], pins: ["VS4.2", "C1.1", "C2.1"] }, { names: ["GND"], pins: ["VS4.1", "C3.1", "R5.1"] }]);
+  assert.equal(k.compareCircuitNetlists([base], [work]).differences.length, 0);
+});
+
+test("案例 25 同一個字在同一個位置印兩次（官方 CPU 板的球號 D3）：只算一個字，多出來那份不能當成零件編號", async () => {
+  // pdf.js only needs these two names to load outside a browser; nothing is drawn.
+  globalThis.DOMMatrix ??= class DOMMatrix { constructor() { Object.assign(this, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }); } };
+  globalThis.Path2D ??= class Path2D {};
+  const reader = loader()("src/components/circuit-changes/circuitPdfNetlistReader.ts");
+  const item = (str, x, y) => ({ str, transform: [4, 0, 0, 4, x, y], width: str.length * 2.4, height: 4 });
+  const page = {
+    getViewport: () => ({ width: 200, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
+    getOperatorList: async () => ({ fnArray: [], argsArray: [] }),
+    getTextContent: async () => ({ items: [item("D3", 10, 50), item("D3", 10, 50), item("G3", 30, 50), item("D3", 60, 50)] }),
+  };
+  const read = await reader.readCircuitVectorPage({ getPage: async () => page }, 1);
+  assert.deepEqual(plain(read.texts.map(text => text.str)), ["D3", "G3", "D3"], "the same word elsewhere stays");
+});

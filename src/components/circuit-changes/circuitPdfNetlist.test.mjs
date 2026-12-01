@@ -293,18 +293,18 @@ test("company standard: a round power symbol on the checked drawing is listed wh
   // VCC_CIRCLE: a 3 pt circle on a stem whose foot is the end of a line, the name above it.
   page.segments.push({ x1: 600, y1: 300, x2: 600, y2: 340, colour: OWN.wire, width: 0.5, path: 900 });
   page.rings = [{ x: 600, y: 296.4, size: 3, colour: "#000000" }];
-  text("MCU3_VSB", 600, 290, "#ff0000");
+  text("DEV3_VSB", 600, 290, "#ff0000");
   // A test point: a circle too, but a part with its Ref Des beside it.
   page.segments.push({ x1: 680, y1: 303.6, x2: 680, y2: 340, colour: OWN.wire, width: 0.5, path: 901 });
   page.rings.push({ x: 680, y: 300, size: 4.9, colour: OWN.body });
   text("TP1", 690, 300, "#000000");
   const work = k.readCircuitPageNetlist(page, 3);
-  assert.deepEqual(plain(work.roundPower.map(mark => [mark.name, mark.textColour])), [["MCU3_VSB", "#ff0000"]]);
+  assert.deepEqual(plain(work.roundPower.map(mark => [mark.name, mark.textColour])), [["DEV3_VSB", "#ff0000"]]);
   const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["A_NET", "B_NET", "C_NET"]), 3);
   const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, fullPaint: { state: "equal" }, pages: { base: 3, work: 3 }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
   assert.equal(local.isCircuitPageIdentical(diff), false, "a page breaking the standard is never left as the same");
   const [first] = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings;
-  assert.equal(first.title, "電源符號不是公司標準的三角形：MCU3_VSB");
+  assert.equal(first.title, "電源符號不是公司標準的三角形：DEV3_VSB");
   assert.equal(first.priority, "high");
   assert.equal(first.officialBox, null);
   assert.ok(first.workingBox.x < 600 / 800 && first.workingBox.x + first.workingBox.width > 600 / 800);

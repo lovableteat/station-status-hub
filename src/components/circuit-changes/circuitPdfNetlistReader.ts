@@ -112,8 +112,10 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
       }
     }
   }
-  // The strings and their boxes come from the text layer; the colour from the drawing command they lie on.
-  const texts: CircuitVectorText[] = [];
+  // The strings and their boxes come from the text layer; the colour from the drawing command they lie on. A word printed
+  // twice on one spot is one word: the reference CPU module prints its ball numbers twice, and the spare copy of D3 named
+  // the power symbol on that ball's line (2026-12-02).
+  const texts: CircuitVectorText[] = [], printed = new Set<string>();
   for (const item of (await page.getTextContent()).items) {
     if (!("str" in item) || !item.str.trim()) continue;
     const [a, b, c, d, e, f] = item.transform;
@@ -125,6 +127,9 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     let colour = "#000000", nearest = 2.5;
     for (const run of runs) { const gap = toSegment(origin[0], origin[1], run); if (gap < nearest) { nearest = gap; colour = run.colour; } }
     const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+    const spot = `${item.str.trim()}@${Math.min(...xs).toFixed(1)},${Math.min(...ys).toFixed(1)},${Math.max(...xs).toFixed(1)},${Math.max(...ys).toFixed(1)}`;
+    if (printed.has(spot)) continue;
+    printed.add(spot);
     texts.push({ str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
   }
   return { width: viewport.width, height: viewport.height, segments, dots, rings, texts };
