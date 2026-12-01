@@ -6,8 +6,31 @@ import test from "node:test";
 // redrawn here small enough to see, so a later rule never brings it back. The real sheets (a CPU module reference printed in
 // black only, the user's coloured redraws, two revisions of a riser board) stay off this public repository.
 const { loader } = createRequire(import.meta.url)("../../../tests/support/renderHarness.cjs");
-const netlist = () => loader()("src/components/circuit-changes/circuitPdfNetlist.ts");
 const plain = value => JSON.parse(JSON.stringify(value));
+/**
+ * Every page a case reads is read again drawn at half, 0.6, twice and three times its size, and must read the same (owner
+ * 2026-12-02: 「有的人放的距離特別遠有的人放的距離特別近導致判讀失敗」): lines, their names and pins, power symbols, crosses.
+ */
+const SCALES = [0.5, 0.6, 2, 3];
+const scaled = (page, k) => ({ ...page, width: page.width * k, height: page.height * k,
+  segments: page.segments.map(s => ({ ...s, x1: s.x1 * k, y1: s.y1 * k, x2: s.x2 * k, y2: s.y2 * k, width: s.width * k })),
+  dots: page.dots.map(d => ({ ...d, x: d.x * k, y: d.y * k, size: d.size * k })), rings: (page.rings ?? []).map(d => ({ ...d, x: d.x * k, y: d.y * k, size: d.size * k })),
+  texts: page.texts.map(t => ({ ...t, x0: t.x0 * k, x1: t.x1 * k, y0: t.y0 * k, y1: t.y1 * k, size: t.size * k })) });
+const reading = read => {
+  const nets = new Map();
+  for (const pin of read.pins) { const entry = nets.get(pin.net) ?? { pins: [], names: [] }; entry.pins.push(`${pin.ref}.${pin.pin}${pin.guessed ? "?" : ""}`); nets.set(pin.net, entry); }
+  for (const entry of read.names) { const net = nets.get(entry.net) ?? { pins: [], names: [] }; net.names.push(...entry.names); nets.set(entry.net, net); }
+  return { lines: [...nets.values()].map(entry => `${entry.pins.sort().join(",")}|${entry.names.sort().join(",")}`).sort(), unnumbered: read.stats?.unnumberedPins ?? 0,
+    power: (read.roundPower ?? []).map(mark => mark.name).sort(), crossed: (read.crossed ?? []).map(entry => entry.ref).sort() };
+};
+const netlist = () => {
+  const k = loader()("src/components/circuit-changes/circuitPdfNetlist.ts");
+  return { ...k, readCircuitPageNetlist(page, number, roles) {
+    const read = k.readCircuitPageNetlist(page, number, roles), want = reading(read);
+    for (const factor of SCALES) assert.deepEqual(reading(k.readCircuitPageNetlist(scaled(page, factor), number, roles)), want, `drawn at ${factor} times its size the page reads differently`);
+    return read;
+  } };
+};
 
 const OWN = { wire: "#4200ff", pin: "#aa8844", body: "#cc8006", text: "#000000", name: "#ff0000" };
 const ROLES = { wire: OWN.wire, pin: OWN.pin, body: OWN.body, name: OWN.name };
@@ -347,8 +370,12 @@ test("案例 21 晶片的藍色腳位名印到外框外面、剛好在 GND 那�
     s.word("GND", x - 4, 196);
     s.word(`GNDBALL_000${bus * 3 + 1}`, 250, ys[0] - 0.8, BLUE, 3.5);
   });
+  // A line far from the chip named in the same blue keeps its name (ChatGPT's example).
+  const u2 = s.chip("U2", 700, 400, ["1"]);
+  s.wire([560, 404], u2["1"]); s.word("FAR_SIGNAL", 580, 403, BLUE, 3.5);
   const read = k.readCircuitPageNetlist(s.page, 77, ROLES);
   for (const key of ["U1.A1", "U1.A4", "U1.A7"]) assert.deepEqual(namesOf(read, key), ["GND"], key);
+  assert.deepEqual(namesOf(read, "U2.1"), ["FAR_SIGNAL"]);
 });
 
 test("案例 22 區塊標題（大字的 12V_MAIN、CPU1 CORE）和佈線備註（PLEASE MINIMIZE THE STUB）拆成一個個字，也不是線名", () => {
@@ -494,8 +521,13 @@ test("案例 32 容值正下方的電壓（0.1uF 下面的 16V）是那顆電容
   s.wire([150, 100], u["1"]); s.word("DATA_LINE", 160, 99, OWN.name);
   // A capacitor's value and rating printed over that line, far from any number.
   s.word("0.1uF", 220, 94.6); s.word("16V", 220, 99);
+  // 5V is no usual rating: printed on a rail under a capacitance, it is still the rail's name (ChatGPT review).
+  const u2 = s.chip("U2", 300, 156, ["1"]);
+  s.wire([150, 160], u2["1"]);
+  s.word("0.1uF", 220, 154.6); s.word("5V", 220, 159);
   const read = k.readCircuitPageNetlist(s.page, 106, ROLES);
   assert.deepEqual(namesOf(read, "U8.1"), ["DATA_LINE"]);
+  assert.deepEqual(namesOf(read, "U2.1"), ["5V"]);
 });
 
 test("案例 33 線名坐在一條線上、剛好排在電容那一列（… NO STUFF）正下方：坐在別的線上的字是那條線的名字，不是電容的字", () => {
@@ -541,6 +573,53 @@ test("案例 35 一排直立電阻：腳號都印在左邊、編號印在右邊�
   s.word("RAIL_X", 102, 189, OWN.name);
   const read = k.readCircuitPageNetlist(s.page, 89, ROLES);
   refs.forEach((ref, i) => assert.deepEqual(namesOfPart(read, ref), ["RAIL_X", `SIG_${"ABCD"[i]}`], ref));
+  // A sheet that prints pin numbers and number on the same side (left): each number 2.7 pt from its own resistor, the
+  // next resistor 5 pt away on the other side, still goes to its own (ChatGPT's example).
+  const k2 = netlist(), s2 = sheet();
+  [["R71", 210], ["R72", 193.58]].forEach(([ref, cx], i) => {
+    const id = 9400 + i;
+    s2.line(cx - 1.2, 202, cx + 1.2, 202, OWN.body, 0.36, id); s2.line(cx + 1.2, 202, cx + 1.2, 214, OWN.body, 0.36, id);
+    s2.line(cx + 1.2, 214, cx - 1.2, 214, OWN.body, 0.36, id); s2.line(cx - 1.2, 214, cx - 1.2, 202, OWN.body, 0.36, id);
+    s2.line(cx, 198.2, cx, 202, OWN.pin); s2.line(cx, 214, cx, 217.7, OWN.pin);
+    s2.word("1", cx - 4.3, 199.3, OWN.text, 2.6); s2.word("2", cx - 4.3, 218.5, OWN.text, 2.6);
+    s2.word(ref, cx - 1.2 - 2.72 - 3 * 3.5 * 0.6, 204.6, OWN.text, 3.5);
+  });
+  const left = k2.readCircuitPageNetlist(s2.page, 89, ROLES);
+  const at = ref => plain([...new Set(left.pins.filter(pin => pin.ref === ref).map(pin => Math.round(pin.box.x * s2.page.width + 2)))]);
+  // Both read with their two pins (an empty list would pass every()).
+  assert.deepEqual([pinsOf(left, "R71"), pinsOf(left, "R72")], [["1", "2"], ["1", "2"]]);
+  assert.ok(at("R71").every(x => Math.abs(x - 210) < 2) && at("R72").every(x => Math.abs(x - 194) < 2), `${at("R71")} ${at("R72")}`);
+  // A dense row printed like the pin numbers (each number 2.72 pt from its own resistor, 2.90 pt from the next one on its
+  // left, the last next to a part without a number) and one resistor far away in another row printed the other way
+  // round: that one does not turn the habit of the dense row (ChatGPT's example).
+  const k3 = netlist(), s3 = sheet();
+  [["R71", 210], ["R72", 195.68], ["", 181.36], ["R73", 400]].forEach(([ref, cx], i) => {
+    const id = 9500 + i, y = i < 3 ? 202 : 400;
+    s3.line(cx - 1.2, y, cx + 1.2, y, OWN.body, 0.36, id); s3.line(cx + 1.2, y, cx + 1.2, y + 12, OWN.body, 0.36, id);
+    s3.line(cx + 1.2, y + 12, cx - 1.2, y + 12, OWN.body, 0.36, id); s3.line(cx - 1.2, y + 12, cx - 1.2, y, OWN.body, 0.36, id);
+    s3.line(cx, y - 3.8, cx, y, OWN.pin); s3.line(cx, y + 12, cx, y + 15.7, OWN.pin);
+    s3.word("1", cx - 4.3, y - 2.7, OWN.text, 2.6); s3.word("2", cx - 4.3, y + 16.5, OWN.text, 2.6);
+    if (ref) s3.word(ref, i < 3 ? cx - 1.2 - 2.72 - 3 * 3.5 * 0.6 : cx + 3.9, y + 2.6, OWN.text, 3.5);
+  });
+  const mixed = k3.readCircuitPageNetlist(s3.page, 89, ROLES);
+  const at3 = ref => plain([...new Set(mixed.pins.filter(pin => pin.ref === ref).map(pin => Math.round(pin.box.x * s3.page.width + 2)))]);
+  assert.deepEqual([pinsOf(mixed, "R71"), pinsOf(mixed, "R72"), pinsOf(mixed, "R73")], [["1", "2"], ["1", "2"], ["1", "2"]]);
+  assert.ok(at3("R71").every(x => Math.abs(x - 210) < 2) && at3("R72").every(x => Math.abs(x - 196) < 2), `${at3("R71")} ${at3("R72")}`);
+  // The dense row has one clear label of its own on the pin-number side (R70, alone at its left); three resistors in
+  // other rows print theirs on the other side. The sheet's habit does not move the dense row (ChatGPT review 2026-12-02).
+  const k4 = netlist(), s4 = sheet();
+  [["R71", 210, 202], ["R72", 195.68, 202], ["R70", 150, 202], ["R73", 400, 300], ["R74", 400, 360], ["R75", 400, 420]].forEach(([ref, cx, y], i) => {
+    const id = 9600 + i, left = y === 202;
+    s4.line(cx - 1.2, y, cx + 1.2, y, OWN.body, 0.36, id); s4.line(cx + 1.2, y, cx + 1.2, y + 12, OWN.body, 0.36, id);
+    s4.line(cx + 1.2, y + 12, cx - 1.2, y + 12, OWN.body, 0.36, id); s4.line(cx - 1.2, y + 12, cx - 1.2, y, OWN.body, 0.36, id);
+    s4.line(cx, y - 3.8, cx, y, OWN.pin); s4.line(cx, y + 12, cx, y + 15.7, OWN.pin);
+    s4.word("1", cx - 4.3, y - 2.7, OWN.text, 2.6); s4.word("2", cx - 4.3, y + 16.5, OWN.text, 2.6);
+    s4.word(ref, left ? cx - 1.2 - 2.72 - 3 * 3.5 * 0.6 : cx + 3.9, y + 2.6, OWN.text, 3.5);
+  });
+  const habit = k4.readCircuitPageNetlist(s4.page, 89, ROLES);
+  const at4 = ref => plain([...new Set(habit.pins.filter(pin => pin.ref === ref).map(pin => Math.round(pin.box.x * s4.page.width + 2)))]);
+  assert.deepEqual([pinsOf(habit, "R71"), pinsOf(habit, "R72")], [["1", "2"], ["1", "2"]]);
+  assert.ok(at4("R71").every(x => Math.abs(x - 210) < 2) && at4("R72").every(x => Math.abs(x - 196) < 2), `${at4("R71")} ${at4("R72")}`);
 });
 
 test("案例 36 兩個測試點上下疊在一起只差 1 點（腳都朝左）：是兩顆，不是一顆電容；兩個方框、腳朝兩邊的虛擬短路才是一顆", () => {
@@ -554,10 +633,15 @@ test("案例 36 兩個測試點上下疊在一起只差 1 點（腳都朝左）�
   box(534.9, 305.4, 542.4, 312.3, 9302); box(543.1, 305.4, 550.5, 312.3, 9303);
   s.line(534.9, 308.8, 523.3, 308.8, OWN.pin); s.line(550.5, 308.8, 562.2, 308.8, OWN.pin);
   s.word("VS8", 538, 303, OWN.text, 3.5);
+  // Two more test points stacked 1 pt apart, one pin to the left and one to the right (ChatGPT's example): still two.
+  box(614, 216.6, 629.4, 220.4, 9304); s.line(609.1, 218.5, 614, 218.5, OWN.pin); s.wire([560, 218.5], [609.1, 218.5]); s.word("SENSE_Q", 570, 217.5, OWN.name);
+  box(614, 221.4, 629.4, 225.3, 9305); s.line(629.4, 223.3, 634.3, 223.3, OWN.pin); s.wire([634.3, 223.3], [700, 223.3]); s.word("SENSE_R", 650, 222.3, OWN.name);
+  s.word("TP64", 600, 214, OWN.text, 3.5); s.word("TP65", 600, 229, OWN.text, 3.5);
   const read = k.readCircuitPageNetlist(s.page, 72, ROLES);
   assert.deepEqual(namesOfPart(read, "TP62"), ["SENSE_P"]);
   assert.deepEqual(namesOfPart(read, "TP63"), ["SENSE_N"]);
   assert.deepEqual(pinsOf(read, "VS8"), ["1", "2"]);
+  assert.deepEqual([namesOfPart(read, "TP64"), namesOfPart(read, "TP65")].map(names => names.length), [1, 1], plain(read.pins.map(pin => `${pin.ref}.${pin.pin}`)).join(" "));
 });
 
 test("案例 37 跨頁接頭框裡印的方向字（OUT、IN、BI）在每條線的線尾，但不是線名，不能把各條線接成一條", () => {
@@ -567,7 +651,118 @@ test("案例 37 跨頁接頭框裡印的方向字（OUT、IN、BI）在每條線
     s.wire([120, y], u["1"]); s.word(`SENSE_${tag}`, 140, y - 1);
     s.word(i ? "IN" : "OUT", 110, y + 1.5);
   });
+  // The same word printed along a line is that line's name (ChatGPT's example), also with the end of another line 8 pt
+  // from it (ChatGPT review 2026-12-02).
+  const u5 = s.chip("U5", 400, 376, ["1"]);
+  s.wire([120, 380], u5["1"]); s.word("OUT", 250, 379);
+  s.wire([262, 388], [262, 420]);
+  // A connector's direction word with sheet numbers beside it (OUT 5,6) links no sheets.
+  s.word("5,6", 110 + 3 * 4.4 * 0.6 + 1, 301.5);
+  // A port drawn in wire ink on a line (the all-black reference): OUT inside its outline, whose short strokes join no pin.
+  const u7 = s.chip("U7", 400, 456, ["1"]);
+  s.wire([120, 460], u7["1"]); s.word("SENSE_C", 140, 459);
+  s.word("OUT", 250, 459); s.wire([248, 453.5], [262, 453.5], [266, 456.5]);
+  // OUT 16 pt past the end of its line is still the connector's word (ChatGPT review 2026-12-02).
+  const u8 = s.chip("U8", 400, 496, ["1"]);
+  s.wire([140, 500], u8["1"]); s.word("OUT", 140 - 16 - 3 * 4.4 * 0.6, 501.5);
   const read = k.readCircuitPageNetlist(s.page, 71, { ...ROLES, name: OWN.text });
+  assert.deepEqual(namesOf(read, "U8.1"), []);
   assert.deepEqual(namesOf(read, "U3.1"), ["SENSE_A"]);
   assert.deepEqual(namesOf(read, "U4.1"), ["SENSE_B"]);
+  assert.deepEqual(namesOf(read, "U5.1"), ["OUT"]);
+  assert.deepEqual(namesOf(read, "U7.1"), ["SENSE_C"]);
+  assert.deepEqual(plain((read.offPage ?? []).map(entry => entry.name)), []);
+});
+
+test("案例 38 電源名掛在一條線下方 2 點、旁邊的線尾被更近的名字拿走：電源名留給它掛著的那條線，不會消失", () => {
+  const k = netlist(), s = sheet();
+  const u = s.chip("U20", 300, 100, ["1", "2"]);
+  s.wire(u["1"], [150, u["1"][1]]);
+  s.wire(u["2"], [215, u["2"][1]]);
+  // 5V hangs 2 pt under pin 1's line; pin 2's line ends 10 pt from it, with SIG_B printed right at that end.
+  s.word("5V", 200, u["1"][1] + 2 + 4.4, OWN.name);
+  s.word("SIG_B", 213 - 5 * 4.4 * 0.6, u["2"][1] + 1.3, OWN.name);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.deepEqual(namesOf(read, "U20.2"), ["SIG_B"]);
+  assert.deepEqual(namesOf(read, "U20.1"), ["5V"]);
+});
+
+test("案例 40 一條接了兩顆零件的線上有三個字：其中一個也是另外兩條線唯一的名字，不能拿來把三條線接成一條", () => {
+  const k = netlist(), s = sheet();
+  const u = s.chip("U30", 300, 100, ["1", "2", "3"], { pitch: 20 });
+  const r = s.resistor("R30", 150, u["1"][1]);
+  s.wire(r.right, u["1"]); s.wire(r.left, [100, u["1"][1]]);
+  s.word("REAL_A", 175, u["1"][1] - 1, OWN.name); s.word("REAL_B", 215, u["1"][1] - 1, OWN.name); s.word("NOTE_X", 250, u["1"][1] - 1, OWN.name);
+  s.wire(u["2"], [150, u["2"][1]]); s.word("NOTE_X", 180, u["2"][1] - 1, OWN.name);
+  s.wire(u["3"], [150, u["3"][1]]); s.word("NOTE_X", 180, u["3"][1] - 1, OWN.name);
+  // The shared name printed right at the line's free end is the line's (ChatGPT review 2026-12-02): U31 pin 1 and U32 on
+  // one line ending free at its left, SHARED_Y printed by that end.
+  const v = s.chip("U31", 300, 300, ["1", "2"], { pitch: 20 }), w = s.chip("U32", 240, v["1"][1] + 30, ["1"]);
+  s.wire(v["1"], [120, v["1"][1]]); s.wire([200, v["1"][1]], [200, w["1"][1]], w["1"]); s.dot(200, v["1"][1]);
+  s.word("REAL_C", 210, v["1"][1] - 1, OWN.name); s.word("REAL_D", 250, v["1"][1] - 1, OWN.name); s.word("SHARED_Y", 121, v["1"][1] - 1, OWN.name);
+  s.wire(v["2"], [150, v["2"][1]]); s.word("SHARED_Y", 180, v["2"][1] - 1, OWN.name);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.deepEqual(namesOf(read, "U30.1"), ["REAL_A", "REAL_B"]);
+  assert.deepEqual(namesOf(read, "U30.2"), ["NOTE_X"]);
+  assert.deepEqual(namesOf(read, "U31.1"), ["REAL_C", "REAL_D", "SHARED_Y"]);
+});
+
+test("案例 41 電容標示那一列的容值下面印 12V（不是常見耐壓），剛好壓在一條經過的線上：還是那顆電容的耐壓，不是那條線的名字", () => {
+  const k = netlist(), s = sheet();
+  s.resistor("C12", 300, 200, { refAt: [262, 196] });
+  s.word("0.1uF", 271, 196); s.word("12V", 271, 200.4);
+  // Another line passes just under the 12V, from U12 round to U13, touching nothing of C12.
+  const u12 = s.chip("U12", 150, 226, ["1"]), u13 = s.chip("U13", 320, 236, ["1"]);
+  s.wire(u12["1"], [120, 230], [120, 201], [285, 201], [285, 240], u13["1"]);
+  // A third line ends 5 pt from the 12V (ChatGPT review 2026-12-02): still the capacitor's rating.
+  const u14 = s.chip("U14", 360, 176, ["1"]);
+  s.wire(u14["1"], [274, 180], [274, 192]);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.deepEqual(namesOf(read, "U12.1"), []);
+  assert.deepEqual(namesOf(read, "U14.1"), []);
+  assert.deepEqual(pinsOf(read, "C12"), ["1", "2"]);
+});
+
+test("案例 42 兩版只差在遠處多了幾行大字註解：同一頁的兩版用同一把尺來讀，打叉的零件兩邊都一樣", () => {
+  const k = loader()("src/components/circuit-changes/circuitPdfNetlist.ts");
+  const build = notes => {
+    const s = sheet(), u = s.chip("U1", 300, 100, ["1", "2"]), r = s.resistor("R1", 200, u["1"][1]);
+    s.wire(r.right, u["1"]); s.wire(r.left, [150, u["1"][1]]); s.word("SIG_A", 160, u["1"][1] - 1, OWN.name);
+    // A not-fitted cross over R1, its strokes 6.2 pt long.
+    s.line(203.8, 101.8, 208.2, 106.2, OWN.name, 0.36, 9700); s.line(203.8, 106.2, 208.2, 101.8, OWN.name, 0.36, 9701);
+    for (let i = 0; i < notes; i++) s.word("NOTE", 600, 400 + i * 8, OWN.text, 6);
+    return s.page;
+  };
+  const crossed = read => plain((read.crossed ?? []).map(entry => entry.ref));
+  // Read alone, the larger lettering of the second page widens its windows and the cross no longer counts there.
+  const alone = [build(0), build(12)].map(page => k.readCircuitPageNetlist(page, 1, ROLES));
+  assert.notDeepEqual(crossed(alone[0]), crossed(alone[1]), "without one ruler the two pages read differently");
+  const pair = [build(0), build(12)];
+  k.shareCircuitPageScale(pair);
+  const [left, right] = pair.map(page => k.readCircuitPageNetlist(page, 1, ROLES));
+  assert.deepEqual(crossed(left), crossed(right));
+});
+
+test("案例 43 電阻的腳旁邊印著隔壁電晶體的腳號 5（閘極畫成導線、沒有腳）：電阻的腳只有 1 和 2，不是第 5 腳", () => {
+  const k = netlist(), s = sheet(), cx = 200;
+  s.line(cx - 1.2, 202, cx + 1.2, 202, OWN.body, 0.36, 9800); s.line(cx + 1.2, 202, cx + 1.2, 214, OWN.body, 0.36, 9800);
+  s.line(cx + 1.2, 214, cx - 1.2, 214, OWN.body, 0.36, 9800); s.line(cx - 1.2, 214, cx - 1.2, 202, OWN.body, 0.36, 9800);
+  s.line(cx, 198.2, cx, 202, OWN.pin); s.line(cx, 214, cx, 217.7, OWN.pin);
+  s.word("5", cx + 1.5, 199.3, OWN.text, 2.6); s.word("2", cx - 4.3, 218.5, OWN.text, 2.6);
+  s.word("R43", cx + 3.9, 208.6, OWN.text, 3.5);
+  const u = s.chip("U43", 300, 186, ["1"]);
+  s.wire([cx, 198.2], [cx, 190], u["1"]); s.wire([cx, 217.7], [cx, 230]);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.deepEqual(pinsOf(read, "R43"), ["1", "2"]);
+  assert.deepEqual(lineOf(read, "U43.1"), ["R43.1", "U43.1"]);
+});
+
+test("案例 39 一片電容板旁邊有兩片可以配：配法不只一種就不合併，不會三片變一顆", () => {
+  const k = netlist(), s = sheet();
+  // The left plate's pin points left; two plates on its right, their pins pointing right, 1 pt above and below its axis.
+  s.line(300, 99.2, 300, 100.8, OWN.body, 0.36, 9601); s.line(300, 100, 292, 100, OWN.pin);
+  s.line(302, 98.2, 302, 99.8, OWN.body, 0.36, 9602); s.line(302, 99, 310, 99, OWN.pin);
+  s.line(303.2, 100.2, 303.2, 101.8, OWN.body, 0.36, 9603); s.line(303.2, 101, 311.2, 101, OWN.pin);
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  assert.equal(read.stats.parts, 3, "three plates, not one part of three pins");
 });

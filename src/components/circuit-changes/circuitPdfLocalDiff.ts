@@ -7,7 +7,7 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
-import { circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, type CircuitLineNames, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
+import { circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, type CircuitLineNames, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
 /** One string of a page; the box is its top-left corner and size as fractions of the page (0–1). */
@@ -64,6 +64,11 @@ export interface CircuitLocalPageDiff {
   pins?: CircuitPinComparison;
   /** The drawing of this page pair could not be read at all (listed as 判讀有問題). */
   readFailed?: boolean;
+  /**
+   * With `readFailed`: the one side whose drawing was read, kept so its not-fitted crosses and power symbols still count
+   * and the finding names the side that failed (ChatGPT review 2026-12-02). No pin comparison without both.
+   */
+  oneSide?: { side: "base" | "work"; netlist: CircuitPageNetlist };
 }
 /** Value labels and not-fitted marks left without an explanation on each side: `key` as circuitLabelKey writes it. */
 export interface CircuitValueLeftovers { base: Array<{ key: string; item: CircuitDiffText }>; work: Array<{ key: string; item: CircuitDiffText }> }
@@ -537,9 +542,51 @@ interface HeldLabel { key: string; item: CircuitDiffText; tight: boolean; swayed
 /** How far around a label a part is looked at at all (page fractions). */
 const LABEL_SIGHT = 0.08;
 /** The parts, value labels and not-fitted marks of one sheet, with the parts around each label. */
+/**
+ * "NO STUFF" is one not-fitted mark though it holds a space, whether it comes as one text item or as "NO" and "STUFF"
+ * side by side: split into words, it was never seen as a mark (ChatGPT review, 2026-12-02).
+ */
+function joinNoStuff(items: readonly CircuitDiffText[]): CircuitDiffText[] {
+  const used = new Set<number>(), out: CircuitDiffText[] = [];
+  const sameLine = (a: CircuitDiffText, b: CircuitDiffText) => Math.abs(b.y + b.height - a.y - a.height) <= a.height * 0.3;
+  const follows = (a: CircuitDiffText, b: CircuitDiffText) => b.x >= a.x + a.width - a.height * 0.2 && b.x - a.x - a.width <= a.height * 1.2;
+  // A word of a sentence: letters only, three or more, not a Ref Des (1%, 0402 and R990 are no sentence).
+  const plain = (word: string) => /^[A-Z][A-Z:.,]{2,}$/i.test(word) && circuitTokenType(word.replace(/[:.,]$/, "")) !== "refdes";
+  // Two plain words with the mark (NOTE NO STUFF REQUIRED, ChatGPT review 2026-12-02) make a note, not a not-fitted mark;
+  // one beside it (COMMON) does not.
+  const inNote = (first: CircuitDiffText, last: CircuitDiffText, skip: ReadonlySet<number>, own: readonly string[]) =>
+    own.filter(plain).length + items.filter((other, at) => !skip.has(at) && sameLine(first, other) && (follows(other, first) || follows(last, other)))
+      .flatMap(other => collapse(other.str).split(" ")).filter(plain).length >= 2;
+  const box = (a: CircuitDiffText, b: CircuitDiffText) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y }; };
+  items.forEach((item, index) => {
+    if (used.has(index)) return;
+    const text = collapse(item.str), joined = text.replace(/\bNO[ _-]?STUFF\b/gi, "NOSTUFF");
+    if (/\bNOSTUFF\b/i.test(joined)) {
+      // Written as one word inside a note too (NOTE NOSTUFF REQUIRED): a note is split back into plain words.
+      const others = joined.split(" ").filter(word => word.toUpperCase() !== "NOSTUFF");
+      out.push(inNote(item, item, new Set([index]), others) ? { ...item, str: joined.replace(/\bNOSTUFF\b/gi, "NO STUFF") } : joined === text ? item : { ...item, str: joined });
+      return;
+    }
+    // "NO" ending one text and "STUFF" starting the next: as one item ("NO" / "STUFF"), after the Ref Des ("R990 NO" /
+    // "STUFF"), or before a value ("NO" / "STUFF COMMON").
+    const words = text.split(" ");
+    if (/^no$/i.test(words[words.length - 1])) {
+      const next = items.findIndex((other, at) => !used.has(at) && at !== index && /^stuff(\s|$)/i.test(collapse(other.str)) && sameLine(item, other) && follows(item, other));
+      const tail = next >= 0 ? collapse(items[next].str).split(" ").slice(1) : [];
+      if (next >= 0 && !inNote(item, items[next], new Set([index, next]), [...words.slice(0, -1), ...tail])) {
+        used.add(next);
+        out.push({ ...item, str: [...words.slice(0, -1), "NOSTUFF", ...tail].join(" "), ...box(item, items[next]) });
+        return;
+      }
+    }
+    out.push(item);
+  });
+  return out;
+}
+
 function readPartLabels(items: readonly CircuitDiffText[]) {
   const parts: Array<{ refdes: string; item: CircuitDiffText }> = [], values: PartLabel[] = [], marks: PartLabel[] = [];
-  for (const item of items) for (const word of collapse(item.str).split(" ")) {
+  for (const item of joinNoStuff(items)) for (const word of collapse(item.str).split(" ")) {
     const name = circuitNameKey(word);
     if (!name) continue;
     if (name.type === "refdes") parts.push({ refdes: name.key, item });
@@ -1217,21 +1264,65 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     const parts = [...new Set(entries.map(entry => entry.ref).filter(other => other !== ref))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     const box = (side: "base" | "work") => { const bounds = boundsOf(entries.map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
     const officialBox = box("base"), workingBox = box("work");
-    return { category: "connectivity" as const, priority: "high" as const, certainty: "suspected" as const,
-      title: clip(`${ref} 兩版畫的腳不一樣，旁邊的接法跟著不同${parts.length ? `（${pinList(parts)}）` : ""}`, 280),
+    // Pin numbers guessed on either side (a resistor printed 1/3 in one drawing, unnumbered and guessed 1/2 in the other):
+    // the pins may be the same (ChatGPT review 2026-12-02).
+    const guessed = (["base", "work"] as const).some(side => (diff.netlists?.[side].pins ?? []).some(item => item.ref === ref && item.guessed));
+    return { category: "connectivity" as const, priority: guessed ? "medium" as const : "high" as const, certainty: guessed ? "unclear" as const : "suspected" as const,
+      title: clip(`${ref} 兩版畫的腳不一樣，旁邊的接法跟著不同${parts.length ? `（${pinList(parts)}）` : ""}${guessed ? "（有腳號是推測的，待確認）" : ""}`, 280),
       location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
       officialEvidence: clip(`基準版的 ${ref} 有這些腳：${shown(basePins.get(ref))}。`, 1900),
       workingEvidence: clip(`比對版的 ${ref} 有這些腳：${shown(workPins.get(ref))}。${parts.length ? `所以接在它旁邊的 ${pinList(parts)} 接法也不同。` : ""}`, 1900),
       suggestion: `${ref} 在兩版用了不同的符號（腳的名稱或數量不同，例如四腳的量測電阻畫成兩腳）。請確認這是故意的，並核對它旁邊的接線。`,
       officialBox, workingBox };
   });
-  return [...redrawnFindings, ...[...byPart].map(([ref, entries]) => {
+  // A pin only one drawing has, joined to something there, on a part both drawings have: only the pins both have are
+  // compared, so nothing else lists it (ChatGPT review, 2026-12-02). Unsure when the other page has pins whose number
+  // was not read (the pin may be there unnumbered).
+  // One finding per part, listing the pins each drawing has alone (four capacitors drawn with other pins made sixteen lines).
+  type Lonely = { pins: string[]; where: string[]; boxes: CircuitCropRect[]; unsure: boolean };
+  const lonelyByPart = new Map<string, { base?: Lonely; work?: Lonely }>();
+  for (const [side, other] of [["base", "work"], ["work", "base"]] as const) {
+    const own = diff.netlists?.[side], far = diff.netlists?.[other];
+    if (!own || !far) continue;
+    const farPins = side === "base" ? workPins : basePins;
+    for (const pin of own.pins ?? []) {
+      const theirs = farPins.get(pin.ref);
+      if (!theirs || theirs.has(pin.pin) || around.has(pin.ref)) continue;
+      const mates = (own.pins ?? []).filter(item => item.net === pin.net && item !== pin && farPins.has(item.ref)).map(item => `${item.ref}.${item.pin}`);
+      const names = (own.names ?? []).find(entry => entry.net === pin.net)?.names ?? [];
+      if (!mates.length && !names.length) continue;
+      // Unsure too when the other drawing's pins of this part were numbered by guess (an unnumbered pin 3 read as 1 or 2).
+      const unsure = (far.stats?.unnumberedPins ?? 0) > 0 || (far.pins ?? []).some(item => item.ref === pin.ref && item.guessed);
+      const entry = lonelyByPart.get(pin.ref) ?? {}, mine = entry[side] ?? { pins: [], where: [], boxes: [], unsure: false };
+      mine.pins.push(pin.pin); mine.boxes.push(pin.box); mine.unsure ||= unsure;
+      mine.where.push(`第 ${pin.pin} 腳${mates.length ? `和 ${pinList(mates)} 接在一起` : `接到線名 ${names.join("、")}`}`);
+      entry[side] = mine; lonelyByPart.set(pin.ref, entry);
+    }
+  }
+  const lonelyFindings: CircuitLocalFinding[] = [...lonelyByPart].map(([ref, entry]) => {
+    const numbers = (list?: Lonely) => list ? [...list.pins].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、") : "";
+    const unsure = Boolean(entry.base?.unsure || entry.work?.unsure);
+    const said = entry.base && entry.work ? `第 ${numbers(entry.base)} 腳只有基準版有，第 ${numbers(entry.work)} 腳只有比對版有` : entry.base ? `第 ${numbers(entry.base)} 腳只有基準版有` : `第 ${numbers(entry.work)} 腳只有比對版有`;
+    const box = (side: "base" | "work") => { const mine = entry[side]?.boxes, all = (diff.netlists?.[side].pins ?? []).filter(item => item.ref === ref).map(item => item.box); const bounds = boundsOf(mine?.length ? mine : all); return bounds && pad(bounds, 0.004); };
+    const evidence = (side: "base" | "work") => entry[side] ? `${side === "base" ? "基準版" : "比對版"}：${entry[side]!.where.join("；")}。`
+      : `${side === "base" ? "基準版" : "比對版"}的 ${ref} 沒有第 ${numbers(entry[side === "base" ? "work" : "base"])} 腳（讀到的腳：${shown((side === "base" ? basePins : workPins).get(ref))}）。`;
+    const officialBox = box("base"), workingBox = box("work");
+    return { category: "connectivity" as const, priority: unsure ? "medium" as const : "high" as const, certainty: unsure ? "unclear" as const : "suspected" as const,
+      title: clip(`${ref} ${said}${unsure ? "（另一版有讀不到腳號的腳，待確認）" : ""}`, 280),
+      location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+      officialEvidence: clip(evidence("base"), 1900), workingEvidence: clip(evidence("work"), 1900),
+      suggestion: unsure ? `另一版這頁有腳號讀不到的腳，${ref} 的這些腳可能其實有畫。請打開兩版核對。`
+        : entry.base && entry.work ? `${ref} 在兩版用了不同的腳（符號不同或腳號讀錯）。請放大兩邊的框核對。` : `請確認 ${ref} 的這些腳是不是漏畫或接錯了。`,
+      officialBox, workingBox };
+  });
+  return [...redrawnFindings, ...lonelyFindings, ...[...byPart].map(([ref, entries]) => {
     // No pin of the part where the other drawing has it: most likely another part carries this number there.
     const every = !(view.pins.agreeing[ref] > 0) && entries.length > 1, guessed = entries.some(entry => entry.guessed);
-    const pinName = (entry: CircuitPinDifference) => guessed ? "一端" : `第 ${entry.pin} 腳`;
+    // Each drawing's own pin number: a part numbered the other way round is pin 1 in one and pin 2 in the other (ChatGPT review 2026-12-02).
+    const pinName = (entry: CircuitPinDifference, side: "base" | "work") => guessed ? "一端" : `第 ${side === "work" ? entry.work.pin ?? entry.pin : entry.pin} 腳`;
     const describe = (side: "base" | "work") => entries.map(entry => {
       const part = entry[side], named = part.names.length ? `，線名 ${part.names.join("、")}` : "";
-      return `${pinName(entry)}${part.with.length ? `和 ${pinList(part.with)} 接在一起${named}` : part.names.length ? `只接到線名 ${part.names.join("、")}，沒有接到兩版都有的零件` : "沒有接到別的零件"}`;
+      return `${pinName(entry, side)}${part.with.length ? `和 ${pinList(part.with)} 接在一起${named}` : part.names.length ? `只接到線名 ${part.names.join("、")}，沒有接到兩版都有的零件` : "沒有接到別的零件"}`;
     }).join("；");
     const box = (side: "base" | "work") => { const bounds = boundsOf(entries.map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
     const officialBox = box("base"), workingBox = box("work");
@@ -1541,7 +1632,8 @@ export function summarizeCircuitLocalDiff(diff: CircuitLocalPageDiff, common?: C
 function readingFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
   const samePaint = diff.fullPaint?.state === "equal" && !diff.textChanges.length && !diff.regions.length && !diff.contentChanges?.length;
   if (samePaint) return [];
-  const problems = diff.readFailed ? { base: ["這一頁的圖讀不出來"], work: ["這一頁的圖讀不出來"] }
+  const failed = ["這一頁的圖讀不出來"], one = diff.oneSide;
+  const problems = diff.readFailed ? { base: one?.side === "base" ? circuitReadingProblems(one.netlist) : failed, work: one?.side === "work" ? circuitReadingProblems(one.netlist) : failed }
     : diff.netlists ? { base: circuitReadingProblems(diff.netlists.base), work: circuitReadingProblems(diff.netlists.work) } : null;
   if (!problems || (!problems.base.length && !problems.work.length)) return [];
   const said = (list: string[]) => list.length ? list.join("、") : "讀得到";
@@ -1570,6 +1662,22 @@ function pairFindings(diff: CircuitLocalPageDiff, names: CircuitLineNames | null
     const counterpart = baseAll.has(name) ? name : local ?? names.renamed.work[name]?.split("／").find(other => circuitPairPartners(other).length);
     const half = counterpart && onBase.has(counterpart) ? circuitPairPartners(counterpart).find(other => onBase.has(other)) : undefined;
     if (!counterpart || !half) continue;
+    // The other half drawn under another name, or none: its pins are joined the same way in the checked drawing, so the
+    // line is there (renamed lines are listed on their own; ChatGPT review, 2026-12-02).
+    // Every pin of that half the checked drawing has must agree and sit on one line apart from this one: two pins drawn
+    // but cut apart do not make the half (ChatGPT review 2026-12-02).
+    const halfNet = base.names.find(item => item.names.includes(half))?.net;
+    const key = (item: { ref: string; pin: string }) => `${item.ref}.${item.pin}`;
+    const differing = new Set((diff.pins?.differences ?? []).map(key)), workNet = new Map(work.pins.map(item => [key(item), item.net]));
+    // Pieces of one line drawn apart under one name are one line; a resistor numbered the other way round says nothing
+    // about which line its pin 1 is on (the comparison turned it), so the half's other pins decide (ChatGPT review 2026-12-02).
+    const sameLine = new Map<number, number>(), firstNamed = new Map<string, number>();
+    for (const item of work.names) for (const named of item.names) { const first = firstNamed.get(named); if (first === undefined) firstNamed.set(named, item.net); else if (!sameLine.has(item.net)) sameLine.set(item.net, sameLine.get(first) ?? first); }
+    const lineOf = (net: number | undefined) => net === undefined ? -1 : sameLine.get(net) ?? net;
+    const halfPins = halfNet === undefined ? [] : base.pins.filter(item => item.net === halfNet && workNet.has(key(item)));
+    const fixedPins = halfPins.filter(item => !circuitEitherWay(item.ref));
+    const halfNets = new Set((fixedPins.length ? fixedPins : halfPins).map(item => lineOf(workNet.get(key(item)))));
+    if (halfPins.length && !halfPins.some(item => differing.has(key(item))) && halfNets.size === 1 && !halfNets.has(lineOf(entry.net))) continue;
     seen.add(name);
     const pin = work.pins.find(item => item.net === entry.net);
     findings.push({ category: "connectivity", priority: "high", certainty: "suspected",
@@ -1609,7 +1717,7 @@ function sheetLinkFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentInd
  * copies the reference's style has them on every page (160 lines over the CPU module board, one per name, 2026-12-02).
  */
 function powerSymbolFindings(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
-  const marks = diff.netlists?.work.roundPower ?? [];
+  const marks = (diff.netlists?.work ?? (diff.oneSide?.side === "work" ? diff.oneSide.netlist : undefined))?.roundPower ?? [];
   if (!marks.length) return [];
   const names = [...new Set(marks.map(mark => mark.name))];
   const colourNote = (colour: string) => {

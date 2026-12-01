@@ -6,7 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
 import { readCircuitPageTexts } from "./circuitPdfPageText";
 import { compareCircuitNetlists } from "./circuitPdfNetlist";
-import { readCircuitPdfNetlist } from "./circuitPdfNetlistReader";
+import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
   circuitInkDifferenceShare, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
@@ -328,14 +328,19 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const content = textComparable ? diffCircuitPageContents(baseTexts, workTexts) : null;
     // 依腳位比對 (2026-12-01): which pins every line joins on each page, so a line named differently on one side but joining
     // the same pins is not reported, and a pin joined to other pins is. A page whose drawing cannot be read simply has none.
-    const netlists = await Promise.all([readCircuitPdfNetlist(base.pdf, base.page, signal), readCircuitPdfNetlist(work.pdf, work.page, signal)])
-      .then(([baseNetlist, workNetlist]) => ({ base: baseNetlist, work: workNetlist }))
-      .catch(error => { if (signal?.aborted) throw error; return null; });
+    // Each side read by itself: one drawing that cannot be read keeps the other's crosses and power symbols (ChatGPT review 2026-12-02).
+    // ... with one ruler for both pages, so they are read alike (ChatGPT review 2026-12-02).
+    const { base: baseNetlist, work: workNetlist } = await readCircuitPdfNetlistPair(base, work, signal);
+    const netlists = baseNetlist && workNetlist ? { base: baseNetlist, work: workNetlist } : null;
     // Kept whenever the drawing was read, so a page read too poorly can say so (判讀有問題).
-    const connections = netlists ? { netlists, pins: compareCircuitNetlists([netlists.base], [netlists.work]) } : { readFailed: true as const };
+    const read = baseNetlist ?? workNetlist;
+    const connections = netlists ? { netlists, pins: compareCircuitNetlists([netlists.base], [netlists.work]) }
+      : { readFailed: true as const, ...(read ? { oneSide: { side: baseNetlist ? "base" as const : "work" as const, netlist: read } } : {}) };
     // Values part by part, whichever way the page is compared (R3410: 2.21KΩ → 100KΩ, 2026-11-25); a part with a cross drawn
-    // over it is marked not fitted like one with NOPOP beside it (2026-12-01).
-    const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((netlists?.[side].crossed ?? []).map(entry => [entry.ref, entry.box]));
+    // over it is marked not fitted like one with NOPOP beside it (2026-12-01). Crosses count only when both drawings were
+    // read: the crosses of a drawing that could not be read are unknown, not absent (ChatGPT review 2026-12-02).
+    const drawn = Boolean(netlists?.base.roles.wire && netlists.base.roles.pin && netlists.work.roles.wire && netlists.work.roles.pin);
+    const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((drawn ? netlists![side].crossed ?? [] : []).map(entry => [entry.ref, entry.box]));
     const crossed = { base: crossedOn("base"), work: crossedOn("work") };
     const { changes: valueChanges, leftovers: valueLeftovers } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed) : { changes: [], leftovers: { base: [], work: [] } };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];

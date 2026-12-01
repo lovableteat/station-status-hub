@@ -204,10 +204,13 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * 12: lines compared by part pins (a line named differently that joins the same pins is not an error, a part pin joined
  * elsewhere is) and every round power symbol of the drawing being checked listed against the company's triangle standard
  * (2026-12-01). Every older report is listed again, free in the browser; human decisions stay in the history.
+ * 13: drawings read by the rules learned on the CPU module and checked with ChatGPT (2026-12-02): part words, ratings,
+ * power names, port words and line-end names; pins only one drawing has, one finding per part; the two pages of a pair
+ * read with one ruler that follows the lettering only beyond any drawing seen. Every older report is listed again.
  */
-export const CIRCUIT_LOCAL_METHOD = 12;
+export const CIRCUIT_LOCAL_METHOD = 13;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
-const CIRCUIT_LOCAL_RELIST_BELOW = 12;
+const CIRCUIT_LOCAL_RELIST_BELOW = 13;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&

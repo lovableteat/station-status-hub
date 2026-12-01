@@ -3,7 +3,7 @@
  * page text with the colour it is printed in (依腳位比對, 2026-12-01). Everything stays in the browser.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { readCircuitPageNetlist, type CircuitPageNetlist, type CircuitVectorDot, type CircuitVectorPage, type CircuitVectorSegment, type CircuitVectorText } from "./circuitPdfNetlist";
+import { readCircuitPageNetlist, shareCircuitPageScale, type CircuitPageNetlist, type CircuitVectorDot, type CircuitVectorPage, type CircuitVectorSegment, type CircuitVectorText } from "./circuitPdfNetlist";
 
 type Matrix = [number, number, number, number, number, number];
 const multiply = (m: Matrix, n: readonly number[]): Matrix => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
@@ -87,16 +87,18 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
       if (sub.length) subs.push(sub);
       const points = subs.flat();
       if (!points.length) continue;
-      const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
-      const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+      // Bounds by a loop: a path of 150,000 points overflowed Math.max(...points) (ChatGPT review, 2026-12-02).
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const [x, y] of points) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+      const w = maxX - minX, h = maxY - minY;
       // A junction dot: a small filled round shape.
       if (fill.has(paint) && (curves > 0 || points.length >= 8) && Math.max(w, h) <= 6 && Math.min(w, h) >= Math.max(w, h) * 0.6) {
-        dots.push({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, size: Math.max(w, h), colour: state.fill });
+        dots.push({ x: (minX + maxX) / 2, y: (minY + maxY) / 2, size: Math.max(w, h), colour: state.fill });
         continue;
       }
       // A small circle only outlined: the round power symbol the reference uses (the user's company draws a triangle).
       if (!fill.has(paint) && stroke.has(paint) && !state.dashed && curves > 0 && Math.max(w, h) >= 1.5 && Math.max(w, h) <= 9 && Math.min(w, h) >= Math.max(w, h) * 0.7) {
-        rings.push({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, size: Math.max(w, h), colour: state.stroke });
+        rings.push({ x: (minX + maxX) / 2, y: (minY + maxY) / 2, size: Math.max(w, h), colour: state.stroke });
       }
       if (!stroke.has(paint) || state.dashed) continue;
       const scale = Math.hypot(state.ctm[0], state.ctm[1]) || 1, path = index;
@@ -138,4 +140,17 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
 /** The connections one page of a PDF draws (see readCircuitPageNetlist). */
 export async function readCircuitPdfNetlist(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitPageNetlist> {
   return readCircuitPageNetlist(await readCircuitVectorPage(pdf, pageNumber, signal), pageNumber);
+}
+
+/**
+ * The two pages of a compared pair, read with one ruler (shareCircuitPageScale): each side's reading, or null when that
+ * side could not be read. Cancelling still stops it.
+ */
+export async function readCircuitPdfNetlistPair(base: { pdf: PDFDocumentProxy; page: number }, work: { pdf: PDFDocumentProxy; page: number }, signal?: AbortSignal) {
+  const pages = (await Promise.allSettled([readCircuitVectorPage(base.pdf, base.page, signal), readCircuitVectorPage(work.pdf, work.page, signal)]))
+    .map(result => result.status === "fulfilled" ? result.value : null);
+  signal?.throwIfAborted();
+  shareCircuitPageScale(pages.filter((page): page is CircuitVectorPage => page !== null));
+  const read = (page: CircuitVectorPage | null, pageNumber: number) => { if (!page) return null; try { return readCircuitPageNetlist(page, pageNumber); } catch { return null; } };
+  return { base: read(pages[0], base.page), work: read(pages[1], work.page) };
 }

@@ -109,6 +109,26 @@ test("a label rewritten in place is no change, part-number lines only count when
   assert.deepEqual(plain(changes.map(change => [change.kind, change.before?.str, change.after?.str])), [["changed", "9K1R2F-1-GP", "4.7Kohm"]]);
 });
 
+test("NO STUFF is one not-fitted mark however the PDF splits it, but not inside a note (ChatGPT review 2026-12-02)", () => {
+  const k = diffs();
+  const part = (name, x, y) => item(name, x, y, 0.011, 0.005);
+  const label = (text, x, y) => item(text, x, y + 0.006, 0.03, 0.005);
+  const refs = ["R951", "R952", "R953", "R954", "R955", "R956"], xs = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85];
+  const before = refs.flatMap((ref, i) => [part(ref, xs[i], 0.1), label("10KR2F-2-GP", xs[i], 0.1)]);
+  const after = [
+    part("R951", 0.1, 0.1), label("10Kohm", 0.1, 0.1), item("NO STUFF", 0.1, 0.118, 0.022, 0.005),
+    part("R952", 0.25, 0.1), label("10Kohm", 0.25, 0.1), item("NO", 0.25, 0.118, 0.006, 0.005), item("STUFF", 0.257, 0.118, 0.012, 0.005),
+    // The Ref Des and NO typed as one text, STUFF the next.
+    item("R953 NO", 0.4, 0.1, 0.018, 0.005), item("STUFF", 0.419, 0.1, 0.012, 0.005), label("10Kohm", 0.4, 0.1),
+    // A note under a part is no mark, also written NOSTUFF.
+    part("R954", 0.55, 0.1), label("10Kohm", 0.55, 0.1), item("NOTE NO STUFF REQUIRED", 0.55, 0.118, 0.06, 0.005),
+    part("R955", 0.7, 0.1), label("10Kohm", 0.7, 0.1), item("NOTE NOSTUFF REQUIRED", 0.7, 0.118, 0.06, 0.005),
+    // NO, then STUFF and a value in the next text.
+    item("R956 NO", 0.85, 0.1, 0.018, 0.005), item("STUFF COMMON", 0.869, 0.1, 0.03, 0.005), label("10Kohm", 0.85, 0.1)];
+  const changes = k.diffCircuitPartValues(before, after).filter(change => !change.unsure);
+  assert.deepEqual(plain(changes.map(change => [change.refdes, change.before, change.after])), [["R951", [], ["DNP"]], ["R952", [], ["DNP"]], ["R953", [], ["DNP"]], ["R956", [], ["DNP"]]]);
+});
+
 test("values are compared part by part, a label between two parts is left out, and fitted or not needs a sure answer", () => {
   const k = diffs();
   const part = (name, x, y) => item(name, x, y, 0.011, 0.005);

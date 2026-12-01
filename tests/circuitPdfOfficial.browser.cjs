@@ -304,7 +304,7 @@ async function managerFits(page, label) {
           reviewedAt: i < 40 ? at : '', reviewedBy: i < 40 ? 'QA' : '' };
       });
       await saveCircuitPdfAiReview('series:qa', { ...source, id: crypto.randomUUID(), createdAt: at, updatedAt: at,
-        summary: 'QA 密集頁 248 個網名', local: { ...source.local, method: 12, fullPaint: 'different', graphicsComparable: true, changed: 248, omitted: 208 },
+        summary: 'QA 密集頁 248 個網名', local: { ...source.local, method: 13, fullPaint: 'different', graphicsComparable: true, changed: 248, omitted: 208 },
         findings: findings.slice(0, 40), additionalLocalFindings: findings.slice(40) }, 0);
     });
     await aiButton.click();
