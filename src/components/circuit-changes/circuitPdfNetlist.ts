@@ -982,10 +982,11 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     // A resistor's or capacitor's two pins are 1 and 2: another number by one of them is a neighbour's (pin 5 of a
     // transistor whose gate is drawn as a wire gave a resistor a pin 5 on the user's E1.S sheet, 2026-12-02), read as none.
     const plainTwo = symbol.pins.length === 2 && circuitEitherWay(name.key);
-    // A number read on two pins of one part belongs to neither for sure (a real 1 and a neighbour's 1: ChatGPT review 2026-12-02).
-    const seen = new Map<string, number>();
-    for (const item of symbol.pins) if (item.number) seen.set(item.number, (seen.get(item.number) ?? 0) + 1);
-    const numberOf = (item: Pin) => (plainTwo && item.number && item.number !== "1" && item.number !== "2") || (seen.get(item.number) ?? 0) > 1 ? "" : item.number;
+    // The same number on both pins of a two-pin part belongs to neither for sure (a real 1 and a neighbour's 1: ChatGPT
+    // review 2026-12-02). Parts with more pins keep theirs: the reference repeats numbers across a connector's rows, and
+    // dropping them left 36 pins of one sheet unnumbered.
+    const twin = symbol.pins.length === 2 && Boolean(symbol.pins[0].number) && symbol.pins[0].number === symbol.pins[1].number;
+    const numberOf = (item: Pin) => (plainTwo && item.number && item.number !== "1" && item.number !== "2") || twin ? "" : item.number;
     const unnumbered = symbol.pins.filter(item => !numberOf(item));
     const guessable = symbol.pins.length === 2 && unnumbered.length > 0 && !POLARISED.test(name.key);
     const have = symbol.pins.map(numberOf).find(Boolean);
