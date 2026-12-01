@@ -454,8 +454,17 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
       return !symbol?.pins.some(item => Math.abs(item.outer[1] - s.y1) < 1);
     });
   };
+  // A word sitting on a line other than the part's own is that line's name, though it lines up under the part's words:
+  // an off-page name on a sensor's data line just under a capacitor's NO STUFF on the reference CPU module (2026-12-02).
+  const onForeignWire = (text: CircuitVectorText, symbol: PartSymbol | undefined) => {
+    const [cx] = centre(text);
+    return wireGrid.near(cx, text.y1 + 0.75, 1.5).some(index => {
+      const s = wires[index];
+      return Math.abs(s.y1 - s.y2) < 0.05 && s.y1 >= text.y1 - 0.5 && cx >= Math.min(s.x1, s.x2) && cx <= Math.max(s.x1, s.x2) && !symbol?.pins.some(item => Math.abs(item.outer[1] - s.y1) < 1);
+    });
+  };
   const stacked = (upper: CircuitVectorText, lower: CircuitVectorText, symbol?: PartSymbol) => !upper.rotated && !lower.rotated && lower.y0 >= upper.y1 - 1 && lower.y0 - upper.y1 <= Math.max(2, upper.size * 0.9)
-    && Math.min(upper.x1, lower.x1) - Math.max(upper.x0, lower.x0) > -Math.max(2, upper.size) && !parted(upper, lower, symbol);
+    && Math.min(upper.x1, lower.x1) - Math.max(upper.x0, lower.x0) > -Math.max(2, upper.size) && !parted(upper, lower, symbol) && !onForeignWire(lower, symbol);
   const besideRef = (ref: CircuitVectorText, text: CircuitVectorText) => !ref.rotated && !text.rotated && Math.abs(ref.y1 - text.y1) <= Math.max(1, ref.size * 0.3)
     && Math.max(text.x0 - ref.x1, ref.x0 - text.x1) >= -0.5 && Math.max(text.x0 - ref.x1, ref.x0 - text.x1) <= Math.max(3, ref.size * 1.5);
   // Printed in the Ref Des's own colour: a column of off-page names in red under a black Ref Des is not the part's.

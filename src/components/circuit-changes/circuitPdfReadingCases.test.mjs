@@ -497,3 +497,15 @@ test("案例 32 容值正下方的電壓（0.1uF 下面的 16V）是那顆電容
   const read = k.readCircuitPageNetlist(s.page, 106, ROLES);
   assert.deepEqual(namesOf(read, "U8.1"), ["DATA_LINE"]);
 });
+
+test("案例 33 線名坐在一條線上、剛好排在電容那一列（… NO STUFF）正下方：坐在別的線上的字是那條線的名字，不是電容的字", () => {
+  const k = netlist(), s = sheet();
+  s.resistor("C11", 300, 120, { refAt: [286, 116] });
+  s.word("0.1uF", 299, 116); s.word("16V", 302, 120.4); s.word("10%", 302, 124.8); s.word("NO STUFF", 302, 129.2);
+  // A sensor's data line passes under the column, its name sitting on the line right below NO STUFF.
+  const u = s.chip("U9", 380, 130.6, ["4"]);
+  s.wire([250, 134.6], u["4"]);
+  s.word("SENSOR_DATA", 310, 133.6);
+  const read = k.readCircuitPageNetlist(s.page, 156, ROLES);
+  assert.deepEqual(namesOf(read, "U9.4"), ["SENSOR_DATA"]);
+});
