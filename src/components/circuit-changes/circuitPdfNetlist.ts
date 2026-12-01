@@ -663,10 +663,10 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
   // The labels of the same row decide for that row; a row without such a label follows the sheet only when at least three
   // labels and four in five agree, so one far resistor printed the other way round does not turn a dense row (ChatGPT
   // review, 2026-12-02).
-  const evidence: Array<{ y0: number; y1: number; opposite: boolean }> = [];
+  const evidence: Array<{ y0: number; y1: number; opposite: boolean; side: string; kind: string }> = [];
   for (const list of byRef.values()) {
     const near = list.filter(pair => pair.gap <= 10 * reach), side = near.length === 1 ? numberSide.get(near[0].shape) : undefined;
-    if (side && (near[0].side === "left" || near[0].side === "right")) { const symbol = symbols.get(near[0].shape)!; evidence.push({ y0: symbol.y0, y1: symbol.y1, opposite: near[0].side !== side }); }
+    if (side && (near[0].side === "left" || near[0].side === "right")) { const symbol = symbols.get(near[0].shape)!; evidence.push({ y0: symbol.y0, y1: symbol.y1, opposite: near[0].side !== side, side: near[0].side, kind: near[0].kind }); }
   }
   const opposite = evidence.filter(entry => entry.opposite).length, sheetWide = opposite >= 3 && opposite >= evidence.length * 0.8;
   const facing = (shape: string) => {
@@ -689,9 +689,14 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     const total = [...sides.values()].reduce((sum, n) => sum + n, 0), [side, n] = [...sides].sort((a, b) => b[1] - a[1])[0];
     if (n >= 3 && n >= total * 0.6) usual.set(kind, side);
   }
-  // A row with labels of its own to go by keeps them: the sheet's habit does not move its numbers (ChatGPT review 2026-12-02).
-  const rowDecided = (shape: string) => { const symbol = symbols.get(shape)!; return evidence.some(entry => entry.y0 < symbol.y1 && symbol.y0 < entry.y1); };
-  for (const pair of pairs) { const side = usual.get(pair.kind); if (side && !rowDecided(pair.shape)) pair.score *= pair.side === side ? 0.9 : 1.1; }
+  // A row with clear labels of its own goes by their side; the sheet's habit only where a row has none (ChatGPT review
+  // 2026-12-02: one label on the pin-number side in a dense row, three the other way in other rows).
+  const rowSide = (shape: string, kind: string) => {
+    const symbol = symbols.get(shape)!, row = evidence.filter(entry => entry.kind === kind && entry.y0 < symbol.y1 && symbol.y0 < entry.y1);
+    const left = row.filter(entry => entry.side === "left").length, right = row.length - left;
+    return left > right ? "left" : right > left ? "right" : undefined;
+  };
+  for (const pair of pairs) { const side = rowSide(pair.shape, pair.kind) ?? usual.get(pair.kind); if (side) pair.score *= pair.side === side ? 0.9 : 1.1; }
   pairs.sort((a, b) => a.score - b.score);
   const owner = new Map<number, string>(), label = new Map<string, number>();
   for (const pair of pairs) { if (label.has(pair.shape) || owner.has(pair.ref)) continue; label.set(pair.shape, pair.ref); owner.set(pair.ref, pair.shape); }
