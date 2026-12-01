@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/audits/2026-10-03-permission-boundary-rollout.md`；程式參考基準：`e1ebd194ec6d30d06a82b4b008f1d181d1582b4f`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/audits/2026-10-03-permission-boundary-rollout.md`；程式參考基準：`c13ff0d03b334753d0d5d12026332c4bdf447120`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Permission Boundary Rollout and Containment
 
