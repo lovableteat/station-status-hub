@@ -406,3 +406,94 @@ test("案例 25 同一個字在同一個位置印兩次（官方 CPU 板的球�
   const read = await reader.readCircuitVectorPage({ getPage: async () => page }, 1);
   assert.deepEqual(plain(read.texts.map(text => text.str)), ["D3", "G3", "D3"], "the same word elsewhere stays");
 });
+
+test("案例 26 圓圈電源符號的名字剛好掛在一條訊號線正下方：是電源符號那條線的名字，不是訊號線的", () => {
+  const k = netlist(), s = sheet();
+  const signal = s.chip("U4", 185, 144, ["2"]), power = s.chip("U3", 80, 192, ["1"]);
+  s.wire([27, 148], signal["2"]); s.word("SIG_SCL", 100, 147);
+  // The power symbol's line comes up from U3 and ends 11 pt under the signal; its name hangs 1 pt under the signal line.
+  s.wire(power["1"], [58, 196], [58, 159]);
+  s.word("PWR_STBY", 50, 153);
+  const read = k.readCircuitPageNetlist(s.page, 104, ROLES);
+  assert.deepEqual(namesOf(read, "U3.1"), ["PWR_STBY"]);
+  assert.deepEqual(namesOf(read, "U4.2"), ["SIG_SCL"]);
+});
+
+test("案例 27 接地符號的 GND 剛好排在電容標示字（0.1uF、16V、10%、NO STUFF）那一列下面：GND 是接地符號的名字，不是電容的字", () => {
+  const k = netlist(), s = sheet();
+  // The number, then its value beside it heading a column of its own (as the reference prints its capacitors).
+  const c = s.resistor("C9", 300, 100, { refAt: [290, 96] });
+  s.word("0.1uF", 299, 96); s.word("16V", 302, 100.4); s.word("10%", 302, 104.8); s.word("NO STUFF", 302, 109.2);
+  s.wire(c.left, [260, 100]); s.word("SIG_X", 265, 99, OWN.name);
+  // The right pin goes down to a ground symbol whose GND lines up under the capacitor's words.
+  s.wire(c.right, [332, 100], [332, 106]);
+  s.line(327, 107, 337, 107, OWN.body, 0.36, 7100); s.line(328.5, 108.4, 335.5, 108.4, OWN.body, 0.36, 7100);
+  s.word("GND", 322, 113.6);
+  const read = k.readCircuitPageNetlist(s.page, 104, ROLES);
+  assert.deepEqual(namesOfPart(read, "C9"), ["GND", "SIG_X"]);
+});
+
+test("案例 28 上下疊放的晶片：編號印在自己上方、中間隔著型號、封裝、NO STUFF 幾行；下一顆的編號雖然離這顆外框更近，還是下一顆的", () => {
+  const k = netlist(), s = sheet();
+  const box = (x, y, numbers) => {
+    const id = 8000 + y;
+    s.line(x, y, x + 40, y, OWN.body, 0.36, id); s.line(x + 40, y, x + 40, y + 30, OWN.body, 0.36, id); s.line(x + 40, y + 30, x, y + 30, OWN.body, 0.36, id); s.line(x, y + 30, x, y, OWN.body, 0.36, id);
+    numbers.forEach((number, i) => { const py = y + 4 + i * 7.2; s.line(x, py, x - 14, py, OWN.pin); s.word(number, x - 9, py - 0.8, OWN.text, 3.5); });
+  };
+  box(300, 100, ["1", "2", "3"]); box(300, 160, ["1", "2", "3"]);
+  for (const [ref, baseline] of [["U50", 84], ["U51", 144]]) { s.word(ref, 300, baseline); s.word("TEMP_IC", 300, baseline + 4.4); s.word("SOT23_8", 300, baseline + 8.8); s.word("NO STUFF", 300, baseline + 13.2); }
+  const read = k.readCircuitPageNetlist(s.page, 106, ROLES);
+  const rows = ref => plain(read.pins.filter(pin => pin.ref === ref).map(pin => pin.box.y * s.page.height < 140 ? "upper" : "lower"));
+  assert.deepEqual(rows("U50"), ["upper", "upper", "upper"]);
+  assert.deepEqual(rows("U51"), ["lower", "lower", "lower"]);
+});
+
+test("案例 29 型號（NCT3936U、PJT7828）和元件裡的小字端子名（T1、T2）長得像零件編號，但都不是", () => {
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  for (const word of ["NCT3936U", "PJT7828"]) assert.notEqual(local.circuitTokenType(word), "refdes", word);
+  for (const word of ["U75", "LED12", "RS9", "TP7"]) assert.equal(local.circuitTokenType(word), "refdes", word);
+  const s = sheet();
+  s.resistor("R1", 100, 100); s.resistor("R2", 200, 100); s.resistor("R3", 300, 100);
+  // A shunt drawn without its number nearby, its sense terminals marked in tiny letters beside it.
+  s.resistor("", 400, 100);
+  s.page.texts.push({ str: "T1", colour: OWN.text, size: 1.4, rotated: false, x0: 399, x1: 401, y0: 103, y1: 104.4 });
+  const read = k.readCircuitPageNetlist(s.page, 15, ROLES);
+  assert.deepEqual(plain([...new Set(read.pins.map(pin => pin.ref))].sort()), ["R1", "R2", "R3"]);
+});
+
+test("案例 30 一個線尾只印一個名字：跨頁名字離自己的箭頭 14 點、離旁邊接地符號的線尾只有 9 點，接地符號那裡已經有 GND，跨頁名字回到自己的線尾", () => {
+  const k = netlist(), s = sheet();
+  // An off-page line from U6 ending at 97.2 (its arrow), its name printed well past the arrow.
+  const u = s.chip("U6", 170, 66, ["1"]);
+  s.wire(u["1"], [97.2, 70]);
+  s.word("OFFPAGE_SIGNAL_DATA_A", 39.1, 70.8, OWN.name, 3.5);
+  // R5's line goes down to a ground symbol whose GND sits just over that name.
+  const r = s.resistor("R5", 97, 50.5);
+  s.wire(r.left, [81.6, 50.5], [81.6, 58.3]);
+  s.word("GND", 78.1, 66.1, OWN.text, 3.5);
+  const read = k.readCircuitPageNetlist(s.page, 106, ROLES);
+  assert.deepEqual(namesOf(read, "U6.1"), ["OFFPAGE_SIGNAL_DATA_A"]);
+  assert.ok(namesOfPart(read, "R5").includes("GND") && !namesOfPart(read, "R5").includes("OFFPAGE_SIGNAL_DATA_A"));
+});
+
+test("案例 31 電容那一列中間的 16V 旁邊剛好有一個線尾：夾在 0.1uF 和 10% 中間，還是電容的耐壓，不是那條線的名字", () => {
+  const k = netlist(), s = sheet();
+  const c = s.resistor("C10", 400, 100, { refAt: [390, 96] });
+  s.word("0.1uF", 399, 96); s.word("16V", 402, 100.4); s.word("10%", 402, 104.8);
+  s.wire(c.left, [360, 100]); s.wire(c.right, [450, 100]);
+  // A short line from below ends right in front of the 16V.
+  const u = s.chip("U7", 470, 120, ["1"]);
+  s.wire(u["1"], [410, 124], [410, 103.5]);
+  const read = k.readCircuitPageNetlist(s.page, 27, ROLES);
+  assert.ok(!read.names.some(entry => entry.names.includes("16V")), plain(read.names.map(entry => entry.names.join("/"))).join(" | "));
+});
+
+test("案例 32 容值正下方的電壓（0.1uF 下面的 16V）是那顆電容的耐壓：就算它剛好坐在一條線上、編號又配錯，也不是線名", () => {
+  const k = netlist(), s = sheet();
+  const u = s.chip("U8", 300, 96, ["1"]);
+  s.wire([150, 100], u["1"]); s.word("DATA_LINE", 160, 99, OWN.name);
+  // A capacitor's value and rating printed over that line, far from any number.
+  s.word("0.1uF", 220, 94.6); s.word("16V", 220, 99);
+  const read = k.readCircuitPageNetlist(s.page, 106, ROLES);
+  assert.deepEqual(namesOf(read, "U8.1"), ["DATA_LINE"]);
+});

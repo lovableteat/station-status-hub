@@ -396,12 +396,53 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     for (const box of [symbol, symbol.outline]) { grow(box, s.x1, s.y1); grow(box, s.x2, s.y2); }
   });
   for (const symbol of symbols.values()) for (const item of symbol.pins) for (const [x, y] of [item.outer, item.inner]) grow(symbol, x, y);
-  const refTexts = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && circuitTokenType(text.str) === "refdes");
-  const owners = assignRefs(page.texts, refTexts, symbols), takenRefs = new Set(owners.keys());
+  // A word shaped like a Ref Des at under half the size of the sheet's Ref Des is a label inside a symbol: the T1 / T2
+  // terminals of a four-terminal shunt, printed at 1.4 pt among 4.1 pt numbers on the reference CPU module (2026-12-02).
+  const refShaped = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && circuitTokenType(text.str) === "refdes");
+  const refSize = refShaped.map(({ text }) => text.size).sort((a, b) => a - b)[Math.floor(refShaped.length / 2)] ?? 0;
+  const refTexts = refShaped.filter(({ text }) => text.size >= refSize * 0.5);
+  // Each Ref Des with the words printed under or over it (value, package, NO STUFF), up to a line's name sitting on a
+  // wire: OrCAD sets the whole block against its part. A column of sensors, each number over a four-line block, put the
+  // next sensor's number nearer the box than its own (on the reference CPU module, 2026-12-02).
+  const refIndexes = new Set(refTexts.map(({ index }) => index));
+  const onWire = (text: CircuitVectorText) => { const [cx] = centre(text); return wireGrid.near(cx, text.y1 + 0.75, 1.5).some(index => { const s = wires[index]; return Math.abs(s.y1 - s.y2) < 0.05 && s.y1 >= text.y1 - 0.5 && cx >= Math.min(s.x1, s.x2) && cx <= Math.max(s.x1, s.x2); }); };
+  const blocks = new Map<number, Box>();
+  for (const { text, index } of refTexts) {
+    const block = { x0: text.x0, y0: text.y0, x1: text.x1, y1: text.y1 };
+    if (!text.rotated) for (const downward of [true, false]) {
+      let current = text;
+      for (let step = 0; step < 4; step++) {
+        const next = page.texts.find((other, at) => other.colour === text.colour && !other.rotated
+          && (downward ? other.y0 >= current.y1 - 1 && other.y0 - current.y1 <= Math.max(2, current.size * 0.9) : current.y0 >= other.y1 - 1 && current.y0 - other.y1 <= Math.max(2, other.size * 0.9))
+          && Math.min(current.x1, other.x1) - Math.max(current.x0, other.x0) > -Math.max(2, current.size) && !refIndexes.has(at) && !usedTexts.has(at) && other !== current && !onWire(other));
+        if (!next) break;
+        grow(block, next.x0, next.y0); grow(block, next.x1, next.y1); current = next;
+      }
+    }
+    blocks.set(index, block);
+  }
+  const owners = assignRefs(page.texts, refTexts, symbols, blocks), takenRefs = new Set(owners.keys());
+  // Free wire ends (off-page connectors, power symbols), for the names printed there.
+  const freeEnds: Array<{ x: number; y: number; wire: number }> = [];
+  // Only a pin of a part with a Ref Des closes a line's end: the stem of a ground or power symbol drawn in one ink with
+  // the parts reads as a pin too, and the name under the symbol belongs to that line (AGND under the reference's caps).
+  const partPins = pins.filter(item => item.shape && symbols.get(item.shape)?.ref);
+  wires.forEach((s, index) => { for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) if (wireGrid.near(x, y).length === 1 && !partPins.some(item => dist(item.outer[0], item.outer[1], x, y) <= TOL)) freeEnds.push({ x, y, wire: index }); });
   // The words printed with a Ref Des (value, package, notes: one under another, or beside it on its line) belong to the
   // part and are never line names: SHORT_PIN under VB5 named four lines of the user's CPU module sheet as one (2026-12-01).
+  // A power name just past the end of a line is its power symbol's, though it lines up under a part's words: the GND of a
+  // ground symbol under a capacitor's NO STUFF on the reference CPU module (2026-12-02).
   const partLabels = new Set<number>();
-  const free = (index: number) => !usedTexts.has(index) && !takenRefs.has(index) && !partLabels.has(index);
+  // A rating in the middle of a capacitor's column (16V between 0.1uF and 10%) is the capacitor's, though a line ends
+  // near it (2026-12-02).
+  const powerWords = new Map<number, boolean>();
+  const sandwiched = (index: number) => { const text = page.texts[index]; return [true, false].every(downward => page.texts.some((other, at) => at !== index && other.colour === text.colour && (downward ? stacked(text, other) : stacked(other, text)))); };
+  const atPowerSymbol = (index: number) => {
+    let power = powerWords.get(index);
+    if (power === undefined) { const text = page.texts[index]; power = RAIL.test(text.str.trim().toUpperCase()) && freeEnds.some(end => endGap(text, end, wires) <= 10) && !sandwiched(index); powerWords.set(index, power); }
+    return power;
+  };
+  const free = (index: number) => !usedTexts.has(index) && !takenRefs.has(index) && !partLabels.has(index) && !atPowerSymbol(index);
   // The words of one part are never parted by a line other than the part's own: a line's name printed on the line just
   // above a resistor's number is the line's (a filter line's name over R53 on the reference CPU module; R51's
   // own line runs between its number and its package and does not part them, 2026-12-01).
@@ -441,12 +482,12 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
       }
     }
   }
-  // Free wire ends (off-page connectors, power symbols), for the names printed there.
-  const freeEnds: Array<{ x: number; y: number; wire: number }> = [];
-  // Only a pin of a part with a Ref Des closes a line's end: the stem of a ground or power symbol drawn in one ink with
-  // the parts reads as a pin too, and the name under the symbol belongs to that line (AGND under the reference's caps).
-  const partPins = pins.filter(item => item.shape && symbols.get(item.shape)?.ref);
-  wires.forEach((s, index) => { for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) if (wireGrid.near(x, y).length === 1 && !partPins.some(item => dist(item.outer[0], item.outer[1], x, y) <= TOL)) freeEnds.push({ x, y, wire: index }); });
+  // A voltage printed straight under a capacitance in one column (0.1uF over 16V) is that capacitor's rating, whichever
+  // part its number went to: 16V named lines next to rows of decoupling capacitors on the reference CPU module (2026-12-02).
+  page.texts.forEach((text, index) => {
+    if (!free(index) || !/^\d+(\.\d+)?V$/i.test(text.str.trim())) return;
+    if (page.texts.some(upper => upper.colour === text.colour && /^\d+(\.\d+)?[pnuµ]F$/i.test(upper.str.trim()) && Math.abs(upper.x0 - text.x0) <= 2 && upper.y1 <= text.y0 + 1 && text.y0 - upper.y1 <= 2)) partLabels.add(index);
+  });
   // Inside the outline of a named part with several pins (an IC, a connector) words are its pin names, not line names.
   const outlines = [...symbols.values()].filter(symbol => symbol.ref && symbol.pins.length >= 3).map(symbol => symbol.outline);
   // Ref Des printed for parts: words shaped like one, outside the outline of a part with many pins and away from its pins
@@ -488,7 +529,7 @@ function sideOf(text: Box, box: Box) {
  * that are clearly one part's; and a part left without a label takes one back along the row when that frees a label for
  * the part at the row's end.
  */
-function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitVectorText; index: number }>, symbols: Map<string, PartSymbol>) {
+function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitVectorText; index: number }>, symbols: Map<string, PartSymbol>, blocks?: ReadonlyMap<number, Box>) {
   type Pair = { gap: number; ref: number; shape: string; side: string; kind: string; score: number };
   const kindOf = (symbol: PartSymbol) => symbol.pins.length > 2 ? "many" : symbol.y1 - symbol.y0 > symbol.x1 - symbol.x0 ? "upright" : "flat";
   const byRef = new Map<number, Pair[]>();
@@ -502,7 +543,11 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     for (const [shape, symbol] of symbols) {
       // A resistor, capacitor or test point number never names a part with many pins (TP70 named a 238-pin connector).
       if (symbol.pins.length > 4 && FEW_PINS.test(text.str.trim().toUpperCase())) continue;
-      const gap = boxGap(text, symbol);
+      // A chip's whole block counts (its number over its type and package); for a resistor or capacitor only its number
+      // does, as its words run down beside the next part (a capacitor took the resistor beside it when they counted,
+      // 2026-12-02).
+      const chip = symbol.pins.length >= 3 && !FEW_PINS.test(text.str.trim().toUpperCase());
+      const gap = boxGap(chip ? blocks?.get(index) ?? text : text, symbol);
       if (gap > REF_REACH) continue;
       const list = byRef.get(index) ?? [];
       list.push({ gap, ref: index, shape, side: sideOf(text, symbol), kind: kindOf(symbol), score: gap });
@@ -568,15 +613,18 @@ function endGap(text: CircuitVectorText, end: { x: number; y: number; wire: numb
  * The line a name printed here belongs to: a wire it runs along (just above or beside it, within its span), a wire's free
  * end (off-page connectors, power symbols), or a pin's free end with no wire (a power symbol placed straight on a pin).
  */
-function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { end: boolean }): string | null {
+function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { end: boolean; ends?: Array<{ at: number; gap: number; wire: number }> }): string | null {
   const { wires, wireGrid, freeEnds, pins } = structure;
   const [cx, cy] = centre(text), half = (text.rotated ? text.x1 - text.x0 : text.y1 - text.y0) / 2;
   let target: string | null = null, nearest = Infinity;
   // A GND or P3V3 printed under its symbol names the line the symbol ends: a GND 4 pt above MON_CH1_P on the user's CPU
   // module sheet named that line (2026-12-01). The end of a line near it comes first.
+  // The line ends a name may be printed at, nearest first (one end prints one name: see readCircuitPageNetlist).
+  const endOptions = (limit: number) => freeEnds.map((end, at) => ({ at, gap: endGap(text, end, wires), wire: end.wire })).filter(option => option.gap <= limit).sort((a, b) => a.gap - b.gap);
+  const byEnd = (options: Array<{ at: number; gap: number; wire: number }>) => { if (how) { how.end = true; how.ends = options; } return wireKey(options[0].wire); };
   if (RAIL.test(text.str.trim().toUpperCase())) {
-    for (const end of freeEnds) { const gap = endGap(text, end, wires); if (gap <= NAME_END && gap < nearest) { nearest = gap; target = wireKey(end.wire); } }
-    if (target) { if (how) how.end = true; return target; }
+    const options = endOptions(NAME_END);
+    if (options.length) return byEnd(options);
   }
   // A name is printed beside its line, never across it, and OrCAD puts it on top of the line (the line just past its
   // baseline): with two lines 5 pt apart the lower line's name touches the upper line (the user's riser sheet, SCL_R /
@@ -593,9 +641,15 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
   }
   const beside = below ?? above;
   if (beside) { nearest = beside.gap; target = wireKey(beside.wire); }
-  if (!target) for (const end of freeEnds) {
-    const gap = endGap(text, end, wires);
-    if (gap <= NAME_END && gap < nearest) { nearest = gap; target = wireKey(end.wire); if (how) how.end = true; }
+  // A name hanging under a line, not sitting on it, is the name of a line end right by it: a round power symbol's
+  // standby rail name printed just under a signal passing over the symbol named that signal on the user's sheet (2026-12-02).
+  if (!below && above) {
+    const options = endOptions(8);
+    if (options.length) { nearest = options[0].gap; target = byEnd(options); }
+  }
+  if (!target) {
+    const options = endOptions(NAME_END);
+    if (options.length) { nearest = options[0].gap; target = byEnd(options); }
   }
   if (!target) for (const item of pins) {
     const gap = textGap(text, item.outer[0], item.outer[1]);
@@ -663,13 +717,23 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     }
     return false;
   };
-  const found: Array<{ name: string; root: string; end: boolean; size: number }> = [];
+  const found: Array<{ name: string; root: string; end: boolean; size: number; ends?: Array<{ at: number; gap: number; wire: number }> }> = [];
   for (const [index, text] of page.texts.entries()) {
     if (usedTexts.has(index) || takenRefs.has(index) || structure.partLabels.has(index) || text.colour === pinNameColour) continue;
     const name = lineNameOf(text, roles);
     if (!name || insideOutline(text, structure) || inPhrase(index)) continue;
-    const how = { end: false }, target = nameTarget(text, structure, how);
-    if (target) found.push({ name, root: nets.find(target), end: how.end, size: text.size });
+    const how: { end: boolean; ends?: Array<{ at: number; gap: number; wire: number }> } = { end: false }, target = nameTarget(text, structure, how);
+    if (target) found.push({ name, root: nets.find(target), end: how.end, size: text.size, ends: how.ends });
+  }
+  // One name to a line end, as a power symbol or an off-page connector prints one: the nearest pairs first, so an
+  // off-page name 14 pt past its own arrow and 9 pt from the stem of a ground symbol takes its own end once the
+  // symbol's GND has the stem (the user's sheet, 2026-12-02). A name with no other end near stays where it was.
+  const endPairs = found.flatMap((item, index) => (item.ends ?? []).map(option => ({ index, ...option }))).sort((a, b) => a.gap - b.gap);
+  const takenEnds = new Set<number>(), placed = new Set<number>();
+  for (const pair of endPairs) {
+    if (takenEnds.has(pair.at) || placed.has(pair.index)) continue;
+    takenEnds.add(pair.at); placed.add(pair.index);
+    found[pair.index].root = nets.find(wireKey(pair.wire));
   }
   // A title over a block of the sheet is printed far bigger than the line names (12V_MAIN at 3 times their size on the
   // reference CPU module, 2026-12-01): it names no line. Power names printed smaller than the rest stay (0V, GND).
@@ -1003,6 +1067,9 @@ const roleOf = (name: string, roles: [string[], string[]]) => { const tokens = r
  * SPI 之類的，你也要能夠做基本的檢查」): P named N on a pair the reference really draws as a pair, or SCL named SDA.
  */
 function busSwap(pair: Pick<CircuitLinePair, "base" | "work">, reference: ReadonlySet<string>): CircuitNameConflict | null {
+  // A line carrying three names or more is lines joined into one (sense lines drawn onto a rail on the user's sheet,
+  // 2026-12-02): which of its names is the swapped one cannot be told.
+  if (pair.base.length >= 3 || pair.work.length >= 3) return null;
   for (const base of pair.base) {
     const sign = polarity(base);
     if (!sign || !circuitPairPartners(base).some(partner => reference.has(partner))) continue;

@@ -311,6 +311,23 @@ test("company standard: a round power symbol on the checked drawing is listed wh
   assert.match(first.workingEvidence, /圓圈的電源符號，名字也是紅字/);
 });
 
+test("company standard: all round power symbols of a page are one finding that names each of them", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const page = circuit(OWN, ["A_NET", "B_NET", "C_NET"]);
+  const text = (str, cx, cy, colour) => page.texts.push({ str, colour, size: 5, rotated: false, x0: cx - str.length * 1.4, x1: cx + str.length * 1.4, y0: cy - 2.5, y1: cy + 2.5 });
+  page.rings = [];
+  [["DEV3_VSB", 600], ["DEV4_VSB", 650], ["DEV3_VSB", 700]].forEach(([name, x], index) => {
+    page.segments.push({ x1: x, y1: 300, x2: x, y2: 340, colour: OWN.wire, width: 0.5, path: 900 + index });
+    page.rings.push({ x, y: 296.4, size: 3, colour: "#000000" });
+    text(name, x, 290, "#000000");
+  });
+  const work = k.readCircuitPageNetlist(page, 3), base = k.readCircuitPageNetlist(circuit(REFERENCE, ["A_NET", "B_NET", "C_NET"]), 3);
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, fullPaint: { state: "equal" }, pages: { base: 3, work: 3 }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
+  const power = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.filter(finding => finding.title.startsWith("電源符號"));
+  assert.equal(power.length, 1);
+  assert.equal(power[0].title, "電源符號不是公司標準的三角形：DEV3_VSB、DEV4_VSB（這頁 3 個）");
+});
+
 test("a capacitor's two plates are one part with two pins, and values beside a line are not line names", () => {
   const k = service();
   const s = sheet(OWN);

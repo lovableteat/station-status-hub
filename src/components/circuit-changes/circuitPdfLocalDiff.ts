@@ -7,7 +7,7 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
-import { circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, type CircuitLineNames, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPowerMark, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
+import { circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, type CircuitLineNames, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
 /** One string of a page; the box is its top-left corner and size as fractions of the page (0–1). */
@@ -234,6 +234,11 @@ const NOT_REFDES = new Set(["GPIO", "GPI", "GPO", "ADC", "DAC", "AIN", "AOUT", "
 /** Capacitor dielectrics printed beside the value (X7R, X5R, X6S, C0G, NP0): never a Ref Des (X7R read as X7, 2026-12-01). */
 const DIELECTRIC = /^(X[5-8][A-Z]|Y5V|Z5U|C0G|NP0)$/;
 /**
+ * A maker's part number printed under a part (three or four letters and four or five digits, such as a sensor's type):
+ * read as Ref Des, the same type under six sensors made six parts of one name across a board (2026-12-02).
+ */
+const PART_NUMBER = /^[A-Z]{3,4}\d{4,5}[A-Z]?$/;
+/**
  * Pin and part names that look like net names, as one library or another writes them (the real E1.S redraw, 2026-11-24):
  * a pin with two functions (GND/PG, A0/NC, OE3#/SMB_CLK), a pin with a note (VDD(I2C-bus)), a pin number in front
  * (9_THM), no-connect pins (NC#35, NC_1), the exposed pad (THERMAL_PAD; E-Pad_1 … E-Pad_17 on the user's 0001.pdf were
@@ -244,7 +249,7 @@ const PIN_NAME = /[/()]|^\d+_|^NC([#_.]?\d+)?$|^(THERMAL|EXPOSED)_?PAD|^E-?PAD(_
 export function circuitTokenType(token: string): CircuitContentType | null {
   const word = token.trim().toUpperCase();
   if (word.length < 2 || !/[A-Z]/.test(word) || /^\d+(?:\.\d+)?$/.test(word)) return null;
-  if (REFDES.test(word) && !NOT_REFDES.has(word.match(/^[A-Z]+/)![0]) && !DIELECTRIC.test(word)) return "refdes";
+  if (REFDES.test(word) && !NOT_REFDES.has(word.match(/^[A-Z]+/)![0]) && !DIELECTRIC.test(word) && !PART_NUMBER.test(word)) return "refdes";
   return NET.test(word) && !PIN_NAME.test(word) ? "net" : "other";
 }
 
@@ -1600,25 +1605,28 @@ function sheetLinkFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentInd
 /**
  * 公司標準 (2026-12-01, owner: 「我們公司的標準是要使用上方黑色字體的那個電壓符號是那個三角形的…比對時必須抓出這種問題」): the drawing
  * being checked draws power with the company's triangle symbol. Every round one there (the reference's style, often copied
- * with its red name) is listed, one finding per power name, whatever the reference draws.
+ * with its red name) is listed whatever the reference draws: one finding per page naming them all, since a redraw that
+ * copies the reference's style has them on every page (160 lines over the CPU module board, one per name, 2026-12-02).
  */
 function powerSymbolFindings(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
-  const byName = new Map<string, CircuitPowerMark[]>();
-  for (const mark of diff.netlists?.work.roundPower ?? []) byName.set(mark.name, [...(byName.get(mark.name) ?? []), mark]);
+  const marks = diff.netlists?.work.roundPower ?? [];
+  if (!marks.length) return [];
+  const names = [...new Set(marks.map(mark => mark.name))];
   const colourNote = (colour: string) => {
     const [r, g, b] = [1, 3, 5].map(offset => parseInt(colour.slice(offset, offset + 2), 16));
     if (r + g + b < 120) return "";
     return r > 150 && g < 90 && b < 90 ? "，名字也是紅字（公司標準是黑字）" : "，名字也不是黑字（公司標準是黑字）";
   };
-  return [...byName].map(([name, marks]) => ({
+  const listed = names.length > 6 ? `${names.slice(0, 6).join("、")} 等 ${names.length} 個` : names.join("、");
+  return [{
     category: "net-name" as const, priority: "high" as const, certainty: "suspected" as const,
-    title: clip(`電源符號不是公司標準的三角形：${name}${marks.length > 1 ? `（這頁 ${marks.length} 個）` : ""}`, 280),
+    title: clip(`電源符號不是公司標準的三角形：${listed}${marks.length > 1 ? `（這頁 ${marks.length} 個）` : ""}`, 280),
     location: describeCircuitDiffPlace(marks[0].box),
     officialEvidence: "基準版不用照公司標準，這一項只檢查比對版。",
-    workingEvidence: clip(`${name} 畫成圓圈的電源符號${colourNote(marks[0].textColour)}。${marks.length > 1 ? `這一頁有 ${marks.length} 個，框的是第一個。` : ""}`, 1900),
-    suggestion: "公司標準：電源要用黑字的三角形電源符號（黑字、三角形的那種）。請把框內的圓圈電源符號換成三角形的。",
+    workingEvidence: clip(`${names.join("、")} 畫成圓圈的電源符號${colourNote(marks[0].textColour)}。${marks.length > 1 ? `這一頁共 ${marks.length} 個，框的是第一個。` : ""}`, 1900),
+    suggestion: "公司標準：電源要用黑字的三角形電源符號（黑字、三角形的那種）。請把這頁的圓圈電源符號都換成三角形的。",
     officialBox: null, workingBox: marks[0].box,
-  }));
+  }];
 }
 
 function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommonChanges | null | undefined, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
