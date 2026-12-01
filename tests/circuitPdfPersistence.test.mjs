@@ -182,7 +182,10 @@ test("248 local candidates survive the RPC and reload, including every source bo
   delete legacy.additionalLocalFindings;
   assert.ok(service.normalizeCircuitPdfAiReviewReport(legacy));
   assert.equal(service.isCircuitLocalReportOutdated(legacy), true);
-  assert.equal(service.isCircuitLocalReportOutdated({ ...legacy, local: { ...legacy.local, omitted: 0 } }), false);
+  // Method 12 (2026-12-01: lines compared by pins, round power symbols against the company standard) lists every older
+  // page again, complete or not; a complete report of the current method stays.
+  assert.equal(service.isCircuitLocalReportOutdated({ ...legacy, local: { ...legacy.local, omitted: 0 } }), true);
+  assert.equal(service.isCircuitLocalReportOutdated(input), false);
   assert.equal(service.normalizeCircuitPdfAiReviewReport({ ...input, additionalLocalFindings: [] }), null);
   assert.equal(service.normalizeCircuitPdfAiReviewReport({ ...input, additionalLocalFindings: [...input.additionalLocalFindings].reverse() }), null);
   const missing = { ...input };

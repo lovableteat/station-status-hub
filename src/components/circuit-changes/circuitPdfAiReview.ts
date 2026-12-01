@@ -201,11 +201,16 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * user's 0001.pdf). 9: recheck names, local artwork and complete default-color renders, including previously identical pages.
  * 10: preserve evidence for each category on densely populated sheets and bound generated evidence for storage.
  * 11: retain and locate all local candidates beyond the primary 40. A complete method-10 report needs no rerun.
+ * 12: lines compared by part pins (a line named differently that joins the same pins is not an error, a part pin joined
+ * elsewhere is) and every round power symbol of the drawing being checked listed against the company's triangle standard
+ * (2026-12-01). Every older report is listed again, free in the browser; human decisions stay in the history.
  */
-export const CIRCUIT_LOCAL_METHOD = 11;
+export const CIRCUIT_LOCAL_METHOD = 12;
+/** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
+const CIRCUIT_LOCAL_RELIST_BELOW = 12;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
-  && ((report.local?.method ?? 1) < 10 || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&
+  && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&
     (report.local?.omitted ?? 0) > (report.additionalLocalFindings?.length ?? 0)));
 export const isCircuitLocalReportOutdated = hasOldCircuitLocalEvidence;
 
@@ -228,6 +233,7 @@ function countedKinds(summary: CircuitLocalSummary) {
     [/^字改了/, count => `字改了 ${count} 個`], [/^比對版少了/, count => `少了 ${count} 個`], [/^比對版多了/, count => `多了 ${count} 個`],
     [/本頁只在.+讀到的(零件編號|線路名稱)/, count => `零件編號或線路名稱只在一邊 ${count} 個`], [/數值不一樣/, count => `數值不一樣 ${count} 項`],
     [/上件狀態不一樣/, count => `上件狀態不一樣 ${count} 項`], [/線或符號|線有一點點/, count => `線不一樣 ${count} 處`],
+    [/腳接的地方不一樣|接到的地方都不一樣|線名對不上/, count => `腳位接法不一樣 ${count} 項`], [/^電源符號不是公司標準/, count => `電源符號不合公司標準 ${count} 項`], [/^判讀有問題/, count => `判讀有問題 ${count} 項`], [/^差動對|訊號可能接反/, count => `匯流排基本檢查 ${count} 項`], [/^跨頁符號/, count => `跨頁符號 ${count} 項`],
   ];
   const matched = kinds.map(([pattern, words]) => { const count = counted.filter(finding => pattern.test(finding.title)).length; return { count, words: count ? words(count) : "" }; });
   const parts = matched.map(item => item.words).filter(Boolean);

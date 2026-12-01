@@ -1,0 +1,136 @@
+/**
+ * Reads what circuitPdfNetlist.ts needs from one PDF page: every straight stroke with its colour, junction dots, and the
+ * page text with the colour it is printed in (依腳位比對, 2026-12-01). Everything stays in the browser.
+ */
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { readCircuitPageNetlist, type CircuitPageNetlist, type CircuitVectorDot, type CircuitVectorPage, type CircuitVectorSegment, type CircuitVectorText } from "./circuitPdfNetlist";
+
+type Matrix = [number, number, number, number, number, number];
+const multiply = (m: Matrix, n: readonly number[]): Matrix => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+const apply = (m: readonly number[], x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const identity: Matrix = [1, 0, 0, 1, 0, 0];
+const hex = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : "#000000";
+
+function toSegment(px: number, py: number, s: { x1: number; y1: number; x2: number; y2: number }) {
+  const dx = s.x2 - s.x1, dy = s.y2 - s.y1, length2 = dx * dx + dy * dy;
+  const t = length2 ? Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / length2)) : 0;
+  return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
+}
+
+/** The strokes, dots and coloured text of one page, in points from the top left of the displayed page. */
+export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitVectorPage> {
+  const [{ OPS }, page] = await Promise.all([import("pdfjs-dist"), pdf.getPage(pageNumber)]);
+  signal?.throwIfAborted();
+  const viewport = page.getViewport({ scale: 1 });
+  const view = viewport.transform as unknown as Matrix;
+  const list = await page.getOperatorList();
+  signal?.throwIfAborted();
+  const segments: CircuitVectorSegment[] = [], dots: CircuitVectorDot[] = [], rings: CircuitVectorDot[] = [], drawn = new Set<string>();
+  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number }> = [];
+  type State = { ctm: Matrix; stroke: string; fill: string; width: number; dashed: boolean };
+  let state: State = { ctm: identity, stroke: "#000000", fill: "#000000", width: 1, dashed: false };
+  const stack: State[] = [];
+  let fontSize = 0, textMatrix: Matrix = identity, lineMatrix: Matrix = identity, leading = 0, annotation = false;
+  const fill = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const stroke = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const textOps = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+  for (let index = 0; index < list.fnArray.length; index++) {
+    const fn = list.fnArray[index], args = list.argsArray[index] ?? [];
+    if (fn === OPS.beginAnnotation) { annotation = true; continue; }
+    if (fn === OPS.endAnnotation) { annotation = false; continue; }
+    if (annotation) continue;
+    if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) { stack.push({ ...state }); if (fn === OPS.paintFormXObjectBegin && args[0]?.length === 6) state.ctm = multiply(state.ctm, args[0]); }
+    else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) state = stack.pop() ?? state;
+    else if (fn === OPS.transform) state.ctm = multiply(state.ctm, args);
+    else if (fn === OPS.setStrokeRGBColor) state.stroke = hex(args[0]);
+    else if (fn === OPS.setFillRGBColor) state.fill = hex(args[0]);
+    else if (fn === OPS.setLineWidth) state.width = Number(args[0]) || 0;
+    else if (fn === OPS.setDash) state.dashed = Array.isArray(args[0]) && args[0].length > 0 && args[0].some((value: number) => value > 0);
+    else if (fn === OPS.beginText) { textMatrix = identity; lineMatrix = identity; }
+    else if (fn === OPS.setFont) fontSize = Number(args[1]) || 0;
+    else if (fn === OPS.setLeading) leading = Number(args[0]) || 0;
+    else if (fn === OPS.setTextMatrix) { const m = (args.length === 6 ? args : Array.from(args[0] ?? identity)) as Matrix; textMatrix = [...m] as Matrix; lineMatrix = [...m] as Matrix; }
+    else if (fn === OPS.moveText || fn === OPS.setLeadingMoveText) {
+      if (fn === OPS.setLeadingMoveText) leading = -Number(args[1]) || 0;
+      lineMatrix = multiply(lineMatrix, [1, 0, 0, 1, Number(args[0]) || 0, Number(args[1]) || 0]); textMatrix = [...lineMatrix] as Matrix;
+    } else if (fn === OPS.nextLine) { lineMatrix = multiply(lineMatrix, [1, 0, 0, 1, 0, -leading]); textMatrix = [...lineMatrix] as Matrix; }
+    else if (textOps.has(fn)) {
+      if (fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) { lineMatrix = multiply(lineMatrix, [1, 0, 0, 1, 0, -leading]); textMatrix = [...lineMatrix] as Matrix; }
+      const glyphs: unknown[] = fn === OPS.nextLineSetSpacingShowText ? args[2] ?? [] : args[0] ?? [];
+      let advance = 0, text = "";
+      for (const glyph of glyphs) {
+        if (typeof glyph === "number") advance -= glyph * fontSize / 1000;
+        else if (glyph && typeof glyph === "object") { const g = glyph as { unicode?: string; width?: number }; text += g.unicode ?? ""; advance += (g.width ?? 0) * fontSize / 1000; }
+      }
+      // One drawing command can hold several strings; it only tells the colour of the text along its baseline.
+      if (text.trim()) {
+        const m = multiply(state.ctm, textMatrix);
+        const [x1, y1] = apply(view, ...apply(m, 0, 0)), [x2, y2] = apply(view, ...apply(m, advance, 0));
+        runs.push({ colour: state.fill, x1, y1, x2, y2 });
+      }
+      textMatrix = multiply(textMatrix, [1, 0, 0, 1, advance, 0]);
+    } else if (fn === OPS.constructPath) {
+      const paint = args[0], data: ArrayLike<number> | undefined = args[1]?.[0];
+      if (!data || (!fill.has(paint) && !stroke.has(paint))) continue;
+      const subs: Array<Array<[number, number]>> = [];
+      let sub: Array<[number, number]> = [], curves = 0, i = 0;
+      const at = (x: number, y: number) => apply(view, ...apply(state.ctm, x, y));
+      while (i < data.length) {
+        const op = data[i++];
+        if (op === 0) { if (sub.length) subs.push(sub); sub = [at(data[i], data[i + 1])]; i += 2; }
+        else if (op === 1) { sub.push(at(data[i], data[i + 1])); i += 2; }
+        else if (op === 2) { curves++; sub.push(at(data[i + 4], data[i + 5])); i += 6; }
+        else if (op === 3) { curves++; sub.push(at(data[i + 2], data[i + 3])); i += 4; }
+        else if (op === 4) { if (sub.length) sub.push(sub[0]); }
+        else break;
+      }
+      if (sub.length) subs.push(sub);
+      const points = subs.flat();
+      if (!points.length) continue;
+      const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+      const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+      // A junction dot: a small filled round shape.
+      if (fill.has(paint) && (curves > 0 || points.length >= 8) && Math.max(w, h) <= 6 && Math.min(w, h) >= Math.max(w, h) * 0.6) {
+        dots.push({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, size: Math.max(w, h), colour: state.fill });
+        continue;
+      }
+      // A small circle only outlined: the round power symbol the reference uses (the user's company draws a triangle).
+      if (!fill.has(paint) && stroke.has(paint) && !state.dashed && curves > 0 && Math.max(w, h) >= 1.5 && Math.max(w, h) <= 9 && Math.min(w, h) >= Math.max(w, h) * 0.7) {
+        rings.push({ x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2, size: Math.max(w, h), colour: state.stroke });
+      }
+      if (!stroke.has(paint) || state.dashed) continue;
+      const scale = Math.hypot(state.ctm[0], state.ctm[1]) || 1, path = index;
+      for (const line of subs) for (let k = 1; k < line.length; k++) {
+        const [x1, y1] = line[k - 1], [x2, y2] = line[k];
+        if (Math.hypot(x2 - x1, y2 - y1) < 0.05) continue;
+        // The same stroke drawn there and back (the reference CPU module prints every line twice, 2026-12-01) is one stroke.
+        const from = `${x1.toFixed(2)},${y1.toFixed(2)}`, to = `${x2.toFixed(2)},${y2.toFixed(2)}`;
+        const key = `${state.stroke}|${(state.width * scale).toFixed(2)}|${from < to ? from + to : to + from}`;
+        if (drawn.has(key)) continue;
+        drawn.add(key);
+        segments.push({ x1, y1, x2, y2, colour: state.stroke, width: state.width * scale, path, ...(curves ? { curved: true } : {}) });
+      }
+    }
+  }
+  // The strings and their boxes come from the text layer; the colour from the drawing command they lie on.
+  const texts: CircuitVectorText[] = [];
+  for (const item of (await page.getTextContent()).items) {
+    if (!("str" in item) || !item.str.trim()) continue;
+    const [a, b, c, d, e, f] = item.transform;
+    const along = Math.hypot(a, b), up = Math.hypot(c, d);
+    if (!along || !up) continue;
+    const ux = a / along * item.width, uy = b / along * item.width, vx = c / up * item.height, vy = d / up * item.height;
+    const corners = [[e, f], [e + ux, f + uy], [e + vx, f + vy], [e + ux + vx, f + uy + vy]].map(([x, y]) => apply(view, x, y));
+    const origin = apply(view, e, f);
+    let colour = "#000000", nearest = 2.5;
+    for (const run of runs) { const gap = toSegment(origin[0], origin[1], run); if (gap < nearest) { nearest = gap; colour = run.colour; } }
+    const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+    texts.push({ str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+  }
+  return { width: viewport.width, height: viewport.height, segments, dots, rings, texts };
+}
+
+/** The connections one page of a PDF draws (see readCircuitPageNetlist). */
+export async function readCircuitPdfNetlist(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitPageNetlist> {
+  return readCircuitPageNetlist(await readCircuitVectorPage(pdf, pageNumber, signal), pageNumber);
+}

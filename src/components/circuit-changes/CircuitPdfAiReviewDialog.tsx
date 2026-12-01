@@ -10,6 +10,7 @@ import { buildCircuitLocalReport, circuitLocalReviewSettled, hasOldCircuitLocalE
 import { buildCircuitPdfAiBatchPages, CIRCUIT_PDF_AI_BATCH_CONCURRENCY, CircuitPdfAiBatchStop, parseCircuitPdfAiPageSelection, restoreCircuitPdfAiBatchPages, runCircuitPdfAiBatchReview, type CircuitPdfAiBatchPage, type CircuitPdfAiBatchPolicy, type CircuitPdfAiBatchWait } from "./circuitPdfAiBatchReview";
 import { findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
+import { checkCircuitSheetLinks, compareCircuitLineNames } from "./circuitPdfNetlist";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
 import { CircuitPdfAiAnnotations } from "./CircuitPdfAiAnnotations";
 import { CircuitPdfAdditionalCandidates } from "./CircuitPdfAdditionalCandidates";
@@ -312,7 +313,9 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       const diffs = [...localRef.current.values()];
       const common = diffs.length >= 4 ? findCircuitCommonChanges(diffs.map(diff => diff.textChanges)) : null;
       commonRef.current = common;
-      const cross = indexCircuitPageContents(diffs);
+      // The line names of every page read together: a plain rename, or a name that sends a line elsewhere (依腳位比對).
+      const names = compareCircuitLineNames(diffs);
+      const cross = { ...indexCircuitPageContents(diffs), names, links: checkCircuitSheetLinks(diffs, names) };
       crossRef.current = cross;
       pages = batchRef.current.map(page => {
         if (page.status !== "pending" && page.status !== "failed") return page;

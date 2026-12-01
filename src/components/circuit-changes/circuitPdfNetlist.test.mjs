@@ -1,0 +1,428 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+// 依腳位比對 (2026-12-01): two drawings compared by which pins each line joins, not by the names printed on the lines.
+const { loader } = createRequire(import.meta.url)("../../../tests/support/renderHarness.cjs");
+const service = () => loader()("src/components/circuit-changes/circuitPdfNetlist.ts");
+const plain = value => JSON.parse(JSON.stringify(value));
+
+const REFERENCE = { wire: "#4200ff", pin: "#aa8844", body: "#cc8006", name: "#ff0000", text: "#000000", dot: "#ff0000" };
+const OWN = { wire: "#000080", pin: "#800000", body: "#800000", name: "#008000", text: "#000000", dot: "#000080" };
+
+/** A schematic sheet drawn the way OrCAD prints one: rectangles with pins, numbered pins, Ref Des, wires and names. */
+function sheet(ink = REFERENCE) {
+  const page = { width: 800, height: 600, segments: [], dots: [], texts: [] };
+  let path = 0;
+  const line = (x1, y1, x2, y2, colour, id = path++) => page.segments.push({ x1, y1, x2, y2, colour, width: 0.5, path: id });
+  const text = (str, cx, cy, colour, size = 5) => { const width = str.length * size * 0.55; page.texts.push({ str, colour, size, rotated: false, x0: cx - width / 2, x1: cx + width / 2, y0: cy - size / 2, y1: cy + size / 2 }); };
+  return {
+    page,
+    /** A part with `left` and `right` pin numbers (top to bottom); returns where each pin's free end is. */
+    part(ref, x, y, { left = [], right = [], numbers = true } = {}) {
+      const rows = Math.max(left.length, right.length, 1), height = rows * 14 + 8, width = 40, id = path++;
+      line(x, y, x + width, y, ink.body, id); line(x + width, y, x + width, y + height, ink.body, id);
+      line(x + width, y + height, x, y + height, ink.body, id); line(x, y + height, x, y, ink.body, id);
+      text(ref, x + 10, y - 6, ink.text, 7);
+      const ends = {};
+      left.forEach((number, index) => { const py = y + 11 + index * 14; line(x, py, x - 14, py, ink.pin); if (numbers) text(number, x - 7, py - 4, ink.text); ends[number] = [x - 14, py]; });
+      right.forEach((number, index) => { const py = y + 11 + index * 14; line(x + width, py, x + width + 14, py, ink.pin); if (numbers) text(number, x + width + 7, py - 4, ink.text); ends[number] = [x + width + 14, py]; });
+      return ends;
+    },
+    wire(...points) { for (let i = 1; i < points.length; i++) line(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1], ink.wire); },
+    /** A name printed just above a horizontal wire whose middle is at (x, y). */
+    name(str, x, y) { text(str, x, y - 4.5, ink.name, 6); },
+    dot(x, y) { page.dots.push({ x, y, size: 3.6, colour: ink.dot }); },
+  };
+}
+
+/** U1 pin 1 → R1 and on to U2 pin 3, U1 pin 2 → U2 pin 4, with a dot where a branch to C1 leaves the first line. */
+function circuit(ink, names, { swapR1 = false, moveU2pin4 = false } = {}) {
+  const s = sheet(ink);
+  const u1 = s.part("U1", 100, 100, { right: ["1", "2"] });
+  const r1 = s.part("R1", 300, 100, { left: [swapR1 ? "2" : "1"], right: [swapR1 ? "1" : "2"], numbers: false });
+  const u2 = s.part("U2", 500, 100, { left: ["3", "4", "5"] });
+  const c1 = s.part("C1", 200, 200, { right: ["1"], left: ["2"], numbers: false });
+  s.wire(u1["1"], [220, u1["1"][1]], [r1[swapR1 ? "2" : "1"][0], u1["1"][1]]);
+  s.name(names[0], 240, u1["1"][1]);
+  s.wire(r1[swapR1 ? "1" : "2"], [u2["3"][0], r1[swapR1 ? "1" : "2"][1]]);
+  s.wire([u2["3"][0], r1[swapR1 ? "1" : "2"][1]], u2["3"]);
+  s.name(names[1], 420, r1[swapR1 ? "1" : "2"][1]);
+  s.wire(u1["2"], [380, u1["2"][1]], [380, moveU2pin4 ? u2["5"][1] : u2["4"][1]], moveU2pin4 ? u2["5"] : u2["4"]);
+  s.name(names[2], 300, u1["2"][1]);
+  // The branch to C1 leaves the first line at a junction dot.
+  s.wire([220, u1["1"][1]], [220, c1["1"][1]], c1["1"]);
+  s.dot(220, u1["1"][1]);
+  s.wire(c1["2"], [150, c1["2"][1]]);
+  s.name("GND", 155, c1["2"][1]);
+  return s.page;
+}
+
+test("the colours of wires, pins, bodies and names are found from how the strokes meet, in either drawing", () => {
+  const k = service();
+  assert.deepEqual(plain(k.circuitInkRoles(circuit(REFERENCE, ["SIG_A", "SIG_B", "SIG_C"]))), { wire: REFERENCE.wire, pin: REFERENCE.pin, body: REFERENCE.body, name: REFERENCE.name });
+  const own = plain(k.circuitInkRoles(circuit(OWN, ["SIG_A", "SIG_B", "SIG_C"])));
+  assert.equal(own.wire, OWN.wire);
+  assert.equal(own.pin, OWN.pin);
+  assert.equal(own.name, OWN.name);
+});
+
+test("one page: every pin read with its number and part, lines joined end to end and through the junction dot", () => {
+  const k = service();
+  const netlist = k.readCircuitPageNetlist(circuit(REFERENCE, ["SIG_A", "SIG_B", "SIG_C"]), 3);
+  const pins = Object.fromEntries(netlist.pins.map(pin => [`${pin.ref}.${pin.pin}`, pin.net]));
+  assert.deepEqual(Object.keys(pins).sort(), ["C1.1", "C1.2", "R1.1", "R1.2", "U1.1", "U1.2", "U2.3", "U2.4", "U2.5"]);
+  assert.equal(pins["U1.1"], pins["R1.1"], "U1 pin 1 and R1 pin 1 are on one line");
+  // C1 is drawn without pin numbers, so which of its pins is called 1 is arbitrary: one of them is on each line.
+  assert.deepEqual([pins["C1.1"], pins["C1.2"]].sort(), [pins["U1.1"], netlist.names.find(entry => entry.names.includes("GND")).net].sort(), "the junction dot joins the branch to C1");
+  assert.ok(netlist.pins.filter(pin => pin.ref === "C1").every(pin => pin.guessed), "the order of an unnumbered two-pin part is marked as a guess");
+  assert.equal(pins["R1.2"], pins["U2.3"]);
+  assert.equal(pins["U1.2"], pins["U2.4"]);
+  assert.notEqual(pins["U1.1"], pins["U1.2"]);
+  assert.notEqual(pins["U2.5"], pins["U2.4"], "an unconnected pin is on a line of its own");
+  const names = Object.fromEntries(netlist.names.map(entry => [entry.names.join(), entry.net]));
+  assert.equal(names.SIG_A, pins["U1.1"]);
+  assert.equal(names.SIG_B, pins["U2.3"]);
+  assert.equal(names.SIG_C, pins["U2.4"]);
+
+});
+
+test("a crossing without a junction dot does not join the two lines", () => {
+  const k = service();
+  const s = sheet();
+  const u1 = s.part("U1", 100, 100, { right: ["1", "2"] });
+  const u2 = s.part("U2", 400, 100, { left: ["1", "2"] });
+  s.wire(u1["1"], [250, u1["1"][1]], [250, u2["2"][1]], u2["2"]);
+  s.wire(u1["2"], [200, u1["2"][1]], [200, 60], [300, 60], [300, u2["1"][1]], u2["1"]);
+  const netlist = k.readCircuitPageNetlist(s.page, 1);
+  const pins = Object.fromEntries(netlist.pins.map(pin => [`${pin.ref}.${pin.pin}`, pin.net]));
+  assert.equal(pins["U1.1"], pins["U2.2"]);
+  assert.equal(pins["U1.2"], pins["U2.1"]);
+  assert.notEqual(pins["U1.1"], pins["U1.2"], "the two lines cross at (250, 60…) without a dot and stay apart");
+});
+
+test("lines named differently but joining the same pins are the same: renamed, not a difference", () => {
+  const k = service();
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["P3V3_STBY", "USB_D_P", "I2C_SCL"]), 5);
+  const work = k.readCircuitPageNetlist(circuit(OWN, ["3V3_SB", "USB_DP", "SCL0"]), 7);
+  const result = k.compareCircuitNetlists([base], [work]);
+  assert.equal(result.compared, 9);
+  assert.deepEqual(plain(result.differences), []);
+  assert.deepEqual(plain(result.pairs.map(pair => [pair.base.join(), pair.work.join()]).sort()), [["I2C_SCL", "SCL0"], ["P3V3_STBY", "3V3_SB"], ["USB_D_P", "USB_DP"]]);
+  const names = k.compareCircuitLineNames([{ netlists: { base, work }, pins: result }]);
+  assert.equal(names.renamed.base.P3V3_STBY, "3V3_SB");
+  assert.equal(names.renamed.work.SCL0, "I2C_SCL");
+  assert.equal("GND" in names.renamed.base, false, "a line both call GND is not a rename");
+  assert.deepEqual(plain(names.conflicts), {});
+});
+
+/** A page as the reader returns it, each line with its names and its pins ("U1.1"). */
+const sheetNet = (page, lines) => ({ page, roles: { wire: "#w", pin: "#p", body: "#b", name: null }, stats: { wires: 1, pins: 1, parts: 1, unnamedParts: 0, unnumberedPins: 0, dots: 0 },
+  pins: lines.flatMap((line, net) => line.pins.map(key => { const [ref, pin] = key.split("."); return { ref, pin, net, box: { x: 0.1 + net * 0.05, y: 0.1, width: 0.01, height: 0.01 } }; })),
+  names: lines.flatMap((line, net) => line.names.length ? [{ net, names: line.names }] : []) });
+const pagePair = (k, number, baseLines, workLines = baseLines) => { const base = sheetNet(number, baseLines), work = sheetNet(number, workLines); return { pages: { base: number, work: number }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) }; };
+const pageDiff = pair => ({ ...pair, textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false });
+
+test("SCL and SDA swapped at a connector: proven at the other end of the lines, never a rename (the user's riser revisions)", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  // Sheet 3, the connector: the checked drawing names J1 pin 5 SCL and pin 6 SDA, the reference the other way round.
+  const connector = pagePair(k, 3, [{ names: ["I2C_SDA"], pins: ["J1.5"] }, { names: ["I2C_SCL"], pins: ["J1.6"] }, { names: ["P3V3"], pins: ["J1.1", "J1.2"] }],
+    [{ names: ["I2C_SCL"], pins: ["J1.5"] }, { names: ["I2C_SDA"], pins: ["J1.6"] }, { names: ["P3V3"], pins: ["J1.1", "J1.2"] }]);
+  // Sheet 6, the pull-ups and the chip, drawn the same in both.
+  const chip = pagePair(k, 6, [{ names: ["I2C_SCL"], pins: ["R41.1", "U2.6"] }, { names: ["I2C_SDA"], pins: ["R42.1", "U2.5"] }]);
+  assert.deepEqual(plain(connector.pins.differences), [], "on sheet 3 every pin is joined the same way");
+  // Sheet 3 alone cannot tell: the names look swapped and there is nothing further to follow. Listed for reference only.
+  const alone = k.compareCircuitLineNames([connector]);
+  assert.deepEqual(plain(alone.conflicts), {});
+  assert.deepEqual(plain(Object.values(alone.unverified).map(conflict => [conflict.kind, conflict.bus])), [["role", "I2C"], ["role", "I2C"]]);
+  const guess = local.summarizeCircuitLocalDiff(pageDiff(connector), null, 40, { base: new Map(), work: new Map(), names: alone }).findings;
+  assert.ok(guess.filter(finding => /I2C 訊號/.test(finding.title)).every(finding => finding.title.startsWith("參考：I2C 訊號可能接反")), guess.map(finding => finding.title).join(" | "));
+  // With sheet 6 the lines are followed to their other end: R41 and R42 land on the other line. Proven, said as such.
+  const both = k.compareCircuitLineNames([connector, chip]);
+  assert.deepEqual(plain(Object.values(both.conflicts).map(conflict => [conflict.kind, conflict.bus, conflict.evidence.page])), [["role", "I2C", 6], ["role", "I2C", 6]]);
+  assert.deepEqual(plain(both.renamed), { base: {}, work: {} });
+  const findings = local.summarizeCircuitLocalDiff(pageDiff(connector), null, 40, { base: new Map(), work: new Map(), names: both }).findings;
+  const wrong = findings.filter(finding => finding.title.startsWith("I2C 訊號接反"));
+  assert.equal(wrong.length, 2, findings.map(finding => finding.title).join(" | "));
+  assert.ok(wrong.every(finding => finding.priority === "high" && finding.officialBox && finding.workingBox));
+  assert.match(wrong.map(finding => finding.workingEvidence).join(), /跨頁追到另一端：第 6 頁的 R4[12] 第 1 腳/);
+  assert.ok(!findings.some(finding => finding.title.startsWith("不算錯：線名")), "a swap is never listed as a harmless rename");
+});
+
+test("TX named RX: the other end decides (the same pins there is only naming from the other chip's side)", () => {
+  const k = service();
+  const here = pagePair(k, 2, [{ names: ["UART0_TX"], pins: ["U1.3"] }], [{ names: ["BMC_RX"], pins: ["U1.3"] }]);
+  const same = pagePair(k, 5, [{ names: ["UART0_TX"], pins: ["U7.12", "R9.1"] }], [{ names: ["BMC_RX"], pins: ["U7.12", "R9.1"] }]);
+  const named = k.compareCircuitLineNames([here, same]);
+  assert.equal(named.renamed.base.UART0_TX, "BMC_RX", "the line ends on the same pins at the other chip: a rename");
+  assert.deepEqual(plain(named.conflicts), {});
+  const crossed = pagePair(k, 5, [{ names: ["UART0_TX"], pins: ["U7.12"] }, { names: ["UART0_RX"], pins: ["U7.13"] }], [{ names: ["BMC_RX"], pins: ["U7.13"] }, { names: ["BMC_TX"], pins: ["U7.12"] }]);
+  const wrong = k.compareCircuitLineNames([here, crossed]);
+  assert.equal(wrong.conflicts["UART0_TX↔BMC_RX"].kind, "role");
+  assert.equal(wrong.conflicts["UART0_TX↔BMC_RX"].evidence.pin, "U7.12");
+});
+
+test("a rename must hold at the other end of the line; one pin with nothing to follow proves nothing", () => {
+  const k = service();
+  const p1 = pagePair(k, 1, [{ names: ["PG_GOOD"], pins: ["U1.1", "J1.1"] }], [{ names: ["POWER_OK"], pins: ["U1.1", "J1.1"] }]);
+  const steady = k.compareCircuitLineNames([p1, pagePair(k, 2, [{ names: ["PG_GOOD"], pins: ["U2.1"] }], [{ names: ["POWER_OK"], pins: ["U2.1"] }])]);
+  assert.equal(steady.renamed.base.PG_GOOD, "POWER_OK");
+  assert.deepEqual(plain(steady.conflicts), {});
+  // The same line named one way on sheet 1 and another way on sheet 2: U2 pin 1 is not on the line POWER_OK any more.
+  const unsteady = k.compareCircuitLineNames([p1, pagePair(k, 2, [{ names: ["PG_GOOD"], pins: ["U2.1", "C3.1"] }], [{ names: ["RESET_N"], pins: ["U2.1", "C3.1"] }])]);
+  assert.deepEqual(plain(unsteady.renamed), { base: {}, work: {} });
+  assert.deepEqual(plain(Object.keys(unsteady.conflicts).sort()), ["PG_GOOD↔POWER_OK", "PG_GOOD↔RESET_N"]);
+  assert.equal(unsteady.conflicts["PG_GOOD↔POWER_OK"].evidence.pin, "U2.1");
+  // The names of the reference swapped around consistently (P3V3 for PG_GOOD's line, P3V3_AUX for P3V3's): the same
+  // connections under other names, nothing joined wrongly.
+  const permuted = k.compareCircuitLineNames([pagePair(k, 1, [{ names: ["PG_GOOD"], pins: ["U1.1", "J1.1"] }, { names: ["P3V3"], pins: ["C9.1", "U4.2"] }],
+    [{ names: ["P3V3"], pins: ["U1.1", "J1.1"] }, { names: ["P3V3_AUX"], pins: ["C9.1", "U4.2"] }])]);
+  assert.equal(permuted.renamed.base.PG_GOOD, "P3V3");
+  // The checked drawing gives PG_GOOD's line the name P3V3 and also prints P3V3 on the reference's P3V3 line: the two
+  // lines are joined by the name. Followed to the other end: C9 is on the line in the checked drawing only.
+  const shorted = k.compareCircuitLineNames([pagePair(k, 1, [{ names: ["PG_GOOD"], pins: ["U1.1", "J1.1", "R2.1"] }, { names: ["P3V3"], pins: ["C9.1", "U4.2"] }],
+    [{ names: ["P3V3"], pins: ["U1.1", "J1.1", "R2.1"] }, { names: ["P3V3"], pins: ["C9.1", "U4.2"] }])]);
+  assert.deepEqual(plain(shorted.conflicts["PG_GOOD↔P3V3"]), { kind: "work-name-elsewhere", name: "P3V3", evidence: { pin: "C9.1", page: 1, on: "work", elsewhere: ["P3V3"] } });
+  // One pin on the line and nothing further: neither a rename nor an error (the names stay listed as they are).
+  const thin = k.compareCircuitLineNames([pagePair(k, 4, [{ names: ["SIG_A"], pins: ["U1.1"] }], [{ names: ["SIG_B"], pins: ["U1.1"] }])]);
+  assert.deepEqual(plain(thin.renamed), { base: {}, work: {} });
+  assert.deepEqual(plain(Object.keys(thin.unverified)), ["SIG_A↔SIG_B"]);
+});
+
+test("a two-pin part drawn without pin numbers turned the other way is the same connection", () => {
+  const k = service();
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["A", "B", "C"]), 1);
+  const work = k.readCircuitPageNetlist(circuit(OWN, ["A", "B", "C"], { swapR1: true }), 1);
+  assert.deepEqual(plain(k.compareCircuitNetlists([base], [work]).differences), []);
+});
+
+test("a pin moved to another line is a difference on that pin, with the pins it is joined to on each side", () => {
+  const k = service();
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["P1V8", "B", "C"]), 4);
+  const work = k.readCircuitPageNetlist(circuit(OWN, ["1V8", "B", "C"], { moveU2pin4: true }), 9);
+  const result = k.compareCircuitNetlists([base], [work]);
+  const differences = plain(result.differences).map(entry => ({ pin: `${entry.ref}.${entry.pin}`, base: entry.base.with, work: entry.work.with, pages: [entry.base.page, entry.work.page] }));
+  // U1 pin 2 is still on its line (now with U2 pin 5): the pins that changed partner are U2 pin 4 and pin 5.
+  assert.deepEqual(differences, [
+    { pin: "U2.4", base: ["U1.2"], work: [], pages: [4, 9] },
+    { pin: "U2.5", base: [], work: ["U1.2"], pages: [4, 9] },
+  ]);
+  assert.equal(result.agreeing.U2, 1, "U2 pin 3 is still where it was");
+  assert.deepEqual(plain(result.pairs.map(pair => [pair.base.join(), pair.work.join()])), [["P1V8", "1V8"]], "the renamed line that still joins the same pins is not a difference");
+});
+
+test("lines of different pages that carry one name are one line", () => {
+  const k = service();
+  const left = sheet(), right = sheet();
+  const u1 = left.part("U1", 100, 100, { right: ["1"] }), u2 = right.part("U2", 400, 100, { left: ["7"] });
+  left.wire(u1["1"], [260, u1["1"][1]]); left.name("PG_GOOD", 220, u1["1"][1]);
+  right.wire([300, u2["7"][1]], u2["7"]); right.name("PG_GOOD", 340, u2["7"][1]);
+  const own1 = sheet(OWN), own2 = sheet(OWN);
+  const w1 = own1.part("U1", 100, 100, { right: ["1"] }), w2 = own2.part("U2", 400, 100, { left: ["7"] });
+  own1.wire(w1["1"], [260, w1["1"][1]]); own1.name("POWER_OK", 220, w1["1"][1]);
+  own2.wire([300, w2["7"][1]], w2["7"]); own2.name("POWER_OK", 340, w2["7"][1]);
+    // One line per page is too little to tell the colours from, so they are given (the colour finding is tested above).
+  const roles = (ink) => ({ wire: ink.wire, pin: ink.pin, body: ink.body, name: ink.name });
+  const result = k.compareCircuitNetlists([k.readCircuitPageNetlist(left.page, 1, roles(REFERENCE)), k.readCircuitPageNetlist(right.page, 2, roles(REFERENCE))], [k.readCircuitPageNetlist(own1.page, 1, roles(OWN)), k.readCircuitPageNetlist(own2.page, 2, roles(OWN))]);
+  assert.deepEqual(plain(result.differences), []);
+  assert.deepEqual(plain(result.pairs.map(pair => [pair.base.join(), pair.work.join(), pair.pins])), [["PG_GOOD", "POWER_OK", 2]]);
+});
+
+test("a sheet without wires or pins reads as nothing, never as everything different", () => {
+  const k = service();
+  const netlist = k.readCircuitPageNetlist({ width: 800, height: 600, segments: [], dots: [], texts: [{ str: "NOTES", colour: "#000000", size: 8, rotated: false, x0: 10, x1: 40, y0: 10, y1: 18 }] }, 1);
+  assert.deepEqual(plain(netlist.pins), []);
+  assert.deepEqual(plain(k.compareCircuitNetlists([netlist], [netlist]).differences), []);
+});
+
+test("page findings: renamed lines are one line that is not an error, a re-wired pin is a finding with both pins boxed", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["P3V3_STBY", "USB_D_P", "I2C_SCL"]), 5);
+  const work = k.readCircuitPageNetlist(circuit(OWN, ["3V3_SB", "USB_DP", "SCL0"], { moveU2pin4: true }), 7);
+  const item = (str, x, y) => ({ str, x, y, width: 0.04, height: 0.01 });
+  // What the name comparison of a redrawn page finds: every renamed line twice (one name on each side).
+  const contentChanges = [
+    { side: "base", token: "P3V3_STBY", type: "net", count: 1, item: item("P3V3_STBY", 0.3, 0.17) },
+    { side: "work", token: "3V3_SB", type: "net", count: 1, item: item("3V3_SB", 0.3, 0.17) },
+    { side: "base", token: "USB_D_P", type: "net", count: 1, item: item("USB_D_P", 0.5, 0.17) },
+    { side: "work", token: "USB_DP", type: "net", count: 1, item: item("USB_DP", 0.5, 0.17) },
+    { side: "base", token: "I2C_SCL", type: "net", count: 1, item: item("I2C_SCL", 0.4, 0.19) },
+    { side: "work", token: "SCL0", type: "net", count: 1, item: item("SCL0", 0.4, 0.19) },
+    { side: "work", token: "SPARE_NET", type: "net", count: 1, item: item("SPARE_NET", 0.7, 0.5) },
+  ];
+  const diff = { textComparable: true, graphicsComparable: false, textChanges: [], regions: [], sizeChanged: false, redrawn: "layout", contentChanges, pages: { base: 5, work: 7 },
+    netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
+  const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
+  const titles = summary.findings.map(finding => finding.title);
+  // I2C_SCL / SCL0 is the line U2 pin 4 left: only U1 pin 2 is still on it, so the rename cannot be proven and both names
+  // stay listed; SPARE_NET no pin explains at all.
+  assert.deepEqual(plain(titles.filter(title => /只在.*讀到的線路名稱/.test(title)).map(title => title.split("：")[1]).sort()), ["I2C_SCL", "SCL0", "SPARE_NET"], titles.join(" | "));
+  assert.ok(titles.some(title => title.includes("SPARE_NET")));
+  const renamed = summary.findings.find(finding => finding.title.startsWith("不算錯：線名和基準版不一樣、但接到同樣腳位的線"));
+  assert.ok(renamed, "one line lists the renamed lines");
+  assert.match(renamed.title, /2 條/);
+  assert.match(renamed.suggestion, /P3V3_STBY ↔ 3V3_SB/);
+  // One finding per part, every re-wired pin of it named and boxed together.
+  const pins = summary.findings.filter(finding => /腳接的地方不一樣/.test(finding.title));
+  assert.deepEqual(plain(pins.map(finding => finding.title)), ["U2 第 4、5 腳接的地方不一樣"]);
+  assert.ok(pins.every(finding => finding.priority === "high" && finding.officialBox && finding.workingBox));
+  assert.match(pins[0].officialEvidence, /第 4 腳和 U1\.2 接在一起/);
+  assert.match(pins[0].workingEvidence, /第 4 腳沒有接到別的零件；第 5 腳和 U1\.2 接在一起/);
+});
+
+test("a part none of whose pins are where the other drawing has them is one finding (its number is probably on another part)", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["A_NET", "B_NET", "C_NET"]), 2);
+  const work = k.readCircuitPageNetlist(circuit(OWN, ["A_NET", "B_NET", "C_NET"]), 2);
+  // R1 of the checked drawing sits on two other lines: its pins are U1 pin 2's line and U2 pin 5's (a part numbered R1 elsewhere).
+  const r1 = new Set(work.pins.filter(pin => pin.ref === "R1").map(pin => pin.net));
+  const elsewhere = [work.pins.find(pin => pin.ref === "U1" && pin.pin === "2").net, work.pins.find(pin => pin.ref === "U2" && pin.pin === "5").net];
+  work.pins = work.pins.map(pin => pin.ref === "R1" ? { ...pin, net: elsewhere[pin.pin === "1" ? 0 : 1] } : pin);
+  assert.equal(r1.size, 2);
+  const pins = k.compareCircuitNetlists([base], [work]);
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 2, work: 2 }, netlists: { base, work }, pins };
+  const titles = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.map(finding => finding.title);
+  assert.ok(titles.includes("R1 兩版接到的地方都不一樣（可能是零件編號換了）"), titles.join(" | "));
+  assert.equal(titles.filter(title => title.startsWith("R1")).length, 1);
+});
+
+test("company standard: a round power symbol on the checked drawing is listed whatever the reference draws; a test point is not", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const page = circuit(OWN, ["A_NET", "B_NET", "C_NET"]);
+  const text = (str, cx, cy, colour) => page.texts.push({ str, colour, size: 5, rotated: false, x0: cx - str.length * 1.4, x1: cx + str.length * 1.4, y0: cy - 2.5, y1: cy + 2.5 });
+  // VCC_CIRCLE: a 3 pt circle on a stem whose foot is the end of a line, the name above it.
+  page.segments.push({ x1: 600, y1: 300, x2: 600, y2: 340, colour: OWN.wire, width: 0.5, path: 900 });
+  page.rings = [{ x: 600, y: 296.4, size: 3, colour: "#000000" }];
+  text("MCU3_VSB", 600, 290, "#ff0000");
+  // A test point: a circle too, but a part with its Ref Des beside it.
+  page.segments.push({ x1: 680, y1: 303.6, x2: 680, y2: 340, colour: OWN.wire, width: 0.5, path: 901 });
+  page.rings.push({ x: 680, y: 300, size: 4.9, colour: OWN.body });
+  text("TP1", 690, 300, "#000000");
+  const work = k.readCircuitPageNetlist(page, 3);
+  assert.deepEqual(plain(work.roundPower.map(mark => [mark.name, mark.textColour])), [["MCU3_VSB", "#ff0000"]]);
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["A_NET", "B_NET", "C_NET"]), 3);
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, fullPaint: { state: "equal" }, pages: { base: 3, work: 3 }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
+  assert.equal(local.isCircuitPageIdentical(diff), false, "a page breaking the standard is never left as the same");
+  const [first] = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings;
+  assert.equal(first.title, "電源符號不是公司標準的三角形：MCU3_VSB");
+  assert.equal(first.priority, "high");
+  assert.equal(first.officialBox, null);
+  assert.ok(first.workingBox.x < 600 / 800 && first.workingBox.x + first.workingBox.width > 600 / 800);
+  assert.match(first.workingEvidence, /圓圈的電源符號，名字也是紅字/);
+});
+
+test("a capacitor's two plates are one part with two pins, and values beside a line are not line names", () => {
+  const k = service();
+  const s = sheet(OWN);
+  const u1 = s.part("U1", 100, 100, { right: ["1", "2"] });
+  // C5: two plates 1.5 pt apart that do not touch, a pin on each.
+  const line = (x1, y1, x2, y2, colour) => s.page.segments.push({ x1, y1, x2, y2, colour, width: 0.5, path: s.page.segments.length + 500 });
+  line(296, 200, 304, 200, OWN.body); line(296, 201.5, 304, 201.5, OWN.body);
+  line(300, 200, 300, 190, OWN.pin); line(300, 201.5, 300, 211.5, OWN.pin);
+  s.page.texts.push({ str: "C5", colour: "#000000", size: 5, rotated: false, x0: 308, x1: 314, y0: 196, y1: 201 });
+  s.wire(u1["1"], [300, u1["1"][1]], [300, 190]);
+  s.wire([300, 211.5], [300, 240], [400, 240]);
+  s.name("VDD_CORE", 220, u1["1"][1]);
+  // A value printed in black just above the second line, among the line's own name.
+  s.page.texts.push({ str: "10K", colour: "#000000", size: 5, rotated: false, x0: 340, x1: 348, y0: 233, y1: 238 });
+  s.name("GND_SENSE", 370, 240);
+  const netlist = k.readCircuitPageNetlist(s.page, 1, { wire: OWN.wire, pin: OWN.pin, body: OWN.body, name: OWN.name });
+  assert.deepEqual(plain(netlist.pins.filter(pin => pin.ref === "C5").map(pin => pin.pin).sort()), ["1", "2"]);
+  assert.equal(netlist.stats.unnamedParts, 0, "the second plate is not a part of its own");
+  assert.deepEqual(plain(netlist.names.map(entry => entry.names.join()).sort()), ["GND_SENSE", "VDD_CORE"], "10K is a value, not a line name");
+});
+
+test("not fitted: a cross drawn over a part is the same as NOPOP beside it, a cross on one side only is a difference", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const s = sheet(OWN);
+  const u1 = s.part("U1", 100, 100, { right: ["1", "2"] });
+  const r7 = s.part("R7", 300, 100, { left: ["1"], right: ["2"], numbers: false });
+  s.wire(u1["1"], [200, u1["1"][1]], [200, r7["1"][1]], r7["1"]);
+  const stroke = (x1, y1, x2, y2, colour) => s.page.segments.push({ x1, y1, x2, y2, colour, width: 0.5, path: s.page.segments.length + 700 });
+  // The company's not-fitted mark: a red cross over R7's body.
+  stroke(305, 103, 335, 119, "#ff0000"); stroke(305, 119, 335, 103, "#ff0000");
+  // A no-connect cross on U1 pin 2's free end is not a not-fitted mark.
+  const [nx, ny] = u1["2"];
+  stroke(nx - 2.3, ny - 2.3, nx + 2.3, ny + 2.3, "#804000"); stroke(nx - 2.3, ny + 2.3, nx + 2.3, ny - 2.3, "#804000");
+  // A cross drawn in the wire colour between two lines never joins them.
+  s.wire([400, 200], [420, 200]); s.name("NET_A", 410, 200);
+  s.wire([430, 210], [450, 210]); s.name("NET_B", 440, 210);
+  stroke(420, 200, 430, 210, OWN.wire); stroke(420, 210, 430, 200, OWN.wire);
+  const netlist = k.readCircuitPageNetlist(s.page, 1, { wire: OWN.wire, pin: OWN.pin, body: OWN.body, name: OWN.name });
+  assert.deepEqual(plain(netlist.crossed.map(entry => entry.ref)), ["R7"]);
+  assert.ok(netlist.names.every(entry => entry.names.length === 1), `NET_A and NET_B stay two lines: ${JSON.stringify(plain(netlist.names))}`);
+  // Part by part: NOPOP on one side and a cross on the other agree; a cross on one side only is a difference.
+  const item = (str, x, y, width = 0.011, height = 0.005) => ({ str, x, y, width, height });
+  const label = (text, x, y) => item(text, x, y + 0.006, 0.03, 0.005);
+  const before = [item("R5", 0.3, 0.3), label("10KR2F-2-GP", 0.3, 0.3), item("NOPOP", 0.3, 0.318, 0.012, 0.005), item("R6", 0.5, 0.3), label("10KR2F-2-GP", 0.5, 0.3), item("R8", 0.7, 0.3), label("10KR2F-2-GP", 0.7, 0.3)];
+  const after = [item("R5", 0.3, 0.3), label("10KOhm", 0.3, 0.3), item("R6", 0.5, 0.3), label("10KOhm", 0.5, 0.3), item("R8", 0.7, 0.3), label("10KOhm", 0.7, 0.3)];
+  assert.deepEqual(plain(local.diffCircuitPartValues(before, after).filter(change => !change.unsure).map(change => [change.refdes, change.fitted])), [["R5", "base"]], "without the crosses R5 looks fitted in the redraw");
+  const box = x => ({ x, y: 0.29, width: 0.02, height: 0.03 });
+  const crossed = { base: new Map([["R8", box(0.69)]]), work: new Map([["R5", box(0.29)], ["R6", box(0.49)], ["R8", box(0.69)]]) };
+  const { changes, leftovers } = local.matchCircuitPartValues(before, after, crossed);
+  assert.deepEqual(plain(changes.filter(change => !change.unsure).map(change => [change.refdes, change.fitted, change.crossed])), [["R6", "work", "work"]]);
+  assert.equal(leftovers.base.filter(mark => mark.key === "DNP").length, 0, "R5's NOPOP is explained by the cross on the other side");
+  const [finding] = local.summarizeCircuitLocalDiff({ textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [], valueChanges: changes }).findings;
+  assert.equal(finding.title, "R6 的上件狀態不一樣：比對版在零件上打叉（不上件），基準版沒有標");
+  assert.match(finding.workingEvidence, /R6 上面打了叉/);
+  assert.ok(finding.workingBox && finding.officialBox);
+});
+
+test("bus basic checks on names alone: P named N on a real pair, SCL named SDA, MOSI named MISO, TX named RX are doubts until the other end is read", () => {
+  const k = service();
+  const box = { x: 0.1, y: 0.1, width: 0.01, height: 0.01 };
+  const sheetOf = (number, pairs, extra = []) => ({
+    netlists: { base: { page: number, names: [...pairs.map((pair, net) => ({ net, names: pair[0] })), ...extra.map((names, net) => ({ net: net + 50, names }))] }, work: { page: number, names: pairs.map((pair, net) => ({ net, names: pair[1] })) } },
+    pins: { compared: 2, differences: [], agreeing: {}, onlyBase: 0, onlyWork: 0, pairs: pairs.map(([base, work]) => ({ base, work, pins: 2, box: { base: box, work: box } })) },
+  });
+  const names = k.compareCircuitLineNames([sheetOf(1, [
+    [["PCIE_TX0_P"], ["SLOT_TX0_N"]], [["PCIE_TX0_N"], ["SLOT_TX0_P"]],
+    [["I2C_SCL"], ["BMC_SDA"]], [["SPI_MOSI"], ["ROM_MISO"]], [["UART_TX"], ["DEBUG_RX"]],
+    [["RESET_N"], ["SYS_RST_P"]],
+  ])]);
+  assert.deepEqual(plain(names.conflicts), {}, "no pin at the other end: nothing is proven");
+  const kinds = Object.fromEntries(Object.entries(plain(names.unverified)).map(([key, conflict]) => [key, conflict.kind === "role" ? `role:${conflict.bus}:${conflict.strict}` : conflict.kind]));
+  assert.deepEqual(kinds, { "PCIE_TX0_P↔SLOT_TX0_N": "polarity", "PCIE_TX0_N↔SLOT_TX0_P": "polarity", "I2C_SCL↔BMC_SDA": "role:I2C:true", "SPI_MOSI↔ROM_MISO": "role:SPI:true", "UART_TX↔DEBUG_RX": "role:收發:false" });
+  assert.equal(names.renamed.base.RESET_N, "SYS_RST_P", "an active-low _N with no _P in the reference is not a pair");
+});
+
+test("a differential pair the reference draws on this sheet needs both halves in the checked drawing", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const box = { x: 0.2, y: 0.2, width: 0.01, height: 0.01 };
+  const base = { page: 4, roles: {}, stats: {}, pins: [], names: [{ net: 0, names: ["PCIE_RX1_P"] }, { net: 1, names: ["PCIE_RX1_N"] }] };
+  const work = { page: 4, roles: {}, stats: {}, pins: [{ ref: "U3", pin: "A7", net: 0, box }], names: [{ net: 0, names: ["SSD_RX1_P"] }] };
+  const pins = { compared: 1, differences: [], agreeing: { U3: 1 }, onlyBase: 0, onlyWork: 0, pairs: [{ base: ["PCIE_RX1_P"], work: ["SSD_RX1_P"], pins: 1, box: { base: box, work: box } }] };
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 4, work: 4 }, netlists: { base, work }, pins };
+  const titles = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.map(finding => finding.title);
+  assert.ok(titles.includes("差動對少一條：比對版有 SSD_RX1_P，找不到 SSD_RX1_N"), titles.join(" | "));
+  const whole = { ...diff, netlists: { base, work: { ...work, names: [...work.names, { net: 1, names: ["SSD_RX1_N"] }] } } };
+  assert.ok(!local.summarizeCircuitLocalDiff(whole, null, 40, null).findings.some(finding => finding.title.startsWith("差動對少一條")), "both halves drawn: nothing to say");
+});
+
+test("off-page connectors: the sheet numbers beside a name are read, followed, and what is wrong on that sheet is noted here too", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  // Reading: "3,5" printed before SIG_A on its baseline, at the free end of a line.
+  const s = sheet(OWN);
+  const u1 = s.part("U1", 100, 100, { right: ["1", "2"] });
+  s.wire(u1["1"], [260, u1["1"][1]]);
+  const text = (str, x0, y1, colour) => s.page.texts.push({ str, colour, size: 5, rotated: false, x0, x1: x0 + str.length * 2.8, y0: y1 - 5, y1 });
+  text("SIG_A", 268, u1["1"][1] + 2, OWN.name); text("3,5", 255.5, u1["1"][1] + 2, OWN.name);
+  const read = k.readCircuitPageNetlist(s.page, 2, { wire: OWN.wire, pin: OWN.pin, body: OWN.body, name: OWN.name });
+  assert.deepEqual(plain(read.offPage.map(link => [link.name, link.pages])), [["SIG_A", [3, 5]]]);
+  // Following: sheet 2 names sheets 3 and 4; sheet 4 lacks SIG_B, sheet 3 has a re-wired pin on SIG_A.
+  const box = { x: 0.3, y: 0.3, width: 0.02, height: 0.01 };
+  const sheetOf = (page, names, links = [], differences = []) => ({ pages: { base: page, work: page }, contents: { base: [], work: names },
+    netlists: { base: { page, names: [] }, work: { page, roles: { wire: "#000080" }, pins: [{ ref: "U9", pin: "1", net: 0, box }], names: names.map((name, net) => ({ net, names: [name] })), offPage: links } },
+    pins: { compared: 1, differences, agreeing: {}, onlyBase: 0, onlyWork: 0, pairs: [] } });
+  const moved = { ref: "U9", pin: "2", base: { names: ["SIG_A"], with: ["U1.1"], page: 3, box }, work: { names: ["SIG_A"], with: [], page: 3, box } };
+  const diffs = [
+    sheetOf(2, ["SIG_A", "SIG_B", "SIG_C", "SIG_D"], [{ name: "SIG_A", pages: [3], box }, { name: "SIG_B", pages: [4], box }, { name: "SIG_C", pages: [3], box }, { name: "SIG_D", pages: [4], box }]),
+    sheetOf(3, ["SIG_A", "SIG_C"], [], [moved]),
+    sheetOf(4, ["SIG_D"]),
+  ];
+  const names = k.compareCircuitLineNames(diffs), links = k.checkCircuitSheetLinks(diffs, names);
+  assert.deepEqual(plain(links.map(note => [note.page, note.name, note.other, note.kind, note.problems])), [[2, "SIG_A", 3, "problem", ["U9 第 2 腳接的地方不一樣"]], [2, "SIG_B", 4, "missing", []]]);
+  const titles = local.summarizeCircuitLocalDiff({ ...diffs[0], textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false }, null, 40, { base: new Map(), work: new Map(), names, links }).findings.map(finding => finding.title);
+  assert.ok(titles.includes("參考：跨頁線 SIG_A 接到的第 3 頁有問題：U9 第 2 腳接的地方不一樣"), titles.join(" | "));
+  assert.ok(titles.includes("參考：跨頁符號 SIG_B 寫著接到第 4 頁，但第 4 頁找不到 SIG_B"), titles.join(" | "));
+});

@@ -5,6 +5,8 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
 import { readCircuitPageTexts } from "./circuitPdfPageText";
+import { compareCircuitNetlists } from "./circuitPdfNetlist";
+import { readCircuitPdfNetlist } from "./circuitPdfNetlistReader";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
   circuitInkDifferenceShare, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
@@ -36,6 +38,8 @@ const DENSITY = 1.5, LONG_EDGE_MAX = 3600;
 
 const hasInk = (pixels: Uint8ClampedArray, offset: number) => pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 750;
 const wholePage = { x: 0, y: 0, width: 1, height: 1 };
+/** A region lying within a box, give or take 1 % of the page. */
+const inside = (region: CircuitCropRect, box: CircuitCropRect, pad = 0.01) => region.x >= box.x - pad && region.y >= box.y - pad && region.x + region.width <= box.x + box.width + pad && region.y + region.height <= box.y + box.height + pad;
 
 /** Draw both versions onto the same normalized grid, including their confirmation crops if the physical paper sizes differ. */
 async function renderPixels(source: CircuitDiffPageSource, box: CircuitCropRect, gridWidth: number, gridHeight: number, signal?: AbortSignal, operationsFilter?: PaintFilter) {
@@ -322,12 +326,22 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     // Where each title block is, so a changed company or author there is listed as not an error (2026-11-24).
     const titleBlock = { base: findCircuitTitleBlock(baseTexts), work: findCircuitTitleBlock(workTexts) };
     const content = textComparable ? diffCircuitPageContents(baseTexts, workTexts) : null;
-    // Values part by part, whichever way the page is compared (R3410: 2.21KΩ → 100KΩ, 2026-11-25).
-    const { changes: valueChanges, leftovers: valueLeftovers } = textComparable ? matchCircuitPartValues(baseTexts, workTexts) : { changes: [], leftovers: { base: [], work: [] } };
+    // 依腳位比對 (2026-12-01): which pins every line joins on each page, so a line named differently on one side but joining
+    // the same pins is not reported, and a pin joined to other pins is. A page whose drawing cannot be read simply has none.
+    const netlists = await Promise.all([readCircuitPdfNetlist(base.pdf, base.page, signal), readCircuitPdfNetlist(work.pdf, work.page, signal)])
+      .then(([baseNetlist, workNetlist]) => ({ base: baseNetlist, work: workNetlist }))
+      .catch(error => { if (signal?.aborted) throw error; return null; });
+    // Kept whenever the drawing was read, so a page read too poorly can say so (判讀有問題).
+    const connections = netlists ? { netlists, pins: compareCircuitNetlists([netlists.base], [netlists.work]) } : { readFailed: true as const };
+    // Values part by part, whichever way the page is compared (R3410: 2.21KΩ → 100KΩ, 2026-11-25); a part with a cross drawn
+    // over it is marked not fitted like one with NOPOP beside it (2026-12-01).
+    const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((netlists?.[side].crossed ?? []).map(entry => [entry.ref, entry.box]));
+    const crossed = { base: crossedOn("base"), work: crossedOn("work") };
+    const { changes: valueChanges, leftovers: valueLeftovers } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed) : { changes: [], leftovers: { base: [], work: [] } };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;
-    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}) };
+    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}), ...connections };
     const longEdge = Math.min(LONG_EDGE_MAX, Math.max(baseSize.width, baseSize.height) * DENSITY), scale = longEdge / Math.max(baseSize.width, baseSize.height);
     const width = Math.max(1, Math.round(baseSize.width * scale)), height = Math.max(1, Math.round(baseSize.height * scale));
     // A very large translation clips the content and makes confirmation crops impractically large.
@@ -378,6 +392,9 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
       const x = Math.max(0, left), y = Math.max(0, top);
       return { ...region, baseBox: { x, y, width: Math.min(1, left + source.width) - x, height: Math.min(1, top + source.height) - y } };
     });
+    // The ink of a cross drawn over a part is that part's not-fitted mark, listed by the part: here only a mark.
+    const crossBoxes = valueChanges.filter(change => change.crossed).map(change => ({ side: change.crossed!, box: (change.crossed === "work" ? change.workItem : change.baseItem)! }));
+    if (crossBoxes.length) regions = regions.map(region => !region.kind && crossBoxes.some(({ side, box }) => region[side] && inside(side === "work" ? region.box : region.baseBox ?? region.box, box)) ? { ...region, kind: "annotation" as const } : region);
     // 216 dpi on ordinary sheets, capped by the actual long-edge resolution on very large sheets. Compare the
     // raw page coordinates, without text filters, thresholding, translation, crop confirmation or skipped pixels.
     const paintScale = Math.min(3, LONG_EDGE_MAX / Math.max(baseSize.width, baseSize.height));
