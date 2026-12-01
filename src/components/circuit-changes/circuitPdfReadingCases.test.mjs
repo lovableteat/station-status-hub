@@ -509,3 +509,65 @@ test("案例 33 線名坐在一條線上、剛好排在電容那一列（… NO 
   const read = k.readCircuitPageNetlist(s.page, 156, ROLES);
   assert.deepEqual(namesOf(read, "U9.4"), ["SENSOR_DATA"]);
 });
+
+test("案例 34 測試點畫成一支腳加一個小圓圈，腳的末端差 0.7 點沒碰到圓圈：還是一顆一支腳的測試點", () => {
+  const k = netlist(), s = sheet();
+  const u = s.chip("U2", 600, 97.04, ["1"]);
+  s.wire(u["1"], [754.2, 101.04]);
+  s.line(754.2, 101.04, 758.16, 101.04, OWN.pin);
+  // The circle, drawn as four curves, its left point level with the pin's end but 1.9 pt lower.
+  for (const [x1, y1, x2, y2] of [[761.88, 102.9, 760.02, 100.98], [760.02, 100.98, 758.16, 102.9], [758.16, 102.9, 760.02, 104.82], [760.02, 104.82, 761.88, 102.9]]) s.page.segments.push({ x1, y1, x2, y2, colour: OWN.body, width: 0.36, path: 9100, curved: true });
+  s.page.rings.push({ x: 760.02, y: 102.9, size: 3.84, colour: OWN.body });
+  s.word("TP7", 763.5, 100.4, OWN.text, 3.5);
+  const read = k.readCircuitPageNetlist(s.page, 89, ROLES);
+  assert.ok(lineOf(read, "U2.1").includes("TP7.1"), plain(read.pins.map(pin => `${pin.ref}.${pin.pin}`)).join(" "));
+});
+
+test("案例 35 一排直立電阻：腳號都印在左邊、編號印在右邊，編號離下一顆比離自己近，也不能整排錯開", () => {
+  const k = netlist(), s = sheet();
+  const refs = ["R81", "R82", "R83", "R84"];
+  refs.forEach((ref, i) => {
+    const cx = 100 + i * 16.4, id = 9200 + i;
+    s.line(cx - 1.2, 202, cx + 1.2, 202, OWN.body, 0.36, id); s.line(cx + 1.2, 202, cx + 1.2, 214, OWN.body, 0.36, id);
+    s.line(cx + 1.2, 214, cx - 1.2, 214, OWN.body, 0.36, id); s.line(cx - 1.2, 214, cx - 1.2, 202, OWN.body, 0.36, id);
+    s.line(cx, 198.2, cx, 202, OWN.pin); s.line(cx, 214, cx, 217.7, OWN.pin);
+    s.word("1", cx - 4.3, 199.3, OWN.text, 2.6); s.word("2", cx - 4.3, 218.5, OWN.text, 2.6);
+    s.word(ref, cx + 3.9, 204.6, OWN.text, 3.5);
+    s.wire([cx, 217.7], [cx, 230 + i * 6], [60, 230 + i * 6]); s.word(`SIG_${"ABCD"[i]}`, 62, 229 + i * 6, OWN.name);
+    s.wire([cx, 198.2], [cx, 190]);
+    if (i) s.wire([cx - 16.4, 190], [cx, 190]);
+    if (i && i < refs.length - 1) s.dot(cx, 190);
+  });
+  s.word("RAIL_X", 102, 189, OWN.name);
+  const read = k.readCircuitPageNetlist(s.page, 89, ROLES);
+  refs.forEach((ref, i) => assert.deepEqual(namesOfPart(read, ref), ["RAIL_X", `SIG_${"ABCD"[i]}`], ref));
+});
+
+test("案例 36 兩個測試點上下疊在一起只差 1 點（腳都朝左）：是兩顆，不是一顆電容；兩個方框、腳朝兩邊的虛擬短路才是一顆", () => {
+  const k = netlist(), s = sheet();
+  const box = (x0, y0, x1, y1, id) => { s.line(x0, y0, x1, y0, OWN.body, 0.36, id); s.line(x1, y0, x1, y1, OWN.body, 0.36, id); s.line(x1, y1, x0, y1, OWN.body, 0.36, id); s.line(x0, y1, x0, y0, OWN.body, 0.36, id); };
+  // Two test points, boxes 1 pt apart, both pins to the left onto two different lines.
+  box(414, 216.6, 429.4, 220.4, 9300); s.line(409.1, 218.5, 414, 218.5, OWN.pin); s.wire([330, 218.5], [409.1, 218.5]); s.word("SENSE_P", 340, 217.5, OWN.name);
+  box(414, 221.4, 429.4, 225.3, 9301); s.line(409.1, 223.3, 414, 223.3, OWN.pin); s.wire([330, 223.3], [409.1, 223.3]); s.word("SENSE_N", 360, 222.3, OWN.name);
+  s.word("TP62", 432, 219.6, OWN.text, 3.5); s.word("TP63", 432, 225, OWN.text, 3.5);
+  // A virtual short: two boxes 0.7 pt apart, one pin out to each side.
+  box(534.9, 305.4, 542.4, 312.3, 9302); box(543.1, 305.4, 550.5, 312.3, 9303);
+  s.line(534.9, 308.8, 523.3, 308.8, OWN.pin); s.line(550.5, 308.8, 562.2, 308.8, OWN.pin);
+  s.word("VS8", 538, 303, OWN.text, 3.5);
+  const read = k.readCircuitPageNetlist(s.page, 72, ROLES);
+  assert.deepEqual(namesOfPart(read, "TP62"), ["SENSE_P"]);
+  assert.deepEqual(namesOfPart(read, "TP63"), ["SENSE_N"]);
+  assert.deepEqual(pinsOf(read, "VS8"), ["1", "2"]);
+});
+
+test("案例 37 跨頁接頭框裡印的方向字（OUT、IN、BI）在每條線的線尾，但不是線名，不能把各條線接成一條", () => {
+  const k = netlist(), s = sheet();
+  ["A", "B"].forEach((tag, i) => {
+    const y = 300 + i * 40, u = s.chip(`U${3 + i}`, 400, y - 4, ["1"]);
+    s.wire([120, y], u["1"]); s.word(`SENSE_${tag}`, 140, y - 1);
+    s.word(i ? "IN" : "OUT", 110, y + 1.5);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 71, { ...ROLES, name: OWN.text });
+  assert.deepEqual(namesOf(read, "U3.1"), ["SENSE_A"]);
+  assert.deepEqual(namesOf(read, "U4.1"), ["SENSE_B"]);
+});
