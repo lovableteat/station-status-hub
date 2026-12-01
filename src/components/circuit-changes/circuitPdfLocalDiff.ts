@@ -1282,7 +1282,7 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
   // compared, so nothing else lists it (ChatGPT review, 2026-12-02). Unsure when the other page has pins whose number
   // was not read (the pin may be there unnumbered).
   // One finding per part, listing the pins each drawing has alone (four capacitors drawn with other pins made sixteen lines).
-  type Lonely = { pins: string[]; where: string[]; boxes: CircuitCropRect[]; unsure: boolean };
+  type Lonely = { pins: string[]; where: string[]; boxes: CircuitCropRect[]; unsure: boolean; halfRead?: boolean };
   const lonelyByPart = new Map<string, { base?: Lonely; work?: Lonely }>();
   for (const [side, other] of [["base", "work"], ["work", "base"]] as const) {
     const own = diff.netlists?.[side], far = diff.netlists?.[other];
@@ -1297,25 +1297,30 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
       if (!mates.length && !names.length) continue;
       // Unsure too when the other drawing's pins of this part were numbered by guess (an unnumbered pin 3 read as 1 or 2).
       const unsure = (far.stats?.unnumberedPins ?? 0) > 0 || (far.pins ?? []).some(item => item.ref === pin.ref && item.guessed);
+      // A resistor or capacitor has two pins: the other drawing reading one of them is a gap in that reading (a plate's pin
+      // taken for a wire on the all-black reference, 26 capacitors of one sheet), not a pin it left out.
+      const halfRead = circuitEitherWay(pin.ref) && (own.pins ?? []).filter(item => item.ref === pin.ref).length === 2 && (far.pins ?? []).filter(item => item.ref === pin.ref).length === 1;
       const entry = lonelyByPart.get(pin.ref) ?? {}, mine = entry[side] ?? { pins: [], where: [], boxes: [], unsure: false };
-      mine.pins.push(pin.pin); mine.boxes.push(pin.box); mine.unsure ||= unsure;
+      mine.pins.push(pin.pin); mine.boxes.push(pin.box); mine.unsure ||= unsure || halfRead; mine.halfRead ||= halfRead;
       mine.where.push(`第 ${pin.pin} 腳${mates.length ? `和 ${pinList(mates)} 接在一起` : `接到線名 ${names.join("、")}`}`);
       entry[side] = mine; lonelyByPart.set(pin.ref, entry);
     }
   }
   const lonelyFindings: CircuitLocalFinding[] = [...lonelyByPart].map(([ref, entry]) => {
     const numbers = (list?: Lonely) => list ? [...list.pins].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、") : "";
-    const unsure = Boolean(entry.base?.unsure || entry.work?.unsure);
+    const unsure = Boolean(entry.base?.unsure || entry.work?.unsure), halfRead = Boolean(entry.base?.halfRead || entry.work?.halfRead);
     const said = entry.base && entry.work ? `第 ${numbers(entry.base)} 腳只有基準版有，第 ${numbers(entry.work)} 腳只有比對版有` : entry.base ? `第 ${numbers(entry.base)} 腳只有基準版有` : `第 ${numbers(entry.work)} 腳只有比對版有`;
+    const why = halfRead ? "（另一版只讀到這顆的一支腳，待確認）" : "（另一版有讀不到腳號的腳，待確認）";
     const box = (side: "base" | "work") => { const mine = entry[side]?.boxes, all = (diff.netlists?.[side].pins ?? []).filter(item => item.ref === ref).map(item => item.box); const bounds = boundsOf(mine?.length ? mine : all); return bounds && pad(bounds, 0.004); };
     const evidence = (side: "base" | "work") => entry[side] ? `${side === "base" ? "基準版" : "比對版"}：${entry[side]!.where.join("；")}。`
       : `${side === "base" ? "基準版" : "比對版"}的 ${ref} 沒有第 ${numbers(entry[side === "base" ? "work" : "base"])} 腳（讀到的腳：${shown((side === "base" ? basePins : workPins).get(ref))}）。`;
     const officialBox = box("base"), workingBox = box("work");
     return { category: "connectivity" as const, priority: unsure ? "medium" as const : "high" as const, certainty: unsure ? "unclear" as const : "suspected" as const,
-      title: clip(`${ref} ${said}${unsure ? "（另一版有讀不到腳號的腳，待確認）" : ""}`, 280),
+      title: clip(`${ref} ${said}${unsure ? why : ""}`, 280),
       location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
       officialEvidence: clip(evidence("base"), 1900), workingEvidence: clip(evidence("work"), 1900),
-      suggestion: unsure ? `另一版這頁有腳號讀不到的腳，${ref} 的這些腳可能其實有畫。請打開兩版核對。`
+      suggestion: halfRead ? `${ref} 有兩支腳，另一版只讀到一支，多半是那一版這顆零件沒讀完整。請打開兩版核對這顆的接法。`
+        : unsure ? `另一版這頁有腳號讀不到的腳，${ref} 的這些腳可能其實有畫。請打開兩版核對。`
         : entry.base && entry.work ? `${ref} 在兩版用了不同的腳（符號不同或腳號讀錯）。請放大兩邊的框核對。` : `請確認 ${ref} 的這些腳是不是漏畫或接錯了。`,
       officialBox, workingBox };
   });

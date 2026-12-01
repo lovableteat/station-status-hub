@@ -462,6 +462,12 @@ test("a connected pin only one drawing has is its own finding, unsure when the o
   // U7's pins in the checked drawing were numbered by guess: pin 3 may be one of them (ChatGPT review 2026-12-02).
   const guessed = { ...pair, netlists: { ...pair.netlists, work: { ...pair.netlists.work, pins: pair.netlists.work.pins.map(pin => pin.ref === "U7" ? { ...pin, guessed: true } : pin) } } };
   assert.equal(lonely(guessed)[0].certainty, "unclear");
+  // A capacitor the reference read with one pin (its other plate's pin taken for a wire): a gap in that reading, unsure.
+  const half = pagePair(k, 12, [{ names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["GND"], pins: ["U5.2"] }],
+    [{ names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["GND"], pins: ["C30.2", "U5.2"] }]);
+  const [c30] = local.summarizeCircuitLocalDiff(pageDiff(half), null, 40, null).findings.filter(finding => /^C30 /.test(finding.title));
+  assert.equal(c30.title, "C30 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）");
+  assert.equal(c30.certainty, "unclear");
   // A part drawn with other pins in each drawing is one finding listing both sides, not one per pin.
   const both = pagePair(k, 10, [{ names: ["P3V3"], pins: ["C9.1", "U2.1"] }, { names: ["GND"], pins: ["C9.2", "U2.2"] }, { names: ["N3"], pins: ["C9.3"] }, { names: ["N4"], pins: ["C9.4"] }],
     [{ names: ["P3V3"], pins: ["C9.1", "U2.1"] }, { names: ["GND"], pins: ["C9.2", "U2.2"] }, { names: ["N5"], pins: ["C9.5"] }]);
