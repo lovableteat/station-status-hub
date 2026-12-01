@@ -912,7 +912,50 @@ export interface CircuitContentIndex {
   names?: CircuitLineNames | null;
   /** The checked drawing's off-page connectors followed to the sheets they name (checkCircuitSheetLinks). */
   links?: CircuitSheetLinkNote[] | null;
+  /**
+   * Pages not read with words with these (a run of chosen pages, one page alone, a scanned sheet, pages of one PDF paired
+   * with nothing): a part or line name not found may be on one of them, so it is said with that doubt (線路比對檢查規範
+   * C1 / N6, 2026-12-02). Per PDF: `base` true means some reference pages were not read, so a name only the checked drawing
+   * has cannot be proven absent from the reference; `work` the other way round. true: both.
+   */
+  partial?: boolean | { base: boolean; work: boolean };
 }
+/** The other PDF than `side` had pages not read with words: a name only `side` has may be on one of them. */
+const unreadAcross = (cross: CircuitContentIndex | null | undefined, side: "base" | "work") => {
+  const partial = cross?.partial;
+  return partial === true || (typeof partial === "object" && Boolean(side === "base" ? partial.work : partial.base));
+};
+/**
+ * A label rewritten in place that both drawings read as the Ref Des of that very part: a location that changed, said as
+ * 位號改了 (線路比對檢查規範 C1, 必須馬上修正). The part's pins must be read around the label (within its pins' extent and
+ * a margin), so a ball name inside a BGA that a capacitor elsewhere on the sheet also bears is not taken for that
+ * capacitor, and the two names must be two parts (U4401A → U4401B is one part drawn in sections). A part-like word that
+ * no part's pins surround may be a pin or ball name (A1, B12) and stays 字改了 (ChatGPT review 2026-12-02).
+ */
+const REF_LABEL_MARGIN = 0.05;
+function partRefRewrite(diff: CircuitLocalPageDiff, before: CircuitDiffText, after: CircuitDiffText) {
+  const ref = (side: "base" | "work", item: CircuitDiffText) => {
+    const words = collapse(item.str).split(" ");
+    if (words.length !== 1) return null;
+    const name = circuitNameKey(words[0]);
+    if (name?.type !== "refdes") return null;
+    const named = (pin: { ref: string }) => pin.ref === name.key || pin.ref === words[0].toUpperCase();
+    const all = diff.netlists?.[side].pins ?? [], pins = all.filter(named);
+    const area = boundsOf(pins.map(pin => pin.box)), point = center(item);
+    const around = area && point.x >= area.x - REF_LABEL_MARGIN && point.x <= area.x + area.width + REF_LABEL_MARGIN && point.y >= area.y - REF_LABEL_MARGIN && point.y <= area.y + area.height + REF_LABEL_MARGIN;
+    if (!around) return null;
+    // And the part nearest the label is that part (a Ref Des belongs to its nearest symbol, as the reader reads it): a
+    // name printed inside or beside another part is not this part's (ChatGPT review 2026-12-02, round 3).
+    const distance = (box: CircuitCropRect) => Math.hypot(box.x + box.width / 2 - point.x, box.y + box.height / 2 - point.y);
+    const nearest = all.reduce<{ pin: (typeof all)[number]; far: number } | null>((best, pin) => { const far = distance(pin.box); return !best || far < best.far ? { pin, far } : best; }, null);
+    return nearest && named(nearest.pin) ? name.key : null;
+  };
+  const from = ref("base", before), to = ref("work", after);
+  return Boolean(from && to && from !== to);
+}
+const PART_REF_NOTE = "同一個位置的零件編號改了（兩版這裡都是零件，腳接在這個編號上）。位號要和官方版本一樣；不是故意改的就要改回來。";
+const PARTIAL_NOTE = "（其他頁這次沒有一起比對，可能畫在別頁）";
+const PARTIAL_HINT = "其他頁這次沒有一起比對，所以沒有到別頁找。按「全部頁面比對」可以一起查，或打開另一版找找看。";
 export function indexCircuitPageContents(diffs: readonly CircuitLocalPageDiff[]): CircuitContentIndex {
   const base = new Map<string, number[]>(), work = new Map<string, number[]>();
   for (const diff of diffs) {
@@ -1248,6 +1291,11 @@ function pinView(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null)
 }
 type PinView = NonNullable<ReturnType<typeof pinView>>;
 const pinList = (pins: readonly string[]) => `${pins.slice(0, 8).join("、")}${pins.length > 8 ? ` 等 ${pins.length} 支腳` : ""}`;
+/**
+ * Pin numbers in a title, at most twelve: a BGA with 200 pins joined elsewhere made a title cut off before it said what the
+ * finding is (ChatGPT review 2026-12-02); the evidence still lists them all.
+ */
+const pinPhrase = (pins: readonly string[]) => pins.length > 12 ? `第 ${pins.slice(0, 12).join("、")} 等 ${pins.length} 支腳` : `第 ${pins.join("、")} 腳`;
 /** The parts of this page with pins joined elsewhere in the two drawings: one finding per part, its pins boxed. */
 function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
   // A part drawn with other pins in the two drawings (a four-terminal shunt with sense pins T1 / T2 in the reference, a
@@ -1307,13 +1355,13 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     }
   }
   const lonelyFindings: CircuitLocalFinding[] = [...lonelyByPart].map(([ref, entry]) => {
-    const numbers = (list?: Lonely) => list ? [...list.pins].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、") : "";
+    const pins = (list?: Lonely) => list ? pinPhrase([...list.pins].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) : "";
     const unsure = Boolean(entry.base?.unsure || entry.work?.unsure), halfRead = Boolean(entry.base?.halfRead || entry.work?.halfRead);
-    const said = entry.base && entry.work ? `第 ${numbers(entry.base)} 腳只有基準版有，第 ${numbers(entry.work)} 腳只有比對版有` : entry.base ? `第 ${numbers(entry.base)} 腳只有基準版有` : `第 ${numbers(entry.work)} 腳只有比對版有`;
+    const said = entry.base && entry.work ? `${pins(entry.base)}只有基準版有，${pins(entry.work)}只有比對版有` : entry.base ? `${pins(entry.base)}只有基準版有` : `${pins(entry.work)}只有比對版有`;
     const why = halfRead ? "（另一版只讀到這顆的一支腳，待確認）" : "（另一版有讀不到腳號的腳，待確認）";
     const box = (side: "base" | "work") => { const mine = entry[side]?.boxes, all = (diff.netlists?.[side].pins ?? []).filter(item => item.ref === ref).map(item => item.box); const bounds = boundsOf(mine?.length ? mine : all); return bounds && pad(bounds, 0.004); };
     const evidence = (side: "base" | "work") => entry[side] ? `${side === "base" ? "基準版" : "比對版"}：${entry[side]!.where.join("；")}。`
-      : `${side === "base" ? "基準版" : "比對版"}的 ${ref} 沒有第 ${numbers(entry[side === "base" ? "work" : "base"])} 腳（讀到的腳：${shown((side === "base" ? basePins : workPins).get(ref))}）。`;
+      : `${side === "base" ? "基準版" : "比對版"}的 ${ref} 沒有${pins(entry[side === "base" ? "work" : "base"])}（讀到的腳：${shown((side === "base" ? basePins : workPins).get(ref))}）。`;
     const officialBox = box("base"), workingBox = box("work");
     return { category: "connectivity" as const, priority: unsure ? "medium" as const : "high" as const, certainty: unsure ? "unclear" as const : "suspected" as const,
       title: clip(`${ref} ${said}${unsure ? why : ""}`, 280),
@@ -1335,7 +1383,7 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     }).join("；");
     const box = (side: "base" | "work") => { const bounds = boundsOf(entries.map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
     const officialBox = box("base"), workingBox = box("work");
-    const which = guessed ? (entries.length > 1 ? "兩端" : "有一端") : `第 ${entries.map(entry => entry.pin).join("、")} 腳`;
+    const which = guessed ? (entries.length > 1 ? "兩端" : "有一端") : pinPhrase(entries.map(entry => entry.pin));
     return { category: "connectivity" as const, priority: "high" as const, certainty: "suspected" as const,
       title: clip(every ? `${ref} 兩版接到的地方都不一樣（可能是零件編號換了）` : `${ref} ${which}接的地方不一樣`, 280),
       location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
@@ -1473,12 +1521,12 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       continue;
     }
     if (change.side === "base") counts.removed += change.count; else counts.added += change.count;
-    const words = onlyOnOneSide(change.side, change.type, change.token, change.count);
-    findings.push({ rank: change.type === "refdes" ? 0 : 1, own: true, category, priority: change.type === "refdes" ? "high" : "medium", certainty: "suspected",
-      title: clip(words.title, 280), location: place,
+    const words = onlyOnOneSide(change.side, change.type, change.token, change.count), partial = unreadAcross(cross, change.side);
+    findings.push({ rank: change.type === "refdes" ? 0 : 1, own: true, category, priority: change.type === "refdes" ? "high" : "medium", certainty: partial ? "unclear" : "suspected",
+      title: clip(`${words.title}${partial ? PARTIAL_NOTE : ""}`, 280), location: place,
       officialEvidence: change.side === "base" ? `${change.token}（${place}）` : `基準版這一頁的可讀文字未找到 ${change.token}`,
       workingEvidence: change.side === "work" ? `${change.token}（${place}）` : `比對版這一頁的可讀文字未找到 ${change.token}`,
-      suggestion: words.suggestion, officialBox: change.side === "base" ? box : null, workingBox: change.side === "work" ? box : null });
+      suggestion: partial ? `${words.suggestion}${PARTIAL_HINT}` : words.suggestion, officialBox: change.side === "base" ? box : null, workingBox: change.side === "work" ? box : null });
   }
   for (const region of diff.regions) {
     if (region.kind) continue;
@@ -1566,9 +1614,9 @@ function summarizeArea(area: CircuitChangeArea, diff: CircuitLocalPageDiff, cros
     if (gone.length !== 1 || came.length !== 1 || extra.get(gone[0])!.count !== 1 || extra.get(came[0])!.count !== 1) continue;
     // The same line under another name (the pins show it): listed with the page's renamed lines, not as a change.
     if (extra.get(gone[0])!.entry.type === "net" && extra.get(came[0])!.entry.type === "net" && view?.samePair(gone[0], came[0])) { extra.delete(gone[0]); extra.delete(came[0]); continue; }
-    const category = classifyCircuitDiffText(change.after!.str);
-    findings.push({ rank: 0, category, priority: "high", certainty: "suspected", title: clip(`字改了：${change.before!.str} → ${change.after!.str}`, 280), location: describeCircuitDiffPlace(change.after!),
-      officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: "這一塊被搬走或重畫，這個名字也換了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) });
+    const category = classifyCircuitDiffText(change.after!.str), part = partRefRewrite(diff, change.before!, change.after!);
+    findings.push({ rank: 0, category, priority: "high", certainty: "suspected", title: clip(`${part ? "位號改了" : "字改了"}：${change.before!.str} → ${change.after!.str}`, 280), location: describeCircuitDiffPlace(change.after!),
+      officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: part ? PART_REF_NOTE : "這一塊被搬走或重畫，這個名字也換了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) });
     extra.delete(gone[0]); extra.delete(came[0]);
   }
   for (const [token, { side, count, entry }] of extra) {
@@ -1586,12 +1634,12 @@ function summarizeArea(area: CircuitChangeArea, diff: CircuitLocalPageDiff, cros
         suggestion: onPage ? `兩版都有 ${token}，只是這一塊畫的次數不一樣（重畫時常常會這樣）。確認它接到一樣的腳位就好。` : moved.suggestion });
       continue;
     }
-    const words = onlyOnOneSide(side, entry.type, token, count);
-    findings.push({ rank: entry.type === "refdes" ? 0 : 1, category, priority: entry.type === "refdes" ? "high" : "medium", certainty: "suspected", location: place, ...boxes,
-      title: clip(words.title, 280),
+    const words = onlyOnOneSide(side, entry.type, token, count), partial = unreadAcross(cross, side);
+    findings.push({ rank: entry.type === "refdes" ? 0 : 1, category, priority: entry.type === "refdes" ? "high" : "medium", certainty: partial ? "unclear" : "suspected", location: place, ...boxes,
+      title: clip(`${words.title}${partial ? PARTIAL_NOTE : ""}`, 280),
       officialEvidence: side === "base" ? `${token}（${place}）` : `基準版這一頁的可讀文字未找到 ${token}`,
       workingEvidence: side === "work" ? `${token}（${place}）` : `比對版這一頁的可讀文字未找到 ${token}`,
-      suggestion: words.suggestion });
+      suggestion: partial ? `${words.suggestion}${PARTIAL_HINT}` : words.suggestion });
   }
   const rewrites = area.changes.filter(change => change.kind === "changed").map(change => `${change.before!.str} → ${change.after!.str}`);
   const sideBox = (items: readonly CircuitDiffText[], ink: "base" | "work") => {
@@ -1824,8 +1872,11 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
     const rank = shared ? 5 : order[change.kind];
     // The same frame spot changing on many sheets: not an error, said once per change in plain words.
     const title = (words: string) => clip(shared ? `${CIRCUIT_NOT_AN_ERROR}很多頁的同一個地方都改了（${describeCircuitTextChange(change)}）` : words, 280);
-    if (change.kind === "changed") return { rank, shared, category, priority: shared ? "low" as const : "high" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`字改了：${change.before!.str} → ${change.after!.str}`), location: place,
-      officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : "同一個位置的字改了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) };
+    if (change.kind === "changed") {
+      const part = !shared && partRefRewrite(diff, change.before!, change.after!);
+      return { rank, shared, category, priority: shared ? "low" as const : "high" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`${part ? "位號改了" : "字改了"}：${change.before!.str} → ${change.after!.str}`), location: place,
+        officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : part ? PART_REF_NOTE : "同一個位置的字改了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) };
+    }
     if (change.kind === "removed") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版少了：${change.before!.str}`), location: place,
       officialEvidence: clip(change.before!.str, 1900), workingEvidence: "比對版這裡沒有這段字", suggestion: shared ? COMMON_NOTE : "基準版這裡有這段字，比對版拿掉了。是故意拿掉的嗎？不是的話，就是漏畫了。", officialBox: textBox(change.before), workingBox: null };
     if (change.kind === "added") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版多了：${change.after!.str}`), location: place,

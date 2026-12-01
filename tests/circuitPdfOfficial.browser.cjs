@@ -285,9 +285,9 @@ async function managerFits(page, label) {
     await coverage.locator('summary').click();
     await aiDialog.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click();
     await aiDialog.waitFor({ state: 'hidden' });
-    await panel(page).locator('.circuit-pdf-ai-status[data-kind="unverified"]').filter({hasText:'圖形待核對'}).waitFor();
+    await panel(page).locator('.circuit-pdf-ai-status[data-kind="unverified"]').filter({hasText:'有地方沒辦法確認'}).waitFor();
     assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-ai'), 'unverified');
-    assert.match(await strip.getAttribute('aria-valuetext'), /圖形待核對/);
+    assert.match(await strip.getAttribute('aria-valuetext'), /有地方沒辦法確認/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
     // All 40 editable findings were dismissed. The remaining 208 local candidates still belong on the drawing.
@@ -304,16 +304,17 @@ async function managerFits(page, label) {
           reviewedAt: i < 40 ? at : '', reviewedBy: i < 40 ? 'QA' : '' };
       });
       await saveCircuitPdfAiReview('series:qa', { ...source, id: crypto.randomUUID(), createdAt: at, updatedAt: at,
-        summary: 'QA 密集頁 248 個網名', local: { ...source.local, method: 13, fullPaint: 'different', graphicsComparable: true, changed: 248, omitted: 208 },
+        summary: 'QA 密集頁 248 個網名', local: { ...source.local, method: 14, fullPaint: 'different', graphicsComparable: true, changed: 248, omitted: 208 },
         findings: findings.slice(0, 40), additionalLocalFindings: findings.slice(40) }, 0);
     });
     await aiButton.click();
     await aiDialog.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click();
     await aiDialog.waitFor({state: 'hidden'});
-    const remaining = panel(page).locator('.circuit-pdf-ai-status[data-kind="diff"]').filter({hasText: '另有 208 項本機候選'});
+    const remaining = panel(page).locator('.circuit-pdf-ai-status[data-kind="diff"]').filter({hasText: '檢查 208'});
     await remaining.waitFor();
-    assert.ok(!(await panel(page).innerText()).includes('已判讀，沒有採用的差異'));
-    assert.match(await strip.getAttribute('aria-valuetext'), /另有 208 項本機候選/);
+    assert.ok(!(await panel(page).innerText()).includes('已判定，沒有要改的地方'));
+    assert.match(await strip.getAttribute('aria-valuetext'), /檢查 208/);
+    assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-severity'), 'check', 'the page overview takes the colour of the most serious level');
     for (const side of ['compare', 'active']) {
       const marks = panel(page).locator(`[data-pane="${side}"] .circuit-pdf-ai-mark`);
       assert.equal(await marks.count(), 208);

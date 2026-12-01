@@ -1,12 +1,17 @@
 /**
- * The comparison report of one baseline / working PDF pair (2026-11-19, 「我要的是能出報告」): what every page turned
- * out to be, every difference with its evidence and the reviewer's judgement, and what could not be compared and why.
- * Pure rows here; circuitPdfAiReportExport.ts turns them into the Excel file with the marked drawings.
+ * The comparison report of one baseline / working PDF pair (2026-11-19, 「我要的是能出報告」; 2026-12-02 「我比對出來的結果要
+ * 讓人家能夠看得懂，而且要能夠出報告」): what every page turned out to be, every finding with its severity, rule, evidence and
+ * the reviewer's judgement, columns the reviewer fills in, and what could not be compared and why. Pure rows here, in the
+ * words of 線路比對檢查規範 (circuitCheckRules.ts); circuitPdfAiReportExport.ts turns them into the Excel file with crops.
  */
-import { CIRCUIT_AI_CATEGORY_LABELS, hasOldCircuitLocalEvidence, isCircuitReportIdentical, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
-import { isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
+import { hasOldCircuitLocalEvidence, isCircuitReportIdentical, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import type { CircuitCropRect } from "./circuitPdf";
-import { pairEvidenceColumns, pairEvidenceValues, projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
+import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
+import {
+  CIRCUIT_CHECK_RULES, CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_DECISION_LABELS, CIRCUIT_PAGE_RESULTS, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_PAGE_COLUMNS, CIRCUIT_SEVERITY,
+  CIRCUIT_SEVERITY_ORDER, circuitFindingRule, circuitFindingSeverity, circuitFindingText, countCircuitSeverities, describeCircuitCheckRule, describeCircuitSeverityCounts,
+  emptyCircuitSeverityCounts, explainCircuitAiFailure, topCircuitSeverity, type CircuitSeverity, type CircuitSeverityCounts,
+} from "./circuitCheckRules";
 
 export interface CircuitAiReportPage {
   workingPage: number;
@@ -17,19 +22,33 @@ export interface CircuitAiReportPage {
   report?: CircuitPdfAiReviewReport;
   /** Why the page has no result, when the last run failed on it. */
   error?: string;
+  /** The kind of that failure (circuitCheckRules CIRCUIT_FAILURES), when the run knew it. */
+  failureKind?: string;
 }
 export type CircuitAiPageOutcome = "identical" | "common" | "different" | "clean" | "unverified" | "failed" | "unmatched" | "pending";
+export interface CircuitAiPageView {
+  outcome: CircuitAiPageOutcome; label: string; method: string;
+  /** Findings of each level still standing (judged 不是錯誤 left out). */
+  counts: CircuitSeverityCounts;
+  /** The most serious level present, or null. */
+  top: CircuitSeverity | null;
+  /** The page did not pass 判讀品質 (P2): its wiring is to be checked by eye. */
+  poor: boolean;
+  /** What to do with the page next, in a few words. */
+  action: string;
+}
 
-const CHECK_LABELS = { "possible-issue": "有待核對", "no-visible-issue": "未見差異", unverifiable: "證據不足" };
-const PRIORITY_LABELS = { high: "優先核對", medium: "需要注意", low: "一般提醒" };
-const DECISION_LABELS = { pending: "未判讀", confirmed: "已確認", dismissed: "不採用" };
+const ACTIONS: Record<Exclude<CircuitSeverity, "reference">, string> = { critical: "要馬上改圖", check: "要逐項核對", judge: "要人工判斷" };
+/** Findings that get the two crops in the report, most serious first; the rest are listed with their place. */
+export const CIRCUIT_AI_REPORT_CROP_LIMIT = 300;
 const taipei = (value: string) => { const time = Date.parse(value); return Number.isFinite(time) ? new Date(time).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : ""; };
 
 export function allCircuitReportFindings(report: CircuitPdfAiReviewReport) {
   return report.additionalLocalFindings?.length ? [...report.findings, ...report.additionalLocalFindings] : report.findings;
 }
 
-function describeBox(box: CircuitCropRect | null | undefined) {
+/** A box as a share of the whole page, for finding it again: left, top, width, height in per cent. */
+export function describeCircuitBox(box: CircuitCropRect | null | undefined) {
   return box ? [box.x, box.y, box.width, box.height].map(value => Number((value * 100).toFixed(4))).join(", ") : "";
 }
 
@@ -37,100 +56,184 @@ export function hasUnverifiedCircuitGraphics(report: CircuitPdfAiReviewReport) {
   return report.local?.fullPaint === "blank" || report.local?.fullPaint === "unavailable" || report.local?.graphicsComparable === false || Boolean(report.local?.redrawn && report.local.graphicsComparable !== true);
 }
 
-/** What a page turned out to be, in the words used on its chip and in the report. */
-export function describeCircuitAiPage(page: CircuitAiReportPage): { outcome: CircuitAiPageOutcome; label: string; method: string } {
-  if (page.officialPage === null) return { outcome: "unmatched", label: "無對應頁，沒有比對", method: "" };
+export const circuitReportMethod = (report: CircuitPdfAiReviewReport) => report.source === "local" ? "本機比對" : report.local ? "本機比對＋AI" : "只有 AI";
+
+// A stored report never changes in place, so what it turned out to be is worked out once per report object.
+const views = new WeakMap<CircuitPdfAiReviewReport, CircuitAiPageView>();
+const plainView = (outcome: CircuitAiPageOutcome, label: string, method: string, action: string, counts = emptyCircuitSeverityCounts()): CircuitAiPageView => ({ outcome, label, method, counts, top: null, poor: false, action });
+
+/** What a page turned out to be, in the words of 線路比對檢查規範: on its chip, in 各頁結果 and in the report. */
+export function describeCircuitAiPage(page: CircuitAiReportPage): CircuitAiPageView {
+  if (page.officialPage === null) return plainView("unmatched", "沒有比對：官方版沒有對應的頁", "", "官方版真的沒有這一頁就不用處理；配錯了請在圖面改官方版頁碼");
   const report = page.report;
-  if (!report) return page.error ? { outcome: "failed", label: "比對失敗", method: "" } : { outcome: "pending", label: "尚未比對", method: "" };
-  const method = report.source === "local" ? "本機比對" : report.local ? "本機比對＋AI" : "AI";
-  if (report.local?.identical && hasOldCircuitLocalEvidence(report)) return { outcome: "unverified", label: "舊版判為相同，請重新比對", method };
-  if (isCircuitReportIdentical(report)) return { outcome: "identical", label: "相同", method };
-  const unverifiedGraphics = hasUnverifiedCircuitGraphics(report);
-  const findings = allCircuitReportFindings(report);
-  const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
-  if (report.source === "local" && report.local?.redrawn) {
-    // A redrawn sheet counts only the parts and nets one side lacks; other words and the title block are listed, not counted
-    // (2026-11-24: a count of every word that differs read as hundreds of differences on every page).
-    const count = findings.filter(finding => !isCircuitReferenceFinding(finding)).length;
-    if (!count && missing) return { outcome: "unverified", label: `舊報告有 ${missing} 項缺少明細，請重新比對`, method };
-    return count
-      ? { outcome: "different", label: `重畫的圖：${count} 項待核對${unverifiedGraphics ? "；圖形未能完整比對" : ""}`, method }
-      : unverifiedGraphics ? { outcome: "unverified", label: "圖形待核對（線條與符號未能可靠疊合）", method } : { outcome: "clean", label: "已比對文字與圖形，未見差異", method };
+  if (!report) {
+    if (!page.error) return plainView("pending", "還沒比對", "", "還沒比對");
+    const failure = explainCircuitAiFailure({ kind: page.failureKind, message: page.error });
+    return plainView("failed", `比對失敗：${failure.title}`, "", failure.action);
   }
-  // The title block (company, author, date) and a change on every sheet are listed but are not an error (2026-11-24).
-  const aside = findings.filter(isCircuitReferenceFinding).length;
-  const count = findings.length - aside;
-  if (!count && missing) return { outcome: "unverified", label: `舊報告有 ${missing} 項缺少明細，請重新比對`, method };
-  if (!count && (unverifiedGraphics || (!aside && report.checks.some(check => check.state === "unverifiable")))) return { outcome: "unverified", label: "有項目無法確認，請查看本頁", method };
-  if (!count && aside) return { outcome: "common", label: `只有不算錯的地方（標題欄等 ${aside} 項）`, method };
-  if (!count) return { outcome: "clean", label: report.checks.some(check => check.state === "unverifiable") ? "未列出差異（有項目證據不足）" : "未見差異", method };
-  return { outcome: "different", label: `${count} 處不同`, method };
+  const known = views.get(report);
+  if (known) return known;
+  const view = describeReport(report);
+  views.set(report, view);
+  return view;
+}
+function describeReport(report: CircuitPdfAiReviewReport): CircuitAiPageView {
+  const plain = plainView;
+  const method = circuitReportMethod(report);
+  if (report.local?.identical && hasOldCircuitLocalEvidence(report)) return plain("unverified", "舊版判為相同，請重新比對", method, "重新比對這一頁");
+  if (isCircuitReportIdentical(report)) return plain("identical", "兩版相同", method, "不用處理");
+  const findings = allCircuitReportFindings(report);
+  const counts = countCircuitSeverities(findings, report), top = topCircuitSeverity(counts);
+  const poor = findings.some(finding => finding.decision !== "dismissed" && circuitFindingRule(finding) === "P2");
+  const unverifiedGraphics = hasUnverifiedCircuitGraphics(report);
+  if (top) {
+    const label = `${poor ? "讀不完整・" : ""}${describeCircuitSeverityCounts(counts)}${unverifiedGraphics ? "（圖形未能完整比對）" : ""}`;
+    return { outcome: "different", label, method, counts, top, poor, action: poor && top === "judge" ? "要人工核對這一頁的接線" : ACTIONS[top] };
+  }
+  const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
+  if (missing) return plain("unverified", `舊報告有 ${missing} 項缺少明細，請重新比對`, method, "重新比對這一頁", counts);
+  if (unverifiedGraphics) return plain("unverified", "有地方沒辦法確認：圖形無法疊合比對", method, "要看這一頁的線條與符號", counts);
+  const redrawnLocal = report.source === "local" && report.local?.redrawn;
+  // An AI that could not confirm a check is said whatever else is listed; with the comparison, a check left unconfirmed
+  // only because its items are for reference is not (mergeLocalIntoReport).
+  const onlyAi = report.source !== "local" && !report.local;
+  if (!redrawnLocal && (onlyAi || !counts.reference) && report.checks.some(check => check.state === "unverifiable")) return plain("unverified", "有地方沒辦法確認，請看這一頁", method, "要看這一頁", counts);
+  const dismissed = findings.filter(finding => finding.decision === "dismissed" && circuitFindingSeverity(finding, report) !== "reference").length;
+  if (dismissed) return plain("clean", `已判定，沒有要改的地方（${dismissed} 項不是錯誤）`, method, "不用處理", counts);
+  if (counts.reference) return plain("common", `沒有差異，只有參考 ${counts.reference} 項`, method, "不用處理", counts);
+  return plain("clean", "已比對，沒有差異", method, "不用處理", counts);
+}
+
+/** One finding of the report, with what the Excel file needs to crop and colour it. */
+export interface CircuitAiReportFindingItem {
+  /** The pages the finding's boxes belong to (its report's pages): listed and cropped from these. */
+  workingPage: number; officialPage: number;
+  finding: CircuitPdfAiFinding;
+  severity: CircuitSeverity; rule: string;
+  /** A finding beyond the page's summary of 40 (F41…): listed, judged on the site only after a new comparison. */
+  readOnly: boolean;
 }
 
 export interface CircuitAiReportData {
   title: string;
   summary: Array<[string, string | number]>;
   pageHeader: string[]; pageRows: Array<Array<string | number>>;
-  findingHeader: string[]; findingRows: Array<Array<string | number>>;
-  /** Working pages with at least one difference marked on a drawing, in page order. */
+  /** The most serious level of each page row (null: none), for colouring 結果. */
+  pageLevels: Array<CircuitSeverity | null>;
+  pageOutcomes: CircuitAiPageOutcome[];
+  /** 問題清單: findings at 必須馬上修正, 必須檢查 and 需要判斷, most serious first; those judged 不是錯誤 last. */
+  findingHeader: string[]; findingRows: Array<Array<string | number>>; findingItems: CircuitAiReportFindingItem[];
+  /** 參考（不是錯誤）. */
+  referenceHeader: string[]; referenceRows: Array<Array<string | number>>;
+  /** 欄位說明 and 檢查規則. */
+  columnRows: Array<[string, string, string]>;
+  ruleRows: Array<Array<string>>;
+  /** Working pages with at least one finding marked on a drawing, in page order. */
   markedPages: number[];
-  totals: Record<CircuitAiPageOutcome, number> & { findings: number; pendingDecisions: number; inputTokens: number; outputTokens: number };
+  totals: Record<CircuitAiPageOutcome, number> & CircuitSeverityCounts & { findings: number; pendingDecisions: number; inputTokens: number; outputTokens: number };
 }
+
+const pageList = (pages: number[]) => pages.length ? `（第 ${pages.length > 30 ? `${pages.slice(0, 30).join("、")} 等` : pages.join("、")} 頁）` : "";
 
 export function buildCircuitAiReportData({ officialName, workingName, pages, generatedBy, generatedAt, note }: {
   officialName: string; workingName: string; pages: readonly CircuitAiReportPage[]; generatedBy: string; generatedAt: string;
   /** Why the last run stopped early, when it did. */
   note?: string;
 }): CircuitAiReportData {
-  const totals = { identical: 0, common: 0, different: 0, clean: 0, unverified: 0, failed: 0, unmatched: 0, pending: 0, findings: 0, pendingDecisions: 0, inputTokens: 0, outputTokens: 0 };
-  const categories = { connectivity: 0, "net-name": 0, "label-name": 0 }, decisions = { pending: 0, confirmed: 0, dismissed: 0 };
-  let referenceCount = 0, readOnlyCount = 0, missingDetails = 0;
+  const totals = { identical: 0, common: 0, different: 0, clean: 0, unverified: 0, failed: 0, unmatched: 0, pending: 0, ...emptyCircuitSeverityCounts(), findings: 0, pendingDecisions: 0, inputTokens: 0, outputTokens: 0 };
+  const decisions = { pending: 0, confirmed: 0, dismissed: 0 };
+  const pagesAt: Record<"critical" | "check" | "judge" | "failed" | "poor", number[]> = { critical: [], check: [], judge: [], failed: [], poor: [] };
+  let readOnlyCount = 0, missingDetails = 0, failedOverEarlier = 0;
   const models = new Set<string>();
-  const pageRows: CircuitAiReportData["pageRows"] = [], findingRows: CircuitAiReportData["findingRows"] = [], markedPages: number[] = [];
+  const pageRows: CircuitAiReportData["pageRows"] = [], pageLevels: CircuitAiReportData["pageLevels"] = [], pageOutcomes: CircuitAiPageOutcome[] = [];
+  const items: Array<CircuitAiReportFindingItem & { index: number }> = [], referenceRows: CircuitAiReportData["referenceRows"] = [], markedPages: number[] = [];
   for (const page of [...pages].sort((left, right) => left.workingPage - right.workingPage)) {
-    const { outcome, label, method } = describeCircuitAiPage(page), report = page.report;
-    totals[outcome]++;
-    const findings = report ? allCircuitReportFindings(report) : [];
-    const state = (category: keyof typeof CIRCUIT_AI_CATEGORY_LABELS) => { const check = report?.checks.find(item => item.category === category); return check ? `${CHECK_LABELS[check.state]}：${check.note}` : ""; };
-    pageRows.push([page.workingPage, page.officialPage ?? "無", label, method, report?.summary ?? "", state("connectivity"), state("net-name"), state("label-name"),
-      report ? findings.filter(finding => !isCircuitReferenceFinding(finding)).length : "", report?.modelLabel ?? "", report ? taipei(report.createdAt) : "", report?.generatedBy ?? "", page.error ?? "",
-      ...pairEvidenceValues(projectPairEvidence(page.workingPage, page.officialPage, page.pairing))]);
+    const view = describeCircuitAiPage(page), report = page.report;
+    totals[view.outcome]++;
+    if (view.top) pagesAt[view.top].push(page.workingPage);
+    if (view.poor) pagesAt.poor.push(page.workingPage);
+    // A failure of the last comparison counts even when an earlier result of the page is listed (ChatGPT review, round 3).
+    if (page.error && page.officialPage !== null) { pagesAt.failed.push(page.workingPage); if (report) failedOverEarlier++; }
+    // A failure is said even when an earlier result of the page is shown (the last run failed on a page compared before).
+    const failure = page.error && page.officialPage !== null ? explainCircuitAiFailure({ kind: page.failureKind, message: page.error }) : null;
+    // A result made but not saved is this run's own result; any other failure over a result shows an earlier one.
+    const shownAs = !report || !failure ? "" : failure.kind === "save" ? "這一頁比好了，但還沒存進系統" : "這次比對失敗，顯示先前結果";
+    const failureText = failure ? `${shownAs ? `${shownAs}。` : ""}${failure.title}。${failure.why} 要不要處理：${failure.action}。怎麼處理：${failure.steps.join(" ")}${failure.detail ? `（系統訊息：${failure.detail}）` : ""}` : "";
+    const pairing = projectPairEvidence(page.workingPage, page.officialPage, page.pairing);
+    pageRows.push([page.workingPage, page.officialPage ?? "無", shownAs ? `${view.label}（${shownAs}）` : view.label, shownAs && failure ? `${view.action}；${failure.title}：${failure.action}` : view.action, view.counts.critical, view.counts.check, view.counts.judge, view.counts.reference,
+      view.method, report?.summary ?? "", failureText, report ? taipei(report.createdAt) : "", report?.generatedBy ?? "",
+      `${pairing.statusText}：${pairing.reasonText}`, pairing.official.title ?? "", pairing.official.printedPage ?? "", pairing.working.title ?? "", pairing.working.printedPage ?? ""].map(value => value ?? ""));
+    pageLevels.push(view.top); pageOutcomes.push(view.outcome);
     if (!report) continue;
     models.add(report.modelLabel);
     totals.inputTokens += report.usage?.input ?? 0; totals.outputTokens += report.usage?.output ?? 0;
     const additional = report.additionalLocalFindings?.length ?? 0;
     readOnlyCount += additional;
     missingDetails += Math.max(0, (report.local?.omitted ?? 0) - additional);
+    const findings = allCircuitReportFindings(report);
     if (findings.some(finding => finding.decision !== "dismissed" && (finding.officialBox || finding.workingBox))) markedPages.push(page.workingPage);
     for (const [index, finding] of findings.entries()) {
-      const isReadOnly = index >= report.findings.length;
-      if (isCircuitReferenceFinding(finding)) referenceCount++;
-      else { totals.findings++; categories[finding.category]++; }
-      if (!isReadOnly) decisions[finding.decision]++;
-      findingRows.push([page.workingPage, page.officialPage ?? "", finding.id, CIRCUIT_AI_CATEGORY_LABELS[finding.category], PRIORITY_LABELS[finding.priority], finding.certainty === "unclear" ? "證據不足" : "疑似問題",
-        finding.title, finding.location, finding.officialEvidence, finding.workingEvidence, finding.suggestion, method,
-        isReadOnly ? "本機候選（唯讀）" : DECISION_LABELS[finding.decision], finding.reviewNote, finding.reviewedBy, finding.reviewedAt ? taipei(finding.reviewedAt) : "",
-        describeBox(finding.officialBox), describeBox(finding.workingBox)]);
+      const readOnly = index >= report.findings.length, severity = circuitFindingSeverity(finding, report), rule = circuitFindingRule(finding);
+      if (!readOnly) decisions[finding.decision]++;
+      if (finding.decision !== "dismissed") totals[severity]++;
+      if (severity === "reference") {
+        referenceRows.push([report.workingPage, report.officialPage, finding.id, describeCircuitCheckRule(rule), circuitFindingText(finding.title), finding.officialEvidence, finding.workingEvidence, finding.suggestion]);
+        continue;
+      }
+      if (finding.decision !== "dismissed") totals.findings++;
+      items.push({ workingPage: report.workingPage, officialPage: report.officialPage, finding, severity, rule, readOnly, index });
     }
   }
   totals.pendingDecisions = decisions.pending;
+  const rank = (item: CircuitAiReportFindingItem) => (item.finding.decision === "dismissed" ? 10 : 0) + CIRCUIT_SEVERITY_ORDER.indexOf(item.severity);
+  items.sort((left, right) => rank(left) - rank(right) || left.workingPage - right.workingPage || left.index - right.index);
+  const findingItems = items.map(({ index: _index, ...item }) => item);
+  const methods = new Map(pages.flatMap(page => page.report ? [[page.report.workingPage, circuitReportMethod(page.report)] as const] : []));
+  const findingRows = findingItems.map(({ workingPage, officialPage, finding, severity, rule, readOnly }) => [
+    CIRCUIT_SEVERITY[severity].label, describeCircuitCheckRule(rule), workingPage, officialPage, finding.id, circuitFindingText(finding.title), finding.location,
+    finding.officialEvidence, finding.workingEvidence, finding.suggestion, "", "",
+    readOnly ? "還沒判定（這一項在摘要以外，網站上只能查看）" : CIRCUIT_DECISION_LABELS[finding.decision],
+    [finding.reviewNote, finding.reviewedBy && `${finding.reviewedBy}${finding.reviewedAt ? ` · ${taipei(finding.reviewedAt)}` : ""}`].filter(Boolean).join("\n"),
+    "", "", "", "", "", "", "",
+    methods.get(workingPage) ?? "",
+    [finding.officialBox && `官方版：${describeCircuitBox(finding.officialBox)}`, finding.workingBox && `自己畫的：${describeCircuitBox(finding.workingBox)}`].filter(Boolean).join("\n"),
+  ]);
   const compared = totals.identical + totals.common + totals.different + totals.clean + totals.unverified;
   const summary: CircuitAiReportData["summary"] = [
-    ["基準版", officialName], ["比對版", workingName], ["報告產生時間（台北）", taipei(generatedAt)], ["產生者", generatedBy],
-    ["比對範圍", `比對版 ${pages.length} 頁`], ["已比對", `${compared} 頁`],
-    ["相同", `${totals.identical} 頁`], ["只有不算錯的地方不一樣（標題欄等）", `${totals.common} 頁`], ["有差異", `${totals.different} 頁`], ["未見差異", `${totals.clean} 頁`], ["證據不足，待核對", `${totals.unverified} 頁`],
-    ["比對失敗", `${totals.failed} 頁`], ["尚未比對", `${totals.pending} 頁`], ["無對應頁（沒有比對）", `${totals.unmatched} 頁`],
-    ["差異總數", `${totals.findings} 處（連接性 ${categories.connectivity}、Net 名稱 ${categories["net-name"]}、元件／接腳名稱 ${categories["label-name"]}）`],
-    ["另列參考項目", `${referenceCount} 項`], ["人工判讀", `未判讀 ${decisions.pending}、已確認 ${decisions.confirmed}、不採用 ${decisions.dismissed}`],
-    ...(readOnlyCount ? [["摘要以外的本機候選", `${readOnlyCount} 項，逐筆列於「差異清單」` ] as [string, string]] : []),
+    ["官方版本（基準版）", officialName], ["自己畫的（比對版）", workingName], ["報告產生時間（台北）", taipei(generatedAt)], ["產生報告的人", generatedBy],
+    ["檢查規範", `線路比對檢查規範 ${CIRCUIT_CHECK_RULES_VERSION}（每條規則怎麼查，在「檢查規則」工作表）`],
+    ["比對版頁數", `${pages.length} 頁`],
+    ["已比對", `${compared} 頁（兩版相同 ${totals.identical}、沒有差異 ${totals.clean}、只有參考 ${totals.common}、有問題 ${totals.different}、有地方沒辦法確認 ${totals.unverified}）`],
+    ["有「必須馬上修正」的頁", `${pagesAt.critical.length} 頁${pageList(pagesAt.critical)}`],
+    ["有「必須檢查」的頁（沒有必修）", `${pagesAt.check.length} 頁${pageList(pagesAt.check)}`],
+    ["只有「需要判斷」的頁", `${pagesAt.judge.length} 頁${pageList(pagesAt.judge)}`],
+    ["讀不完整的頁（接線要人工核對）", `${pagesAt.poor.length} 頁${pageList(pagesAt.poor)}`],
+    ["比對失敗", `${pagesAt.failed.length} 頁${pageList(pagesAt.failed)}${failedOverEarlier ? `（其中 ${failedOverEarlier} 頁這次失敗，列的是先前或還沒存的結果）` : ""}（原因與處理寫在「各頁結果」）`],
+    ["還沒比對", `${totals.pending} 頁`], ["沒有比對（官方版沒有對應的頁）", `${totals.unmatched} 頁`],
+    ["必須馬上修正", `${totals.critical} 項`], ["必須檢查", `${totals.check} 項`], ["需要判斷", `${totals.judge} 項`],
+    ["參考（不是錯誤）", `${totals.reference} 項（列在「參考（不是錯誤）」工作表，不算問題）`],
+    ["網站上的判定", `${CIRCUIT_DECISION_LABELS.pending} ${decisions.pending}、${CIRCUIT_DECISION_LABELS.confirmed} ${decisions.confirmed}、${CIRCUIT_DECISION_LABELS.dismissed} ${decisions.dismissed}`],
+    ...(readOnlyCount ? [["摘要以外的項目", `${readOnlyCount} 項，逐筆列在「問題清單」或「參考（不是錯誤）」`] as [string, string]] : []),
     ...(missingDetails ? [["舊報告缺少明細", `${missingDetails} 項，重新比對可取得完整清單`] as [string, string]] : []),
     ["比對方式", [...models].join("、") || "尚無結果"],
-    ["AI token 用量", totals.inputTokens + totals.outputTokens ? `輸入 ${totals.inputTokens.toLocaleString()}、輸出 ${totals.outputTokens.toLocaleString()}（服務商回報的數字；相同的頁沒有送 AI）` : "沒有使用 AI，或服務商沒有回報用量"],
-    ...(note ? [["本次比對提早停止", note] as [string, string]] : []),
-    ["說明", "本機分別核對可讀文字與可對齊的圖形。圖形無法可靠疊合時會標示待核對。PDF 顯示的是圖面內容；電氣連接仍需另行驗證。"],
+    ["AI 用量", totals.inputTokens + totals.outputTokens ? `輸入 ${totals.inputTokens.toLocaleString()}、輸出 ${totals.outputTokens.toLocaleString()} tokens（服務商回報的數字；相同的頁沒有送 AI）` : "沒有使用 AI，或服務商沒有回報用量"],
+    ...(note ? [["這次比對提早停止", note] as [string, string]] : []),
+    ["怎麼看這份報告", `先看「問題清單」：紅色是必須馬上修正，橘色是必須檢查，紫色是需要判斷。每一項附官方版本和自己畫的那一塊截圖，框起來的就是問題；那一版沒有可以框的位置時，截圖欄會寫明。截圖最多放最嚴重的 ${CIRCUIT_AI_REPORT_CROP_LIMIT} 項，其餘寫明到網站查看。黃色欄位給主管覆檢填寫。每一欄的意思在「欄位說明」，每條規則怎麼查在「檢查規則」。`],
+    ["限制", "程式比的是 PDF 上看得到的文字、線條與零件腳位；電氣連接仍需另行驗證。"],
   ];
-  return { title: `線路圖新舊版比對報告：${workingName}`, summary,
-    pageHeader: ["比對版頁", "基準版頁", "結果", "方式", "摘要", "連接性", "Net 名稱", "元件／接腳名稱", "差異數", "模型", "比對時間（台北）", "操作者", "失敗原因", ...pairEvidenceColumns], pageRows,
-    findingHeader: ["比對版頁", "基準版頁", "編號", "類別", "優先", "確定程度", "差異", "位置", "基準版證據", "比對版證據", "核對建議", "方式", "人工判讀", "人工備註", "判讀人", "判讀時間（台北）", "基準版圖框（左、上、寬、高 %）", "比對版圖框（左、上、寬、高 %）"], findingRows,
-    markedPages, totals };
+  const columnRows: CircuitAiReportData["columnRows"] = [
+    ...CIRCUIT_REPORT_COLUMNS.map(column => ["問題清單", `${column.name}${column.review ? "（覆檢，黃色）" : ""}`, column.meaning] as [string, string, string]),
+    ...CIRCUIT_REPORT_PAGE_COLUMNS.map(column => ["各頁結果", column.name, column.meaning] as [string, string, string]),
+    ["參考（不是錯誤）", "全部欄位", "不算問題、只是讓人知道的項目，例如標題欄、改名但接法相同、AI 的補充說明。欄位和問題清單相同。"],
+  ];
+  const ruleRows: CircuitAiReportData["ruleRows"] = [
+    ...CIRCUIT_SEVERITY_ORDER.map(level => ["嚴重度", CIRCUIT_SEVERITY[level].label, CIRCUIT_SEVERITY[level].meaning, CIRCUIT_SEVERITY[level].action, ""]),
+    ...CIRCUIT_CHECK_RULES.map(rule => [`${rule.group}`, `${rule.id} ${rule.name}`, rule.what, rule.how.join("\n"), rule.levels]),
+    ...CIRCUIT_PAGE_RESULTS.map(([name, meaning]) => ["各頁結果", name, meaning, "", ""]),
+  ];
+  return { title: `線路圖比對報告：${workingName}`, summary,
+    pageHeader: CIRCUIT_REPORT_PAGE_COLUMNS.map(column => column.name), pageRows, pageLevels, pageOutcomes,
+    findingHeader: CIRCUIT_REPORT_COLUMNS.map(column => column.name), findingRows, findingItems,
+    referenceHeader: ["比對版頁", "官方版頁", "編號", "規則", "內容", "官方版本畫的", "自己畫的", "說明"], referenceRows,
+    columnRows, ruleRows, markedPages, totals };
 }

@@ -390,8 +390,10 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     else if (regions.length) {
       regions = await confirmRegions(baseDrawing, workDrawing, regions, drawingShift, workSize, signal);
     }
+    // The reference's box of every region, moved back by the drawings' shift: also where only the checked drawing has ink,
+    // so the reference is boxed (and cropped in the report) at the same place of its own sheet (ChatGPT review 2026-12-02).
     if (offset.dx || offset.dy) regions = regions.map(region => {
-      if (!region.base || region.kind === "frame") return region;
+      if (region.kind === "frame") return region;
       const source = region.baseBox ?? region.box;
       const left = source.x - offset.dx / width, top = source.y - offset.dy / height;
       const x = Math.max(0, left), y = Math.max(0, top);

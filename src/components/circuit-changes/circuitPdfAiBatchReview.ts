@@ -1,4 +1,5 @@
 import { AiRequestFailure } from "../api-management/aiRequestRecovery";
+import type { CircuitFailureKind } from "./circuitCheckRules";
 import type { CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 
 export const CIRCUIT_PDF_AI_BATCH_CONCURRENCY = 3;
@@ -44,8 +45,36 @@ export interface CircuitPdfAiBatchPage {
   status: "pending" | "checking" | "analysing" | "saving" | "complete" | "failed" | "unsaved" | "unmatched";
   report?: CircuitPdfAiReviewReport;
   error?: string;
+  /** Why the page failed, for the explanation in plain words (circuitCheckRules CIRCUIT_FAILURES). */
+  failureKind?: CircuitFailureKind;
   /** AI requests made for this page in the current run. */
   attempts?: number;
+  /**
+   * Part of the run on screen. false: a page the run left as it was (a run of chosen pages); undefined: no run has
+   * started in this window yet (the pages were restored from storage), treated as part of a resumed run.
+   */
+  inRun?: boolean;
+  /** The result was made by the run on screen, not taken over from an earlier run. */
+  fresh?: boolean;
+}
+export const isCircuitPageInRun = (page: Pick<CircuitPdfAiBatchPage, "inRun">) => page.inRun !== false;
+
+/**
+ * The pages of a new run (2026-12-02, owner: 「第二次比對的時候是部分的，但是呢我之前比對的紀錄其他的頁面會直接消失直留下
+ * 我最近比對的那個部分」): every working page stays listed. The chosen pages (all of them when none are named) start this
+ * run; every other page keeps what it had in the window (an earlier result, a failure, or nothing yet), marked as not part
+ * of it. A page keeps its earlier answer only for the same baseline page: the page match may have changed since.
+ */
+export function planCircuitPdfAiBatchRun(previous: readonly CircuitPdfAiBatchPage[], plan: readonly CircuitPdfAiBatchPage[], chosen?: readonly number[]): CircuitPdfAiBatchPage[] {
+  const picked = chosen ? new Set(chosen) : null, before = new Map(previous.map(page => [page.workingPage, page]));
+  return plan.map(page => {
+    if (!picked || picked.has(page.workingPage)) return { ...page, inRun: true, fresh: false };
+    const kept = before.get(page.workingPage);
+    if (!kept || kept.officialPage !== page.officialPage) return { ...page, inRun: false, fresh: false };
+    // Nothing is under way for a page outside the run.
+    const settled = kept.status === "checking" || kept.status === "analysing" || kept.status === "saving" ? { status: kept.report ? "complete" as const : "pending" as const } : {};
+    return { ...kept, ...settled, inRun: false, fresh: false };
+  });
 }
 
 /** What the batch is waiting for, shown instead of a silent pause. */
@@ -128,7 +157,8 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
   pause?: (ms: number, signal: AbortSignal) => Promise<void>;
 }): Promise<void> {
   const retrySave = (page: CircuitPdfAiBatchPage) => page.status === "unsaved" && Boolean(page.report);
-  const queue = pages.filter(page => page.status !== "complete" && page.status !== "unmatched" && page.officialPage !== null)
+  // A page a run of chosen pages left is never sent, whatever the caller passes (ChatGPT review 2026-12-02).
+  const queue = pages.filter(page => isCircuitPageInRun(page) && page.status !== "complete" && page.status !== "unmatched" && page.officialPage !== null)
     .sort((a, b) => Number(retrySave(b)) - Number(retrySave(a)));
   // Waits end when the user stops the batch or the batch stops itself.
   const stopWaiting = new AbortController();
@@ -156,7 +186,7 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
   }
 
   async function processPage(source: CircuitPdfAiBatchPage) {
-    const page: CircuitPdfAiBatchPage = { ...source, error: undefined };
+    const page: CircuitPdfAiBatchPage = { ...source, error: undefined, failureKind: undefined };
     let report = source.status === "unsaved" ? source.report : undefined;
     if (!report) {
       let attempt = 0;
@@ -193,7 +223,7 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
           }
           if (providerWideFailures.has(kind)) {
             halt(failure as Error);
-            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, error: failureMessage(failure, "本頁比對失敗，請重試。") });
+            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "本頁比對失敗，請重試。") });
             return;
           }
           const providerWait = failure instanceof AiRequestFailure ? failure.retryAfterMs : 0;
@@ -206,7 +236,7 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
           // A malformed request (kind "invalid") fails the same way every time; everything else may pass on another try.
           const again = kind !== "invalid" && attempt < (kind === "answer" ? policy.answerAttempts : policy.attempts);
           if (!again) {
-            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, error: failureMessage(failure, "本頁比對失敗，請重試。") });
+            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "本頁比對失敗，請重試。") });
             if (++failuresInARow >= policy.stopAfterFailures) halt(new CircuitPdfAiBatchStop(`連續 ${failuresInARow} 頁比對失敗，已自動停止，避免繼續消耗 token。已完成的頁面都已保留，可以先下載報告；排除原因後再按「繼續未完成頁面」。`, "failures"));
             return;
           }
@@ -230,7 +260,7 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
         // Once a save starts, observe its outcome even when the queue is cancelled.
         await save(report);
         unreachable = 0;
-        onUpdate({ ...page, status: "complete", report });
+        onUpdate({ ...page, status: "complete", report, fresh: true });
         return;
       } catch (failure) {
         if (failure instanceof AiRequestFailure && unreachableFailures.has(failure.kind) && !signal.aborted && !halted) {
@@ -244,12 +274,12 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
         const wait = policy.saveBackoffMs[attempt];
         if (wait === undefined || signal.aborted || halted) {
           // The paid answer is kept on the page; the next run stores it without asking the provider again.
-          onUpdate({ ...page, status: "unsaved", report, error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") });
+          onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") });
           return;
         }
         await pause(wait, waitSignal);
         // Stopped while waiting: the answer stays on the page, nothing more is sent.
-        if (signal.aborted || halted) { onUpdate({ ...page, status: "unsaved", report, error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") }); return; }
+        if (signal.aborted || halted) { onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") }); return; }
       }
     }
   }

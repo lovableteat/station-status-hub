@@ -1,14 +1,17 @@
 import type { CircuitCropRect } from "./circuitPdf";
-import { isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
+import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, circuitFindingSeverity, type CircuitSeverity } from "./circuitCheckRules";
 
 /**
- * How a finding is drawn (2026-11-24 「標註的方式、範圍、顏色不夠清楚」): check = to be judged (magenta), unclear = not enough
- * evidence (magenta dashed), confirmed = judged a real difference (green), reference = not an error, such as the title block
- * (grey dashed). The CSS reads it as data-kind.
+ * How a finding is drawn (2026-12-02, owner: 「不同的問題可以用不同的顏色來標示，例如location畫錯這種非常嚴重要把它特別標
+ * 起來…有一些是必須檢查的，有些是要判斷的」): by its severity under 線路比對檢查規範 — 必須馬上修正 red with 「!」 before its
+ * number, 必須檢查 orange, 需要判斷 purple dashed with 「?」, 參考 grey dashed. A finding judged 確認要改 keeps its colour and
+ * gets 「✓」. The CSS reads data-severity and data-confirmed (circuitPdfMarks.css).
  */
-export type CircuitMarkKind = "check" | "unclear" | "confirmed" | "reference";
-export const circuitMarkKind = (finding: { title: string; decision?: string; certainty?: string }): CircuitMarkKind =>
-  isCircuitReferenceFinding(finding) ? "reference" : finding.decision === "confirmed" ? "confirmed" : finding.certainty === "unclear" ? "unclear" : "check";
+export interface CircuitMarkLook { severity: CircuitSeverity; confirmed: boolean; tag: string; words: string }
+export function circuitMarkLook(finding: { id: string; title: string; category?: string; decision?: string; certainty?: string }, report?: { source?: string; local?: unknown } | null): CircuitMarkLook {
+  const severity = circuitFindingSeverity(finding, report), confirmed = finding.decision === "confirmed", look = CIRCUIT_SEVERITY[severity];
+  return { severity, confirmed, tag: `${look.symbol}${finding.id}${confirmed ? "✓" : ""}`, words: `${look.label}${confirmed ? `，已判定${CIRCUIT_DECISION_LABELS.confirmed}` : ""}` };
+}
 
 /**
  * Where the number tag of each AI mark goes (2026-11-24, the user's MCU1 sheet: tags of neighbouring marks lay on top of
@@ -25,7 +28,8 @@ export const circuitMarkTagWidth = (id: string) => Math.max(22, Math.ceil(10 + 7
 type Box = { x: number; y: number; width: number; height: number };
 const clash = (a: Box, b: Box) => a.x < b.x + b.width + SPACE && b.x < a.x + a.width + SPACE && a.y < b.y + b.height + SPACE && b.y < a.y + a.height + SPACE;
 
-export function placeCircuitMarkTags(marks: ReadonlyArray<{ id: string; rect: CircuitCropRect }>, width: number, height: number): Map<string, CircuitMarkTagOffset> {
+/** `tag`: the text the tag shows when it is more than the id (「!F3」, 「F2✓」). */
+export function placeCircuitMarkTags(marks: ReadonlyArray<{ id: string; rect: CircuitCropRect; tag?: string }>, width: number, height: number): Map<string, CircuitMarkTagOffset> {
   const offsets = new Map<string, CircuitMarkTagOffset>();
   if (!width || !height) return offsets;
   const placed: Box[] = [];
@@ -34,7 +38,7 @@ export function placeCircuitMarkTags(marks: ReadonlyArray<{ id: string; rect: Ci
   const order = [...marks].sort((left, right) => left.rect.y - right.rect.y || left.rect.x - right.rect.x);
   for (const mark of order) {
     const left = mark.rect.x * width, top = mark.rect.y * height, boxWidth = mark.rect.width * width, boxHeight = mark.rect.height * height;
-    const tag = { width: circuitMarkTagWidth(mark.id), height: TAG_HEIGHT };
+    const tag = { width: circuitMarkTagWidth(mark.tag ?? mark.id), height: TAG_HEIGHT };
     const home = { x: left - TAG_INSET, y: top - TAG_GAP - TAG_HEIGHT };
     const step = tag.width + SPACE, row = TAG_HEIGHT + SPACE;
     // Along the top edge first (as far as the box reaches, at least three tags), then rows above, then beside the box on

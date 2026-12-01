@@ -3,6 +3,8 @@ import { LocateFixed } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { CircuitPdfAiFinding, CircuitPdfAiReviewReport, CircuitPdfReviewPage } from "./circuitPdfAiReview";
 import { CircuitPdfAiZoomViewer } from "./CircuitPdfAiZoomViewer";
+import { CIRCUIT_SEVERITY, circuitFindingRule, circuitFindingSeverity, circuitFindingText, describeCircuitCheckRule } from "./circuitCheckRules";
+import "./circuitPdfMarks.css";
 
 const PAGE_SIZE = 10;
 
@@ -30,7 +32,7 @@ export function CircuitPdfAdditionalCandidates({ report, official, working, focu
   const visible = findings.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   return <details className="circuit-pdf-candidates" open={initialIndex >= 0}>
     <summary>完整清單 · 其餘 <strong>{findings.length} 項候選</strong></summary>
-    <p>這些位置由本機比對標出，尚未經人工確認。可查看兩版證據，並在原圖上定位。</p>
+    <p>這些位置由本機比對標出，超過這一頁摘要的 40 項，網站上只能查看、不能判定；嚴重度照檢查規則判定。可查看兩版證據，並在原圖上定位。</p>
     {missing > 0 && <p>另有 {missing} 項未儲存明細，可重新比對這一頁。</p>}
     <nav aria-label="候選位置分頁">
       <Button type="button" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>上一頁</Button>
@@ -41,7 +43,7 @@ export function CircuitPdfAdditionalCandidates({ report, official, working, focu
     </nav>
     <ul>{visible.map(item => <li key={item.id}>
       <details ref={item.id === focusFinding ? row : undefined} open={item.id === focusFinding}>
-        <summary><b>{item.id}</b> {item.title}</summary>
+        <summary><span className="circuit-severity" data-severity={circuitFindingSeverity(item, report)}>{CIRCUIT_SEVERITY[circuitFindingSeverity(item, report)].short}</span> <b>{item.id}</b> {circuitFindingText(item.title)} <small>{describeCircuitCheckRule(circuitFindingRule(item))}</small></summary>
         <p>{item.location}</p>
         <div className="circuit-pdf-ai-evidence"><p><strong>基準版</strong> {item.officialEvidence}</p><p><strong>比對版</strong> {item.workingEvidence}</p></div>
         <p>{item.suggestion}</p>

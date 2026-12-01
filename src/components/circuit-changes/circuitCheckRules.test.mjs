@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+// 線路比對檢查規範 (2026-12-02): one list of rules, filed and graded the same way on the site, in the AI prompt, in the
+// report and in docs/線路比對檢查規範.md.
+const { loader } = createRequire(import.meta.url)("../../../tests/support/renderHarness.cjs");
+const load = loader();
+const k = load("src/components/circuit-changes/circuitCheckRules.ts");
+const local = { source: "local", local: { method: 14 } }, merged = { source: "ai", local: { method: 14 } }, aiOnly = { source: "ai" };
+
+// Every kind of title the local comparison writes (circuitPdfLocalDiff.ts), with the rule and level it is filed under.
+const TITLES = [
+  ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
+  ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
+  ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check"],
+  ["C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", "connectivity", "unclear", "C4", "judge"],
+  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（R8、R9）", "connectivity", "suspected", "C5", "check"],
+  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（有腳號是推測的，待確認）", "connectivity", "unclear", "C5", "judge"],
+  ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 3 條", "net-name", "unclear", "N1", "reference"],
+  ["線名對不上：基準版 SMB_SCL，比對版 SMB_SDA", "connectivity", "suspected", "N2", "critical"],
+  ["參考：線名對不上：基準版 A，比對版 B", "connectivity", "unclear", "N2", "reference"],
+  ["差動對正負接反：基準版 PCIE_TX_P，比對版 PCIE_TX_N", "connectivity", "suspected", "N3", "critical"],
+  ["I2C 訊號接反：基準版 SCL，比對版 SDA", "connectivity", "suspected", "N3", "critical"],
+  ["參考：SPI 訊號可能接反：基準版 MOSI，比對版 MISO", "connectivity", "unclear", "N3", "reference"],
+  ["差動對少一條：比對版有 USB_DP，找不到 USB_DN", "connectivity", "suspected", "N4", "check"],
+  ["參考：跨頁符號 PWR_EN 寫著接到第 7 頁，但第 7 頁找不到 PWR_EN", "connectivity", "suspected", "N5", "reference"],
+  ["參考：跨頁線 PWR_EN 接到的第 7 頁有問題：R5 第 1 腳接的地方不一樣", "connectivity", "suspected", "N5", "reference"],
+  ["本頁只在基準版讀到的零件編號：R99", "label-name", "suspected", "C1", "critical"],
+  ["本頁只在比對版讀到的零件編號：R99（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge"],
+  ["本頁未對到 R99，比對版第 6 頁有同名標示", "label-name", "unclear", "C1", "judge"],
+  ["本頁只在比對版讀到的線路名稱：NEW_NET", "net-name", "suspected", "N6", "check"],
+  ["本頁未對到 NEW_NET，基準版第 2 頁有同名標示", "net-name", "unclear", "N6", "judge"],
+  // A Ref Des rewritten in place is 必須馬上修正 only when both drawings read it as a part's (位號改了); a part-like word
+  // nobody's pins hang on may be a pin or ball name (A1), so it is 必須檢查 (ChatGPT review 2026-12-02).
+  ["位號改了：R101 → R110", "label-name", "suspected", "C1", "critical"],
+  ["字改了：R101 → R110", "label-name", "suspected", "C1", "check"],
+  ["字改了：A1 → A2", "label-name", "suspected", "C1", "check"],
+  ["字改了：TP1 → GND", "label-name", "suspected", "T1", "check"],
+  ["比對版少了：R101", "label-name", "suspected", "C1", "check"],
+  ["比對版多了：GPIO_RESET", "net-name", "suspected", "N6", "check"],
+  ["字改了：USB_DP → USB_D_P", "net-name", "suspected", "N6", "check"],
+  ["字改了：10K → 4.7K", "label-name", "suspected", "T1", "check"],
+  // A sentence that only contains a part-like word is a text change, not a part (found on the AI review fixture's sheet titles).
+  ["字改了：QA schematic - CON2A A1 - page 2 → QA schematic - CON2A A1 - page 1", "label-name", "suspected", "T1", "check"],
+  ["比對版少了：R5 10K", "label-name", "suspected", "T1", "check"],
+  ["R3410 的數值不一樣：2.21KΩ → 100KΩ", "label-name", "suspected", "V1", "check"],
+  ["2 顆電阻的數值不一樣：10KΩ → 4.7KΩ（標示離零件編號太遠，沒有逐顆對到）", "label-name", "suspected", "V1", "check"],
+  ["電阻的標示數量不一樣（沒有對到同一個零件編號）：基準版 10KΩ 多 2 個；比對版沒有多的", "label-name", "unclear", "V1", "check"],
+  ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
+  ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
+  ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "check"],
+  ["分段文字可能是 R12，請核對零件編號", "label-name", "unclear", "T1", "judge"],
+  // Two Ref Des swapped in place: whether the parts swapped is for the wiring (C3) to say.
+  ["同一位置的標示互換：R1 → R2", "label-name", "unclear", "C1", "judge"],
+  ["同一位置的標示互換：13 → 14", "label-name", "unclear", "T1", "judge"],
+  ["數字標示 12 的位置改變", "label-name", "unclear", "T1", "judge"],
+  ["兩版的線或符號不同", "connectivity", "suspected", "G1", "check"],
+  ["比對版多了一段線或符號", "connectivity", "suspected", "G1", "check"],
+  ["這裡的線或符號不一樣", "connectivity", "unclear", "G1", "check"],
+  ["這一塊的線或符號不一樣（3 處）", "connectivity", "unclear", "G1", "check"],
+  ["這裡的線有一點點不一樣（接點或線的長短）", "connectivity", "unclear", "G1", "check"],
+  ["此區圖形位置或畫法不同，請對照兩版", "connectivity", "unclear", "G1", "judge"],
+  ["框內影像不同，請核對符號、線條與顏色", "connectivity", "unclear", "G1", "judge"],
+  ["不算錯：標題欄不一樣（公司、作者、日期等 3 處）", "label-name", "unclear", "R1", "reference"],
+  ["不算錯：很多頁的同一個地方都改了（SHEET 1 → SHEET 2）", "label-name", "unclear", "R1", "reference"],
+  ["參考：這一塊整個搬走或重畫了：12 段字的位置不一樣，零件和線路名稱都一樣", "connectivity", "unclear", "R1", "reference"],
+  ["參考：12 段字一樣，只是換了位置或是符號上的腳位名稱（A、B）", "label-name", "unclear", "R1", "reference"],
+  ["不算錯：比對版多了彩色的框線或註記 2 處（不是線路）", "connectivity", "unclear", "R1", "reference"],
+  ["參考：3 處符號或線只差一點點位置，形狀一樣（不到一支腳的距離）", "connectivity", "unclear", "R1", "reference"],
+  ["參考：其他字不一樣 4 個（數值、腳位名稱或備註）", "label-name", "unclear", "R1", "reference"],
+  ["參考：AI 補充：[C2] R5 第 2 腳可能接到 R6", "connectivity", "suspected", "A1", "reference"],
+];
+
+test("every kind of finding the comparison writes is filed under its rule and graded as the rulebook says", () => {
+  for (const [title, category, certainty, rule, level] of TITLES) {
+    const finding = { title, category, certainty };
+    assert.equal(k.circuitFindingRule(finding), rule, title);
+    assert.equal(k.circuitFindingSeverity(finding, local), level, title);
+  }
+  // Every rule that finds something is reached by some title.
+  for (const rule of k.CIRCUIT_CHECK_RULES.filter(item => item.level)) assert.ok(TITLES.some(row => row[3] === rule.id), rule.id);
+});
+
+test("what only an AI model saw is never more than 需要判斷, and its rule comes from the tag it was asked to write", () => {
+  const tagged = { title: "[C2] R5 第 2 腳兩版接到不同的腳位", category: "connectivity", certainty: "suspected" };
+  assert.equal(k.circuitFindingRule(tagged), "C2");
+  assert.equal(k.circuitFindingSeverity(tagged, merged), "judge", "kept as the model wrote it on a page the comparison could not overlay");
+  assert.equal(k.circuitFindingSeverity(tagged, aiOnly), "judge");
+  assert.equal(k.circuitFindingSeverity({ title: "接點是否實際連通無法確認", category: "connectivity" }, aiOnly), "judge", "an untagged old answer too");
+  assert.equal(k.circuitFindingSeverity({ title: "[N1] 改名但接法相同", category: "net-name" }, aiOnly), "reference");
+  assert.equal(k.circuitFindingSeverity({ title: "參考：AI 補充：[C2] R5", category: "connectivity" }, merged), "reference");
+  assert.equal(k.circuitFindingText("參考：AI 補充：[C2] R5 第 2 腳"), "R5 第 2 腳");
+  // A local finding on a page an AI also read keeps the level the rules give it.
+  assert.equal(k.circuitFindingSeverity({ title: "R5 第 2 腳接的地方不一樣", category: "connectivity", certainty: "suspected" }, merged), "critical");
+  // A report saved before the tags kept some of the model's wiring leads as written: a title in none of the comparison's
+  // forms is the model's, never above 需要判斷, even when it uses the comparison's words (ChatGPT review 2026-12-02).
+  assert.equal(k.circuitFindingSeverity({ title: "下方水平線中央有空隙", category: "connectivity" }, merged), "judge");
+  assert.equal(k.circuitFindingSeverity({ title: "R5 和 R6 接的地方不一樣，請核對", category: "connectivity" }, merged), "judge");
+  assert.equal(k.circuitFindingSeverity({ title: "下方水平線中央有空隙", category: "connectivity" }, local), "check", "in a local report every title is the comparison's");
+  // A cross-sheet note quoting the other sheet's problem stays a cross-sheet note.
+  assert.equal(k.circuitFindingRule({ title: "參考：跨頁線 EN 接到的第 7 頁有問題：R5 第 1 腳接的地方不一樣" }), "N5");
+});
+
+test("a part not found while other pages were not read with this one is said with that doubt (C1: 需要判斷, not 必須馬上修正)", () => {
+  const d = load("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const item = (str, x, y) => ({ str, x, y, width: 0.05, height: 0.012 });
+  const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", pages: { base: 7, work: 7 }, contents: { base: [], work: [] },
+    contentChanges: [{ side: "base", token: "R99", type: "refdes", count: 1, item: item("R99", 0.5, 0.5) }] };
+  const find = cross => d.summarizeCircuitLocalDiff(diff, null, 40, cross).findings.find(finding => finding.title.includes("R99"));
+  const everyPage = find({ base: new Map(), work: new Map() });
+  assert.equal(everyPage.title, "本頁只在基準版讀到的零件編號：R99");
+  assert.equal(k.circuitFindingSeverity(everyPage, local), "critical");
+  const somePages = find({ base: new Map(), work: new Map(), partial: true });
+  assert.equal(somePages.title, "本頁只在基準版讀到的零件編號：R99（其他頁這次沒有一起比對，可能畫在別頁）");
+  assert.equal(somePages.certainty, "unclear");
+  assert.match(somePages.suggestion, /全部頁面比對/);
+  assert.equal(k.circuitFindingSeverity(somePages, local), "judge");
+  // Per PDF (ChatGPT review, round 3): every page of the redraw read, but the reference has pages paired with nothing.
+  // A part only the reference has was looked for in the whole redraw: proven missing. A part only the redraw has may be on
+  // an unread reference page: to judge.
+  const referenceUnread = { base: new Map(), work: new Map(), partial: { base: true, work: false } };
+  assert.equal(find(referenceUnread).title, "本頁只在基準版讀到的零件編號：R99");
+  const extra = { ...diff, contentChanges: [{ side: "work", token: "R77", type: "refdes", count: 1, item: item("R77", 0.5, 0.5) }] };
+  const extraTitle = d.summarizeCircuitLocalDiff(extra, null, 40, referenceUnread).findings.find(finding => finding.title.includes("R77"));
+  assert.equal(extraTitle.title, "本頁只在比對版讀到的零件編號：R77（其他頁這次沒有一起比對，可能畫在別頁）");
+  assert.equal(k.circuitFindingSeverity(extraTitle, local), "judge");
+});
+
+test("a Ref Des rewritten in place says 位號改了 only when both drawings read it as a part's (its pins hang on it)", () => {
+  const d = load("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const item = (str, x, y) => ({ str, x, y, width: 0.05, height: 0.012 });
+  const page = { textComparable: true, graphicsComparable: true, fullPaint: { state: "different", width: 800, height: 600 }, sizeChanged: false, regions: [],
+    textChanges: [{ kind: "changed", before: item("R101", 0.3, 0.3), after: item("R110", 0.3, 0.3) }] };
+  const titles = diff => d.summarizeCircuitLocalDiff(diff, null, 40).findings.map(finding => finding.title);
+  assert.ok(titles(page).includes("字改了：R101 → R110"), "no pins read: it may be a pin or ball name");
+  const pin = (ref, number) => ({ ref, pin: String(number), net: number, box: { x: 0.3, y: 0.32, width: 0.01, height: 0.01 } });
+  const netlist = ref => ({ page: 1, pins: [pin(ref, 1), pin(ref, 2)], names: [], stats: { segments: 0, texts: 0, dots: 0, refWords: 1, refsRead: 1, unnumberedPins: 0 }, roles: {} });
+  const proved = titles({ ...page, netlists: { base: netlist("R101"), work: netlist("R110") } });
+  assert.ok(proved.includes("位號改了：R101 → R110"), proved.join(" | "));
+  assert.equal(k.circuitFindingSeverity({ title: "位號改了：R101 → R110", category: "label-name", certainty: "suspected" }, local), "critical");
+  // Only one side read as a part: not proven.
+  assert.ok(titles({ ...page, netlists: { base: netlist("R101"), work: netlist("R999") } }).includes("字改了：R101 → R110"));
+  // A part of that name elsewhere on the sheet does not make this label its Ref Des (a ball name inside a BGA that a
+  // capacitor elsewhere also bears), and one part drawn in sections is one part (ChatGPT review 2026-12-02).
+  const far = (ref, x) => ({ ...netlist(ref), pins: [{ ...pin(ref, 1), box: { x, y: 0.9, width: 0.01, height: 0.01 } }, { ...pin(ref, 2), box: { x: x + 0.02, y: 0.9, width: 0.01, height: 0.01 } }] });
+  assert.ok(titles({ ...page, netlists: { base: far("R101", 0.8), work: far("R110", 0.8) } }).includes("字改了：R101 → R110"));
+  const sections = { ...page, textChanges: [{ kind: "changed", before: item("U4401A", 0.3, 0.3), after: item("U4401B", 0.3, 0.3) }] };
+  assert.ok(titles({ ...sections, netlists: { base: netlist("U4401"), work: netlist("U4401") } }).includes("字改了：U4401A → U4401B"));
+  // The part nearest the label must be that part (round 3): a name printed beside another part is not this part's.
+  // R101's pins are within reach of the label (as in the proved case above), but a pin of U9 is nearer to it.
+  const beside = ref => ({ ...netlist(ref), pins: [...netlist(ref).pins, { ...pin("U9", 1), box: { x: 0.32, y: 0.3, width: 0.01, height: 0.01 } }] });
+  assert.ok(titles({ ...page, netlists: { base: beside("R101"), work: beside("R110") } }).includes("字改了：R101 → R110"));
+  // Only the nearest-part rule stops it: without U9 the same pins prove it.
+  assert.ok(titles({ ...page, netlists: { base: netlist("R101"), work: netlist("R110") } }).includes("位號改了：R101 → R110"));
+});
+
+test("titles stay filed when a part has many pins, and only the comparison's own forms are taken as its", () => {
+  // A BGA with 200 pins joined elsewhere: the title lists twelve and says how many, so what it is never falls off the end.
+  assert.equal(k.circuitFindingRule({ title: "U1 第 A1、A2、A3、A4、A5、A6、A7、A8、A9、A10、A11、A12 等 200 支腳接的地方不一樣", category: "connectivity" }), "C2");
+  assert.equal(k.circuitFindingRule({ title: "U1 第 A1、A2 等 40 支腳只有基準版有", category: "connectivity" }), "C4");
+  // An old model title that quotes the comparison's words in the middle is not the comparison's.
+  const quoted = { title: "AI 看到：電阻的標示數量不一樣（沒有對到同一個零件編號）：請核對", category: "label-name" };
+  assert.equal(k.circuitFindingSeverity(quoted, merged), "judge");
+  assert.equal(k.circuitFindingRule({ title: "電阻的標示數量不一樣（沒有對到同一個零件編號）：基準版 10KΩ 多 2 個；比對版沒有多的", category: "label-name" }), "V1");
+  // An untagged line-name item is N6, the rule a kept AI finding is given too.
+  assert.equal(k.circuitFindingRule({ title: "SCL 名稱和官方版不同", category: "net-name" }), "N6");
+  assert.equal(k.circuitFindingSeverity({ title: "SCL 名稱和官方版不同", category: "net-name" }, aiOnly), "judge");
+});
+
+test("counts leave out findings judged 不是錯誤, and sorting puts the most serious first", () => {
+  const findings = [
+    { title: "字改了：10K → 4.7K", category: "label-name" },
+    { title: "R5 第 2 腳接的地方不一樣", category: "connectivity" },
+    { title: "不算錯：標題欄不一樣（公司 1 處）", category: "label-name" },
+    { title: "R6 第 1 腳接的地方不一樣", category: "connectivity", decision: "dismissed" },
+  ];
+  assert.deepEqual({ ...k.countCircuitSeverities(findings, local) }, { critical: 1, check: 1, judge: 0, reference: 1 });
+  assert.equal(k.describeCircuitSeverityCounts(k.countCircuitSeverities(findings, local)), "必修 1・檢查 1");
+  assert.equal(k.topCircuitSeverity(k.countCircuitSeverities(findings, local)), "critical");
+  assert.deepEqual(k.sortCircuitFindingsBySeverity(findings, local).map(item => item.title.slice(0, 4)), ["R5 第", "R6 第", "字改了：", "不算錯："]);
+});
+
+test("a failure says what happened, whether to act and how, from its kind or from the words of an older message", () => {
+  const timeout = k.explainCircuitAiFailure({ kind: "timeout", message: "選用的 AI 模型回應逾時，請稍後重試。", localRead: true });
+  assert.equal(timeout.title, "AI 太久沒有回應");
+  assert.equal(timeout.action, "稍後再試");
+  assert.match(timeout.read, /本機已經讀過這一頁/);
+  assert.equal(timeout.detail, "選用的 AI 模型回應逾時，請稍後重試。");
+  assert.equal(k.explainCircuitAiFailure({ message: "已捨棄未儲存結果" }).action, "不用處理");
+  assert.equal(k.explainCircuitAiFailure({ message: "這一頁無法在本機比對，請選擇 AI 服務後再試。" }).kind, "no-ai");
+  assert.equal(k.explainCircuitAiFailure({ kind: "auth" }).action, "馬上處理");
+  assert.equal(k.explainCircuitAiFailure({ message: "something odd" }).kind, "unknown");
+  // An answer that failed validation carries no kind; its words say what it was (seen on 只比對這一頁).
+  assert.equal(k.explainCircuitAiFailure({ message: "AI 初審資料不完整，原有結果未變更。請重試或改用其他模型。" }).title, "AI 的回答看不懂");
+  assert.equal(k.explainCircuitAiFailure({ message: "AI 的回覆不是可以讀取的格式，原有結果未變更。" }).kind, "answer");
+  for (const [kind, item] of Object.entries(k.CIRCUIT_FAILURES)) {
+    assert.ok(item.title && item.why && item.steps.length, kind);
+    assert.ok(["馬上處理", "稍後再試", "不用處理"].includes(item.action), kind);
+  }
+});
+
+test("any AI model is told every rule and to start each title with its rule", () => {
+  const prompt = k.circuitCheckRulesPrompt();
+  for (const rule of k.CIRCUIT_CHECK_RULES.filter(item => item.id !== "P1")) assert.ok(prompt.includes(`[${rule.id}] ${rule.name}`), rule.id);
+  assert.match(prompt, /title 開頭用方括號寫規則編號/);
+  assert.match(prompt, /必須馬上修正：/);
+});
+
+test("docs/線路比對檢查規範.md is the rulebook rendered from the code (node scripts/export-circuit-check-rules.mjs)", async () => {
+  const file = await readFile(new URL("../../../docs/線路比對檢查規範.md", import.meta.url), "utf8");
+  assert.equal(file.replace(/\r\n/g, "\n"), k.renderCircuitCheckRulesMarkdown());
+});
+
+test("the drawing marks use the rulebook's exact colours", async () => {
+  const css = await readFile(new URL("./circuitPdfMarks.css", import.meta.url), "utf8");
+  for (const level of ["critical", "judge", "reference"]) assert.match(css, new RegExp(`\\.circuit-pdf-ai-mark\\[data-severity="${level}"\\] \\{ --mark: ${k.CIRCUIT_SEVERITY[level].colour};`), level);
+  assert.match(css, new RegExp(`\\.circuit-pdf-ai-mark \\{ --mark: ${k.CIRCUIT_SEVERITY.check.colour};`));
+  assert.match(css, new RegExp(`\\.circuit-severity\\[data-severity="critical"\\] \\{ --severity: ${k.CIRCUIT_SEVERITY.critical.colour}; \\}`));
+});
+
+test("the report explains every column, and the reviewer's columns are marked", () => {
+  assert.ok(k.CIRCUIT_REPORT_COLUMNS.every(column => column.name && column.meaning));
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(k.CIRCUIT_REPORT_COLUMNS.filter(column => column.review).map(column => column.name)), ["覆檢結論", "覆檢後嚴重度", "負責人", "期限", "覆檢說明", "覆檢人", "覆檢日期"]);
+  assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), ["確認要改", "不是錯誤", "待查"]);
+});

@@ -60,10 +60,12 @@ test("AI marks on the schematic keep their exact colours; the rest of 線路修�
   const marks = await readFile(new URL("../../src/components/circuit-changes/circuitPdfMarks.css", import.meta.url), "utf8");
   const kept = await postcss([charcoalPalette()]).process(marks, { from: "src/components/circuit-changes/circuitPdfMarks.css" });
   assert.equal(kept.css, marks);
-  assert.match(marks, /\.circuit-pdf-ai-mark \{ --mark: #e8178a;/);
-  // Recoloured, the magenta became the site's jade, the colour of the window's own buttons.
+  // 2026-12-02: the marks take the colours of 線路比對檢查規範 (必須馬上修正 red, 必須檢查 orange, 需要判斷 purple).
+  assert.match(marks, /\.circuit-pdf-ai-mark \{ --mark: #c2410c;/);
+  assert.match(marks, /\.circuit-pdf-ai-mark\[data-severity="critical"\] \{ --mark: #e11d48;/);
+  // Recoloured, the severity colours would become the site's own palette and no longer tell the levels apart.
   const recoloured = await postcss([charcoalPalette()]).process(marks, { from: "src/components/circuit-changes/circuitPdf.css" });
-  assert.doesNotMatch(recoloured.css, /--mark: #e8178a;/);
+  assert.doesNotMatch(recoloured.css, /--mark: #e11d48;/);
   for (const name of ["circuitPdf.css", "circuitPdfAiReview.css"]) {
     const css = await readFile(new URL(`../../src/components/circuit-changes/${name}`, import.meta.url), "utf8");
     assert.doesNotMatch(css, /--mark:/, `${name}: mark colours live in circuitPdfMarks.css only`);

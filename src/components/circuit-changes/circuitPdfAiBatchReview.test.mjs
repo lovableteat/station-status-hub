@@ -335,3 +335,42 @@ test("opening the review restores only exact current page pairs; a different pin
   assert.deepEqual(plain(restore(5, 3, page => page === 3 ? 0 : page + 2, reports, key)).map(page => page.status), ["pending", "pending", "unmatched"]);
   assert.deepEqual(plain(restore(3, 3, page => page, [], key)).map(page => page.status), ["pending", "pending", "pending"], "nothing stored: nothing complete");
 });
+
+// 2026-12-02 「第二次比對的時候是部分的，但是呢我之前比對的紀錄其他的頁面會直接消失直留下我最近比對的那個部分」.
+test("a run of chosen pages keeps every other page's earlier result and marks which pages the run covers", () => {
+  const { buildCircuitPdfAiBatchPages: build, planCircuitPdfAiBatchRun: plan, isCircuitPageInRun: inRun } = service();
+  const earlier = build(6, 6, 0).map(page => page.workingPage <= 4 ? { ...page, status: "complete", report: report(page), fresh: true, inRun: true } : page);
+  earlier[3] = { ...earlier[3], status: "failed", report: undefined, error: "AI 回應逾時", failureKind: "timeout" };
+  const next = plain(plan(earlier, build(6, 6, 0), [2, 5]));
+  assert.deepEqual(next.map(page => [page.workingPage, page.status, page.inRun, page.report?.id ?? null]), [
+    [1, "complete", false, "report-1"], [2, "pending", true, null], [3, "complete", false, "report-3"], [4, "failed", false, null], [5, "pending", true, null], [6, "pending", false, null],
+  ]);
+  assert.ok(next.every(page => page.fresh === false), "nothing is this run's own result yet");
+  assert.equal(next[3].failureKind, "timeout", "a page outside the run keeps why it failed");
+  assert.deepEqual(next.filter(inRun).map(page => page.workingPage), [2, 5]);
+  // No pages named: the whole document is the run.
+  assert.ok(plan(earlier, build(6, 6, 0)).every(page => page.inRun === true && page.report === undefined));
+  // A page now matched to another baseline page does not keep the answer for the old one.
+  const moved = plain(plan(earlier, build(6, 6, page => page === 1 ? 2 : page), [5]));
+  assert.equal(moved[0].report, undefined);
+  assert.equal(moved[0].officialPage, 2);
+  // Nothing stays under way for a page outside the run.
+  const busy = plain(plan([{ ...earlier[0], status: "saving" }, { ...earlier[1], status: "analysing", report: undefined }], build(6, 2, 0), [2]));
+  assert.equal(busy[0].status, "complete");
+  // Restored pages (no run yet) count as part of a resumed run.
+  assert.equal(inRun({ workingPage: 1 }), true);
+});
+
+test("a page finished by the run is marked as its own result, and a failure keeps its kind for the explanation", async () => {
+  const { runCircuitPdfAiBatchReview: run, AiRequestFailure } = service();
+  const updates = [];
+  await run({ pages: [{ workingPage: 1, officialPage: 1, status: "pending", inRun: true }, { workingPage: 2, officialPage: 2, status: "pending", inRun: true }],
+    signal: new AbortController().signal, policy: { ...quick, attempts: 1 },
+    analyse: async page => { if (page.workingPage === 2) throw new AiRequestFailure("選用的 AI 服務暫時繁忙，請稍後重試。", "auth"); return report(page); },
+    save: async () => {}, onUpdate: page => updates.push(plain(page)) }).catch(() => {});
+  const last = page => updates.filter(item => item.workingPage === page).at(-1);
+  assert.equal(last(1).status, "complete");
+  assert.equal(last(1).fresh, true);
+  assert.equal(last(2).status, "failed");
+  assert.equal(last(2).failureKind, "auth");
+});

@@ -19,7 +19,8 @@ import { CircuitPdfPairPreview } from "./CircuitPdfPairPreview";
 import { projectPairEvidence } from "./circuitPdfPairEvidence";
 import { describeCircuitAiPage, hasUnverifiedCircuitGraphics } from "./circuitPdfAiReport";
 import type { CircuitPdfAiPageResult, CircuitPdfAiResults } from "./useCircuitPdfAiResults";
-import { circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
+import { circuitMarkLook, circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkLook, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
+import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitFindingTitle, type CircuitSeverity } from "./circuitCheckRules";
 import "./circuitPdf.css";
 import "./circuitPdfMarks.css";
 
@@ -28,24 +29,23 @@ export interface CircuitPdfCrop { id: string; side: CircuitImageSide; documentId
 type Pane = "active" | "compare";
 /** What AI 比對 knows about a page: AI found differences still to judge, all judged with some confirmed, nothing found, not compared yet, no baseline page. */
 type AiPageState = "diff" | "confirmed" | "clear" | "none" | "new" | "unverified";
-function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; words: string } {
-  const { report, pending, confirmed } = result;
-  const { outcome, label } = describeCircuitAiPage({ officialPage: report.officialPage, workingPage: report.workingPage, report });
+/**
+ * What AI 比對 says about a page, in the words of 線路比對檢查規範: the levels of its findings still standing (必修 2・檢查 1),
+ * coloured by the most serious one, or the page's plain result.
+ */
+function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; words: string; severity?: CircuitSeverity } {
+  const { report, confirmed } = result;
+  const view = describeCircuitAiPage({ officialPage: report.officialPage, workingPage: report.workingPage, report });
   const coverage = hasUnverifiedCircuitGraphics(report);
-  const additional = result.live.length - pending - confirmed;
-  const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
-  const decisions = [pending && `${pending} 處待判讀`, confirmed && `${confirmed} 處已確認`, additional > 0 && `另有 ${additional} 項本機候選`].filter(Boolean).join("、");
-  if (missing) return { state: "unverified", words: [decisions, `舊報告有 ${missing} 項缺少明細`].filter(Boolean).join(" · ") };
-  if (decisions) return { state: coverage ? "unverified" : pending || additional > 0 ? "diff" : "confirmed", words: coverage ? `${decisions} · 圖形待核對` : decisions };
-  if (coverage || outcome === "unverified") return { state: "unverified", words: coverage ? "圖形待核對" : "證據不足，待核對" };
-  if (report.findings.some(item => item.decision === "dismissed")) return { state: "clear", words: "已判讀，沒有採用的差異" };
-  return { state: "clear", words: label };
+  if (view.top) {
+    const words = [view.label, confirmed && `${confirmed} 項已判定${CIRCUIT_DECISION_LABELS.confirmed}`].filter(Boolean).join(" · ");
+    return { state: coverage ? "unverified" : "diff", words, severity: view.top };
+  }
+  if (view.outcome === "unverified") return { state: "unverified", words: view.label };
+  return { state: "clear", words: view.label };
 }
-interface AiStrip { cells: Array<{ state: AiPageState; words: string }>; title: string }
-/** check: to be judged; unclear: not enough evidence; confirmed: judged a real difference; reference: not an error (title block). */
-type AiMarkKind = "check" | "unclear" | "confirmed" | "reference";
-interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; kind: AiMarkKind }
-const AI_MARK_WORDS: Record<AiMarkKind, string> = { check: "要你看一下", unclear: "證據不夠，要你看一下", confirmed: "已確認是差異", reference: "不算錯，只是讓你知道" };
+interface AiStrip { cells: Array<{ state: AiPageState; words: string; severity?: CircuitSeverity }>; title: string }
+interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; look: CircuitMarkLook }
 interface Selection { pane: Pane; rect: CircuitCropRect }
 const SHORT_SIDE: Record<CircuitImageSide, string> = { before: "前", after: "後", reference: "補" };
 const STATE_LABEL: Record<CircuitPdfPageState, string> = { here: "在這版看過", older: "在較早的版本看過", none: "還沒看" };
@@ -135,18 +135,20 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const comparePageAt = (target: number) => pdfs.comparePageFor ? pdfs.comparePageFor(target) : compare && target + pdfs.compareOffset >= 1 && target + pdfs.compareOffset <= compare.pages ? target + pdfs.compareOffset : 0;
   const aiStrip = useMemo<AiStrip | null>(() => {
     if (mode !== "ai" || !active || !compare) return null;
-    let compared = 0, differing = 0, unverified = 0;
+    let compared = 0, unverified = 0;
+    const levels: Record<CircuitSeverity, number> = { critical: 0, check: 0, judge: 0, reference: 0 };
     const cells = Array.from({ length: active.pages }, (_, index) => {
       const target = index + 1, basePage = comparePageAt(target), result = aiResults?.pages.get(target);
       if (!basePage) return { state: "new" as const, words: "基準版頁碼待確認" };
       if (!result) return { state: "none" as const, words: `基準版第 ${basePage} 頁 · 還沒比對` };
       const status = drawingResult(result);
       compared++;
-      if (result.live.length) differing++;
+      if (status.severity) levels[status.severity]++;
       if (status.state === "unverified") unverified++;
-      return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}` };
+      return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}`, severity: status.severity };
     });
-    return { cells, title: `已比對 ${compared} / ${active.pages} 頁，${differing} 頁列有差異，${unverified} 頁待核對（紅：待判讀，青：已確認，黃：證據不足，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
+    const pages = CIRCUIT_SEVERITY_ORDER.filter(level => levels[level]).map(level => `${CIRCUIT_SEVERITY[level].short} ${levels[level]} 頁`).join("、");
+    return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}（紅：必須馬上修正，橘：必須檢查，紫：需要判斷，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the page match is summed up by alignmentKey
   }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.compareOffset, aiResults?.pages]);
   const pageState = active ? circuitPdfPageState(registry, active.id, page) : "none";
@@ -484,11 +486,11 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
         </span>;
   // AI 比對: what AI found on the page on screen, and its marks on both drawings.
   const aiPage = mode === "ai" && compare ? aiResults?.pages.get(page) || null : null;
-  const aiMarks = (side: "officialBox" | "workingBox"): AiMark[] => aiMarksHidden ? [] : [...(aiPage?.live || []).map(item => ({ item, reference: false })), ...(aiPage?.reference || []).map(item => ({ item, reference: true }))].flatMap(({ item, reference }) => {
+  // Most serious drawn last, so a red mark is never under a grey one.
+  const aiMarks = (side: "officialBox" | "workingBox"): AiMark[] => aiMarksHidden || !aiPage ? [] : [...aiPage.reference, ...aiPage.live].flatMap(item => {
     const rect = item[side];
-    const kind: AiMarkKind = reference ? "reference" : item.decision === "confirmed" ? "confirmed" : item.certainty === "unclear" ? "unclear" : "check";
-    return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, kind }] : [];
-  });
+    return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, look: circuitMarkLook(item, aiPage.report) }] : [];
+  }).sort((left, right) => CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity));
   const aiPageStatus = aiPage ? drawingResult(aiPage) : null;
   const aiStatus = mode !== "ai" || !compare ? null
     : pdfs.localIdentityWarning ? <span className="circuit-pdf-ai-status" data-kind="error" role="status">{pdfs.localIdentityWarning}</span>
@@ -574,8 +576,9 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
           {linkGroup}{zoomGroup}{inkStatus}
           {uploadButton && <div className="circuit-pdf-tool-group" data-group="files">{uploadButton}</div>}
           {aiStatus}
-          {aiPage && !aiMarksHidden && aiPage.live.length + aiPage.reference.length > 0 && <span className="circuit-pdf-ai-legend" role="note" aria-label="標註的意思" title="桃紅實線：要你看一下；桃紅虛線：證據不夠；綠色：已確認是差異；灰色虛線：不算錯（例如右下角標題欄的公司、作者）">
-            <i aria-hidden="true" data-kind="check" />要判讀<i aria-hidden="true" data-kind="unclear" />證據不夠<i aria-hidden="true" data-kind="confirmed" />已確認<i aria-hidden="true" data-kind="reference" />不算錯</span>}
+          {aiPage && !aiMarksHidden && aiPage.live.length + aiPage.reference.length > 0 && <span className="circuit-pdf-ai-legend" role="note" aria-label="標註的意思"
+            title={`${CIRCUIT_SEVERITY_ORDER.map(level => `${CIRCUIT_SEVERITY[level].label}：${CIRCUIT_SEVERITY[level].action}`).join("；")}。編號前「!」是必須馬上修正、「?」是需要判斷；編號後「✓」是已判定${CIRCUIT_DECISION_LABELS.confirmed}`}>
+            {CIRCUIT_SEVERITY_ORDER.map(level => <span key={level} style={{ display: "contents" }}><i aria-hidden="true" className="circuit-severity-swatch" data-severity={level} />{CIRCUIT_SEVERITY[level].short}</span>)}</span>}
           {aiPage && aiPage.live.length + aiPage.reference.length > 0 && <Button type="button" variant="outline" data-circuit-tone="view" className="circuit-pdf-ai-marks-toggle" aria-pressed={aiMarksHidden} title={aiMarksHidden ? "把 AI 找到的地方再框出來（鍵盤 H）" : "暫時拿掉圖上的 AI 框，看清楚原本的線路（鍵盤 H）"} onClick={toggleAiMarks}>{aiMarksHidden ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}<span className="circuit-pdf-tool-text">{aiMarksHidden ? "顯示標註" : "隱藏標註"}</span></Button>}
           {aiRun}
         </> : <>{zoomGroup}{linkGroup}{inkStatus}</>}
@@ -721,7 +724,7 @@ const PageStrip = memo(function PageStrip({ registry, documentId, pages, current
       if (!target) return;
       event.preventDefault(); event.stopPropagation(); move(target);
     }}>
-    {cells.map(cell => <span key={cell.page} data-strip-page={cell.page} data-state={ai ? undefined : cell.state} data-changes={!ai && cell.changes.length > 0} data-ai={ai?.cells[cell.page - 1]?.state} data-current={cell.page === shown || undefined} data-just={!ai && cell.page === justDone && cell.state === "here" || undefined}>
+    {cells.map(cell => <span key={cell.page} data-strip-page={cell.page} data-state={ai ? undefined : cell.state} data-changes={!ai && cell.changes.length > 0} data-ai={ai?.cells[cell.page - 1]?.state} data-severity={ai?.cells[cell.page - 1]?.severity} data-current={cell.page === shown || undefined} data-just={!ai && cell.page === justDone && cell.state === "here" || undefined}>
       {cell.page === labelled && <span className="circuit-pdf-strip-label" aria-hidden="true">第 {cell.page} 頁 · {ai ? ai.cells[cell.page - 1]?.words : <>{STATE_LABEL[cell.state]}{cell.changes.length ? ` · 問題 ${cell.changes.map(change => `#${String(change.number).padStart(3, "0")}`).join("、")}` : ""}</>}</span>}
     </span>)}
   </div>;
@@ -743,10 +746,10 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [rendering, setRendering] = useState(true);
   // Tags of neighbouring marks step aside instead of piling up (2026-11-24).
-  const tagOffsets = useMemo(() => size ? placeCircuitMarkTags(aiMarks, size.width, size.height) : new Map<string, CircuitMarkTagOffset>(),
-    // aiMarks is rebuilt on every render of the panel; what matters is which marks and where.
+  const tagOffsets = useMemo(() => size ? placeCircuitMarkTags(aiMarks.map(mark => ({ id: mark.id, rect: mark.rect, tag: mark.look.tag })), size.width, size.height) : new Map<string, CircuitMarkTagOffset>(),
+    // aiMarks is rebuilt on every render of the panel; what matters is which marks, where and what their tags say.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [size?.width, size?.height, aiMarks.map(mark => `${mark.id}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
+    [size?.width, size?.height, aiMarks.map(mark => `${mark.look.tag}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
   const [error, setError] = useState("");
   const budget = scale > 4 ? DEEP_ZOOM_BUDGET : CIRCUIT_PDF_RENDER_BUDGET;
   const sharp = useSharpPdfRegion({ pdf, page, scale, size: rendering ? null : size, surface, clip: [viewportRef, stage], budget });
@@ -814,9 +817,9 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
       {size && !rendering && !error && <CircuitPdfInkLayer key={`${row.id}:${page}:${tool}`} strokes={strokes} width={size.width} height={size.height} tool={tool} space={space}
         label={`${row.name} 第 ${page} 頁`} onAdd={onAddInk} onRemove={onRemoveInk} onTarget={onInkTarget} />}
       {crops.map(crop => <span key={crop.id} className="circuit-pdf-crop" data-side={crop.side} style={box(crop.rect)}><span>{SHORT_SIDE[crop.side]}</span></span>)}
-      {size && !rendering && !error && aiMarks.map(mark => <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-kind={mark.kind} data-certainty={mark.certainty} data-decision={mark.decision} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
-        title={`${mark.id}：${mark.title}（${AI_MARK_WORDS[mark.kind]}）。點編號看兩版並判讀`} aria-label={`AI 標記 ${mark.id}：${mark.title}`}
-        onClick={() => onAiMark?.(mark.id)}><span aria-hidden="true">{mark.id}</span></button>)}
+      {size && !rendering && !error && aiMarks.map(mark => <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-certainty={mark.certainty} data-decision={mark.decision} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
+        title={`${mark.id}：${circuitFindingTitle(mark.title)}（${mark.look.words}）。點編號看兩版並判定`} aria-label={`AI 標記 ${mark.id}：${circuitFindingTitle(mark.title)}`}
+        onClick={() => onAiMark?.(mark.id)}><span aria-hidden="true">{mark.look.tag}</span></button>)}
       {shown && <span className="circuit-pdf-selection" data-mirror={shown.pane !== pane} style={box(shown.rect)} />}
       {flash && <span key={flash.id} className="circuit-pdf-flash" style={box(flash.rect)} aria-hidden="true" />}
       {rendering && !error && <span className="circuit-pdf-rendering" role="status"><CircuitSpinner />正在繪製第 {page} 頁</span>}
