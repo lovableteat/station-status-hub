@@ -67,8 +67,8 @@ test("every page is described by what it turned out to be", () => {
   // 線路比對檢查規範 (2026-12-02): the result in plain words, its levels and what to do next.
   const describe = page => { const { outcome, label, method, top, action } = plain(k.describeCircuitAiPage(page)); return { outcome, label, method, top, action }; };
   assert.deepEqual(describe({ workingPage: 1, officialPage: 1, report: local(1, same) }), { outcome: "identical", label: "兩版相同", method: "本機比對", top: null, action: "不用處理" });
-  // A line name rewritten in place (N6) and a drawing difference (G1): two to check.
-  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: local(2, changed) }), { outcome: "different", label: "檢查 2", method: "本機比對", top: "check", action: "要逐項核對" });
+  // A line name rewritten in place (N6): one to check. The drawing difference beside it is no finding (method 22).
+  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: local(2, changed) }), { outcome: "different", label: "檢查 1", method: "本機比對", top: "check", action: "要逐項核對" });
   assert.deepEqual(describe({ workingPage: 3, officialPage: 3, error: "AI 回應逾時" }), { outcome: "failed", label: "比對失敗：AI 太久沒有回應", method: "", top: null, action: "稍後再試" });
   assert.deepEqual(describe({ workingPage: 3, officialPage: 3, error: "x", failureKind: "auth" }).action, "馬上處理");
   assert.deepEqual(describe({ workingPage: 4, officialPage: 4 }), { outcome: "pending", label: "還沒比對", method: "", top: null, action: "還沒比對" });
@@ -76,7 +76,7 @@ test("every page is described by what it turned out to be", () => {
   // Every finding judged 不是錯誤: nothing left to change on the page.
   const judged = local(2, changed);
   judged.findings = judged.findings.map(finding => ({ ...finding, decision: "dismissed" }));
-  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: judged }), { outcome: "clean", label: "已判定，沒有要改的地方（2 項不是錯誤）", method: "本機比對", top: null, action: "不用處理" });
+  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: judged }), { outcome: "clean", label: "已判定，沒有要改的地方（1 項不是錯誤）", method: "本機比對", top: null, action: "不用處理" });
   const prior = local(1, same);
   assert.equal(describe({ workingPage: 1, officialPage: 1, report: { ...prior, local: { ...prior.local, method: 8 } } }).outcome, "unverified");
   const reviewed = { ...local(6, changed), source: "ai", modelLabel: "GPT＋本機比對", usage: { input: 5000, output: 400 } };
@@ -106,21 +106,22 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(summary["已比對"], "3 頁（兩版相同 1、沒有差異 0、只有參考 0、有問題 2、有地方沒辦法確認 0）");
   assert.match(summary["比對失敗"], /^1 頁（第 3 頁）/); assert.equal(summary["還沒比對"], "1 頁"); assert.equal(summary["沒有比對（官方版沒有對應的頁）"], "1 頁");
   assert.equal(summary["有「必須檢查」的頁（沒有必修）"], "2 頁（第 2、6 頁）");
-  assert.equal(summary["必須馬上修正"], "0 項"); assert.equal(summary["必須檢查"], "4 項"); assert.equal(summary["需要判斷"], "0 項");
-  assert.equal(summary["網站上的判定"], "待判定 3、確認要改 1、不是錯誤 0");
+  assert.equal(summary["必須馬上修正"], "0 項"); assert.equal(summary["必須檢查"], "2 項"); assert.equal(summary["需要判斷"], "0 項");
+  assert.equal(summary["網站上的判定"], "待判定 1、確認要改 1、不是錯誤 0");
   assert.match(summary["AI 用量"], /輸入 5,000、輸出 400/);
   assert.equal(summary["這次比對提早停止"], "連續 3 頁比對失敗，已自動停止");
   assert.match(summary["檢查規範"], /線路比對檢查規範 1\.0/);
-  assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 2"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 2"]]);
+  assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 1"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 1"]]);
   // 各頁結果: what to do, and why a page failed in words with the system's own message kept.
-  assert.deepEqual(plain(data.pageRows[1].slice(3, 8)), ["要逐項核對", 0, 2, 0, 0]);
+  assert.deepEqual(plain(data.pageRows[1].slice(3, 8)), ["要逐項核對", 0, 1, 0, 0]);
   assert.match(data.pageRows[2][10], /AI 太久沒有回應。.*要不要處理：稍後再試。怎麼處理：.*（系統訊息：AI 回應逾時）/);
   // 問題清單: severity and rule first, the reviewer's judgement in the site's words, review columns left empty to fill in.
   assert.deepEqual(plain(data.findingRows[0].slice(0, 6)), ["必須檢查", "N6 只有一版有的線名", 2, 2, "F1", "字改了：USB_DP → USB_D_P"]);
   assert.equal(data.findingRows[0][12], "確認要改");
   assert.match(data.findingRows[0][13], /已核對\n主管/);
   assert.deepEqual(plain(data.findingRows[0].slice(14, 21)), ["", "", "", "", "", "", ""]);
-  assert.equal(data.findingRows[1][1], "G1 圖形差異");
+  // The second item is page 6's rewritten name: a drawing difference is no finding by itself (method 22).
+  assert.equal(data.findingRows[1][1], "N6 只有一版有的線名");
   assert.deepEqual(plain(data.markedPages), [2, 6]);
   assert.equal(data.findingHeader.length, data.findingRows[0].length);
   assert.equal(data.pageHeader.length, data.pageRows[0].length);
@@ -222,9 +223,9 @@ test("a page whose last comparison failed says so even while an earlier or unsav
     { workingPage: 4, officialPage: 4, report: earlier, error: "選用的 AI 模型回應逾時，請稍後重試。", failureKind: "timeout" },
     { workingPage: 5, officialPage: 5, report: local(5, changed), error: "QA 模擬儲存失敗", failureKind: "save" },
   ] });
-  assert.equal(data.pageRows[0][2], "檢查 2（這次比對失敗，顯示先前結果）");
+  assert.equal(data.pageRows[0][2], "檢查 1（這次比對失敗，顯示先前結果）");
   assert.match(data.pageRows[0][10], /^這次比對失敗，顯示先前結果。AI 太久沒有回應。/);
-  assert.equal(data.pageRows[1][2], "檢查 2（這一頁比好了，但還沒存進系統）");
+  assert.equal(data.pageRows[1][2], "檢查 1（這一頁比好了，但還沒存進系統）");
   assert.match(data.pageRows[1][10], /結果已經比好，但存不進系統/);
   // The overview counts them as failures too (round 3: it said 0 while 各頁結果 listed them).
   assert.match(Object.fromEntries(plain(data.summary))["比對失敗"], /^2 頁（第 4、5 頁）（其中 2 頁這次失敗，列的是先前或還沒存的結果）/);

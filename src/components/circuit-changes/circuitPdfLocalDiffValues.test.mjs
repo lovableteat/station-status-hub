@@ -186,12 +186,12 @@ test("marks someone drew, a frame the content moved against, a symbol a little o
     textChanges: [{ kind: "moved", before: item("Power Map", 0.1, 0.03), after: item("Power Map", 0.11, 0.035) }, { kind: "added", after: item("IO", 0.5, 0.6, 0.01) }, { kind: "added", after: item("GND", 0.52, 0.6, 0.01) }],
     regions: [region("annotation", 0.1), region("frame", 0.3), region("nudged", 0.5), region(undefined, 0.7), region(undefined, 0.72)] });
   const titles = plain(summary.findings.map(finding => finding.title));
-  assert.equal(summary.own, 1, titles.join(" | "));
-  assert.ok(titles.includes("這一塊的線或符號不一樣（2 處）"), "two drawing differences side by side are one place to look at");
+  assert.equal(summary.own, 0, titles.join(" | "));
+  assert.ok(!titles.some(title => title.includes("線或符號不一樣")), "drawing differences are no findings by themselves (method 22)");
   for (const words of ["不算錯：比對版多了彩色的框線或註記 1 處", "參考：符號上的腳位名稱或腳號只在一邊印 2 個（IO（只在比對版）、GND（只在比對版））"]) assert.ok(titles.some(title => title.startsWith(words)), `${words} in ${titles.join(" | ")}`);
   // The frame a shifted sheet left behind, a symbol a point off and the words that moved are not listed (owner 2026-12-02).
   assert.ok(!titles.some(title => /圖框的相對位置|只差一點點位置|位置不同/.test(title)), titles.join(" | "));
-  assert.equal(summary.hidden, 3);
+  assert.equal(summary.hidden, 5);
 });
 
 test("the paint of a page is looked at once per place: after the shift, never on the words, never where a difference is listed", () => {
@@ -456,7 +456,7 @@ test("one name gone from two places is one item; sheet numbers, captions and spe
   assert.deepEqual(plain(caption), ["參考：說明文字不一樣 1 段（POWER INPUT STAGE（只在比對版））"]);
   // A speck half a point across is not listed; a short line is.
   const specks = titles(page([], { regions: [{ box: { x: 0.4, y: 0.4, width: 0.0004, height: 0.0005 }, base: true, work: true }, { box: { x: 0.5, y: 0.5, width: 0.0004, height: 0.012 }, base: false, work: true }] }));
-  assert.equal(specks.length, 1, specks.join(" | "));
+  assert.equal(specks.length, 0, specks.join(" | "));
   // An arrow makes a note, never a line name.
   assert.deepEqual(["GPIO7_X-->I2C_Y", "TX-->BOARD", "A<-B"].map(k.circuitTokenType), ["other", "other", "other"]);
 });

@@ -857,3 +857,94 @@ test("案例 47 線用測試點的編號命名（線上印 TP 編號、測試點
   assert.equal(read.stats.refWords, read.stats.refsRead, `every number printed for a part went to it: ${JSON.stringify(read.stats)}`);
   assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
 });
+
+// ---- 2026-12-02, the user's E1.S board (reference sheets against their own redraw): 「這都哪裡不一樣了」. Each of these read
+// two drawings of the same circuit differently, and listed parts as wired wrongly. ----
+
+test("案例 48 一疊電阻上下只差 3.6 pt，其中一顆連字一起偏右 0.4 pt：編號照整疊一起配（總距離最小），不會和上一列對調", () => {
+  // Nearest-first gave the shifted resistor's number to the row above (0.4 pt nearer than that row's own number), and that
+  // row's number went a row down: two series resistors read exchanged in one drawing only.
+  const k = netlist(), s = sheet(), rows = [165.6, 169.2, 172.8, 180.0], refs = ["R71", "R72", "R73", "R74"];
+  const u = s.chip("U9", 760, 150, ["1", "2", "3", "4"]);
+  rows.forEach((y, index) => {
+    const dx = index === 2 ? 0.4 : 0, x = 648 + dx, id = 9900 + index;
+    s.line(x, y - 1.1, x + 8, y - 1.1, OWN.body, 0.36, id); s.line(x + 8, y - 1.1, x + 8, y + 1.1, OWN.body, 0.36, id);
+    s.line(x + 8, y + 1.1, x, y + 1.1, OWN.body, 0.36, id); s.line(x, y + 1.1, x, y - 1.1, OWN.body, 0.36, id);
+    s.line(x, y, x - 6, y, OWN.pin); s.line(x + 8, y, x + 14, y, OWN.pin);
+    s.word(refs[index], 629.6 + dx, y - 0.5, OWN.text, 3.2); s.word("1", 640.1 + dx, y - 0.8, OWN.text, 3.3); s.word("2", 657.7 + dx, y - 0.8, OWN.text, 3.3);
+    const pin = u[String(index + 1)];
+    s.wire([x + 14, y], [700 + index * 6, y], [700 + index * 6, pin[1]], pin);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 16, ROLES);
+  for (const [index, ref] of refs.entries()) assert.ok(lineOf(read, `${ref}.2`).includes(`U9.${index + 1}`), `${ref} is row ${index + 1}: ${JSON.stringify(lineOf(read, `${ref}.2`))}`);
+});
+
+test("案例 49 跨頁符號的線名對齊自己那條線的中心印，下一條線（低 3.6 pt）剛好從字的下面經過：名字是線尾那條線的，不是下面那條", () => {
+  // Both drawings read the connector's name onto the next line down, so that line had two names and the right one none.
+  const k = netlist(), s = sheet();
+  const a = s.resistor("R21", 660, 169.2, { refAt: [662, 160] }), b = s.resistor("R22", 700, 172.8, { refAt: [702, 184] });   // apart sideways: two parts
+  s.wire([612, 169.2], a.left);                       // the connector's line ends 3.6 pt right of its name
+  s.wire([520, 172.8], b.left);                       // the next line runs on to the left, under that name
+  s.word("SIG_PWROFF", 578.9, 170.85, OWN.text, 3.3); // centred on 169.2, 1.95 pt over the line below
+  s.word("SIG_SDA", 524, 172.3, OWN.text, 3.3);       // the lower line's own name, sitting on it
+  const read = k.readCircuitPageNetlist(s.page, 16, ROLES);
+  assert.deepEqual(namesOf(read, "R21.1"), ["SIG_PWROFF"]);
+  assert.deepEqual(namesOf(read, "R22.1"), ["SIG_SDA"]);
+});
+
+test("案例 50 兩個測試點上下貼在一起畫（外形相接），各有自己的第 1 腳：是兩顆，不是一顆有兩支腳", () => {
+  // One pad took both pins (guessed 1 and 2) and the other pad's number was left over: every such pair was listed as wired
+  // differently from the drawing that draws its pads apart.
+  const k = netlist(), s = sheet(), rows = [414.0, 417.6], refs = ["TP31", "TP32"];
+  const u = s.chip("U3", 330, 400, ["1", "2"], { pitch: 3.6 });
+  rows.forEach((y, index) => {
+    const id = 9950;                                   // one shape: the two pads share an edge
+    s.line(241.2, y - 1.8, 244.8, y - 1.8, OWN.body, 0.36, id); s.line(244.8, y - 1.8, 244.8, y + 1.8, OWN.body, 0.36, id);
+    s.line(244.8, y + 1.8, 241.2, y + 1.8, OWN.body, 0.36, id); s.line(241.2, y + 1.8, 241.2, y - 1.8, OWN.body, 0.36, id);
+    s.line(244.8, y, 248.4, y, OWN.pin);
+    s.word("1", 249.1, y - 0.8, OWN.text, 3.3); s.word(refs[index], 228.6, y - 0.5, OWN.text, 3.2);
+    const pin = u[String(index + 1)];
+    s.wire([248.4, y], [290 + index * 5, y], [290 + index * 5, pin[1]], pin);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 16, ROLES);
+  assert.deepEqual(pinsOf(read, "TP31"), ["1"]); assert.deepEqual(pinsOf(read, "TP32"), ["1"]);
+  assert.ok(lineOf(read, "TP31.1").includes("U3.1") && lineOf(read, "TP32.1").includes("U3.2"), JSON.stringify([lineOf(read, "TP31.1"), lineOf(read, "TP32.1")]));
+});
+
+test("案例 51 廠商料號（結尾 -GP）不是線名，也不會和旁邊的線名連成一句話", () => {
+  const k = netlist(), s = sheet();
+  // A chip's part number under one of its sections, by pins nothing is wired to: it named those pins, so they read as joined.
+  s.chip("U7", 300, 100, ["1", "2"]);
+  s.word("CTRL77AB-1-GP", 280, 126, OWN.text, 3.3);
+  // A resistor's part number printed past its far pin, right before the name of the line there.
+  const r = s.resistor("R29", 300, 200);
+  s.wire(r.right, [420, 200]);
+  s.word("47R5J-3-GP", 320, 199.5, OWN.text, 3.3); s.word("SENSE_AIN0", 343.5, 199.5, OWN.name, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 29, ROLES);
+  assert.ok(!read.names.some(entry => entry.names.some(name => /CTRL77/.test(name))), JSON.stringify(plain(read.names)));
+  assert.deepEqual(namesOf(read, "R29.2"), ["SENSE_AIN0"]);
+});
+
+test("案例 52 串聯電阻前面那段線的線名，印在電阻編號正前方、同一行、同樣是黑字：是線名，不是電阻的數值", () => {
+  const k = netlist(), s = sheet();
+  const r = s.resistor("R6", 300, 100, { refAt: [269.5, 99.6] });
+  s.wire([240, 100], r.left); s.wire(r.right, [380, 100]);
+  s.word("USBX_SEL_DN", 250, 99.2, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 15, ROLES);
+  assert.deepEqual(namesOf(read, "R6.1"), ["USBX_SEL_DN"]);
+});
+
+test("案例 53 圓形電源符號橫著畫（線往右出去），名字印在符號左邊對齊；另一條線的線名就印在它正上方：兩條線各有各的名字", () => {
+  // The signal's name is 2 pt from the rail's symbol and 11 pt from its own line's end: nearest-first named the rail with
+  // it, joining the two lines in one drawing only.
+  const k = netlist(), s = sheet();
+  const rail = s.resistor("R41", 760, 406.8, { refAt: [762, 420] }), signal = s.resistor("R42", 720, 403.2, { refAt: [722, 396] });   // apart sideways: two parts
+  s.page.rings.push({ x: 638.2, y: 406.7, size: 2.0, colour: OWN.name });
+  s.wire([640.8, 406.8], rail.left);
+  s.wire([653.4, 403.2], signal.left);
+  s.word("DEV_P3V3SB", 614, 408.1, OWN.name, 3.2);              // left of the symbol, in line with it
+  s.word("SENSE_DETECT9_AIN0X", 608.4, 404.5, OWN.name, 3.2);    // in line with its own line's end, right over the symbol
+  const read = k.readCircuitPageNetlist(s.page, 16, ROLES);
+  assert.deepEqual(namesOf(read, "R41.1"), ["DEV_P3V3SB"]);
+  assert.deepEqual(namesOf(read, "R42.1"), ["SENSE_DETECT9_AIN0X"]);
+});

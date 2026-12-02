@@ -13,6 +13,7 @@ const local = { source: "local", local: { method: 14 } }, merged = { source: "ai
 // Every kind of title the local comparison writes (circuitPdfLocalDiff.ts), with the rule and level it is filed under.
 const TITLES = [
   ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
+  ["參考：兩版這一頁都一樣讀不出零件腳位（6 個零件編號對不到零件（共 6 個）），接線沒有用腳位比", "connectivity", "unclear", "P2", "reference"],
   ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
@@ -71,6 +72,9 @@ const TITLES = [
   ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
   ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
   ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "check"],
+  ["參考：這一頁還是基準版的原圖（標題欄相同，還沒重畫）；重畫時電源符號要用公司標準的三角形，不是圓形：P3V3、P5V（這頁 4 個）", "net-name", "unclear", "S1", "reference"],
+  ["參考：跨頁符號 3 個寫的頁碼，在那一頁找不到同名的線（PWR_EN→第 7 頁、PWR_OK→第 7 頁、RST_N→第 9 頁）", "connectivity", "suspected", "N5", "reference"],
+  ["參考：跨頁線 2 條接到的頁有問題（PWR_EN→第 7 頁：R5 第 1 腳接的地方不一樣、RST_N→第 9 頁：線名對不上（基準版叫 RST））", "connectivity", "suspected", "N5", "reference"],
   ["分段文字可能是 R12，請核對零件編號", "label-name", "unclear", "T1", "judge"],
   // Two Ref Des swapped in place: whether the parts swapped is for the wiring (C3) to say.
   ["同一位置的標示互換：R1 → R2", "label-name", "unclear", "C1", "judge"],

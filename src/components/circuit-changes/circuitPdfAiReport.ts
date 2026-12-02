@@ -83,7 +83,9 @@ function describeReport(report: CircuitPdfAiReviewReport): CircuitAiPageView {
   const plain = plainView;
   const method = circuitReportMethod(report);
   if (report.local?.identical && hasOldCircuitLocalEvidence(report)) return plain("unverified", "舊版判為相同，請重新比對", method, "重新比對這一頁");
-  if (isCircuitReportIdentical(report)) return report.local?.picture ? plain("identical", "一版是圖片，沒有逐字比對", method, "不用處理；要核對內容請選 AI 服務再比對") : plain("identical", "兩版相同", method, "不用處理");
+  if (isCircuitReportIdentical(report)) return report.local?.picture ? plain("identical", "一版是圖片，沒有逐字比對", method, "不用處理；要核對內容請選 AI 服務再比對")
+    // Painted the same point for point: 兩版相同. Same content, drawn or placed another way (which is not compared): 內容相同.
+    : plain("identical", report.local?.passed ? "內容相同" : "兩版相同", method, "不用處理");
   const findings = allCircuitReportFindings(report);
   const counts = countCircuitSeverities(findings, report), top = topCircuitSeverity(counts);
   const poor = findings.some(finding => finding.decision !== "dismissed" && circuitFindingRule(finding) === "P2");

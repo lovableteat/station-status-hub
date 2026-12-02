@@ -69,6 +69,8 @@ const STATE_LABEL: Record<CircuitPdfPageState, string> = { here: "在這版看�
 const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12];
 const DEEP_ZOOM_BUDGET = 12_000_000;
 const AI_MARKS_HIDDEN_KEY = "circuit-pdf-ai-marks-hidden:v1";
+/** 參考（不是錯誤） items are boxed on the drawing only when asked for (owner 2026-12-02, at a grey box over half a sheet: 「這又啥」). */
+const AI_REFERENCE_MARKS_KEY = "circuit-pdf-ai-reference-marks:v1";
 const isPdf = (file: File) => /\.pdf$/i.test(file.name) || /pdf/i.test(file.type);
 const carriesFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 const finePointer = () => window.matchMedia?.("(pointer: fine)").matches ?? true;
@@ -106,10 +108,12 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const [zoom, setZoom] = useState<number | "fit">("fit");
   // 隱藏標註 (2026-11-23 「標註蓋掉導致看不到原本是甚麼」): the drawing without any AI box, remembered on this computer.
   const [aiMarksHidden, setAiMarksHidden] = useState(() => { try { return window.localStorage.getItem(AI_MARKS_HIDDEN_KEY) === "1"; } catch { return false; } });
+  const [aiReferenceMarks, setAiReferenceMarks] = useState(() => { try { return window.localStorage.getItem(AI_REFERENCE_MARKS_KEY) === "1"; } catch { return false; } });
+  const toggleAiReferenceMarks = useCallback(() => setAiReferenceMarks(value => { try { window.localStorage.setItem(AI_REFERENCE_MARKS_KEY, value ? "0" : "1"); } catch { /* storage unavailable */ } return !value; }), []);
   const toggleAiMarks = useCallback(() => setAiMarksHidden(value => { try { window.localStorage.setItem(AI_MARKS_HIDDEN_KEY, value ? "0" : "1"); } catch { /* storage unavailable */ } return !value; }), []);
   // The card of the AI mark clicked on the drawing (CircuitFindingCard): closed by another page, hidden marks or Esc.
   const [openMark, setOpenMark] = useState<OpenMark | null>(null);
-  useEffect(() => { setOpenMark(null); }, [page, pdfs.comparePage, aiMarksHidden, mode]);
+  useEffect(() => { setOpenMark(null); }, [page, pdfs.comparePage, aiMarksHidden, aiReferenceMarks, mode]);
   const openMarkRef = useRef(openMark); openMarkRef.current = openMark;
   const closeMark = useCallback(() => {
     const current = openMarkRef.current;
@@ -518,7 +522,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   // AI 比對: what AI found on the page on screen, and its marks on both drawings.
   const aiPage = mode === "ai" && compare ? aiResults?.pages.get(page) || null : null;
   // Most serious drawn last, so a red mark is never under a grey one.
-  const aiMarks = (side: "officialBox" | "workingBox"): AiMark[] => aiMarksHidden || !aiPage ? [] : [...aiPage.reference, ...aiPage.live].flatMap(item => {
+  const aiMarks = (side: "officialBox" | "workingBox"): AiMark[] => aiMarksHidden || !aiPage ? [] : [...(aiReferenceMarks ? aiPage.reference : []), ...aiPage.live].flatMap(item => {
     const rect = item[side];
     return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, look: circuitMarkLook(item, aiPage.report), finding: item }] : [];
   }).sort((left, right) => CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity));
@@ -609,7 +613,10 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
           {aiStatus}
           {aiPage && !aiMarksHidden && aiPage.live.length + aiPage.reference.length > 0 && <span className="circuit-pdf-ai-legend" role="note" aria-label="標註的意思"
             title={`${CIRCUIT_SEVERITY_ORDER.map(level => `${CIRCUIT_SEVERITY[level].label}：${CIRCUIT_SEVERITY[level].action}`).join("；")}。編號前「!」是必須馬上修正、「?」是需要判斷；編號後「✓」是已判定${CIRCUIT_DECISION_LABELS.confirmed}`}>
-            {CIRCUIT_SEVERITY_ORDER.map(level => <span key={level} style={{ display: "contents" }}><i aria-hidden="true" className="circuit-severity-swatch" data-severity={level} />{CIRCUIT_SEVERITY[level].short}</span>)}</span>}
+            {CIRCUIT_SEVERITY_ORDER.filter(level => level !== "reference" || aiReferenceMarks).map(level => <span key={level} style={{ display: "contents" }}><i aria-hidden="true" className="circuit-severity-swatch" data-severity={level} />{CIRCUIT_SEVERITY[level].short}</span>)}</span>}
+          {aiPage && !aiMarksHidden && aiPage.reference.length > 0 && <Button type="button" variant="outline" data-circuit-tone="view" className="circuit-pdf-ai-reference-toggle" aria-pressed={aiReferenceMarks}
+            title={aiReferenceMarks ? "參考（不是錯誤）的項目現在也框在圖上；按一下只留要處理的框" : `這一頁有 ${aiPage.reference.length} 項參考（不是錯誤），只列在清單、不畫在圖上；按一下把它們也框出來`} onClick={toggleAiReferenceMarks}>
+            <span className="circuit-pdf-tool-text">{aiReferenceMarks ? "隱藏參考框" : `參考框 ${aiPage.reference.length}`}</span></Button>}
           {aiPage && aiPage.live.length + aiPage.reference.length > 0 && <Button type="button" variant="outline" data-circuit-tone="view" className="circuit-pdf-ai-marks-toggle" aria-pressed={aiMarksHidden} title={aiMarksHidden ? "把 AI 找到的地方再框出來（鍵盤 H）" : "暫時拿掉圖上的 AI 框，看清楚原本的線路（鍵盤 H）"} onClick={toggleAiMarks}>{aiMarksHidden ? <Eye aria-hidden="true" /> : <EyeOff aria-hidden="true" />}<span className="circuit-pdf-tool-text">{aiMarksHidden ? "顯示標註" : "隱藏標註"}</span></Button>}
           {aiRun}
         </> : <>{zoomGroup}{linkGroup}{inkStatus}</>}

@@ -97,14 +97,14 @@ test("the findings of a page say what changed and where, most telling first, wit
       { kind: "removed", before: item("TP7", 0.7, 0.7) }, { kind: "added", after: item("R99", 0.8, 0.1) }],
     regions: [{ box: { x: 0.6, y: 0.6, width: 0.1, height: 0.02 }, base: false, work: true }] };
   const summary = k.summarizeCircuitLocalDiff(diff);
-  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99", "這裡的線或符號不一樣"]);
+  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99"], "a line drawn another way is no finding by itself (method 22)");
   // A string that only moved is the same words elsewhere: not listed at all (owner 2026-12-02: 「如果他只是位置不一樣，不用
   // 顯示就當作他是過關」); the summary only counts that it was left out.
-  assert.equal(summary.own, 4);
-  assert.equal(summary.hidden, 1);
+  assert.equal(summary.own, 3);
+  assert.equal(summary.hidden, 2, "the word that only moved and the line drawn another way");
   assert.equal(summary.passed, undefined, "a page with real differences does not pass");
-  assert.deepEqual(plain(summary.findings.map(finding => finding.category)), ["net-name", "label-name", "label-name", "connectivity"]);
-  assert.deepEqual(plain(summary.counts), { changed: 1, removed: 1, added: 1, moved: 1, graphic: 1 });
+  assert.deepEqual(plain(summary.findings.map(finding => finding.category)), ["net-name", "label-name", "label-name"]);
+  assert.deepEqual(plain(summary.counts), { changed: 1, removed: 1, added: 1, moved: 1, graphic: 0 });
   assert.equal(summary.findings[0].location, "左上（橫 33%、直 21%）");
   assert.equal(summary.findings[1].workingBox, null);
   assert.equal(summary.findings[2].officialBox, null);
@@ -119,8 +119,9 @@ test("a full list keeps a finding of every kind and counts what it left out", ()
   const diff = { textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges, regions: [{ box: { x: 0.6, y: 0.9, width: 0.1, height: 0.02 }, base: true, work: false }] };
   const summary = k.summarizeCircuitLocalDiff(diff, null, 40);
   assert.equal(summary.findings.length, 40);
-  assert.equal(summary.omitted, 11);
-  assert.ok(summary.findings.some(finding => finding.category === "connectivity"), "the drawing change is not hidden by the text changes");
+  assert.equal(summary.omitted, 10);
+  assert.ok(!summary.findings.some(finding => finding.category === "connectivity"), "a drawing difference is no finding by itself (method 22)");
+  assert.ok((summary.hidden ?? 0) >= 1, "it is counted among what was left out");
 });
 
 test("the same frame spot changing on most sheets is the title block: listed last and marked, never hidden, and not a reason for AI", () => {

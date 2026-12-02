@@ -210,7 +210,7 @@ async function runLocalFirst(browser,origin,width) {
     // The renamed net is one difference with its place, in front of what the model added.
     if(phone)await chip(2).tap();else await chip(2).click();
     await dialog.getByRole('heading',resultHeading(2,2)).waitFor();
-    assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/^電腦比對（沒用 AI）：這一頁有 2 個地方不一樣（字改了 1 個、線不一樣 1 處）。.*AI 說明：/s);
+    assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/^電腦比對（沒用 AI）：這一頁有 1 個地方不一樣（字改了 1 個）。.*AI 說明：/s);
     assert.match(await dialog.locator('.circuit-pdf-ai-finding summary').first().innerText(),/F1 · 字改了：NET_2 → NET_2_NEW/);
 
     // 放大檢視: both versions large; choosing a difference zooms to it.
@@ -291,7 +291,7 @@ async function runLocalFirst(browser,origin,width) {
     await qa(()=>{window.__circuitAiQA.calls=[];});
     await all.click();await finished();
     assert.equal(await qa(()=>window.__circuitAiQA.calls.length),0);
-    assert.deepEqual(await qa(()=>window.__circuitAiQA.saveRecords.slice(-6).map(row=>[row.workingPage,row.modelLabel,row.findings]).sort((a,b)=>a[0]-b[0])),[[1,'本機比對（未使用 AI）',0],[2,'本機比對（未使用 AI）',2],[3,'本機比對（未使用 AI）',0],[4,'本機比對（未使用 AI）',0],[5,'本機比對（未使用 AI）',2],[6,'本機比對（未使用 AI）',0]]);
+    assert.deepEqual(await qa(()=>window.__circuitAiQA.saveRecords.slice(-6).map(row=>[row.workingPage,row.modelLabel,row.findings]).sort((a,b)=>a[0]-b[0])),[[1,'本機比對（未使用 AI）',0],[2,'本機比對（未使用 AI）',1],[3,'本機比對（未使用 AI）',0],[4,'本機比對（未使用 AI）',0],[5,'本機比對（未使用 AI）',1],[6,'本機比對（未使用 AI）',0]]);
     // 2026-11-23 「我在另一個電腦比對完成，為何換一個電腦看不到了」: a window opened afresh (another computer) lists what is stored
     // without pressing anything, and compares nothing again.
     const callsBefore=await qa(()=>window.__circuitAiQA.calls.length),savesBefore=await qa(()=>window.__circuitAiQA.saves);

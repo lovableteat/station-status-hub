@@ -254,8 +254,14 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * what differs; its lines, all somewhere else, are not listed (owner 2026-12-02: 「即使是整頁重畫，也不可能完全不能比」). A page
  * one drawing has as a picture lists nothing (no 判讀有問題); an AI service, when chosen, reads it. A redrawn sheet with no
  * pins read never says 兩版相同: its content is compared, its wiring is said to be not compared. Same: older reports stay.
+ * 22 (owner 2026-12-02, on their E1.S board, 40 of 46 pages listed as having problems: 「這都哪裡不一樣了…不可能這麼多頁有問題」):
+ * the reading itself was wrong in six ways on that pair (Ref Des in stacks of resistors, names in line with a line's end,
+ * touching test pads, part numbers ending -GP, a line's alias beside a Ref Des, round power symbols lying sideways), each
+ * now a reading case. Lines and paint are never a finding by themselves on any page; the same words printed as one string
+ * or two are the same; sheet-link notes are one line a page and follow the page pairing; a round power symbol on a sheet
+ * still the reference's own is for reference; a pin finding boxes its pins, not the part. Same: older reports stay.
  */
-export const CIRCUIT_LOCAL_METHOD = 21;
+export const CIRCUIT_LOCAL_METHOD = 22;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
