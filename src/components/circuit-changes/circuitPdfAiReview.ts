@@ -222,8 +222,10 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * finding. Value labels no part explains are listed one by one, each boxed, and a part whose value changed has its pair's
  * other part (SCL / SDA, P / N) listed to check unless it changed too (the same day: 「另一側應該也會有一個」).
  * Same: older reports stay until their page is compared again.
+ * 17: a resistor or capacitor is compared by its Ref Des, its value and fitted or not only: package (0402), dielectric
+ * (X7R), tolerance and a capacitor's voltage rating are never a difference (owner 2026-12-02). Same: older reports stay.
  */
-export const CIRCUIT_LOCAL_METHOD = 16;
+export const CIRCUIT_LOCAL_METHOD = 17;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */

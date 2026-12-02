@@ -249,6 +249,23 @@ const NOT_REFDES = new Set(["GPIO", "GPI", "GPO", "ADC", "DAC", "AIN", "AOUT", "
   "QFN", "DFN", "SON", "WSON", "VSON", "UQFN", "VQFN", "WQFN", "XQFN", "SOT", "SOP", "SOIC", "SSOP", "TSSOP", "MSOP", "TSOP", "QFP", "LQFP", "TQFP", "BGA", "FBGA", "LGA", "WLCSP", "CSP", "DIP", "PLCC", "SOD", "DPAK"]);
 /** Capacitor dielectrics printed beside the value (X7R, X5R, X6S, C0G, NP0): never a Ref Des (X7R read as X7, 2026-12-01). */
 const DIELECTRIC = /^(X[5-8][A-Z]|Y5V|Z5U|C0G|NP0)$/;
+/** Package sizes printed beside a resistor's or capacitor's value (0402, 0603). */
+const PACKAGE_SIZE = /^(01005|0201|0402|0603|0805|1206|1210|1806|1812|2010|2220|2512)$/;
+/**
+ * A word that says how a resistor or capacitor is built, never what it is: its package size (0402), dielectric (X7R, C0G,
+ * also written COG / NPO) or tolerance (1%). Left out of every comparison (owner 2026-12-02: 「如果某個零件他可能是電容或是
+ * 電阻不用去檢查他那個0402或者是x7r這種東西你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」).
+ * A bare voltage stays compared: 5V or 3.3V can be the name of a rail. A footprint name built on a package size
+ * (a test pad's footprint such as tp_c0805_…, printed on the user's riser sheet; cross-check with another AI, 2026-12-02)
+ * is a construction word too.
+ */
+// The size beside an underscore: a Ref Des such as R2010 or C1206 is never one.
+const FOOTPRINT = /(?:^|_)[A-Z]{0,3}(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)_|_[A-Z]{0,3}(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)$/;
+export const isCircuitPartAttribute = (word: string) => {
+  const text = word.trim().toUpperCase();
+  if (circuitTokenType(text) === "refdes") return false;
+  return PACKAGE_SIZE.test(text) || DIELECTRIC.test(text) || /^(COG|NPO)$/.test(text) || /^±?\d+(?:\.\d+)?%$/.test(text) || FOOTPRINT.test(text);
+};
 /**
  * A maker's part number printed under a part (three or four letters and four or five digits, such as a sensor's type):
  * read as Ref Des, the same type under six sensors made six parts of one name across a board (2026-12-02).
@@ -266,6 +283,9 @@ export function circuitTokenType(token: string): CircuitContentType | null {
   const word = token.trim().toUpperCase();
   if (word.length < 2 || !/[A-Z]/.test(word) || /^\d+(?:\.\d+)?$/.test(word)) return null;
   if (REFDES.test(word) && !NOT_REFDES.has(word.match(/^[A-Z]+/)![0]) && !DIELECTRIC.test(word) && !PART_NUMBER.test(word)) return "refdes";
+  // A word ending in a comma, semicolon or colon is a word of a sentence (a note: 「… pull-up to VCCB,」 read as a line name
+  // in the cross-check with another AI, 2026-12-02); no name ends that way.
+  if (/[,;:]$/.test(word)) return "other";
   return NET.test(word) && !PIN_NAME.test(word) ? "net" : "other";
 }
 
@@ -307,10 +327,12 @@ export function circuitLabelKey(word: string): string {
   if (match) return `R:${precise(ohms(match[1]))}`;
   match = /^(\d+(?:\.\d+)?)([kKmM]?)(?:ohm|OHM|Ohm|Ω)$/.exec(text);
   if (match) return `R:${precise(Number(match[1]) * ({ k: 1e3, K: 1e3, M: 1e6, m: 1e-3 }[match[2]] ?? 1))}`;
+  // A capacitor by its capacitance alone: its voltage rating, like its package and dielectric, is not compared (owner
+  // 2026-12-02: 「你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」).
   match = /^SC(D?\d+(?:D\d+)?)([UPN])(\d+(?:D\d+)?)V\d[A-Z]{1,2}(?:-|$)/.exec(text);
-  if (match) return `C:${precise(decimal(match[1]) * FARAD[match[2]])}/${decimal(match[3])}V`;
-  match = /^(\d+(?:\.\d+)?)([uUpPnNµ])F\/(\d+(?:\.\d+)?)V$/.exec(text);
-  if (match) return `C:${precise(Number(match[1]) * FARAD[match[2] === "µ" ? "µ" : match[2].toUpperCase()])}/${Number(match[3])}V`;
+  if (match) return `C:${precise(decimal(match[1]) * FARAD[match[2]])}`;
+  match = /^(\d+(?:\.\d+)?)([uUpPnNµ])F(?:\/\d+(?:\.\d+)?V)?$/.exec(text);
+  if (match) return `C:${precise(Number(match[1]) * FARAD[match[2] === "µ" ? "µ" : match[2].toUpperCase()])}`;
   // (the reference CPU module writes NO STUFF beside a crossed-out part, 2026-12-01)
   if (/^(NOPOP|NI|DNP|DNI|NO[ _-]?STUFF)$/i.test(text)) return "DNP";
   match = /(?:^|-)(\d+(?:\.\d+)?)MHZ(?:-|$)/i.exec(text);
@@ -327,14 +349,14 @@ const samePart = (left: string, right: string) => {
   // evidence of equivalence (e.g. GPIO12 vs GPIO123 or a different unit of the same IC).
   return (short === "PCA6408AHK" && long === "PCA6408AHKX") || (short === "74LVC1G07GW" && long === "74LVC1G07GW-125");
 };
-/** How a value key reads: R:4700 is 4.7KΩ, C:100000/16V is 0.1µF/16V. */
+/** How a value key reads: R:4700 is 4.7KΩ, C:100000 is 0.1µF (C:100000/16V, written before 2026-12-02, is 0.1µF/16V). */
 export function describeCircuitValue(key: string): string {
   const number = (value: number) => String(precise(value));
   if (key === "DNP") return "不上件（NOPOP／NI）";
   let match = /^R:(.+)$/.exec(key);
   if (match) { const value = Number(match[1]); return value >= 1e6 ? `${number(value / 1e6)}MΩ` : value >= 1e3 ? `${number(value / 1e3)}KΩ` : value < 1 && value > 0 ? `${number(value * 1e3)}mΩ` : `${number(value)}Ω`; }
-  match = /^C:([^/]+)\/(.+)$/.exec(key);
-  if (match) { const value = Number(match[1]); return `${value >= 1e5 ? `${number(value / 1e6)}µF` : value >= 1e3 ? `${number(value / 1e3)}nF` : `${number(value)}pF`}/${match[2]}`; }
+  match = /^C:([^/]+)(?:\/(.+))?$/.exec(key);
+  if (match) { const value = Number(match[1]); return `${value >= 1e5 ? `${number(value / 1e6)}µF` : value >= 1e3 ? `${number(value / 1e3)}nF` : `${number(value)}pF`}${match[2] ? `/${match[2]}` : ""}`; }
   match = /^F:(.+)$/.exec(key);
   return match ? match[1] : key;
 }
@@ -1542,13 +1564,15 @@ function lineNameConflictFindings(view: PinView): CircuitLocalFinding[] {
       title: clip(`${prefix}${conflict.bus} 訊號${sure ? "接反" : "可能接反"}：基準版 ${conflict.base}，比對版 ${conflict.name}`, 280),
       workingEvidence: clip(`接到同樣腳位的線，基準版叫 ${conflict.base}，比對版叫 ${conflict.name}，是同一組訊號裡的另一條。${end}${tail}`, 1900),
       suggestion: "例如 I2C 的 SCL／SDA、SPI 的 MOSI／MISO 或 CLK／CS 對調，板子會不能通訊。請核對這條線接到的腳位和名字。" };
-    const why = conflict.kind === "work-name-elsewhere" ? `比對版這條線叫 ${work}，但基準版的 ${conflict.name} 是另一條線`
-      : conflict.kind === "base-name-elsewhere" ? `基準版這條線叫 ${base}，但比對版的 ${conflict.name} 是另一條線`
+    // Joined by the name alone: the other drawing's line of that name is elsewhere (its pages), never on this line.
+    const joined = conflict.joins ? `（${conflict.joins.side === "base" ? "基準版" : "比對版"}第 ${conflict.joins.pages.join("、")} 頁）；線名一樣的線會接在一起，所以${conflict.joins.side === "base" ? "比對版" : "基準版"}把這兩條線接成了一條` : "";
+    const why = conflict.kind === "work-name-elsewhere" ? `比對版這條線叫 ${work}，但基準版的 ${conflict.name} 是另一條線${joined}`
+      : conflict.kind === "base-name-elsewhere" ? `基準版這條線叫 ${base}，但比對版的 ${conflict.name} 是另一條線${joined}`
       : conflict.kind === "unsteady" ? `${conflict.name} 在不同頁對到不同的名字（${conflict.others.join("、")}）`
       : `這條線在比對版叫 ${work}`;
     return { ...shared, priority: sure ? "high" as const : "low" as const,
       title: clip(`${prefix}線名對不上：基準版 ${base}，比對版 ${work}`, 280),
-      workingEvidence: clip(`${why}。${end || "線名會把線接到別頁，所以跨頁以後兩版可能接到不同的地方。"}${tail}`, 1900),
+      workingEvidence: clip(`${why}。${end || (conflict.joins ? "" : "線名會把線接到別頁，所以跨頁以後兩版可能接到不同的地方。")}${tail}`, 1900),
       suggestion: "請核對這條線跨頁接到哪裡：比對版的線名是不是用錯了，或和另一條線對調了（例如 SCL 和 SDA）。" };
   });
 }
@@ -1674,6 +1698,29 @@ function pinsDecide(diff: CircuitLocalPageDiff, view: PinView | null) {
     word: (change: CircuitTextChange) => change.kind !== "moved" && !circuitWord(change.before) && !circuitWord(change.after),
   };
 }
+/**
+ * Pin numbers that only moved (數字標示 N 的位置改變), on a page whose pins were compared one by one, away from every part only
+ * one drawing has: the part was placed again and its numbers went with it (2026-12-02, cross-check on the user's riser
+ * sheets: the screw sheet listed 35 of them to judge after the whole drawing shifted). Elsewhere each stays to check.
+ */
+function splitMovedPinNumbers(changes: readonly CircuitTextChange[], decide: ReturnType<typeof pinsDecide>, redrawn = false) {
+  // On a sheet laid out again as a whole every number moved with its part; where a pin number sits says nothing there.
+  const quiet = changes.filter(change => change.checkPlacement === "terminal" && (redrawn || (decide !== null && decide.drawing(textBox(change.before), textBox(change.after)))));
+  return { quiet, check: changes.filter(change => !quiet.includes(change)) };
+}
+/** The sheet was laid out again as a whole and its pins could not be compared one by one. */
+const LAID_OUT_AGAIN = "（整頁重新排過）";
+/** Those pin numbers as one reference line for the page, with where each was and is. */
+function movedPinNumbersFinding(changes: readonly CircuitTextChange[], ending = PIN_CHECKED): (CircuitLocalFinding & { rank: number }) | null {
+  if (!changes.length) return null;
+  const sample = [...new Set(changes.map(change => collapse(change.before!.str)))].slice(0, 12).join("、");
+  return { rank: 7, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
+    title: clip(`${CIRCUIT_FOR_REFERENCE}${changes.length} 個腳號只是換了位置（${sample}）${ending}`, 280),
+    officialEvidence: clip(changes.map(change => `${change.before!.str}（${describeCircuitDiffPlace(change.before!)}）`).join("、"), 1900),
+    workingEvidence: clip(changes.map(change => `${change.after!.str}（${describeCircuitDiffPlace(change.after!)}）`).join("、"), 1900),
+    suggestion: ending === PIN_CHECKED ? "零件重新擺過，腳號跟著移動；每支腳接到哪裡已經照腳位一支一支比過，這不是線路改了。"
+      : "整頁重新排過，零件和腳號都跟著移動，腳號的位置不能拿來比；這一頁的零件、線名與數值另外照內容比對。", officialBox: null, workingBox: null };
+}
 /** A finding turned into a reference line: listed and boxed as before, nothing to judge, never counted. */
 const quieted = <T extends CircuitLocalFinding>(finding: T, ending: string, suggestion: string): T =>
   ({ ...finding, priority: "low", certainty: "unclear", title: `${CIRCUIT_FOR_REFERENCE}${clip(finding.title, 280 - CIRCUIT_FOR_REFERENCE.length - ending.length)}${ending}`, suggestion });
@@ -1774,10 +1821,13 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   const holding = partHolding(diff), partWords = new Map<string, { base: string[]; work: string[] }>(), renamedWords: RenamedWord[] = [];
   // A drawing reading far fewer words than the other: that one finding (判讀有問題) stands for the other's words.
   const sparse = circuitSparseSide(diff), decide = pinsDecide(diff, view);
-  for (const change of diff.textChanges.filter(change => change.checkPlacement)) {
+  const placement = splitMovedPinNumbers(diff.textChanges.filter(change => change.checkPlacement), decide, diff.redrawn === "layout");
+  for (const change of placement.check) {
     counts[change.kind]++;
     findings.push({ ...labelPlacementFinding(change), rank: 1, own: true });
   }
+  const movedPins = movedPinNumbersFinding(placement.quiet, decide ? PIN_CHECKED : LAID_OUT_AGAIN);
+  if (movedPins) findings.push({ ...movedPins, own: false });
   for (const change of diff.contentChanges ?? []) {
     if (change.value) continue;
     if (change.frame) { frames.push(change); continue; }
@@ -1951,7 +2001,8 @@ function summarizeArea(area: CircuitChangeArea, diff: CircuitLocalPageDiff, cros
  * summarised by content (summarizeRedrawn); `cross` tells which sheets of each PDF hold every Ref Des and net name.
  * A moved or redrawn block of an otherwise unchanged page is one finding plus its named differences (summarizeArea).
  */
-export function summarizeCircuitLocalDiff(diff: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
+export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
+  const diff = withoutPartAttributes(read);
   const summary = summarizeComparedPage(diff, common, limit, cross);
   // Checks of the drawing being checked that do not depend on what changed: the company power symbol, differential pairs
   // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01).
@@ -1963,6 +2014,71 @@ export function summarizeCircuitLocalDiff(diff: CircuitLocalPageDiff, common?: C
   const listed = divideCircuitFindings([...standard, ...own, ...linked, ...references], limit, [...standard.slice(0, 1), ...linked.slice(0, 1)]);
   return { ...summary, own: summary.own + standard.length, findings: listed.findings,
     additionalFindings: [...listed.additionalFindings, ...summary.additionalFindings], omitted: summary.omitted + listed.omitted };
+}
+
+/**
+ * A page with every difference that is only a construction word of a resistor or capacitor taken out (isCircuitPartAttribute:
+ * 0402, X7R, 1%): a word like that added, removed or moved, and a label rewritten with nothing else changed (0.1uF/16V 0402
+ * X7R against SCD1U16V2KX-3GP is the same 0.1 µF). Ref Des, values and not-fitted marks are compared as before.
+ */
+function withoutPartAttributes(diff: CircuitLocalPageDiff): CircuitLocalPageDiff {
+  const words = (item?: CircuitDiffText) => item ? collapse(item.str).split(" ").filter(word => word && !isCircuitPartAttribute(word)).map(circuitLabelKey) : [];
+  const onlyAttributes = (change: CircuitTextChange) => {
+    // A label whose place is in question (a swap, a Ref Des split across text runs) is a placement check, always kept.
+    if (change.checkPlacement) return false;
+    const before = words(change.before), after = words(change.after);
+    return (!before.length && !after.length) || (change.kind === "changed" && before.length > 0 && before.join(" ") === after.join(" "));
+  };
+  const textChanges = repairMovedWords(diff.textChanges.filter(change => !onlyAttributes(change)));
+  const contentChanges = diff.contentChanges?.filter(change => !isCircuitPartAttribute(change.token));
+  return textChanges.length === diff.textChanges.length && textChanges.every((change, index) => change === diff.textChanges[index]) && contentChanges?.length === diff.contentChanges?.length
+    ? diff : { ...diff, textChanges, ...(contentChanges ? { contentChanges } : {}) };
+}
+
+/**
+ * A word the page both loses and gains is a word that moved, however far (cross-check with another AI on the user's riser
+ * sheet, 2026-12-02): a test point's wire label carried 15 % across the sheet was read as gone, its old place paired with a
+ * sheet number that happened to be there («TP61 → 8») and its new place listed as a new part on a page that still has it.
+ * Such words are paired as moved; the words their old partners leave are paired again with each other when close (a line
+ * renamed in place), else listed alone. Placement checks stay as they are.
+ */
+function repairMovedWords(changes: readonly CircuitTextChange[]): CircuitTextChange[] {
+  type Atom = { item: CircuitDiffText; side: "before" | "after"; from: CircuitTextChange; taken?: boolean };
+  const atoms: Atom[] = [];
+  for (const change of changes) {
+    if (change.checkPlacement || change.kind === "moved") continue;
+    if (change.before) atoms.push({ item: change.before, side: "before", from: change });
+    if (change.after) atoms.push({ item: change.after, side: "after", from: change });
+  }
+  const text = (atom: Atom) => collapse(atom.item.str);
+  const gone = atoms.filter(atom => atom.side === "before"), come = atoms.filter(atom => atom.side === "after");
+  // Only names (a Ref Des or a line name): a lone number or common word may well appear twice for other reasons.
+  const named = (atom: Atom) => { const words = text(atom).split(" "); return words.length === 1 && Boolean(circuitNameKey(words[0])) && circuitNameKey(words[0])!.type !== "other"; };
+  const pairs = gone.flatMap(left => come.filter(right => text(right) === text(left) && named(left)).map(right => ({ left, right, d: Math.hypot(right.item.x - left.item.x, right.item.y - left.item.y) }))).sort((a, b) => a.d - b.d);
+  const moved: CircuitTextChange[] = [];
+  for (const { left, right } of pairs) { if (left.taken || right.taken) continue; left.taken = right.taken = true; moved.push({ kind: "moved", before: left.item, after: right.item }); }
+  // A name never turns into a bare number (a pin or sheet number): such a pair was two strings that happened to be close.
+  const number = (atom: Atom) => /^\d{1,3}(?:,\d{1,3})*$/.test(text(atom));
+  const mixed = new Set(changes.filter(change => change.kind === "changed" && !change.checkPlacement).filter(change => {
+    const [before, after] = [atoms.find(atom => atom.from === change && atom.side === "before"), atoms.find(atom => atom.from === change && atom.side === "after")];
+    return before && after && ((number(before) && named(after)) || (named(before) && number(after)));
+  }));
+  if (!moved.length && !mixed.size) return [...changes];
+  const touched = new Set([...atoms.filter(atom => atom.taken).map(atom => atom.from), ...mixed]);
+  const kept = changes.filter(change => !touched.has(change));
+  // What is left: a rewritten pair again when close and alike (a name with a name, a number with a number), else alone.
+  const left = atoms.filter(atom => !atom.taken && touched.has(atom.from) && atom.side === "before"), right = atoms.filter(atom => !atom.taken && touched.has(atom.from) && atom.side === "after");
+  const near = left.flatMap(a => right.filter(b => number(a) === number(b)).map(b => ({ a, b, d: Math.hypot(b.item.x - a.item.x, b.item.y - a.item.y) }))).filter(pair => pair.d <= PAIR).sort((x, y) => x.d - y.d);
+  const rest: CircuitTextChange[] = [];
+  for (const { a, b } of near) {
+    if (a.taken || b.taken) continue;
+    a.taken = b.taken = true;
+    // The same string again: it moved, or (in the same place) it never changed.
+    if (text(a) === text(b)) { if (Math.hypot(b.item.x - a.item.x, b.item.y - a.item.y) > SAME) rest.push({ kind: "moved", before: a.item, after: b.item }); }
+    else rest.push({ kind: "changed", before: a.item, after: b.item });
+  }
+  for (const atom of [...left, ...right]) if (!atom.taken) rest.push(atom.side === "before" ? { kind: "removed", before: atom.item } : { kind: "added", after: atom.item });
+  return [...kept, ...moved, ...rest];
 }
 
 /**
@@ -2212,10 +2328,13 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   // A label a text finding above already shows (rewritten, removed or added in place) is not counted a second time.
   const shown = grouping.rest.filter(change => change.kind !== "moved" && !movedOnly.includes(change)).flatMap(change => [change.before, change.after]);
   for (const { own, ...finding } of valueCountFindings(diff, item => shown.some(other => sameLabel(other, item)))) { if (own) counts.changed++; findings.push({ ...finding, shared: !own }); }
-  for (const change of placement) {
+  const placed = splitMovedPinNumbers(placement, decide);
+  for (const change of placed.check) {
     counts[change.kind]++;
     findings.push({ ...labelPlacementFinding(change), rank: 1, shared: false });
   }
+  const movedPins = movedPinNumbersFinding(placed.quiet);
+  if (movedPins) findings.push({ ...movedPins, shared: true });
   if (movedOnly.length) {
     counts.moved += movedOnly.length;
     const sample = movedOnly.slice(0, 12).map(change => (change.after ?? change.before)!.str);

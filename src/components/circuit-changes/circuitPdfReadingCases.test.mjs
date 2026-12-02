@@ -793,3 +793,52 @@ test("案例 39 一片電容板旁邊有兩片可以配：配法不只一種就�
   const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
   assert.equal(read.stats.parts, 3, "three plates, not one part of three pins");
 });
+
+test("案例 45 兩顆電容上下疊得很近，電容板頭尾相接成一長條：還是一列一顆，不會變成兩顆直立、腳都在同一邊的電容", () => {
+  // Cross-check with another AI, 2026-12-02 (the user's riser sheet, C8 over C9 3.8 pt apart): each column of plates joined
+  // into one part with both pins on one side, and which number went where followed a label moved by a point.
+  const k = netlist(), s = sheet();
+  const rows = [98, 101.8];
+  rows.forEach((y, index) => {
+    s.line(300, y - 1.9, 300, y + 1.9, OWN.body, 0.36, 9700 + index); s.line(300, y, 292, y, OWN.pin);
+    s.line(302, y - 1.9, 302, y + 1.9, OWN.body, 0.36, 9710 + index); s.line(302, y, 310, y, OWN.pin);
+  });
+  s.word("C21", 296, 93.5, OWN.text, 3.5); s.word("C22", 296, 108.5, OWN.text, 3.5);
+  // Far ends on resistors well apart, so each row's line is told by the resistor on it.
+  const left = [s.resistor("R31", 250, 80), s.resistor("R32", 250, 125)], right = [s.resistor("R33", 330, 80), s.resistor("R34", 330, 125)];
+  rows.forEach((y, index) => {
+    s.wire(left[index].right, [280 + index * 4, left[index].right[1]], [280 + index * 4, y], [292, y]);
+    s.wire([310, y], [318 + index * 4, y], [318 + index * 4, right[index].left[1]], right[index].left);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 1, ROLES);
+  const mates = ref => plain(read.pins.filter(pin => pin.ref === ref).map(pin => read.pins.filter(other => other.net === pin.net && other.ref !== ref).map(other => other.ref).join(",")).sort());
+  assert.deepEqual(mates("C21"), ["R31", "R33"], "C21 is the upper row, from R31 to R33");
+  assert.deepEqual(mates("C22"), ["R32", "R34"], "C22 is the lower row, from R32 to R34");
+});
+
+test("案例 46 一疊電阻上下只差 3.9 pt，編號同時壓到自己那列和上一列：照和自己腳號同一行來配，和 PDF 畫的先後無關", () => {
+  // Cross-check with another AI, 2026-12-02 (the user's riser sheet): R9 and R10 swapped on one revision and not the next,
+  // the same text in both; the tie went by the order the strokes were drawn.
+  // The same words in the same order every time (as on both revisions); only the order the strokes are drawn in changes.
+  // Two-letter numbers over three-letter ones, as on the real sheet: the longer ones reach nearer and are placed first.
+  const refs = ["R6", "R7", "R12", "R13"], rows = [198.2, 202.1, 206.0, 209.9], x = 486;
+  const build = order => {
+    const s = sheet();
+    rows.forEach((y, index) => { s.word("1", x - 4, y - 0.8, OWN.text, 3.5); s.word("2", x + 14, y - 0.8, OWN.text, 3.5); s.word(refs[index], x - 17.8, y - 0.8, OWN.text, 3.5); });
+    const u = s.chip("U9", 560, 180, ["1", "2", "3", "4"]);
+    const draw = index => {
+      const y = rows[index], id = 9800 + index;
+      s.line(x, y - 1.2, x + 12, y - 1.2, OWN.body, 0.36, id); s.line(x + 12, y - 1.2, x + 12, y + 1.2, OWN.body, 0.36, id);
+      s.line(x + 12, y + 1.2, x, y + 1.2, OWN.body, 0.36, id); s.line(x, y + 1.2, x, y - 1.2, OWN.body, 0.36, id);
+      s.line(x, y, x - 6, y, OWN.pin); s.line(x + 12, y, x + 18, y, OWN.pin);
+      const pin = u[String(index + 1)];
+      s.wire([x + 18, y], [515 + index * 4, y], [515 + index * 4, pin[1]], pin);
+    };
+    for (const index of order) draw(index);
+    return netlist().readCircuitPageNetlist(s.page, 1, ROLES);
+  };
+  for (const order of [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0, 3, 2], [2, 3, 0, 1]]) {
+    const read = build(order);
+    for (const [index, ref] of refs.entries()) assert.ok(lineOf(read, `${ref}.2`).includes(`U9.${index + 1}`), `${ref} is row ${index + 1} when drawn in the order ${order.join("")}: ${JSON.stringify(lineOf(read, `${ref}.2`))}`);
+  }
+});

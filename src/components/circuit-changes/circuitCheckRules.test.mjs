@@ -73,6 +73,7 @@ const TITLES = [
   ["同一位置的標示互換：R1 → R2", "label-name", "unclear", "C1", "judge"],
   ["同一位置的標示互換：13 → 14", "label-name", "unclear", "T1", "judge"],
   ["數字標示 12 的位置改變", "label-name", "unclear", "T1", "judge"],
+  ["參考：35 個腳號只是換了位置（1、2、3）（接法照腳位比過）", "label-name", "unclear", "T1", "reference"],
   ["兩版的線或符號不同", "connectivity", "suspected", "G1", "check"],
   ["比對版多了一段線或符號", "connectivity", "suspected", "G1", "check"],
   ["這裡的線或符號不一樣", "connectivity", "unclear", "G1", "check"],

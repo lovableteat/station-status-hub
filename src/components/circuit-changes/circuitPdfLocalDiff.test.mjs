@@ -289,7 +289,8 @@ test("a block moved or redrawn as a whole is one finding; a part it lost and a r
   // 2026-11-25: the block itself is said for reference (a layout change, like a redrawn sheet); what it lost is counted.
   const block = summary.findings.find(finding => finding.title.startsWith("參考：這一塊整個搬走或重畫了"));
   assert.equal(summary.own, 2, titles.join(" | "));
-  assert.match(block.title, /29 段字的位置不一樣，有 1 個零件或線路名稱只在一邊（另外列出）/);
+  // 14 pin names moved far (each counted once since 2026-12-02: a name the page both loses and gains moved) and U7 gone.
+  assert.match(block.title, /15 段字的位置不一樣，有 1 個零件或線路名稱只在一邊（另外列出）/);
   assert.equal(block.certainty, "unclear");
   // Each side is boxed where the block is drawn on that side, the changed lines of the redraw included.
   assert.ok(block.officialBox.y < 0.06 && block.officialBox.y + block.officialBox.height > 0.36, JSON.stringify(block.officialBox));
@@ -298,7 +299,7 @@ test("a block moved or redrawn as a whole is one finding; a part it lost and a r
   // Nothing missing: the block alone, saying its parts and nets match.
   const same = movedBlockPage({ dropPart: false });
   const clean = k.summarizeCircuitLocalDiff(pageDiff(k, same.before, same.after));
-  assert.deepEqual(plain(clean.findings.map(finding => finding.title)), ["字改了：C1306 → C1316", "參考：這一塊整個搬走或重畫了：28 段字的位置不一樣，零件和線路名稱都一樣"]);
+  assert.deepEqual(plain(clean.findings.map(finding => finding.title)), ["字改了：C1306 → C1316", "參考：這一塊整個搬走或重畫了：14 段字的位置不一樣，零件和線路名稱都一樣"]);
   assert.equal(clean.own, 1, "only the rename counts");
 });
 

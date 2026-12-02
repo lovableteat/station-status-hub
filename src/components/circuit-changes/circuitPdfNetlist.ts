@@ -433,6 +433,7 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   }
   for (const [one, list] of partners) if (list.length === 1 && list[0].gap <= plateGap && partners.get(list[0].other)?.length === 1 && one < list[0].other) shapes.join(one, list[0].other);
   for (const item of pins) if (item.shape) item.shape = shapes.find(item.shape);
+  splitStackedPlates(pins, body, shapes, plateGap * 1.5);
   for (const item of pins) for (const wire of wireGrid.near(item.outer[0], item.outer[1])) nets.join(item.key, wireKey(wire));
   for (let a = 0; a < pins.length; a++) for (let b = a + 1; b < pins.length; b++) {
     if (dist(pins[a].outer[0], pins[a].outer[1], pins[b].outer[0], pins[b].outer[1]) <= TOL) nets.join(pins[a].key, pins[b].key);
@@ -629,6 +630,48 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, crosses, noConnect, refWords: printedRefs.length, scale };
 }
 
+/**
+ * Capacitors stacked so close that their plates run into each other (C8 over C9 on the user's riser sheet, 3.8 pt apart;
+ * found in the cross-check with another AI, 2026-12-02): each column of plates joins into one shape with every pin on one
+ * side, read as an upright part. No part has all its pins leaving one side of a thin plate. Two such columns facing each
+ * other within a plate gap, pin for pin at the same heights, are the capacitors, one per row: their pins are paired across.
+ */
+function splitStackedPlates(pins: Pin[], body: readonly CircuitVectorSegment[], shapes: Union, gapReach: number) {
+  const groups = new Map<string, Pin[]>();
+  for (const item of pins) if (item.shape) groups.set(item.shape, [...(groups.get(item.shape) ?? []), item]);
+  const extent = new Map<string, Box>();
+  body.forEach((s, index) => { const shape = shapes.find(`b${index}`); if (!groups.has(shape)) return; const box = extent.get(shape) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }; grow(box, s.x1, s.y1); grow(box, s.x2, s.y2); extent.set(shape, box); });
+  const heading = (item: Pin) => { const dx = item.outer[0] - item.inner[0], dy = item.outer[1] - item.inner[1], size = Math.hypot(dx, dy) || 1; return [dx / size, dy / size] as const; };
+  // Measured against the pins' own length, so the same drawing printed larger or smaller reads the same.
+  const columns = [...groups].flatMap(([shape, list]) => {
+    if (list.length < 2) return [];
+    const [hx, hy] = heading(list[0]);
+    if (!list.every(item => { const [x, y] = heading(item); return x * hx + y * hy > 0.95; })) return [];
+    const pin = list.map(item => length(item.s)).sort((a, b) => a - b)[Math.floor(list.length / 2)];
+    // A plate: every inner end on one line across the pins' heading, and the body no thicker than a stroke or two.
+    const along = list.map(item => item.inner[0] * hx + item.inner[1] * hy), box = extent.get(shape);
+    const thickness = box ? Math.abs((box.x1 - box.x0) * hx) + Math.abs((box.y1 - box.y0) * hy) : 0;
+    if (Math.max(...along) - Math.min(...along) > 0.2 * pin || thickness > 0.4 * pin) return [];
+    const across = (item: Pin) => item.inner[0] * -hy + item.inner[1] * hx;
+    const sorted = [...list].sort((a, b) => across(a) - across(b));
+    if (sorted.some((item, k) => k > 0 && across(item) - across(sorted[k - 1]) < 0.2 * pin)) return [];
+    return [{ shape, sorted, hx, hy, pin }];
+  });
+  const used = new Set<string>();
+  for (const one of columns) for (const two of columns) {
+    if (one === two || used.has(one.shape) || used.has(two.shape) || one.sorted.length !== two.sorted.length) continue;
+    if (one.hx * two.hx + one.hy * two.hy > -0.95) continue;
+    // The other column lies behind this one's pins, within a plate gap, and its pins sit at the same heights.
+    const behind = (two.sorted[0].inner[0] - one.sorted[0].inner[0]) * one.hx + (two.sorted[0].inner[1] - one.sorted[0].inner[1]) * one.hy;
+    if (behind >= 0 || -behind > gapReach) continue;
+    const across = (item: Pin) => item.inner[0] * -one.hy + item.inner[1] * one.hx;
+    const theirs = [...two.sorted].sort((a, b) => across(a) - across(b));
+    if (!one.sorted.every((item, k) => Math.abs(across(item) - across(theirs[k])) <= 0.2 * Math.min(one.pin, two.pin))) continue;
+    one.sorted.forEach((item, k) => { item.shape = `${one.shape}~${k}`; theirs[k].shape = `${one.shape}~${k}`; });
+    used.add(one.shape); used.add(two.shape);
+  }
+}
+
 const wireKey = (index: number) => `w${index}`;
 const grow = (box: Box, x: number, y: number) => { box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.y0 = Math.min(box.y0, y); box.y1 = Math.max(box.y1, y); };
 const boxGap = (a: Box, b: Box) => Math.hypot(Math.max(0, a.x0 - b.x1, b.x0 - a.x1), Math.max(0, a.y0 - b.y1, b.y0 - a.y1));
@@ -730,6 +773,17 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     return left > right ? "left" : right > left ? "right" : undefined;
   };
   for (const pair of pairs) { const side = rowSide(pair.shape, pair.kind) ?? usual.get(pair.kind); if (side) pair.score *= pair.side === side ? 0.9 : 1.1; }
+  // A number beside a lying part is printed on the same text line as that part's pin numbers. In a stack of resistors
+  // 3.9 pt apart each number overlaps its own row and the row above, equally near both, and the order the PDF drew them
+  // decided: R9 and R10 swapped on one revision of the user's riser sheet and not on the next, the same text in both
+  // (cross-check with another AI, 2026-12-02). Off that line by a pin number's height adds a fifth of a point: only ties move.
+  for (const pair of pairs) {
+    if (pair.kind !== "flat" || (pair.side !== "left" && pair.side !== "right")) continue;
+    const numbers = symbols.get(pair.shape)!.pins.filter(item => item.numberAt !== undefined).map(item => centre(texts[item.numberAt!])[1]);
+    if (!numbers.length) continue;
+    const line = numbers.reduce((sum, y) => sum + y, 0) / numbers.length;
+    pair.score += 0.05 * Math.abs(centre(texts[pair.ref])[1] - line);
+  }
   pairs.sort((a, b) => a.score - b.score);
   const owner = new Map<number, string>(), label = new Map<string, number>();
   for (const pair of pairs) { if (label.has(pair.shape) || owner.has(pair.ref)) continue; label.set(pair.shape, pair.ref); owner.set(pair.ref, pair.shape); }
@@ -1247,7 +1301,11 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
   const pairs: CircuitLinePair[] = [];
   for (const [b, w] of match) {
     const baseNet = base.nets.get(b)!, workNet = work.nets.get(w)!;
-    if (!baseNet.names.size || !workNet.names.size || [...baseNet.names].some(name => workNet.names.has(name))) continue;
+    // The names each side alone gives the line: all of them, or, for a line that keeps one name and changes another, the
+    // changed ones (a 12 V rail renamed to another rail's name beside a label both keep, on the user's riser sheet; the
+    // shared label hid it from this check until the cross-check with another AI, 2026-12-02).
+    const baseOnly = new Set([...baseNet.names].filter(name => !workNet.names.has(name))), workOnly = new Set([...workNet.names].filter(name => !baseNet.names.has(name)));
+    if (!baseOnly.size || !workOnly.size) continue;
     const common = shared.filter(pin => pin.root === b && workOf(pin) === w);
     // Only a part read the same on both sides vouches for a line's names (R9 and R10 swapped read as a P line named N).
     if (!common.some(pin => !differences.some(entry => entry.ref === pin.ref))) continue;
@@ -1255,7 +1313,7 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     // checked drawing, so that one is taken (ChatGPT review 2026-12-02: R1's same number boxed another line).
     const anchor = common.find(pin => work.pins.get(pin.key)!.root === w) ?? common[0];
     const workAnchor = work.pins.get(anchor.key)!.root === w ? work.pins.get(anchor.key)! : [...work.pins.values()].find(other => other.ref === anchor.ref && other.root === w) ?? work.pins.get(anchor.key)!;
-    pairs.push({ base: [...baseNet.names].sort(), work: [...workNet.names].sort(), pins: common.length, box: { base: anchor.box, work: workAnchor.box } });
+    pairs.push({ base: [...baseOnly].sort(), work: [...workOnly].sort(), pins: common.length, box: { base: anchor.box, work: workAnchor.box } });
   }
   pairs.sort((left, right) => right.pins - left.pins || left.base.join().localeCompare(right.base.join()));
   differences.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }) || left.pin.localeCompare(right.pin, undefined, { numeric: true }));
@@ -1292,7 +1350,14 @@ export type CircuitNameConflict = (
   | { kind: "role"; name: string; base: string; bus: string; strict: boolean }
   /** Nothing in the names: the line followed to its other end lands on other pins. */
   | { kind: "far-end"; name: string }
-) & { evidence?: CircuitFarEnd };
+) & {
+  evidence?: CircuitFarEnd;
+  /**
+   * The name is, in the other drawing, the name of a line that drawing keeps apart from this one (on these pages, no line of
+   * it carries both): lines of one name are one line, so the two are joined. Proven by the names alone.
+   */
+  joins?: { side: "base" | "work"; pages: number[] };
+};
 /** A pin at the other end of a line that one drawing puts on this line and the other drawing on another line. */
 export interface CircuitFarEnd { pin: string; page: number; on: "base" | "work"; elsewhere: string[] }
 /** What the line names of every compared page say together. */
@@ -1443,6 +1508,28 @@ export function compareCircuitLineNames(diffs: ReadonlyArray<{ netlists?: { base
     const { support, against } = follow(pair);
     // Proven at the other end: one drawing puts a pin of this line on another named line.
     if (against) { conflicts[key] = { ...(suspicion ?? { kind: "far-end", name: pair.work[0] }), evidence: against }; continue; }
+    // A name the other drawing gives to another line joins the two, however well this line's own pins agree (a 12 V rail
+    // renamed to another rail's name on the user's riser sheet, graded a rename until the cross-check with another AI,
+    // 2026-12-02): when that other line keeps the name in both drawings (a pin on a line of that name in both), the drawing
+    // that also gives it to this line makes them one. Names swapped round consistently keep no such pin: a rename.
+    if (suspicion && (suspicion.kind === "work-name-elsewhere" || suspicion.kind === "base-name-elsewhere")) {
+      const side = suspicion.kind === "work-name-elsewhere" ? "base" : "work", own = side === "base" ? pair.base : pair.work;
+      const together = diffs.some(diff => diff.netlists?.[side].names.some(entry => entry.names.includes(suspicion.name) && own.some(name => entry.names.includes(name))));
+      const kept = diffs.some(diff => {
+        const lists = diff.netlists;
+        if (!lists) return false;
+        const named = (netlist: CircuitPageNetlist) => new Set(netlist.names.filter(entry => entry.names.includes(suspicion.name)).map(entry => entry.net));
+        const inBase = named(lists.base), inWork = named(lists.work);
+        if (!inBase.size || !inWork.size) return false;
+        const workPins = new Map(lists.work.pins.map(pin => [`${pin.ref}.${pin.pin}`, pin.net]));
+        return lists.base.pins.some(pin => inBase.has(pin.net) && inWork.has(workPins.get(`${pin.ref}.${pin.pin}`) ?? -1));
+      });
+      if (!together && kept) {
+        const pages = [...new Set(diffs.flatMap(diff => diff.netlists?.[side].names.some(entry => entry.names.includes(suspicion.name)) ? [diff.netlists![side].page] : []))].sort((a, b) => a - b);
+        conflicts[key] = { ...suspicion, joins: { side, pages } };
+        continue;
+      }
+    }
     // The other end agrees (two pins or more on the same line in both): only the names differ, even TX named RX from the
     // other chip's side. With one pin and nothing further to follow, neither a rename nor an error can be said.
     if (support < 2 && (suspicion || pair.pins < 2)) { unverified[key] = suspicion ?? { kind: "far-end", name: pair.work[0] }; continue; }

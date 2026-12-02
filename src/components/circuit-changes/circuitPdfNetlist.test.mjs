@@ -154,6 +154,29 @@ test("SCL and SDA swapped at a connector: proven at the other end of the lines, 
   assert.ok(!findings.some(finding => finding.title.startsWith("不算錯：線名")), "a swap is never listed as a harmless rename");
 });
 
+test("a rail renamed to another rail's name beside a label both keep joins the two rails: proven by the names, never a rename", () => {
+  // Cross-check with another AI on the user's riser sheets, 2026-12-02: the shared second label hid the renamed line from the
+  // name check, and the line's own pins agreeing made it a harmless rename.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const other = pagePair(k, 3, [{ names: ["RAIL_MB"], pins: ["J5.1", "J5.2"] }]);
+  const here = pagePair(k, 4, [{ names: ["NOTE_X", "RAIL_BP"], pins: ["J6.1", "J6.2", "J6.3"] }], [{ names: ["NOTE_X", "RAIL_MB"], pins: ["J6.1", "J6.2", "J6.3"] }]);
+  assert.deepEqual(plain(here.pins.pairs.map(pair => [pair.base, pair.work])), [[["RAIL_BP"], ["RAIL_MB"]]], "only the changed names make the pair");
+  // With the other rail's sheet read well, the line is followed there: J5 is on it in the checked drawing only.
+  const followed = k.compareCircuitLineNames([other, here]);
+  assert.deepEqual(plain(followed.conflicts["RAIL_BP↔RAIL_MB"]), { kind: "work-name-elsewhere", name: "RAIL_MB", evidence: { pin: "J5.1", page: 3, on: "work", elsewhere: ["RAIL_MB"] } });
+  // That sheet read too poorly to follow (as on the user's sheet): the names alone prove the join.
+  const poor = { ...other, netlists: Object.fromEntries(Object.entries(other.netlists).map(([side, netlist]) => [side, { ...netlist, stats: { ...netlist.stats, refWords: 10, refsRead: 5 } }])) };
+  const names = k.compareCircuitLineNames([poor, here]);
+  assert.deepEqual(plain(names.conflicts["RAIL_BP↔RAIL_MB"]), { kind: "work-name-elsewhere", name: "RAIL_MB", joins: { side: "base", pages: [3] } });
+  assert.deepEqual(plain(names.renamed), { base: {}, work: {} });
+  const finding = local.summarizeCircuitLocalDiff(pageDiff(here), null, 40, { base: new Map(), work: new Map(), names }).findings.find(item => item.title.startsWith("線名對不上"));
+  assert.equal(finding?.title, "線名對不上：基準版 RAIL_BP，比對版 RAIL_MB");
+  assert.equal(finding.priority, "high");
+  assert.match(finding.workingEvidence, /基準版第 3 頁.*接成了一條/);
+  // Alone on its page, with the other rail not read: nothing proves a join (listed for reference as before).
+  assert.equal(k.compareCircuitLineNames([here]).conflicts["RAIL_BP↔RAIL_MB"], undefined);
+});
+
 test("TX named RX: the other end decides (the same pins there is only naming from the other chip's side)", () => {
   const k = service();
   const here = pagePair(k, 2, [{ names: ["UART0_TX"], pins: ["U1.3"] }], [{ names: ["BMC_RX"], pins: ["U1.3"] }]);
@@ -371,6 +394,20 @@ test("where both drawings are read by their pins, a word that is no Ref Des or l
   // The pins could not decide (the page read too poorly): everything is listed to check as before.
   const unread = local.summarizeCircuitLocalDiff({ ...pinPage(base, work, k, { textChanges, regions }), netlists: undefined, pins: undefined }, null, 40, null);
   assert.ok(unread.findings.some(finding => finding.title === "字改了：QMX4410NV-GP → QMX4410NV_REV2_B"));
+});
+
+test("pin numbers that only moved are one reference line where the pins were compared, each to check where they were not", () => {
+  // 2026-12-02, cross-check on the user's riser sheets: the screw sheet shifted as a whole and listed 35 「數字標示 N 的位置改變」 to judge.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES), 5), work = k.readCircuitPageNetlist(circuit(OWN, NAMES), 7);
+  const moved = ["1", "2", "3", "4"].map((pin, i) => ({ kind: "moved", checkPlacement: "terminal", before: word(pin, 0.1, 0.8 + i * 0.02), after: word(pin, 0.14, 0.8 + i * 0.02) }));
+  const decided = local.summarizeCircuitLocalDiff(pinPage(base, work, k, { textChanges: moved }), null, 40, null);
+  const titles = decided.findings.map(finding => finding.title);
+  assert.deepEqual(plain(titles.filter(title => /腳號|數字標示/.test(title))), ["參考：4 個腳號只是換了位置（1、2、3、4）（接法照腳位比過）"]);
+  assert.ok(local.isCircuitReferenceFinding({ title: titles.find(title => title.includes("腳號")) }));
+  // No pins to compare (the drawing was not read): each moved number stays to check.
+  const unread = local.summarizeCircuitLocalDiff({ ...pinPage(base, work, k, { textChanges: moved }), netlists: undefined, pins: undefined }, null, 40, null);
+  assert.equal(unread.findings.filter(finding => /^數字標示 \d 的位置改變$/.test(finding.title)).length, 4);
 });
 
 test("a page the pins decided is stored and read back: a check says 沒有不同 only with nothing of its kind listed", () => {

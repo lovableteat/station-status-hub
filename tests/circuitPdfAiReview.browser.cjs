@@ -354,7 +354,8 @@ async function runMovedBlock(browser,origin,width) {
     // name) it is 必須檢查 — 必須馬上修正 needs both drawings to read it as a part's (位號改了).
     assert.ok(titles.some(title=>/^必須檢查[\s\S]*C1 位號（location）[\s\S]*字改了：R910 → R920/.test(title)),titles.join(' | '));
     assert.ok(titles.some(title=>/字改了：R910 → R920/.test(title)),titles.join(' | '));
-    assert.ok(titles.some(title=>/這一塊整個搬走或重畫了：32 段字的位置不一樣，零件和線路名稱都一樣/.test(title)),titles.join(' | '));
+    // Each name of the block that moved far is counted once since 2026-12-02 (a name the page both loses and gains moved).
+    assert.ok(titles.some(title=>/這一塊整個搬走或重畫了：16 段字的位置不一樣，零件和線路名稱都一樣/.test(title)),titles.join(' | '));
     // 2026-11-25: the moved block is listed for reference (a layout change, like a redrawn sheet); the summary counts only
     // the rename and says what is listed apart.
     assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/這一頁有 1 個地方不一樣（字改了 1 個）。另外 2 項只是參考或不算錯/);

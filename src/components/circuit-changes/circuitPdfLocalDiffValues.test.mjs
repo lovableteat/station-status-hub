@@ -96,9 +96,13 @@ test("a value written as a part code and as a value is one value; a different va
     ["NOPOP", "NI"], ["XTAL-24MHZ-289-GP", "24MHZ"], ["TS3USB221RSER-GP-U1", "TS3USB221RSER"], ["MBR0530L-TP-GP", "MBR0530L-TP-HF"], ["BSS123W-7-F-1-GP", "BSS123W-7-F"]];
   for (const [code, value] of same) assert.equal(k.circuitLabelKey(code), k.circuitLabelKey(value), `${code} = ${value}`);
   assert.notEqual(k.circuitLabelKey("9K1R2F-1-GP"), k.circuitLabelKey("4.7Kohm"));
-  assert.notEqual(k.circuitLabelKey("SC1U25V2KX-10-GP"), k.circuitLabelKey("1uF/16V"), "the voltage is part of the value");
+  // Owner 2026-12-02 (「你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」): a capacitor is compared
+  // by its capacitance; the voltage rating, like the package and the dielectric, is not. Before, 25 V against 16 V was a change.
+  assert.equal(k.circuitLabelKey("SC1U25V2KX-10-GP"), k.circuitLabelKey("1uF/16V"), "only the capacitance is compared");
+  assert.equal(k.circuitLabelKey("0.1UF"), k.circuitLabelKey("SCD1U16V2KX-1"), "a capacitance written without its rating is read");
+  assert.notEqual(k.circuitLabelKey("SC1U25V2KX-10-GP"), k.circuitLabelKey("0.1uF/25V"), "another capacitance is another value");
   assert.equal(k.circuitLabelKey("P3V3_UART"), "P3V3_UART", "names stay as written");
-  assert.deepEqual(["R:2210", "C:100000/16V", "R:0.005", "DNP"].map(k.describeCircuitValue), ["2.21KΩ", "0.1µF/16V", "5mΩ", "不上件（NOPOP／NI）"]);
+  assert.deepEqual(["R:2210", "C:100000", "C:100000/16V", "R:0.005", "DNP"].map(k.describeCircuitValue), ["2.21KΩ", "0.1µF", "0.1µF/16V", "5mΩ", "不上件（NOPOP／NI）"]);
 });
 
 test("a label rewritten in place is no change, part-number lines only count when both drawings print them, a new value does", () => {
@@ -143,8 +147,9 @@ test("values are compared part by part, a label between two parts is left out, a
     part("R2701", 0.5, 0.1), label("10KOhm", 0.5, 0.1), part("Q2701", 0.5, 0.128), item("NI", 0.5, 0.1175, 0.006, 0.005),
     part("R4111", 0.7, 0.1), label("10Kohm", 0.7, 0.1), item("NI", 0.7, 0.118, 0.006, 0.005)];
   const changes = k.diffCircuitPartValues(before, after).filter(change => !change.unsure);
-  assert.deepEqual(plain(changes.map(change => [change.refdes, change.before, change.after])), [["C3402", ["C:1000000/25V"], ["C:1000000/16V"]], ["R3410", ["R:2210"], ["R:100000"]], ["R4111", [], ["DNP"]]]);
-  assert.equal(changes[2].fitted, "work", "R4111 is marked not fitted only in the redraw");
+  // C3402 is 1 µF on both sides; only its rating differs (25 V / 16 V), which is no longer compared (owner 2026-12-02).
+  assert.deepEqual(plain(changes.map(change => [change.refdes, change.before, change.after])), [["R3410", ["R:2210"], ["R:100000"]], ["R4111", [], ["DNP"]]]);
+  assert.equal(changes[1].fitted, "work", "R4111 is marked not fitted only in the redraw");
   // The value of a part printed under the next one is not taken for it (C4602 was given its neighbour's 100nF).
   const crowded = [part("C4602", 0.2, 0.5), item("SC10U6D3V2MX-40-GP", 0.203, 0.507, 0.004, 0.06), part("C4603", 0.18, 0.455), item("SCD1U16V2KX-28-GP", 0.183, 0.462, 0.004, 0.056)];
   assert.deepEqual(plain(k.diffCircuitPartValues(crowded, [part("C4602", 0.2, 0.5), label("10uF/6.3V", 0.2, 0.5), part("C4603", 0.18, 0.455), label("0.1uF/16V", 0.18, 0.455)])), []);
@@ -308,4 +313,53 @@ test("labels typed against each other are read apart: a value with its not-fitte
   assert.deepEqual(plain(result.leftovers), { base: [], work: [] });
   // The exposed pad pins of a library symbol are pin names, never nets.
   assert.deepEqual(["E-Pad_1", "E-PAD_17", "EPAD"].map(k.circuitTokenType), ["other", "other", "other"]);
+});
+
+test("a resistor or capacitor is compared by its Ref Des, its value and fitted or not; package, dielectric and tolerance words are never a difference", () => {
+  // Owner 2026-12-02: 「如果某個零件他可能是電容或是電阻不用去檢查他那個0402或者是x7r這種東西你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」.
+  const k = diffs();
+  assert.deepEqual(["0402", "0603", "X7R", "x5r", "C0G", "COG", "NPO", "1%", "±5%", "tp_c0805_t01_h40"].map(k.isCircuitPartAttribute), Array(10).fill(true));
+  assert.deepEqual(["5V", "3.3V", "R12", "P3V3", "0.1UF", "10KOHM", "NI"].map(k.isCircuitPartAttribute), Array(7).fill(false), "a bare voltage can be a rail's name");
+  assert.deepEqual(["R2010", "C1206", "C0805", "R0402"].map(k.isCircuitPartAttribute), Array(4).fill(false), "a Ref Des numbered like a package size is still a part");
+  const page = textChanges => ({ textComparable: true, graphicsComparable: true, sizeChanged: false, regions: [], textChanges });
+  const titles = textChanges => k.summarizeCircuitLocalDiff(page(textChanges)).findings.map(finding => finding.title);
+  const noise = [
+    { kind: "added", after: item("X7R", 0.3, 0.3) }, { kind: "removed", before: item("0402", 0.4, 0.3) },
+    { kind: "changed", before: item("0402", 0.5, 0.3), after: item("0603", 0.5, 0.3) },
+    { kind: "changed", before: item("0.1UF/16V 0402", 0.6, 0.3), after: item("0.1UF/25V X7R", 0.6, 0.3) },
+    { kind: "moved", before: item("X5R", 0.7, 0.3), after: item("X5R", 0.72, 0.3) },
+  ];
+  assert.deepEqual(plain(titles(noise)), [], "none of these is a difference");
+  // What is compared stays: another value in the same string, a part renamed, a word that is not a construction word.
+  const kept = titles([...noise, { kind: "changed", before: item("0.1UF/16V 0402", 0.2, 0.5), after: item("1UF/16V 0402", 0.2, 0.5) },
+    { kind: "changed", before: item("R12", 0.3, 0.5), after: item("R13", 0.3, 0.5) }, { kind: "added", after: item("NET_EXTRA", 0.4, 0.5) }]);
+  assert.equal(kept.length, 3, kept.join(" | "));
+  assert.ok(kept.some(title => title.includes("R12") && title.includes("R13")) && kept.some(title => title.includes("1UF")) && kept.some(title => title.includes("NET_EXTRA")), kept.join(" | "));
+  // A redrawn sheet: a construction word only one side prints is not even listed among the other words.
+  const redrawn = k.summarizeCircuitLocalDiff({ ...page([]), graphicsComparable: false, redrawn: "layout", contentChanges: [
+    { side: "work", type: "other", token: "X7R", count: 3, item: item("X7R", 0.3, 0.3) }, { side: "work", type: "other", token: "MOUNT_NOTE", count: 1, item: item("MOUNT_NOTE", 0.5, 0.5) }] });
+  const words = redrawn.findings.map(finding => `${finding.title} ${finding.workingEvidence}`).join(" | ");
+  assert.ok(!words.includes("X7R"), words);
+  assert.ok(words.includes("MOUNT_NOTE"), words);
+});
+
+test("a name the page both loses and gains moved; a name never turns into a number; a word ending in a comma is no line name", () => {
+  // Cross-check with another AI on the user's riser sheets, 2026-12-02.
+  const k = diffs();
+  const page = (textChanges, extra = {}) => ({ textComparable: true, graphicsComparable: true, sizeChanged: false, regions: [], textChanges, ...extra });
+  const titles = diff => k.summarizeCircuitLocalDiff(diff).findings.map(finding => finding.title);
+  // A test point's wire label carried 15 % across: its old place paired with a sheet number there, its new place «added».
+  const moved = titles(page([{ kind: "changed", before: item("TP71", 0.78, 0.43), after: item("8", 0.78, 0.43) }, { kind: "added", after: item("TP71", 0.63, 0.43) }]));
+  assert.ok(!moved.some(title => /TP71 → 8|比對版多了：TP71|本頁只在比對版讀到的零件編號：TP71/.test(title)), moved.join(" | "));
+  assert.ok(moved.some(title => title.includes("只是換了位置") && title.includes("TP71")), moved.join(" | "));
+  // A line renamed in place, the PDF pairing each name with a pin number beside it.
+  const renamed = titles(page([{ kind: "changed", before: item("NET_X", 0.3, 0.5), after: item("1", 0.3, 0.5) }, { kind: "changed", before: item("1", 0.36, 0.5), after: item("NET_X_OUT", 0.301, 0.5) }]));
+  assert.ok(renamed.includes("字改了：NET_X → NET_X_OUT"), renamed.join(" | "));
+  assert.ok(!renamed.some(title => /NET_X → 1|1 → NET_X_OUT/.test(title)), renamed.join(" | "));
+  assert.deepEqual(["VCCB,", "GND;", "P3V3:"].map(k.circuitTokenType), ["other", "other", "other"]);
+  assert.equal(k.circuitTokenType("VCCB"), "net");
+  // A sheet laid out again as a whole: every pin number moved with its part; one reference line, nothing to judge.
+  const terminals = ["1", "2", "3"].map((pin, index) => ({ kind: "moved", checkPlacement: "terminal", before: item(pin, 0.2, 0.3 + index * 0.01), after: item(pin, 0.15, 0.25 + index * 0.01) }));
+  const laidOut = titles(page(terminals, { graphicsComparable: false, redrawn: "layout", contentChanges: [] }));
+  assert.deepEqual(plain(laidOut.filter(title => /腳號|數字標示/.test(title))), ["參考：3 個腳號只是換了位置（1、2、3）（整頁重新排過）"]);
 });
