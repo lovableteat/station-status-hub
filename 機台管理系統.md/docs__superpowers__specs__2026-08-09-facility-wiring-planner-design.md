@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-09-facility-wiring-planner-design.md`；程式參考基準：`c8eff70078519662b686cfb96d721a5244a84d21`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-09-facility-wiring-planner-design.md`；程式參考基準：`7fc7e17f0bee8daa47570fc1eeb46a3614827e6b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 廠房與佈線規劃重設計
 
