@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-16-system-series-clone.md`；程式參考基準：`229120ffb17eac6bb47d2c96846032679c4f92af`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-16-system-series-clone.md`；程式參考基準：`c8eff70078519662b686cfb96d721a5244a84d21`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # System Series Clone Implementation Plan
 
