@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-27-pcb-designer-pro-workspace-redesign.md`；程式參考基準：`7fc7e17f0bee8daa47570fc1eeb46a3614827e6b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-27-pcb-designer-pro-workspace-redesign.md`；程式參考基準：`18ede8ecb8a9a025b8f6e7eb3d45f798c8eb9af6`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # PCB Designer 專業工作區重設計
 
