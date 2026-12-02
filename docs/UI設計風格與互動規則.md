@@ -115,6 +115,8 @@
 
 依據：`src/components/ui/button.tsx`、`input.tsx`、`select.tsx`、`textarea.tsx`、`src/components/maintenance/MaintenancePageHeader.tsx`、`src/index.css`。
 
+料號申請的「問題收集」（2026-12-02）沿用這些共用元件：頁首按鈕用自己的橘色（料號申請頁首每個動作一個顏色，見 `docs/material-workflows.md`），桌面左邊清單（新增問題與「待我回覆」在篩選列上方，篩選列緊接清單）、右邊題目或新增表單；1024 px 以下一次一個畫面，「返回清單」在上、主要動作固定在底部且至少 44 px。截圖與檔案在同一個附件框，可貼上、拖放或選擇，每個檔案顯示上傳中／已上傳／上傳失敗（附重試），失敗的另以文字列出檔名；放大看截圖時 Esc 只關掉截圖，不關視窗。每個按鈕的 title 寫它的用途。
+
 ## 5. hover、按下、選取、焦點與動效
 
 互動狀態必須分清：hover 是可以操作的預告；pressed 是按下當刻；selected／current 是持續中的選擇；focus 是鍵盤目前位置；disabled 是不允許執行。不要用同一種發光效果混在一起。

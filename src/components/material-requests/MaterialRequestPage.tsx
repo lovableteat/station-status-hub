@@ -35,6 +35,7 @@ import {
   History,
   Layers3,
   Loader2,
+  MessageSquareText,
   MoreHorizontal,
   Paperclip,
   Pencil,
@@ -176,6 +177,7 @@ import { MaterialWeeklyProgressDialog } from "./MaterialWeeklyProgressDialog";
 import { useSpecFillNavigation } from "./useSpecFillNavigation";
 const MaterialSpecFillDialog = recoverableLazy(() => import("./MaterialSpecFillDialog").then(module => ({ default: module.MaterialSpecFillDialog })));
 const CircuitChangesWorkspace = recoverableLazy(() => import("../circuit-changes/CircuitChangesWorkspace"));
+const MaterialQuestionsDialog = recoverableLazy(() => import("./MaterialQuestionsDialog"));
 /** A part shown in the table from a comparison; a version comparison keeps the pair so 返回比對 can reopen it. */
 type BomTableLocation = NvBomTableCandidate & { returnDiff?: Omit<BomDiffRequest, "token"> };
 import { restoreMaterialColumnSort, sortMaterialTableRows, type MaterialColumnSort } from "./materialTableSort";
@@ -185,6 +187,8 @@ import { planProjectPartCategory } from "./projectParts";
 import { matchesExcelFilter, normalizeColumnFilterSelection, parseSearchTokens, uniqueNormalizedValues, type ColumnFilterSelection, type ExcelFilterTone } from "./materialExcelFilterValues";
 import { MaterialRequestOwnerPicker, type MaterialRequestOwner } from "./MaterialRequestOwnerPicker";
 import { useMaterialRequestOwners } from "./useMaterialRequestOwners";
+import { materialQuestionsWaitingFor, MATERIAL_QUESTION_QUERY, readMaterialQuestionLink } from "./materialQuestions";
+import { materialQuestionStore } from "./materialQuestionStorage";
 import { exportPendingMaterialsExcel } from "./pendingMaterialsExport";
 import { describeMaterialApplicationTiming, formatMaterialApplicationDays, getMaterialApplicationTiming } from "./materialApplicationTiming";
 import { MATERIAL_CE_FIELDS } from "./materialUploadContract.mjs";
@@ -3464,6 +3468,11 @@ export function MaterialRequestPage() {
   bomTableLocationRef.current = nvBomTableLocation;
   const tableResultsRef = useRef<HTMLDivElement>(null);
   const [circuitChangesOpen, setCircuitChangesOpen] = useState(false);
+  // 問題收集 (2026-12-02): open at once when a notification's link names a question; the button counts the questions waiting
+  // for this person's answer.
+  const [linkedQuestionId, setLinkedQuestionId] = useState(() => typeof window !== "undefined" ? readMaterialQuestionLink(window.location.search) : "");
+  const [questionsOpen, setQuestionsOpen] = useState(() => Boolean(linkedQuestionId));
+  const [questionsWaiting, setQuestionsWaiting] = useState(0);
   const [pendingDelete, setPendingDelete] = useState<{ title: string; description: string; workspaceIds: string[] } | null>(null);
   const [pendingCurrent, setPendingCurrent] = useState<{ version: BomSeriesVersion; series: BomSeries } | null>(null);
   // Rows of the version about to become current whose 廠商／廠商料號 were read swapped (uploaded before 9dcd9627).
@@ -3620,6 +3629,25 @@ export function MaterialRequestPage() {
     : "";
   const isFullDatasetLoaded = activeWorkspace.isLoaded !== false
     && activeWorkspace.payload.records.length >= activeWorkspace.payload.recordCount;
+  // 問題收集: who can be asked to answer (the same directory as 待處理料's 負責人), and how many wait for this person.
+  const questionPeople = useMaterialRequestOwners(questionsOpen, user?.userId);
+  const questionUserId = user?.userId ?? "";
+  useEffect(() => {
+    if (!questionUserId || !canViewModuleAccess) return;
+    let active = true;
+    void materialQuestionStore.list().then(questions => { if (active) setQuestionsWaiting(materialQuestionsWaitingFor(questions, questionUserId)); }).catch(() => { /* the button still opens the list, which says what failed */ });
+    return () => { active = false; };
+  }, [questionUserId, canViewModuleAccess]);
+  const closeQuestions = useCallback((open: boolean) => {
+    if (open) return;
+    setQuestionsOpen(false);
+    setLinkedQuestionId("");
+    // The link that opened a question is used up; reloading the page does not open it again.
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has(MATERIAL_QUESTION_QUERY)) {
+      const url = new URL(window.location.href); url.searchParams.delete(MATERIAL_QUESTION_QUERY);
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, []);
   const canMatchNvBom = canViewModuleAccess && isFullDatasetLoaded && !isWorkspaceLoading && activeWorkspace.id === activeBomId;
   const currentNvBomName = [activeWorkspaceProjectLabel, `${activeSeriesName} ${activeVersionInfo?.version.displayNumber ?? "V1"}${isHistoricalVersion ? "（歷史版本）" : ""}`].filter(Boolean).join(" / ");
   const matchCurrentBom = useMemo(() => {
@@ -6287,6 +6315,13 @@ export function MaterialRequestPage() {
             workspaceName: activeSeriesName, projectId: activeWorkspace.project?.projectId,
             projectName: activeWorkspaceProjectLabel, versionLabel: activeVersionInfo?.version.displayNumber || "V1" }} />
       </Suspense>}
+      {questionsOpen && canViewModuleAccess && user?.userId && <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background/90 text-foreground">載入問題收集…</div>}>
+        <MaterialQuestionsDialog open onOpenChange={closeQuestions} canEdit={canEditModuleAccess}
+          currentUser={{ id: user.userId, name: user.displayName || user.username || "未知使用者" }}
+          people={questionPeople.owners} peopleError={questionPeople.error} initialQuestionId={linkedQuestionId || undefined}
+          context={{ workspaceId: activeWorkspace.id, workspaceName: activeSeriesName, versionLabel: activeVersionInfo?.version.displayNumber, projectName: activeWorkspaceProjectLabel || undefined }}
+          onQuestionsChange={questions => setQuestionsWaiting(materialQuestionsWaitingFor(questions, user.userId))} />
+      </Suspense>}
       <RlcPriorityDialog key={`${user?.userId}:${activeWorkspace.id}:${rlcProjectId}`} open={rlcPriorityOpen} onOpenChange={setRlcPriorityOpen} projectId={rlcProjectId} projectName={activeWorkspace.project?.projectName ?? ''} workspaceName={activeWorkspace.name} projects={projects.map(project => ({ id: project.id, name: project.name }))} onAssignProject={projectId => assignBomProject(activeWorkspace.id, projectId)} assigningProject={assigningBomProjectId === activeWorkspace.id} groups={dataset.groups} rules={rlcRules.rules} canEdit={canEdit && isCollaborativeReady && isFullDatasetLoaded} loading={rlcRules.loading || !isFullDatasetLoaded} saving={rlcRules.saving} error={rlcRules.error} onSaveRule={rlcRules.saveRule} onReload={rlcRules.reload} />
       <MaterialNonPvlDialog
         key={`non-pvl:${activeWorkspace.id}`}
@@ -6497,7 +6532,7 @@ export function MaterialRequestPage() {
             </Button>
             <Drawer open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} shouldScaleBackground={false}>
               <DrawerTrigger asChild><Button type="button" variant="outline" className="material-mobile-tools-trigger h-11 gap-1.5 rounded-lg px-3" aria-label="排序與工具"><MoreHorizontal className="h-4 w-4" />工具</Button></DrawerTrigger>
-              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || pendingDialogOpen || exportDialogOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
+              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || questionsOpen || pendingDialogOpen || exportDialogOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
                 <DrawerHeader className="material-mobile-tools-heading">
                   <div><DrawerTitle>排序與工具</DrawerTitle><DrawerDescription>{activeSeriesName}</DrawerDescription></div>
                   <DrawerClose asChild><Button type="button" variant="ghost" className="h-11 w-11 rounded-full p-0" aria-label="關閉排序與工具"><X className="h-5 w-5" /></Button></DrawerClose>
@@ -6512,6 +6547,7 @@ export function MaterialRequestPage() {
                     </Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => void prepareExportSnapshot()} disabled={isWorkspaceLoading}><Download className="text-info" />匯出報表<ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => setNonPvlDialogOpen(true)} disabled={isWorkspaceLoading}><FileSpreadsheet className="text-warning" />不建議料匯出<span>{discouragedMaterialCount.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
+                    <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-questions" onClick={() => setQuestionsOpen(true)} disabled={!user?.userId}><MessageSquareText className="text-[hsl(24_95%_58%)]" />問題收集<span aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
                   </div>
                   <div className="material-mobile-tool-settings">
                     <Select value={sortSelectValue} onValueChange={selectTableSort}>
@@ -6642,6 +6678,11 @@ export function MaterialRequestPage() {
               <Plus className="mr-1 h-3.5 w-3.5" />新增料件
             </Button>
             <Button type="button" variant="outline" size="sm" data-testid="rlc-priority-button" onClick={() => setRlcPriorityOpen(true)} className="material-action-highlight h-9 border-primary/40 bg-primary/10 px-3 text-sm font-bold text-primary">RLC 優先順序</Button>
+            <Button type="button" variant="outline" size="sm" data-testid="material-questions-button" onClick={() => setQuestionsOpen(true)} disabled={!user?.userId}
+              title={questionsWaiting ? `問題收集：有 ${questionsWaiting} 個問題等你回覆；也可以在這裡提問、貼截圖並指定負責人` : "問題收集：提問、貼截圖或附檔，並指定一位負責人回覆"}
+              className="h-9 border-[hsl(24_95%_58%/0.6)] bg-[hsl(24_95%_58%)] px-3 text-sm font-bold text-[hsl(222_47%_8%)] hover:bg-[hsl(24_95%_58%/0.85)] hover:text-[hsl(222_47%_8%)] disabled:opacity-50">
+              <MessageSquareText className="mr-1 h-3.5 w-3.5" />問題收集{questionsWaiting > 0 && <strong className="ml-1" aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</strong>}
+            </Button>
             <Button type="button" variant="outline" size="sm" data-testid="material-guide-button" onClick={() => setGuideOpen(true)} className="material-guide-attention h-9 border-[hsl(var(--platform-violet)/0.6)] bg-[hsl(var(--platform-violet))] px-3 text-sm font-black text-primary-foreground hover:bg-[hsl(var(--platform-violet)/0.85)] hover:text-primary-foreground">
               <CircleHelp className="mr-1 h-3.5 w-3.5" />上傳說明
             </Button>

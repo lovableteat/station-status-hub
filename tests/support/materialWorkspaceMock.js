@@ -26,7 +26,35 @@ export const useMaterialBomPresence = () => ({ editorsByRecordId, onlineUserCoun
 export const logMaterialRecordChange = () => {};
 export const logMaterialReportExport = () => {};
 export const logMaterialWorkspaceAction = () => {};
+// Shared preference rows (問題收集 keeps one per question) and the notifications sent, all in this page.
+const preferenceRows = globalThis.__qaPreferenceRows = new Map((globalThis.__qaSeedPreferenceRows ?? []).map(row => [row.table_key, row]));
+const sentNotices = globalThis.__qaNotices = [];
+function preferenceQuery() {
+  const filters = []; let operation = 'select', payload, single = false, returnRows = false;
+  const query = {
+    select() { if (operation !== 'select') returnRows = true; return this; }, abortSignal() { return this; },
+    eq(key, value) { filters.push(row => row[key] === value); return this; },
+    like(key, pattern) { const prefix = pattern.replace(/%$/, ''); filters.push(row => String(row[key]).startsWith(prefix)); return this; },
+    maybeSingle() { single = true; return this; }, insert(row) { operation = 'insert'; payload = row; return this; }, update(patch) { operation = 'update'; payload = patch; return this; },
+    then(resolve, reject) { return Promise.resolve().then(() => {
+      if (operation === 'insert') {
+        if (preferenceRows.has(payload.table_key)) return { data: null, error: { code: '23505', message: 'duplicate key' } };
+        preferenceRows.set(payload.table_key, { ...structuredClone(payload), updated_at: new Date().toISOString() }); return { data: null, error: null };
+      }
+      const matched = [...preferenceRows.values()].filter(row => filters.every(test => test(row)));
+      if (operation === 'update') {
+        const changed = matched.map(row => { const next = { ...row, ...structuredClone(payload), updated_at: new Date(Math.max(Date.now(), Date.parse(row.updated_at) + 1)).toISOString() }; preferenceRows.set(row.table_key, next); return next; });
+        return { data: returnRows ? changed.map(row => ({ table_key: row.table_key })) : null, error: null };
+      }
+      const rows = matched.map(row => structuredClone(row));
+      return { data: single ? rows[0] ?? null : rows, error: null };
+    }).then(resolve, reject); },
+  };
+  return query;
+}
 export const supabase = { ...baseSupabase, from(table) {
+  if (table === 'ui_table_preferences') return preferenceQuery();
+  if (table === 'user_notifications') return { insert(rows) { sentNotices.push(...structuredClone(rows)); return this; }, abortSignal() { return this; }, then(resolve, reject) { return Promise.resolve({ data: null, error: null }).then(resolve, reject); } };
   if (table === 'material_personal_marks') {
     const filters={}; let method='select',payload;
     const query={select(){return this},eq(key,value){filters[key]=value;return this},in(key,values){filters[key]=values;return this},order(){return this},range(){return this},abortSignal(){return this},
