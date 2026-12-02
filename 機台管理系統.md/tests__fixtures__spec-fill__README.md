@@ -1,3 +1,3 @@
-> 集中副本；原始路徑：`tests/fixtures/spec-fill/README.md`；程式參考基準：`69778e53c017ef4078af13836bc3e0aec3c1be22`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`tests/fixtures/spec-fill/README.md`；程式參考基準：`229120ffb17eac6bb47d2c96846032679c4f92af`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 Synthetic test data only. QA-BOX.stp is a 10 x 20 x 3 mm box exported by the installed occt-wasm kernel. QA-SPEC.rar contains that box and a plain text synthetic 1.2 V specification, created with the installed WinRAR. No product or user documents are included.
