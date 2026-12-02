@@ -1595,7 +1595,32 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
       suggestion: "同一顆零件在兩版用的符號不同（腳的數量或腳號不同），或其中一版有腳沒讀到，就會出現。兩版都有的腳已經逐支比過，接法不同會另外列出來；這些腳沒有東西可以比，不算差異。需要時打開兩版看這幾顆的這幾支腳。",
       officialBox, workingBox });
   }
-  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...[...byPart].map(([ref, entries]) => {
+  // One line named or joined differently moves every pin on it: a rail carrying another rail's name listed the twelve
+  // parts on it one by one (the user's E1.S sheet, 2026-12-02), the cause said nowhere. Three parts or more whose
+  // differing pins are all on one line of the reference and one line of the checked drawing (both named) are one finding
+  // about that line; a part with a pin differing elsewhere too stays listed by itself.
+  const lineKey = (entry: CircuitPinDifference) => entry.base.names.length && entry.work.names.length ? `${entry.base.names.join("、")}→${entry.work.names.join("、")}` : "";
+  const onLine = new Map<string, string[]>();
+  for (const [ref, entries] of byPart) { const key = lineKey(entries[0]); if (key && entries.every(entry => lineKey(entry) === key)) onLine.set(key, [...(onLine.get(key) ?? []), ref]); }
+  const lineFindings: CircuitLocalFinding[] = [];
+  for (const [, refs] of onLine) {
+    if (refs.length < 3) continue;
+    const entries = refs.flatMap(ref => byPart.get(ref)!), first = entries[0];
+    for (const ref of refs) byPart.delete(ref);
+    const names = (side: "base" | "work") => first[side].names.join("、"), parts = sorted(refs);
+    const pinsOf = (side: "base" | "work") => sorted(entries.map(entry => `${entry.ref}.${side === "work" ? entry.work.pin ?? entry.pin : entry.pin}`));
+    const others = (side: "base" | "work") => { const own = new Set(pinsOf(side)); return sorted([...new Set(entries.flatMap(entry => entry[side].with))].filter(key => !own.has(key))); };
+    const said = (side: "base" | "work") => `${side === "base" ? "基準版" : "比對版"}：這條線叫 ${names(side)}，接了 ${pinList(pinsOf(side))}${others(side).length ? `，同一條線上還有 ${pinList(others(side))}` : ""}。`;
+    const box = (side: "base" | "work") => { const boxes = entries.map(entry => entry[side].box), bounds = boundsOf(boxes), near = bounds && (bounds.width > PIN_BOX_MAX || bounds.height > PIN_BOX_MAX) ? boundsOf(boxes.slice(0, 1)) : bounds; return near && pad(near, 0.004); };
+    const officialBox = box("base"), workingBox = box("work");
+    lineFindings.push({ category: "connectivity", priority: "high", certainty: "suspected",
+      title: clip(`${parts.length} 顆零件接在同一條線上，這條線兩版不一樣：基準版 ${names("base")}，比對版 ${names("work")}（${pinList(parts)}）`, 280),
+      location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+      officialEvidence: clip(said("base"), 1900), workingEvidence: clip(said("work"), 1900),
+      suggestion: "這幾顆零件的這些腳在兩版各接在一條線上，但兩版的這條線不是同一條：多半是這條線的線名標成別條線的名字，或兩條線被接在一起。先核對這條線的線名（兩版的名字不同處），改對以後這幾顆零件會一起恢復。",
+      officialBox, workingBox });
+  }
+  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...lineFindings, ...[...byPart].map(([ref, entries]) => {
     // No pin of the part where the other drawing has it: most likely another part carries this number there.
     const every = !(view.pins.agreeing[ref] > 0) && entries.length > 1, guessed = entries.some(entry => entry.guessed);
     // Each drawing's own pin number: a part numbered the other way round is pin 1 in one and pin 2 in the other (ChatGPT review 2026-12-02).

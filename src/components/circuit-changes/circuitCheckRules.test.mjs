@@ -15,6 +15,7 @@ const TITLES = [
   ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
   ["參考：兩版這一頁都一樣讀不出零件腳位（6 個零件編號對不到零件（共 6 個）），接線沒有用腳位比", "connectivity", "unclear", "P2", "reference"],
   ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["4 顆零件接在同一條線上，這條線兩版不一樣：基準版 RAIL_A，比對版 RAIL_B（C1、C2、R3、U4）", "connectivity", "suspected", "C2", "critical"],
   ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
   ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check"],

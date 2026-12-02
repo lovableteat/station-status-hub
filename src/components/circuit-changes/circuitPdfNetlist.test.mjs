@@ -847,6 +847,26 @@ test("a part numbered another way in each drawing is compared by the lines its p
   assert.ok(off[0].officialBox && off[0].workingBox);
 });
 
+// 2026-12-02, the E1.S sheets: a rail carrying another rail's name moved every part on it, and the twelve parts were
+// listed one by one with the cause said nowhere. Parts whose differing pins are all on one line in each drawing are one
+// finding about that line.
+test("three parts or more differing on one and the same line are one finding about the line", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const chip = (ref, from, to) => Array.from({ length: to - from + 1 }, (_, index) => `${ref}.${from + index}`);
+  const ground = { names: ["GND"], pins: ["C1.2", "C2.2", "R3.2", "U5.6", "U6.6"] };
+  const base = [{ names: ["RAIL_A"], pins: ["C1.1", "C2.1", "R3.1", ...chip("U5", 1, 5)] }, { names: ["RAIL_B"], pins: chip("U6", 1, 5) }, ground];
+  const work = [{ names: ["RAIL_A"], pins: chip("U5", 1, 5) }, { names: ["RAIL_B"], pins: [...chip("U6", 1, 5), "C1.1", "C2.1", "R3.1"] }, ground];
+  const pair = pagePair(k, 41, base, work);
+  const findings = local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, null).findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding));
+  assert.deepEqual(findings.map(finding => finding.title), ["3 顆零件接在同一條線上，這條線兩版不一樣：基準版 RAIL_A，比對版 RAIL_B（C1、C2、R3）"]);
+  assert.match(findings[0].officialEvidence, /這條線叫 RAIL_A/); assert.match(findings[0].workingEvidence, /這條線叫 RAIL_B.*同一條線上還有 U6.1/);
+  assert.ok(findings[0].officialBox && findings[0].workingBox);
+  // Two parts stay listed by themselves.
+  const two = pagePair(k, 41, base, [{ names: ["RAIL_A"], pins: ["R3.1", ...chip("U5", 1, 5)] }, { names: ["RAIL_B"], pins: [...chip("U6", 1, 5), "C1.1", "C2.1"] }, ground]);
+  const listed = local.summarizeCircuitLocalDiff(pageDiff(two), null, 40, null).findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding)).map(finding => finding.title);
+  assert.ok(listed.length === 2 && listed.every(title => /接的地方不一樣$/.test(title)), listed.join(" | "));
+});
+
 test("a resistor numbered the other way round is boxed at the pin on the compared line, not at its other end", () => {
   const k = service();
   // R5 is numbered the other way round in the checked drawing, and its far end goes to U1 pin 3 instead of pin 2.

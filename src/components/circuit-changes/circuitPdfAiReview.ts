@@ -270,8 +270,10 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * to a part's symbol only where one of the pins it has alone is on that line; a bead's impedance is no resistor value;
  * pin numbers exchanged on a page compared by pins are not listed; 「本頁未對到」 says which drawing has the word. Same:
  * older reports stay until their page is compared again.
+ * 24: three parts or more whose differing pins are all on one line in each drawing are one finding about that line (a
+ * rail carrying another rail's name listed eleven parts one by one, the cause said nowhere). Same: older reports stay.
  */
-export const CIRCUIT_LOCAL_METHOD = 23;
+export const CIRCUIT_LOCAL_METHOD = 24;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
