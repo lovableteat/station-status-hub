@@ -1,3 +1,6 @@
+# Text files are stored and checked out with LF on every computer: a Windows checkout with CRLF made tests that read
+# files fail only on that computer (2026-12-02). Lines below override this for files that must keep their exact bytes.
+* text=auto eol=lf
 public/comparison/engine/** -text
 tests/comparison/fixtures/*.pdf binary
 tests/comparison/fixtures/**/*.pdf binary
