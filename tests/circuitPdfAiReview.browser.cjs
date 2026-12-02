@@ -237,6 +237,21 @@ async function runLocalFirst(browser,origin,width) {
     await zoom.getByRole('button',{name:'關閉放大檢視',exact:true}).click();
     await zoom.waitFor({state:'hidden'});
     assert.ok(await dialog.isVisible(),'closing the viewer keeps the comparison open');
+    // Each finding shows its spot cut from both drawings, reference left and checked drawing right, on its own row
+    // (owner 2026-12-02: 「直接擷取錯誤的圖，左右兩邊直接看更快，點下去還能跳過去」); pressing one opens both drawings large on it.
+    const crops=dialog.locator('.circuit-pdf-ai-finding').first().locator('.circuit-finding-crop');
+    assert.deepEqual((await crops.locator('.circuit-finding-crop-label').allInnerTexts()).map(text=>text.slice(0,3)),['基準版','比對版']);
+    // Drawn once they have come into view.
+    await crops.first().scrollIntoViewIfNeeded();
+    await crops.nth(0).locator('img').waitFor();await crops.nth(1).locator('img').waitFor();
+    assert.equal(await dialog.locator('.circuit-pdf-ai-finding').first().locator('.circuit-finding-crop-frame').count(),2,'the box of the finding is outlined on both pictures');
+    await page.screenshot({path:path.join(evidence,`finding-crops-${width}.png`)});
+    if(phone)await crops.nth(1).tap();else await crops.nth(1).click();
+    await zoom.waitFor();
+    await page.waitForFunction(()=>document.querySelector('[data-testid="circuit-pdf-ai-zoom"] output')?.textContent==='300%');
+    await zoom.getByRole('button',{name:'關閉放大檢視',exact:true}).click();
+    await zoom.waitFor({state:'hidden'});
+    assert.equal(await dialog.locator('.circuit-pdf-ai-finding').first().evaluate(node=>node.open),false,'pressing a picture opens the drawings, it does not unfold the finding');
 
     // 下載報告: every page, every difference, the marked drawings.
     await top();
@@ -697,7 +712,7 @@ async function runLegacyHistory(browser,origin) {
       localStorage.setItem(storageKey,JSON.stringify([legacy]));
     },{storageKey,oldId});
     await page.reload();await open();
-    await dialog.locator('.circuit-pdf-ai-finding summary').first().click();
+    await dialog.locator('.circuit-pdf-ai-finding summary > b').first().click();
     const decision=dialog.getByRole('group',{name:'F1 判定'}).getByRole('button',{name:'確認要改',exact:true});
     const noteField=dialog.getByRole('textbox',{name:'F1 判定備註',exact:true});
     await decision.click();await noteField.fill(note);
@@ -722,7 +737,7 @@ async function runLegacyHistory(browser,origin) {
     await page.reload();await open();
     const history=dialog.getByRole('combobox',{name:'歷次 AI 初審',exact:true});
     await history.selectOption(oldId);
-    await dialog.locator('.circuit-pdf-ai-finding summary').first().click();
+    await dialog.locator('.circuit-pdf-ai-finding summary > b').first().click();
     assert.equal(await decision.getAttribute('aria-pressed'),'true');assert.equal(await decision.isDisabled(),true);
     assert.equal(await noteField.inputValue(),note);
     return ['stored judged v8 report retained byte-for-byte after reload','default batch refreshed v8 with a new id locally without a provider call','fresh findings pending and blank','original confirmed decision and note accessible read-only after another reload'];
@@ -808,7 +823,7 @@ try{await server.listen();const origin='http://127.0.0.1:'+server.httpServer.add
 for(const width of[1440,1173,390]){const context=await browser.newContext({viewport:{width,height:884},hasTouch:true,isMobile:width<768,reducedMotion:'reduce'});await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());const page=await context.newPage(),errors=[];page.on('pageerror',error=>{errors.push(error.message);console.error('Browser error:',error.message)});page.setDefaultTimeout(20000);await page.goto(origin);const open=page.getByRole('button',{name:'開啟本頁 AI 初審',exact:true});await open.click();const dialog=page.getByTestId('circuit-pdf-ai-review');await dialog.waitFor();await dialog.getByRole('combobox',{name:'AI 初審服務',exact:true}).selectOption('qa-vision');
 await dialog.getByRole('button',{name:'只比對這一頁',exact:true}).click();await page.waitForFunction(()=>window.__circuitAiQA.rows.length===1);assert.equal((await page.evaluate(()=>window.__circuitAiQA.calls))[0].images,4,'both whole pages and the changed area of both versions');assert.deepEqual((await page.evaluate(()=>window.__circuitAiQA.calls))[0].detail,['high','high','high','high']);assert.match((await page.evaluate(()=>window.__circuitAiQA.calls))[0].text,/程式已比對可讀文字與可疊合圖形/);assert.match((await page.evaluate(()=>window.__circuitAiQA.calls))[0].text,/PCIE_RX_P/);assert.match(await dialog.innerText(),/嚴重度由程式依規則判定/);const first=await page.evaluate(()=>window.__circuitAiQA.rows[0].id);
 await verifyAnnotations(dialog,page,width);const confirmed=dialog.getByRole('group',{name:'F2 判定',exact:true}).getByRole('button',{name:'確認要改',exact:true});await confirmed.click();await dialog.getByRole('textbox',{name:'F2 判定備註',exact:true}).fill('QA 已核對原生 netlist，應更正 P/N。');await dialog.getByRole('button',{name:'返回圖面',exact:true}).click();assert.ok(await dialog.isVisible());assert.match(await dialog.getByRole('alert').innerText(),/尚未儲存/);await dialog.getByRole('button',{name:'儲存判定',exact:true}).click();await page.waitForFunction(()=>window.__circuitAiQA.saves===2);assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows[0].id),first);assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows[0].findings[1].decision),'confirmed');assert.deepEqual(await page.evaluate(()=>window.__circuitAiQA.rows[0].findings[1].workingBox),{x:.125,y:.283,width:.15,height:.058});assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows[0].findings[0].title),'字改了：PCIE_RX_P → PCIE_RX_N');await dialog.getByRole('button',{name:'返回圖面',exact:true}).click();await dialog.waitFor({state:'hidden'});await open.click();assert.match(await dialog.innerText(),/確認要改/);await findingMarker(dialog.getByRole('region',{name:'AI 圖面標註',exact:true}),'基準版').waitFor();
-await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).click();await page.waitForFunction(()=>window.__circuitAiQA.rows.length===2);assert.notEqual(await page.evaluate(()=>window.__circuitAiQA.rows.at(-1).id),first);await dialog.getByRole('combobox',{name:'歷次 AI 初審',exact:true}).selectOption(first);assert.match(await dialog.innerText(),/正在查看歷次比對/);if(!await confirmed.isVisible())await dialog.locator('.circuit-pdf-ai-finding summary').nth(1).click();assert.equal(await confirmed.isEnabled(),false);await dialog.getByRole('combobox',{name:'歷次 AI 初審',exact:true}).selectOption('');
+await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).click();await page.waitForFunction(()=>window.__circuitAiQA.rows.length===2);assert.notEqual(await page.evaluate(()=>window.__circuitAiQA.rows.at(-1).id),first);await dialog.getByRole('combobox',{name:'歷次 AI 初審',exact:true}).selectOption(first);assert.match(await dialog.innerText(),/正在查看歷次比對/);if(!await confirmed.isVisible())await dialog.locator('.circuit-pdf-ai-finding summary > b').nth(1).click();assert.equal(await confirmed.isEnabled(),false);await dialog.getByRole('combobox',{name:'歷次 AI 初審',exact:true}).selectOption('');
 if(width===1440){const saved=await page.evaluate(()=>window.__circuitAiQA.rows.at(-1).id);await page.evaluate(()=>window.__circuitAiQA.mode='invalid');await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).click();await dialog.getByRole('alert').waitFor();assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows.at(-1).id),saved);await page.evaluate(()=>{window.__circuitAiQA.mode='normal';window.__circuitAiQA.saveFail=true});await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).click();await dialog.getByRole('alert').filter({hasText:'QA 模擬儲存失敗'}).waitFor();assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows.length),2);await page.evaluate(()=>window.__circuitAiQA.saveFail=false);await dialog.getByRole('button',{name:'儲存判定',exact:true}).click();await page.waitForFunction(()=>window.__circuitAiQA.rows.length===3);const count=await page.evaluate(()=>window.__circuitAiQA.calls.length);await page.evaluate(()=>window.__circuitAiQA.mode='slow');await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).click();await page.waitForFunction(count=>window.__circuitAiQA.calls.length>count,count);await dialog.getByRole('button',{name:'取消比對',exact:true}).click();await dialog.getByRole('button',{name:'重新比對這一頁',exact:true}).waitFor({state:'visible'});assert.equal(await page.evaluate(()=>window.__circuitAiQA.rows.length),3);}
 await page.setViewportSize({width,height:500});
 await page.waitForFunction(()=>{const box=document.querySelector('[data-testid="circuit-pdf-ai-review"]').getBoundingClientRect();return box.y>=-1&&box.bottom<=501}).catch(async error=>{await page.screenshot({path:path.join(evidence,`failure-short-${width}.png`)});console.error(await dialog.boundingBox());throw error});

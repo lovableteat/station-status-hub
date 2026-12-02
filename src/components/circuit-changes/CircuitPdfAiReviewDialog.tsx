@@ -17,6 +17,8 @@ import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiR
 // Type only: the export itself (with ExcelJS) is loaded when a report is made.
 import type { CircuitReportExportStage } from "./circuitPdfAiReportExport";
 import { CircuitPdfAiAnnotations } from "./CircuitPdfAiAnnotations";
+import { CircuitFindingCrops } from "./CircuitFindingCrops";
+import { CircuitPdfAiZoomViewer } from "./CircuitPdfAiZoomViewer";
 import { CircuitPdfAdditionalCandidates } from "./CircuitPdfAdditionalCandidates";
 import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
 import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
@@ -168,6 +170,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const [rules, setRules] = useState<{ open: boolean; focus?: string }>({ open: false });
   // 下載判讀資料: everything the comparison read on the page on screen, saved as a file to hand to whoever traces a miss.
   const [diagnosing, setDiagnosing] = useState(false);
+  // The finding whose spot is open large on both drawings (pressed from its pictures in the list).
+  const [largeFinding, setLargeFinding] = useState<string | null>(null);
   /** 只比對這一頁 failed on a page no list row stands for yet: its explanation (ChatGPT review 2026-12-02). */
   const [singleFailure, setSingleFailure] = useState<CircuitPdfAiBatchPage | null>(null);
   const singleFailureRef = useRef(singleFailure); singleFailureRef.current = singleFailure;
@@ -748,7 +752,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         {result.findings.length > 0 && !shownFindings.length && <p className="circuit-pdf-ai-message">目前篩選條件沒有符合的項目</p>}
         {shownFindings.map(({ item, level }) => {
           const ruleId = circuitFindingRule(item), rule = circuitCheckRule(ruleId), look = CIRCUIT_SEVERITY[level];
-          return <details key={item.id} id={`${selectionId}-${item.id}`} className="circuit-pdf-ai-finding" data-severity={level}><summary><span className="circuit-severity" data-severity={level}>{look.symbol && <b aria-hidden="true">{look.symbol}</b>}{look.label}</span><small className="circuit-pdf-ai-rule-tag">{describeCircuitCheckRule(ruleId)}</small><b title={item.title}>{item.id} · {circuitFindingText(item.title)}</b><small data-decision={item.decision}>{level === "reference" && item.decision === "pending" ? "不用判定" : CIRCUIT_DECISION_LABELS[item.decision]}</small></summary>
+          return <details key={item.id} id={`${selectionId}-${item.id}`} className="circuit-pdf-ai-finding" data-severity={level}><summary><span className="circuit-severity" data-severity={level}>{look.symbol && <b aria-hidden="true">{look.symbol}</b>}{look.label}</span><small className="circuit-pdf-ai-rule-tag">{describeCircuitCheckRule(ruleId)}</small><b title={item.title}>{item.id} · {circuitFindingText(item.title)}</b><small data-decision={item.decision}>{level === "reference" && item.decision === "pending" ? "不用判定" : CIRCUIT_DECISION_LABELS[item.decision]}</small>
+            {result.key === key && official && working && <CircuitFindingCrops finding={item} official={official} working={working} onOpen={() => setLargeFinding(item.id)} />}</summary>
             <div className="circuit-pdf-ai-finding-content">
               <p className="circuit-pdf-ai-finding-rule"><strong>{describeCircuitCheckRule(ruleId)}</strong>{rule.what}<button type="button" className="circuit-pdf-ai-link" title={`打開檢查規則，看 ${ruleId} 怎麼查、什麼時候算哪個嚴重度`} onClick={() => setRules({ open: true, focus: ruleId })}>看這條規則怎麼查</button></p>
               <p><strong>{look.label}</strong>{look.action}</p>
@@ -764,6 +769,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       </section>}
       </>}
     </main>
+    {largeFinding && result && result.key === key && official && working && <CircuitPdfAiZoomViewer open onOpenChange={open => { if (!open) setLargeFinding(null); }} report={result} official={official} working={working} startFinding={largeFinding} />}
     <footer className="circuit-pdf-ai-footer"><span role="status">{saving ? "正在儲存比對結果…" : batchRunning ? "可停止比對，已儲存頁面會保留" : dirty ? "有還沒儲存的判定" : result ? "已儲存；正式 Review 仍由你確認" : "請選擇比對範圍"}</span><div>{dirty && <Button type="button" variant="ghost" title="放棄這頁還沒儲存的判定，回到上次儲存的結果" disabled={busy} onClick={() => { const page = batchRef.current.find(item => item.report?.key === key && item.status === "unsaved"); if (page) updateBatch({ ...page, status: "failed", report: undefined, error: "已捨棄未儲存結果", failureKind: "discarded" }); setResult(savedCurrent?.key === key ? savedCurrent : null); setDirty(false); setError(""); }}><RotateCcw aria-hidden="true" />恢復已儲存</Button>}{result && <Button data-circuit-tone="add" data-fill="solid" type="button" title="儲存你對這一頁的判定，留下時間與操作者" disabled={!dirty || disabled || busy} onClick={() => void persist(result)}><Check aria-hidden="true" />儲存判定</Button>}<Button data-circuit-tone="view" title="關閉 AI 比對，回到圖面" type="button" variant="outline" disabled={savingReview} onClick={() => close(false)}>返回圖面</Button></div></footer>
   </DialogContent></Dialog>;
 }
