@@ -128,11 +128,11 @@ export const CIRCUIT_CHECK_RULES: readonly CircuitCheckRule[] = [
     how: ["沿著線跨頁追到另一端的零件腳位，證實兩版不是同一條線才算。",
       "也算證實：比對版把這條線改叫另一條線的名字，而那條線在兩版都還叫這個名字（例如把一條電源改成另一條電源的名字），線名一樣就會接在一起，兩條線變成一條；只換一個名字、另一個名字兩版都有時也一樣。",
       "只有名字、沒有另一端可以追：標題前加「參考：」，提醒人工確認。"],
-    levels: "必須馬上修正：追到另一端證實，或名字證實兩條線被接成一條。參考：無法證實。" },
+    levels: "必須馬上修正：追到另一端證實，或名字證實兩條線被接成一條。需要判斷：只照這次讀過的頁證實、另外的頁沒有一起比對（那些頁可能把線接起來），標題後寫「（其他頁這次沒有一起比對，可能在別頁接起來）」。參考：無法證實。", unclearIsJudge: true },
   { id: "N3", group: "線名", name: "匯流排與差動對對調", level: "critical",
     what: "I2C 的 SCL／SDA、SPI 的 MOSI／MISO 與 SCK／CS、UART 的 TX／RX、差動對的 P／N 互換。",
     how: ["追到另一端的零件腳位，證實互換才算。", "追不到另一端：標題前加「參考：」，提醒人工確認。"],
-    levels: "必須馬上修正：證實互換。參考：無法追到另一端。" },
+    levels: "必須馬上修正：證實互換。需要判斷：只照這次讀過的頁證實、另外的頁沒有一起比對。參考：無法追到另一端。", unclearIsJudge: true },
   { id: "N4", group: "線名", name: "差動對完整", level: "check",
     what: "官方版這一頁成對畫的差動線（P／N），比對版兩條都要有。",
     how: ["比對版有差動對的一條（例如 USB_DP），但這個視窗讀過的頁都找不到另一條（USB_DN）的名字時才檢查。",
@@ -427,7 +427,8 @@ function classify(finding: { title: string; category?: string }): { rule: string
   const bare = finding.title.replace(PREFIX, ""), tagged = TAG.exec(bare)?.[1];
   if (tagged && RULES.has(tagged)) return { rule: tagged, known: true };
   const text = /^(?:字改了：|比對版少了：|比對版多了：)(.+)$/.exec(bare);
-  if (text) return { rule: textRule(text[1]), known: true };
+  // The doubt said after the words (「（其他頁這次沒有一起比對…）」) is not part of them.
+  if (text) return { rule: textRule(text[1].replace(/（[^（）]*）$/, "")), known: true };
   const swap = /^同一位置的標示互換：(.+)$/.exec(bare);
   if (swap) return { rule: textRule(swap[1]) === "C1" ? "C1" : "T1", known: true };
   if (/^本頁未對到 \S+，(?:基準版|比對版)第 .+ 頁有同名標示$/.test(bare)) return { rule: finding.category === "net-name" ? "N6" : "C1", known: true };

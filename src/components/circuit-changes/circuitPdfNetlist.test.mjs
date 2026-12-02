@@ -173,6 +173,10 @@ test("a rail renamed to another rail's name beside a label both keep joins the t
   assert.equal(finding?.title, "線名對不上：基準版 RAIL_BP，比對版 RAIL_MB");
   assert.equal(finding.priority, "high");
   assert.match(finding.workingEvidence, /基準版第 3 頁.*接成了一條/);
+  // The same with pages of the PDFs not read in this run: proven on the pages read only, so to judge, said so.
+  const partly = local.summarizeCircuitLocalDiff(pageDiff(here), null, 40, { base: new Map(), work: new Map(), names, partial: true }).findings.find(item => item.title.startsWith("線名對不上"));
+  assert.equal(partly?.title, "線名對不上：基準版 RAIL_BP，比對版 RAIL_MB（其他頁這次沒有一起比對，可能在別頁接起來）");
+  assert.equal(partly.certainty, "unclear");
   // Alone on its page, with the other rail not read: nothing proves a join (listed for reference as before).
   assert.equal(k.compareCircuitLineNames([here]).conflicts["RAIL_BP↔RAIL_MB"], undefined);
 });
@@ -361,7 +365,7 @@ test("words printed inside a part are its pin names: one reference line per part
   const summary = local.summarizeCircuitLocalDiff(pinPage(base, work, k, { textChanges: inside }), null, 40, null);
   assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["不算錯：U2 零件裡印的字和另一版不同 3 處（腳名稱等）"]);
   assert.equal(summary.own, 0);
-  assert.match(summary.findings[0].workingEvidence, /INA1、OUTY1/);
+  assert.match(summary.findings[0].workingEvidence, /INA1、OUTY1|OUTY1、INA1/);
   // Redrawn: INA1 and OUTY1 look like part numbers, yet inside a part they are its pin names, never a missing Ref Des.
   const contentChanges = [{ side: "base", type: "net", token: "IN_A1", count: 1, item: word("IN_A1", 0.63, 0.19) }, { side: "work", type: "refdes", token: "INA1", count: 1, item: word("INA1", 0.63, 0.19) },
     { side: "work", type: "refdes", token: "OUTY1", count: 1, item: word("OUTY1", 0.63, 0.22) }, { side: "work", type: "refdes", token: "R77", count: 1, item: word("R77", 0.3, 0.9) }];

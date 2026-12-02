@@ -374,6 +374,9 @@ test("one name gone from two places is one item; sheet numbers, captions and spe
   // A test point's number and a wire label of the same name, both gone: one item.
   const twice = titles(page([{ kind: "removed", before: item("TP91", 0.5, 0.4) }, { kind: "removed", before: item("TP91", 0.8, 0.4) }]));
   assert.equal(twice.filter(title => title.includes("TP91")).length, 1, twice.join(" | "));
+  // With pages of the other PDF not read in this run, a name only one side prints here may be on one of them: said so.
+  const partial = k.summarizeCircuitLocalDiff(page([{ kind: "removed", before: item("TP91", 0.5, 0.4) }]), null, 40, { base: new Map(), work: new Map(), partial: true }).findings.map(finding => finding.title);
+  assert.deepEqual(plain(partial), ["比對版少了：TP91（其他頁這次沒有一起比對，可能畫在別頁）"]);
   // Sheet numbers far from every pin: one reference line; a pin's own number stays to check.
   const netlists = { base: netlist([pinAt("U1", "4", 0.6, 0.6)]), work: netlist([pinAt("U1", "4", 0.6, 0.6)]) };
   const sheets = titles(page([{ kind: "changed", before: item("4", 0.2, 0.3, 0.003), after: item("8", 0.19, 0.3, 0.003) }, { kind: "changed", before: item("3,5", 0.2, 0.4, 0.006), after: item("3", 0.2, 0.4, 0.003) },

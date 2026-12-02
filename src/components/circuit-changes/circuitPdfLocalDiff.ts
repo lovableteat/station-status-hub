@@ -1092,6 +1092,8 @@ function partRefRewrite(diff: CircuitLocalPageDiff, before: CircuitDiffText, aft
 }
 const PART_REF_NOTE = "同一個位置的零件編號改了（兩版這裡都是零件，腳接在這個編號上）。位號要和官方版本一樣；不是故意改的就要改回來。";
 const PARTIAL_NOTE = "（其他頁這次沒有一起比對，可能畫在別頁）";
+/** A line followed across the pages read, with pages of either PDF not read. */
+const PARTIAL_LINK = "（其他頁這次沒有一起比對，可能在別頁接起來）";
 const PARTIAL_HINT = "其他頁這次沒有一起比對，所以沒有到別頁找。按「全部頁面比對」可以一起查，或打開另一版找找看。";
 export function indexCircuitPageContents(diffs: readonly CircuitLocalPageDiff[]): CircuitContentIndex {
   const base = new Map<string, number[]>(), work = new Map<string, number[]>();
@@ -1544,10 +1546,10 @@ const pinLabel = (key: string) => { const [ref, pin] = key.split("."); return `$
  * line lands on another line in one drawing) are errors, with that pin as evidence; names that only look wrong, with no
  * pin at the other end to tell, are listed for reference (owner: 「不要一大堆疑似的答案」).
  */
-function lineNameConflictFindings(view: PinView): CircuitLocalFinding[] {
+function lineNameConflictFindings(view: PinView, partial = false): CircuitLocalFinding[] {
   const proven = view.here.flatMap(({ pair, conflict }) => conflict ? [{ pair, conflict, proven: true }] : []);
   const unproven = view.doubts.flatMap(({ pair, doubt }) => doubt && doubt.kind !== "far-end" ? [{ pair, conflict: doubt, proven: false }] : []);
-  return [...proven, ...unproven].map(({ pair, conflict, proven: sure }) => {
+  const listed: CircuitLocalFinding[] = [...proven, ...unproven].map(({ pair, conflict, proven: sure }) => {
     const base = pair.base.join("、"), work = pair.work.join("、"), far = conflict.evidence;
     const end = !far ? "" : far.on === "base"
       ? `跨頁追到另一端：第 ${far.page} 頁的 ${pinLabel(far.pin)}，基準版接在這條線（${base}）上；比對版的這條線（${work}）沒有接到它，它接在 ${far.elsewhere.join("、")}。`
@@ -1577,6 +1579,10 @@ function lineNameConflictFindings(view: PinView): CircuitLocalFinding[] {
       workingEvidence: clip(`${why}。${end || (conflict.joins ? "" : "線名會把線接到別頁，所以跨頁以後兩版可能接到不同的地方。")}${tail}`, 1900),
       suggestion: "請核對這條線跨頁接到哪裡：比對版的線名是不是用錯了，或和另一條線對調了（例如 SCL 和 SDA）。" };
   });
+  // Proven on the pages read; with pages of either PDF not read, a line could still be joined there: to judge, said so
+  // (線路比對檢查規範 principle for cross-page conclusions; cross-check with another AI, 2026-12-02).
+  return listed.map((finding, index) => index < proven.length && partial ? { ...finding, certainty: "unclear" as const, title: clip(`${finding.title}${PARTIAL_LINK}`, 280),
+    workingEvidence: clip(`${finding.workingEvidence}這是照這次讀過的頁追的；另外的頁沒有一起比對，那些頁也可能把兩條線接起來。`, 1900) } : finding);
 }
 /** A word of the page the pins explained as a renamed line's name: rewritten in place (both sides), or on one side. */
 type RenamedWord = { base?: CircuitDiffText; work?: CircuitDiffText };
@@ -1767,8 +1773,8 @@ function noConnectFindings(view: PinView): CircuitLocalFinding[] {
   });
 }
 /** Every finding the pins add to a page: parts re-wired, line names that do not fit, no-connect marks, and the renamed lines (one each). */
-function pinFindings(view: PinView, diff: CircuitLocalPageDiff, words: readonly RenamedWord[]) {
-  return { own: [...lineNameConflictFindings(view), ...pinDifferenceFindings(view, diff), ...noConnectFindings(view)], renamed: renamedLinesFindings(view, words) };
+function pinFindings(view: PinView, diff: CircuitLocalPageDiff, words: readonly RenamedWord[], partial = false) {
+  return { own: [...lineNameConflictFindings(view, partial), ...pinDifferenceFindings(view, diff), ...noConnectFindings(view)], renamed: renamedLinesFindings(view, words) };
 }
 /**
  * A whole string that is one line name (P3V3_STBY), for looking it up among the lines the pins paired: keyed as the drawing
@@ -1902,7 +1908,7 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       suggestion: TITLE_BLOCK_NOTE, officialBox: null, workingBox: null });
   }
   if (view) {
-    const pinned = pinFindings(view, diff, renamedWords);
+    const pinned = pinFindings(view, diff, renamedWords, unreadAcross(cross, "base") || unreadAcross(cross, "work"));
     for (const finding of pinned.own) { counts.changed++; findings.push({ ...finding, rank: 0, own: true }); }
     for (const finding of pinned.renamed) findings.push({ ...finding, rank: 7, own: false });
   }
@@ -2101,7 +2107,7 @@ const noteWords = (item?: CircuitDiffText) => {
  */
 function mergeOneSideNames<T extends CircuitLocalFinding>(findings: T[], counts: { removed: number; added: number }): T[] {
   const key = (finding: T) => {
-    const plain = /^比對版(少|多)了：(\S+)$/.exec(finding.title);
+    const plain = /^比對版(少|多)了：([^（\s]+)(?:（[^）]*）)?$/.exec(finding.title);
     if (plain && circuitNameKey(plain[2]) && circuitNameKey(plain[2])!.type !== "other") return { id: `${plain[1] === "少" ? "base" : "work"}:${plain[2]}`, plain: true, side: plain[1] === "少" ? "base" : "work" };
     const searched = /^本頁只在(基準版|比對版)讀到的(?:零件編號|線路名稱)：([^（\s]+)/.exec(finding.title);
     return searched ? { id: `${searched[1] === "基準版" ? "base" : "work"}:${searched[2]}`, plain: false, side: searched[1] === "基準版" ? "base" : "work" } : null;
@@ -2144,16 +2150,19 @@ function repairMovedWords(changes: readonly CircuitTextChange[]): CircuitTextCha
   for (const { left, right } of pairs) { if (left.taken || right.taken) continue; left.taken = right.taken = true; moved.push({ kind: "moved", before: left.item, after: right.item }); }
   // A name never turns into a bare number (a pin or sheet number): such a pair was two strings that happened to be close.
   const number = (atom: Atom) => /^\d{1,3}(?:,\d{1,3})*$/.test(text(atom));
+  // What a string is. A Ref Des never turns into a line name either (a test point's label replaced by an off-page line's
+  // name: two facts, the part gone and the line new; cross-check with another AI, 2026-12-02).
+  const kind = (atom: Atom) => number(atom) ? "number" : named(atom) ? circuitNameKey(text(atom))!.type : "other";
   const mixed = new Set(changes.filter(change => change.kind === "changed" && !change.checkPlacement).filter(change => {
     const [before, after] = [atoms.find(atom => atom.from === change && atom.side === "before"), atoms.find(atom => atom.from === change && atom.side === "after")];
-    return before && after && ((number(before) && named(after)) || (named(before) && number(after)));
+    return before && after && kind(before) !== kind(after) && kind(before) !== "other" && kind(after) !== "other";
   }));
   if (!moved.length && !mixed.size) return [...changes];
   const touched = new Set([...atoms.filter(atom => atom.taken).map(atom => atom.from), ...mixed]);
   const kept = changes.filter(change => !touched.has(change));
   // What is left: a rewritten pair again when close and alike (a name with a name, a number with a number), else alone.
   const left = atoms.filter(atom => !atom.taken && touched.has(atom.from) && atom.side === "before"), right = atoms.filter(atom => !atom.taken && touched.has(atom.from) && atom.side === "after");
-  const near = left.flatMap(a => right.filter(b => number(a) === number(b)).map(b => ({ a, b, d: Math.hypot(b.item.x - a.item.x, b.item.y - a.item.y) }))).filter(pair => pair.d <= PAIR).sort((x, y) => x.d - y.d);
+  const near = left.flatMap(a => right.filter(b => kind(a) === kind(b)).map(b => ({ a, b, d: Math.hypot(b.item.x - a.item.x, b.item.y - a.item.y) }))).filter(pair => pair.d <= PAIR).sort((x, y) => x.d - y.d);
   const rest: CircuitTextChange[] = [];
   for (const { a, b } of near) {
     if (a.taken || b.taken) continue;
@@ -2405,6 +2414,15 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       return { rank, shared, category, priority: shared ? "low" as const : "high" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`${part ? "位號改了" : "字改了"}：${change.before!.str} → ${change.after!.str}`), location: place,
         officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : part ? PART_REF_NOTE : "同一個位置的字改了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) };
     }
+    // A part or line name only one side prints here, while the other PDF has pages not read: it may be on one of them.
+    const single = (item?: CircuitDiffText) => { const words = item ? collapse(item.str).split(" ") : []; const name = words.length === 1 ? circuitNameKey(words[0]) : null; return Boolean(name && name.type !== "other"); };
+    if (change.kind !== "moved" && !shared && single(change.before ?? change.after) && unreadAcross(cross, change.before ? "base" : "work")) {
+      const name = collapse((change.before ?? change.after)!.str);
+      return { rank, shared, category, priority: "medium" as const, certainty: "unclear" as const, title: clip(`${change.before ? "比對版少了" : "比對版多了"}：${name}${PARTIAL_NOTE}`, 280), location: place,
+        officialEvidence: change.before ? clip(name, 1900) : "基準版這裡沒有這段字", workingEvidence: change.after ? clip(name, 1900) : "比對版這裡沒有這段字",
+        suggestion: `${change.before ? "基準版這裡有、比對版這一頁沒有" : "比對版這一頁多了"}這個名字；另一份 PDF 有頁這次沒有一起比對，可能畫在那些頁。用「全部頁面比對」再確認。`,
+        officialBox: change.before ? textBox(change.before) : null, workingBox: change.after ? textBox(change.after) : null };
+    }
     if (change.kind === "removed") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版少了：${change.before!.str}`), location: place,
       officialEvidence: clip(change.before!.str, 1900), workingEvidence: "比對版這裡沒有這段字", suggestion: shared ? COMMON_NOTE : "基準版這裡有這段字，比對版拿掉了。是故意拿掉的嗎？不是的話，就是漏畫了。", officialBox: textBox(change.before), workingBox: null };
     if (change.kind === "added") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版多了：${change.after!.str}`), location: place,
@@ -2489,7 +2507,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       suggestion: TITLE_BLOCK_NOTE, officialBox: box("before", "base"), workingBox: box("after", "work") });
   }
   if (view) {
-    const pinned = pinFindings(view, diff, renamedWords);
+    const pinned = pinFindings(view, diff, renamedWords, unreadAcross(cross, "base") || unreadAcross(cross, "work"));
     for (const finding of pinned.own) { counts.changed++; findings.push({ ...finding, rank: 0, shared: false }); }
     for (const finding of pinned.renamed) findings.push({ ...finding, rank: 6, shared: true });
   }

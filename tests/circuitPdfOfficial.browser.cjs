@@ -244,6 +244,9 @@ async function managerFits(page, label) {
     assert.ok(Number(scrubbed) > 250, 'Dragging the marker moves through the pages: ' + scrubbed);
     // 500 pages are ~1px each: hovering shows which page a click opens, and the click opens exactly that page.
     await page.mouse.move(box.x + box.width * .2, box.y + box.height / 2);
+    // The label follows the pointer on the next paint: read it once it shows the page under the pointer, never the one the
+    // marker was just dragged to (read stale, the click below then waited for the wrong page; 2026-12-02).
+    await page.waitForFunction(dragged => { const label = document.querySelector('[data-testid="circuit-pdf-panel"] .circuit-pdf-strip-label'); return Boolean(label) && !label.textContent.includes(`第 ${dragged} 頁`); }, scrubbed);
     const hovered = /第 (\d+) 頁/.exec(await strip.locator('.circuit-pdf-strip-label').innerText())[1];
     await page.mouse.click(box.x + box.width * .2, box.y + box.height / 2);
     await page.waitForFunction(value => document.querySelector('input[aria-label="目前頁碼"]').value === value, hovered);
