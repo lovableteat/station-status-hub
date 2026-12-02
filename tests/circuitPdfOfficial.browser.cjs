@@ -357,18 +357,44 @@ async function managerFits(page, label) {
     assert.equal(await card.count(), 0, 'a drag opens no card');
     await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
     await rendered(page);
-    // Phone: a tap on the box opens the same card inside the screen, its buttons big enough and not covered.
+    // Zoomed out on a computer the boxes overlap too: one box per place, and the count of boxes drops; fit again pulls them apart.
+    for (let step = 0; step < 2; step++) await panel(page).getByRole('button', { name: '縮小', exact: true }).first().click();
+    await rendered(page);
+    // The boxes are grouped once the drawing has its new size on screen.
+    await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark[data-group]').length > 0, null, { timeout: 15000 })
+      .catch(async () => assert.fail(`zoomed out, overlapping boxes become one per place (${await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count()} boxes at ${await panel(page).locator('.circuit-pdf-zoom span').first().innerText().catch(() => '?')})`));
+    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 208, 'zoomed out, fewer boxes than findings');
+    await page.screenshot({ path: path.join(evidence, 'finding-group-1440.png') });
+    await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
+    await rendered(page);
+    await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark').length === 208, null, { timeout: 15000 });
+    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 208, 'at fit width every box is its own again');
+    // Phone: a tap on the box opens the same card inside the screen, its buttons big enough and not covered. On a phone the
+    // dense sheet's boxes overlap, so the boxes of one place are one box holding them all (owner 2026-12-02: 「如果同一個地方
+    // 同一個元件上面的有問題的地方被框的太多你就給我框一個大的，然後把所有內容貼進去就好不要影響我看到裡面的元件」).
     await page.setViewportSize({ width: 390, height: 844 });
     // A phone opens the drawings when AI 比對 is chosen (the resize alone keeps the desktop's state).
     await dialog(page).getByRole('tab', { name: /^AI 比對/ }).tap();
     await rendered(page);
-    const phoneMark = panel(page).locator('[data-pane="active"] [data-mark-id="F247"]');
+    const phoneMark = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-mark-ids~="F247"]');
+    assert.equal(await phoneMark.getAttribute('data-group'), 'true', 'F247 and its overlapping neighbours are one box on a phone');
+    const held = (await phoneMark.getAttribute('data-mark-ids')).split(' ');
+    assert.ok(held.length > 1 && held.length < 208, `one place, not the whole sheet: ${held.join(' ')}`);
+    assert.match(await phoneMark.locator('span').innerText(), new RegExp(`^F\\d+ 等 ${held.length} 項$`));
+    assert.equal(await phoneMark.evaluate(node => getComputedStyle(node, '::before').backgroundColor), 'rgba(0, 0, 0, 0)', 'nothing is drawn inside the big box, so the parts within stay visible');
+    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 208, 'fewer boxes than findings on the phone');
     await phoneMark.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(evidence, 'finding-group-390.png') });
     await phoneMark.tap();
     await card.waitFor();
+    assert.match(await card.locator('h4').innerText(), new RegExp(`^這一處有 ${held.length} 項`));
+    assert.equal(await card.locator('.circuit-finding-card-item').count(), held.length, 'the card lists every item of the box');
+    const pairItem = card.locator('.circuit-finding-card-item').filter({ hasText: 'QA4_GP61_BUS_R_SDA' });
+    assert.deepEqual(await pairItem.locator('.circuit-finding-card-pair mark').allTextContents(), ['1', '0'], 'each item keeps its marked characters');
     const cardBounds = await card.boundingBox();
     assert.ok(cardBounds.x >= 0 && cardBounds.x + cardBounds.width <= 390 && cardBounds.y >= 0 && cardBounds.y + cardBounds.height <= 844, `the card fits the phone screen: ${JSON.stringify(cardBounds)}`);
-    const openReview = card.getByRole('button', { name: '看兩版並判定', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一項的內容', exact: true });
+    const openReview = pairItem.getByRole('button', { name: '看兩版並判定', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一處的內容', exact: true });
+    await openReview.scrollIntoViewIfNeeded();
     const [openBounds, closeBounds] = [await openReview.boundingBox(), await closeCard.boundingBox()];
     assert.ok(openBounds.height >= 44 && closeBounds.width >= 44 && closeBounds.height >= 44, 'touch targets of at least 44 px');
     await page.screenshot({ path: path.join(evidence, 'finding-card-390.png') });
@@ -381,7 +407,7 @@ async function managerFits(page, label) {
     await card.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 884 });
     await rendered(page);
-    report.checks.push('390 px: a tap on a mark box opens the card inside the screen with 44 px buttons nobody covers; its close button closes it');
+    report.checks.push('390 px: overlapping boxes of one place are one box with nothing drawn inside; a tap opens one card listing every item with 44 px buttons nobody covers; its close button closes it');
     report.checks.push('a click on a mark box opens its card at once with the differing characters marked; Esc closes only the card; a drag from a box moves the drawing');
     // The number tag opens the card too; 看兩版並判定 opens the review there, as the tag used to.
     await panel(page).locator('[data-pane="active"]').getByRole('button', {name: 'AI 標記 F248：QA_NET_248', exact: true}).locator('span').click();

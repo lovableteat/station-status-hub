@@ -400,18 +400,22 @@ test("where both drawings are read by their pins, a word that is no Ref Des or l
   assert.ok(unread.findings.some(finding => finding.title === "字改了：QMX4410NV-GP → QMX4410NV_REV2_B"));
 });
 
-test("pin numbers that only moved are one reference line where the pins were compared, each to check where they were not", () => {
-  // 2026-12-02, cross-check on the user's riser sheets: the screw sheet shifted as a whole and listed 35 「數字標示 N 的位置改變」 to judge.
+test("pin numbers that only moved are not compared by place, whether the pins were read or not; exchanged ones still are", () => {
+  // 2026-12-02: the screw sheet shifted as a whole and listed 35 「數字標示 N 的位置改變」 to judge; then the owner: 「文字比對你
+  // 只需要比對他寫的對不對？不需要給我去比他的位置」. Where a pin number sits is not compared; the words moved are one line.
   const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   const base = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES), 5), work = k.readCircuitPageNetlist(circuit(OWN, NAMES), 7);
   const moved = ["1", "2", "3", "4"].map((pin, i) => ({ kind: "moved", checkPlacement: "terminal", before: word(pin, 0.1, 0.8 + i * 0.02), after: word(pin, 0.14, 0.8 + i * 0.02) }));
-  const decided = local.summarizeCircuitLocalDiff(pinPage(base, work, k, { textChanges: moved }), null, 40, null);
-  const titles = decided.findings.map(finding => finding.title);
-  assert.deepEqual(plain(titles.filter(title => /腳號|數字標示/.test(title))), ["參考：4 個腳號只是換了位置（1、2、3、4）（接法照腳位比過）"]);
-  assert.ok(local.isCircuitReferenceFinding({ title: titles.find(title => title.includes("腳號")) }));
-  // No pins to compare (the drawing was not read): each moved number stays to check.
-  const unread = local.summarizeCircuitLocalDiff({ ...pinPage(base, work, k, { textChanges: moved }), netlists: undefined, pins: undefined }, null, 40, null);
-  assert.equal(unread.findings.filter(finding => /^數字標示 \d 的位置改變$/.test(finding.title)).length, 4);
+  for (const page of [pinPage(base, work, k, { textChanges: moved }), { ...pinPage(base, work, k, { textChanges: moved }), netlists: undefined, pins: undefined }]) {
+    const titles = local.summarizeCircuitLocalDiff(page, null, 40, null).findings.map(finding => finding.title);
+    assert.deepEqual(plain(titles.filter(title => /腳號|數字標示|換了位置/.test(title))), [], titles.join(" | "));
+    assert.ok(titles.includes("不算錯：4 段字內容一樣，只是位置不同（文字只比內容，不比位置）"), titles.join(" | "));
+  }
+  // Two pin numbers exchanged at the same pins: what is printed at each pin changed, still listed with both places boxed.
+  const swapped = [{ kind: "changed", checkPlacement: "swap", before: word("1", 0.1, 0.8), after: word("2", 0.1, 0.8) }, { kind: "changed", checkPlacement: "swap", before: word("2", 0.1, 0.82), after: word("1", 0.1, 0.82) }];
+  const swaps = local.summarizeCircuitLocalDiff({ ...pinPage(base, work, k, { textChanges: swapped }), netlists: undefined, pins: undefined }, null, 40, null).findings.filter(finding => finding.title.startsWith("同一位置的標示互換"));
+  assert.equal(swaps.length, 2);
+  assert.ok(swaps.every(finding => finding.officialBox && finding.workingBox));
 });
 
 test("a page the pins decided is stored and read back: a check says 沒有不同 only with nothing of its kind listed", () => {
@@ -441,7 +445,11 @@ test("a drawing that reads far fewer words than the other is said once, not ever
   const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
   assert.deepEqual(plain(summary.findings.filter(finding => !local.isCircuitReferenceFinding(finding)).map(finding => finding.title)), ["判讀有問題：比對版這一頁讀到的字比基準版少很多（6 段，基準版 40 段）"]);
   assert.ok(!summary.findings.some(finding => finding.title.startsWith("比對版少了")));
-  assert.ok(summary.findings.some(finding => finding.title.endsWith("（這一頁有一版的字讀不到）")), "the redraw's words drawn as lines are for reference");
+  // The page is looked at once as a whole (owner 2026-12-02: 「有的是只有圖有的是只有文字，你就不要給我重複比對」): the
+  // redraw's words drawn as lines are not listed again spot by spot.
+  assert.ok(!summary.findings.some(finding => finding.title.endsWith("（這一頁有一版的字讀不到）") || /線或符號|影像不同/.test(finding.title)), summary.findings.map(finding => finding.title).join(" | "));
+  const painted = local.summarizeCircuitLocalDiff({ ...diff, regions: [...diff.regions, { box: { x: 0.1, y: 0.7, width: 0.05, height: 0.02 }, base: true, work: true, paintOnly: true }] }, null, 40, null);
+  assert.ok(!painted.findings.some(finding => /影像不同/.test(finding.title)), "nor the paint of the page");
   // A third or more, or few words on both: compared word by word as before.
   assert.equal(local.circuitSparseSide({ textComparable: true, words: { base: 40, work: 14 } }), null);
   assert.equal(local.circuitSparseSide({ textComparable: true, words: { base: 12, work: 2 } }), null);

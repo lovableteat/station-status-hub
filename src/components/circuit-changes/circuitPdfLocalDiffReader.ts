@@ -37,6 +37,8 @@ async function drawingFilter(source: CircuitDiffPageSource): Promise<PaintFilter
 const DENSITY = 1.5, LONG_EDGE_MAX = 3600;
 
 const hasInk = (pixels: Uint8ClampedArray, offset: number) => pixels[offset] + pixels[offset + 1] + pixels[offset + 2] < 750;
+/** Room around a word's box (a fraction of the page) for the edges of its letters. */
+const WORD_EDGE = 0.002;
 const wholePage = { x: 0, y: 0, width: 1, height: 1 };
 /** A region lying within a box, give or take 1 % of the page. */
 const inside = (region: CircuitCropRect, box: CircuitCropRect, pad = 0.01) => region.x >= box.x - pad && region.y >= box.y - pad && region.x + region.width <= box.x + box.width + pad && region.y + region.height <= box.y + box.height + pad;
@@ -236,54 +238,131 @@ async function confirmRegions(base: RenderSource, work: RenderSource, regions: C
   return kept;
 }
 
-/** Check *all* default paint, including font programs, images and RGB changes that leave the binary ink mask
- * unchanged. Known boxes only suppress duplicate location markers; every pixel participates in the equality check. */
-async function compareFullPaint(base: CircuitDiffPageSource, work: CircuitDiffPageSource, width: number, height: number, covered: readonly CircuitCropRect[], signal?: AbortSignal) {
-  type PaintResult = NonNullable<CircuitLocalPageDiff["fullPaint"]>;
-  const result = (state: PaintResult["state"], regions: CircuitGraphicRegion[] = []) => ({ fullPaint: { state, width, height }, regions });
+/** Two opaque pixels (RGBA read as one number) whose colours differ by less than this in every channel look the same. */
+const PAINT_CLOSE = 48;
+const closePaint = (left: number, right: number) => Math.abs((left & 255) - (right & 255)) < PAINT_CLOSE && Math.abs(((left >>> 8) & 255) - ((right >>> 8) & 255)) < PAINT_CLOSE && Math.abs(((left >>> 16) & 255) - ((right >>> 16) & 255)) < PAINT_CLOSE;
+/** At most this many separate spots of paint are listed one by one; more are gathered into a 4 × 4 grid of the page. */
+const PAINT_SPOTS_MAX = 16;
+/**
+ * A spot of fewer differing pixels than this is not listed: a junction dot or the corner of a coloured frame drawn a little
+ * differently, which on the user's riser sheet came and went from one comparison to the next (2026-12-02). A colour changed
+ * on a line, a symbol or a picture is far larger.
+ */
+const PAINT_SPOT_MIN = 64;
+/** Room around a difference already found (a fraction of the page): paint right beside it is the same place. */
+const COVER_EDGE = 0.004;
+
+/**
+ * Check *all* default paint, including font programs, images and RGB changes that leave the binary ink mask unchanged.
+ * Every pixel of both pages, as they are, decides whether they are equal. Where they differ, a spot is listed only when
+ * nothing else compared that place (owner 2026-12-02: 「你就不要給我重複比對」): not inside a difference already found
+ * (`covered`), not on the words (`texts`: compared by content, never as a picture), and not explained by the drawings'
+ * common shift, a one-pixel offset or a faint change of colour. `nudged`: the pages differ and nothing is left to list —
+ * "words" when some of it lies on the words, else "lines".
+ */
+async function compareFullPaint(base: CircuitDiffPageSource, work: CircuitDiffPageSource, width: number, height: number, covered: readonly CircuitCropRect[], texts: readonly CircuitCropRect[], shift: { dx: number; dy: number }, signal?: AbortSignal) {
   try {
-    const a = await renderPixels(base, wholePage, width, height, signal);
-    const b = await renderPixels(work, wholePage, width, height, signal);
-    if (a.length !== width * height * 4 || b.length !== a.length) return result("unavailable");
-    const as = new Uint32Array(a.buffer, a.byteOffset, width * height), bs = new Uint32Array(b.buffer, b.byteOffset, width * height);
-    const skip = covered.length ? new Uint8Array(as.length) : null;
-    if (skip) for (const box of covered) {
+    const draw = async () => compareCircuitPaint(await renderPixels(base, wholePage, width, height, signal), await renderPixels(work, wholePage, width, height, signal), width, height, covered, texts, shift);
+    const first = await draw();
+    if (!first.regions.length) return first;
+    // A spot the renderer paints one way now and another way the next time (a line in another shade on the user's riser
+    // sheet, there in one comparison of four, 2026-12-02) is no difference: both pages are drawn once more, and only the
+    // spots found both times are listed.
+    const again = await draw();
+    const touch = (a: CircuitCropRect, b: CircuitCropRect) => a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height;
+    const regions = first.regions.filter(region => again.regions.some(other => touch(region.box, other.box)));
+    return { fullPaint: { ...first.fullPaint, ...(regions.length || first.fullPaint.state !== "different" ? {} : { nudged: again.fullPaint.nudged ?? "lines" as const }) }, regions };
+  } catch {
+    signal?.throwIfAborted();
+    return { fullPaint: { state: "unavailable" as const, width, height }, regions: [] as CircuitGraphicRegion[] };
+  }
+}
+
+/** compareFullPaint on two drawn pages (RGBA, `width` × `height`): pure, so it can be checked pixel by pixel. */
+export function compareCircuitPaint(a: Uint8ClampedArray, b: Uint8ClampedArray, width: number, height: number, covered: readonly CircuitCropRect[], texts: readonly CircuitCropRect[], shift: { dx: number; dy: number }) {
+  type PaintResult = NonNullable<CircuitLocalPageDiff["fullPaint"]>;
+  const result = (state: PaintResult["state"], regions: CircuitGraphicRegion[] = [], nudged?: PaintResult["nudged"]) => ({ fullPaint: { state, width, height, ...(nudged ? { nudged } : {}) }, regions });
+  if (a.length !== width * height * 4 || b.length !== a.length) return result("unavailable");
+  const as = new Uint32Array(a.buffer, a.byteOffset, width * height), bs = new Uint32Array(b.buffer, b.byteOffset, width * height);
+  const paint = (boxes: readonly CircuitCropRect[]) => {
+    const mask = new Uint8Array(as.length);
+    for (const box of boxes) {
       const left = Math.max(0, Math.floor(box.x * width)), top = Math.max(0, Math.floor(box.y * height));
       const right = Math.min(width, Math.ceil((box.x + box.width) * width)), bottom = Math.min(height, Math.ceil((box.y + box.height) * height));
       if (left >= right || top >= bottom) continue;
-      for (let y = top; y < bottom; y++) skip.fill(1, y * width + left, y * width + right);
+      for (let y = top; y < bottom; y++) mask.fill(1, y * width + left, y * width + right);
     }
-    // Bound each residual group to the pixels actually changed. Rendering artifacts and color changes remain
-    // appearance evidence, even if they surround a connector or cross an existing wire.
-    const groups = Array.from({ length: 16 }, () => ({ left: width, right: -1, top: height, bottom: -1, base: false, work: false }));
-    let different = false, baseHasDetail = false, workHasDetail = false;
-    for (let y = 0; y < height; y++) {
-      const row = Math.floor(y * 4 / height) * 4;
-      for (let x = 0, i = y * width; x < width; x++, i++) {
-        if (a[4 * i + 3] !== 255 || b[4 * i + 3] !== 255) return result("unavailable");
-        const ai = as[i], bi = bs[i];
-        // A uniform page of any color has no visible detail with which to validate the drawing.
-        if (ai !== as[0]) baseHasDetail = true;
-        if (bi !== bs[0]) workHasDetail = true;
-        if (ai === bi) continue;
-        different = true;
-        if (skip?.[i]) continue;
-        const group = groups[row + Math.floor(x * 4 / width)];
-        group.left = Math.min(group.left, x); group.right = Math.max(group.right, x);
-        group.top = Math.min(group.top, y); group.bottom = y;
-        if (ai !== 0xffffffff) group.base = true;
-        if (bi !== 0xffffffff) group.work = true;
-      }
+    return mask;
+  };
+  const skip = paint(covered.map(box => ({ x: box.x - COVER_EDGE, y: box.y - COVER_EDGE, width: box.width + 2 * COVER_EDGE, height: box.height + 2 * COVER_EDGE }))), words = paint(texts);
+  // Where the reference's pixel lands once the drawings' common shift is taken out (the work pixel (x, y) is the
+  // reference pixel (x - dx, y - dy), as for the ink).
+  const dx = Math.round(shift.dx * width), dy = Math.round(shift.dy * height);
+  const baseAt = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height ? as[y * width + x] : 0xffffffff;
+  const workAt = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height ? bs[y * width + x] : 0xffffffff;
+  // The same colour within one pixel on the other page: an edge drawn a pixel aside, not a difference.
+  const nearby = (pixel: number, at: (x: number, y: number) => number, x: number, y: number) => {
+    for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) if (closePaint(pixel, at(x + ox, y + oy))) return true;
+    return false;
+  };
+  // Spots are gathered on a grid of small tiles (about half a percent of the page each), then joined where they touch.
+  const tile = Math.max(8, Math.round(Math.max(width, height) / 200)), columns = Math.ceil(width / tile), rows = Math.ceil(height / tile);
+  const tiles = new Map<number, { left: number; right: number; top: number; bottom: number; base: boolean; work: boolean; pixels: number }>();
+  let different = false, baseHasDetail = false, workHasDetail = false, onWords = false;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0, i = y * width; x < width; x++, i++) {
+      if (a[4 * i + 3] !== 255 || b[4 * i + 3] !== 255) return result("unavailable");
+      const ai = as[i], bi = bs[i];
+      // A uniform page of any color has no visible detail with which to validate the drawing.
+      if (ai !== as[0]) baseHasDetail = true;
+      if (bi !== bs[0]) workHasDetail = true;
+      if (ai !== bi) different = true;
+      const bx = x - dx, by = y - dy, aj = baseAt(bx, by);
+      if (aj === bi || closePaint(aj, bi)) continue;
+      const j = bx >= 0 && by >= 0 && bx < width && by < height ? by * width + bx : -1;
+      if (skip[i] || (j >= 0 && skip[j])) continue;
+      if (nearby(bi, baseAt, bx, by) && nearby(aj, workAt, x, y)) continue;
+      if (words[i] || (j >= 0 && words[j])) { onWords = true; continue; }
+      const key = Math.floor(y / tile) * columns + Math.floor(x / tile), spot = tiles.get(key);
+      if (spot) { spot.left = Math.min(spot.left, x); spot.right = Math.max(spot.right, x); spot.top = Math.min(spot.top, y); spot.bottom = Math.max(spot.bottom, y); spot.base ||= aj !== 0xffffffff; spot.work ||= bi !== 0xffffffff; spot.pixels++; }
+      else tiles.set(key, { left: x, right: x, top: y, bottom: y, base: aj !== 0xffffffff, work: bi !== 0xffffffff, pixels: 1 });
     }
-    const residuals = groups.filter(group => group.right >= 0).map(group => ({
-      paintOnly: true, base: group.base, work: group.work,
-      box: { x: group.left / width, y: group.top / height, width: (group.right - group.left + 1) / width, height: (group.bottom - group.top + 1) / height },
-    }));
-    return result(!baseHasDetail || !workHasDetail ? "blank" : different ? "different" : "equal", residuals);
-  } catch {
-    signal?.throwIfAborted();
-    return result("unavailable");
   }
+  // Tiles touching (or one tile apart) are one spot.
+  const parent = new Map<number, number>([...tiles.keys()].map(key => [key, key]));
+  const root = (key: number): number => { let at = key; while (parent.get(at) !== at) at = parent.get(at)!; return at; };
+  for (const key of tiles.keys()) {
+    const row = Math.floor(key / columns), column = key % columns;
+    for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) {
+      const r = row + oy, c = column + ox, other = r * columns + c;
+      if ((oy || ox) && r >= 0 && c >= 0 && r < rows && c < columns && tiles.has(other)) { const left = root(key), right = root(other); if (left !== right) parent.set(right, left); }
+    }
+  }
+  const spots = new Map<number, { left: number; right: number; top: number; bottom: number; base: boolean; work: boolean; pixels: number }>();
+  for (const [key, part] of tiles) {
+    const at = root(key), spot = spots.get(at);
+    if (!spot) { spots.set(at, { ...part }); continue; }
+    spot.left = Math.min(spot.left, part.left); spot.right = Math.max(spot.right, part.right); spot.top = Math.min(spot.top, part.top); spot.bottom = Math.max(spot.bottom, part.bottom);
+    spot.base ||= part.base; spot.work ||= part.work; spot.pixels += part.pixels;
+  }
+  let found = [...spots.values()].filter(spot => spot.pixels >= PAINT_SPOT_MIN);
+  // Very many spots (another export of a picture): gathered into a 4 × 4 grid of the page instead of listed one by one.
+  if (found.length > PAINT_SPOTS_MAX) {
+    const cells = new Map<number, typeof found[number]>();
+    for (const spot of found) {
+      const key = Math.min(3, Math.floor((spot.top + spot.bottom) / 2 * 4 / height)) * 4 + Math.min(3, Math.floor((spot.left + spot.right) / 2 * 4 / width)), cell = cells.get(key);
+      if (!cell) { cells.set(key, { ...spot }); continue; }
+      cell.left = Math.min(cell.left, spot.left); cell.right = Math.max(cell.right, spot.right); cell.top = Math.min(cell.top, spot.top); cell.bottom = Math.max(cell.bottom, spot.bottom);
+      cell.base ||= spot.base; cell.work ||= spot.work;
+    }
+    found = [...cells.values()];
+  }
+  const residuals = found.map(spot => ({
+    paintOnly: true, base: spot.base, work: spot.work,
+    box: { x: spot.left / width, y: spot.top / height, width: (spot.right - spot.left + 1) / width, height: (spot.bottom - spot.top + 1) / height },
+  }));
+  const state = !baseHasDetail || !workHasDetail ? "blank" : different ? "different" : "equal";
+  return result(state, residuals, state === "different" && !residuals.length ? onWords ? "words" : "lines" : undefined);
 }
 
 /** A heavily rearranged page gives no trustworthy one-to-one overlay. Keep all its evidence in up to 4 × 4
@@ -411,7 +490,9 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     // raw page coordinates, without text filters, thresholding, translation, crop confirmation or skipped pixels.
     const paintScale = Math.min(3, LONG_EDGE_MAX / Math.max(baseSize.width, baseSize.height));
     const known = [...circuitTextChangeBoxes(changes), ...regions.flatMap(region => [region.box, ...(region.baseBox ? [region.baseBox] : [])])];
-    const paint = await compareFullPaint(base, work, Math.max(1, Math.round(baseSize.width * paintScale)), Math.max(1, Math.round(baseSize.height * paintScale)), known, signal);
+    // Every word of both pages: compared by content above, so never again as a picture (owner 2026-12-02).
+    const wordBoxes = [...baseTexts, ...workTexts].map(item => ({ x: item.x - WORD_EDGE, y: item.y - WORD_EDGE, width: item.width + 2 * WORD_EDGE, height: item.height + 2 * WORD_EDGE }));
+    const paint = await compareFullPaint(base, work, Math.max(1, Math.round(baseSize.width * paintScale)), Math.max(1, Math.round(baseSize.height * paintScale)), known, wordBoxes, drawingShift, signal);
     // Text-shaped pins and custom glyphs may be painted by a font. Graphics-only findings are positive evidence,
     // but absence of a finding on a redrawn page cannot establish that every wire and symbol matches.
     return { ...common, fullPaint: paint.fullPaint, graphicsComparable: !redrawn && paint.fullPaint.state !== "blank" && paint.fullPaint.state !== "unavailable",

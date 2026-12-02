@@ -97,10 +97,13 @@ test("the findings of a page say what changed and where, most telling first, wit
       { kind: "removed", before: item("TP7", 0.7, 0.7) }, { kind: "added", after: item("R99", 0.8, 0.1) }],
     regions: [{ box: { x: 0.6, y: 0.6, width: 0.1, height: 0.02 }, base: false, work: true }] };
   const summary = k.summarizeCircuitLocalDiff(diff);
-  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99", "這裡的線或符號不一樣", "參考：1 段字一樣，只是換了位置或是符號上的腳位名稱（C5）"]);
-  // 2026-11-25: a string that only moved is the same text elsewhere, one reference line that is never counted.
+  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99", "這裡的線或符號不一樣", "不算錯：1 段字內容一樣，只是位置不同（文字只比內容，不比位置）"]);
+  // A string that only moved is the same words elsewhere: the words are compared by content (owner 2026-12-02), one line
+  // that is not an error, never counted and never boxed.
   assert.equal(summary.own, 4);
   assert.equal(k.isCircuitReferenceFinding(summary.findings[4]), true);
+  assert.equal(summary.findings[4].officialBox, null); assert.equal(summary.findings[4].workingBox, null);
+  assert.match(summary.findings[4].workingEvidence, /C5/);
   assert.deepEqual(plain(summary.findings.map(finding => finding.category)), ["net-name", "label-name", "label-name", "connectivity", "label-name"]);
   assert.deepEqual(plain(summary.counts), { changed: 1, removed: 1, added: 1, moved: 1, graphic: 1 });
   assert.equal(summary.findings[0].location, "左上（橫 33%、直 21%）");
@@ -274,32 +277,35 @@ function pageDiff(k, before, after, regions = []) {
     contents: k.diffCircuitPageContents(before, after).contents, pages: { base: 13, work: 13 } };
 }
 
-test("a block moved or redrawn as a whole is one finding; a part it lost and a rename elsewhere stay findings of their own", () => {
+test("a block of the sheet moved elsewhere is not compared by place: a part it lost and a rename stay findings, its lines one reference line", () => {
+  // Owner 2026-12-02 (「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」): the words are compared by content, so a
+  // moved block is no 「這一塊整個搬走或重畫了」 line any more; its words that moved are one line that is not an error.
   const k = service();
   const { before, after } = movedBlockPage();
   const diff = pageDiff(k, before, after, [{ box: { x: 0.68, y: 0.05, width: 0.16, height: 0.4 }, base: true, work: true }]);
   assert.equal(k.isCircuitLayoutRedrawn(k.diffCircuitPageTexts(before, after)), false, "most of the sheet stayed in place");
-  assert.ok(diff.textChanges.length >= 28, "every pin of the block counts as a change");
+  assert.ok(diff.textChanges.length >= 28, "every pin of the block is a change of place");
   const summary = k.summarizeCircuitLocalDiff(diff);
   const titles = summary.findings.map(finding => finding.title);
-  assert.equal(summary.areas, 1);
-  assert.equal(summary.findings.length, 3, titles.join(" | "));
+  assert.equal(summary.areas, undefined);
   assert.ok(titles.includes("字改了：C1306 → C1316"), titles.join(" | "));
-  assert.ok(titles.includes("本頁只在基準版讀到的零件編號：U7"), titles.join(" | "));
-  // 2026-11-25: the block itself is said for reference (a layout change, like a redrawn sheet); what it lost is counted.
-  const block = summary.findings.find(finding => finding.title.startsWith("參考：這一塊整個搬走或重畫了"));
-  assert.equal(summary.own, 2, titles.join(" | "));
-  // 14 pin names moved far (each counted once since 2026-12-02: a name the page both loses and gains moved) and U7 gone.
-  assert.match(block.title, /15 段字的位置不一樣，有 1 個零件或線路名稱只在一邊（另外列出）/);
-  assert.equal(block.certainty, "unclear");
-  // Each side is boxed where the block is drawn on that side, the changed lines of the redraw included.
+  assert.ok(titles.includes("比對版少了：U7"), titles.join(" | "));
+  assert.equal(titles.some(title => /搬走或重畫|換了位置|畫的次數不一樣|腳號|^這裡的線/.test(title)), false, titles.join(" | "));
+  const moved = summary.findings.find(finding => /^不算錯：\d+ 段字內容一樣，只是位置不同/.test(finding.title));
+  assert.ok(moved && !moved.officialBox && !moved.workingBox, titles.join(" | "));
+  // The block's lines moved with its words: one reference line, boxed where the block is on each side.
+  const block = summary.findings.find(finding => finding.title === "參考：這一塊整塊搬到別的位置或重畫，線跟著不一樣（1 處；字的內容照字比過）");
+  assert.ok(block, titles.join(" | "));
   assert.ok(block.officialBox.y < 0.06 && block.officialBox.y + block.officialBox.height > 0.36, JSON.stringify(block.officialBox));
   assert.ok(block.workingBox.y < 0.06 && block.workingBox.x < 0.7, JSON.stringify(block.workingBox));
-  assert.equal(titles.some(title => title.startsWith("這裡的線")), false, "the redraw's lines are the block's, not a finding of their own");
-  // Nothing missing: the block alone, saying its parts and nets match.
+  assert.equal(summary.own, 2, titles.join(" | "));
+  // Nothing missing: only the rename, and the words that moved said once.
   const same = movedBlockPage({ dropPart: false });
   const clean = k.summarizeCircuitLocalDiff(pageDiff(k, same.before, same.after));
-  assert.deepEqual(plain(clean.findings.map(finding => finding.title)), ["字改了：C1306 → C1316", "參考：這一塊整個搬走或重畫了：14 段字的位置不一樣，零件和線路名稱都一樣"]);
+  const cleanTitles = plain(clean.findings.map(finding => finding.title));
+  assert.equal(cleanTitles[0], "字改了：C1306 → C1316");
+  assert.match(cleanTitles[1], /^不算錯：\d+ 段字內容一樣，只是位置不同（文字只比內容，不比位置）$/);
+  assert.equal(cleanTitles.length, 2, cleanTitles.join(" | "));
   assert.equal(clean.own, 1, "only the rename counts");
 });
 

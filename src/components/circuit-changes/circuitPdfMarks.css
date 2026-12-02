@@ -33,6 +33,11 @@
 /* The mark whose card is open, on both drawings. */
 .circuit-pdf-ai-mark[data-selected] { z-index: 6; }
 .circuit-pdf-ai-mark[data-selected]::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 7px color-mix(in srgb, var(--mark) 35%, transparent); }
+/* Several marks of one place drawn as one outline (groupCircuitMarks, owner 2026-12-02: 「框一個大的，然後把所有內容貼進去
+   就好不要影響我看到裡面的元件」): nothing drawn inside it, so the parts within stay as they are; drawn under single marks,
+   in the colour of its most serious item; its tag says how many it holds and its card lists them all. */
+.circuit-pdf-ai-mark[data-group][data-severity] { --tint: transparent; z-index: 2; }
+.circuit-pdf-ai-mark[data-group]::before { box-shadow: 0 0 0 1.5px #ffffffd9; }
 
 /* The card of one mark (CircuitFindingCard): its level as the edge and the number tag, and the characters two names or
    values differ by marked in yellow, readable on the dark and the light theme alike. */
@@ -41,6 +46,11 @@
 .circuit-finding-card[data-severity="judge"] { --edge: #9333ea; }
 .circuit-finding-card[data-severity="reference"] { --edge: #64748b; }
 .circuit-finding-card-tag { background: var(--edge); color: #fff; }
+.circuit-finding-card-item { --item-edge: #c2410c; }
+.circuit-finding-card-item[data-severity="critical"] { --item-edge: #e11d48; }
+.circuit-finding-card-item[data-severity="judge"] { --item-edge: #9333ea; }
+.circuit-finding-card-item[data-severity="reference"] { --item-edge: #64748b; }
+.circuit-finding-card-item .circuit-finding-card-tag { background: var(--item-edge); }
 .circuit-finding-card-pair mark { background: #fde047; color: #111827; box-shadow: 0 0 0 1px #a16207; }
 
 /* The same marks on the review drawings and in 放大檢視. */

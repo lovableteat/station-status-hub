@@ -304,8 +304,12 @@ test('a dense redrawn sheet persists all evidence while the provider receives on
   assert.equal(built.local.omitted,27);
   assert.equal(built.additionalLocalFindings.length,27);
   assert.match(built.checks.find(check=>check.category === 'label-name').note,/65 項待核對/);
-  const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
+  // A colour difference elsewhere keeps its place in the 40; at the spot already listed it is not listed twice (method 19).
+  const elsewhere = {x:.7,y:.2,width:.03,height:.02};
+  const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:elsewhere,base:true,work:true,paintOnly:true}]}});
   assert.ok(withColor.findings.some(finding => finding.title.includes("影像不同")));
+  const samePlace = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
+  assert.ok(![...samePlace.findings, ...samePlace.additionalLocalFindings].some(finding => finding.title.includes("影像不同")), "the paint of a spot already listed is not listed again");
   assert.ok(withColor.findings.some(finding => finding.category === "net-name"));
   for (const check of built.checks.filter(check => check.state === 'possible-issue')) assert.ok(built.findings.some(finding => finding.category === check.category));
   assert.ok(built.findings.some(finding => finding.category === 'connectivity' && finding.workingBox));

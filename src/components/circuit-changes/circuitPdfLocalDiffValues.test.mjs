@@ -80,12 +80,13 @@ test("wire and terminal label swaps stay actionable with evidence at the two ori
       assert.ok(findings.every(finding => finding.officialBox && finding.workingBox && finding.title.includes("位置")));
     }
   }
+  // A pin number that only moved, even along a wire, is the same words: the words are compared by content (owner
+  // 2026-12-02), so nothing to judge, one line that is not an error. Which pin it numbers is the pins' comparison.
   for (const [x,y] of [[.2,.33],[.23,.30]]) {
     const changes=k.diffCircuitPageTexts([item("101",.2,.30)],[item("101",x,y)]).changes;
     const result=k.summarizeCircuitLocalDiff({textComparable:true,graphicsComparable:true,sizeChanged:false,textChanges:changes,regions:[]});
-    const finding=result.findings.find(finding=>!k.isCircuitReferenceFinding(finding));
-    assert.ok(finding?.workingBox && finding?.officialBox);
-    assert.equal(finding.certainty,"unclear", "PDF text alone does not tell which wire it labels, including a move along a wire");
+    assert.equal(result.findings.filter(finding=>!k.isCircuitReferenceFinding(finding)).length, 0, result.findings.map(finding=>finding.title).join(" | "));
+    assert.ok(result.findings.some(finding=>/^不算錯：1 段字內容一樣，只是位置不同/.test(finding.title) && !finding.officialBox && !finding.workingBox));
   }
 });
 
@@ -187,7 +188,38 @@ test("marks someone drew, a frame the content moved against, a symbol a little o
   const titles = plain(summary.findings.map(finding => finding.title));
   assert.equal(summary.own, 1, titles.join(" | "));
   assert.ok(titles.includes("這一塊的線或符號不一樣（2 處）"), "two drawing differences side by side are one place to look at");
-  for (const words of ["不算錯：比對版多了彩色的框線或註記 1 處", "不算錯：整頁內容和圖框的相對位置不一樣", "參考：1 處符號或線只差一點點位置", "參考：3 段字一樣，只是換了位置或是符號上的腳位名稱"]) assert.ok(titles.some(title => title.startsWith(words)), `${words} in ${titles.join(" | ")}`);
+  for (const words of ["不算錯：比對版多了彩色的框線或註記 1 處", "不算錯：整頁內容和圖框的相對位置不一樣", "參考：1 處符號或線只差一點點位置", "參考：符號上的腳位名稱或腳號只在一邊印 2 個（IO（只在比對版）、GND（只在比對版））", "不算錯：1 段字內容一樣，只是位置不同"]) assert.ok(titles.some(title => title.startsWith(words)), `${words} in ${titles.join(" | ")}`);
+});
+
+test("the paint of a page is looked at once per place: after the shift, never on the words, never where a difference is listed", () => {
+  // Owner 2026-12-02: 「有的是只有圖有的是只有文字，你就不要給我重複比對」.
+  const r = reader(), width = 200, height = 100;
+  const sheet = () => new Uint8ClampedArray(width * height * 4).fill(255);
+  const dot = (pixels, x, y, [red, green, blue]) => { const at = 4 * (y * width + x); pixels[at] = red; pixels[at + 1] = green; pixels[at + 2] = blue; pixels[at + 3] = 255; };
+  const line = (pixels, x0, x1, y, colour = [0, 0, 0]) => { for (let x = x0; x < x1; x++) for (let t = 0; t < 2; t++) dot(pixels, x, y + t, colour); };
+  const compare = (a, b, covered = [], texts = [], shift = { dx: 0, dy: 0 }) => r.compareCircuitPaint(a, b, width, height, covered, texts, shift);
+  const base = sheet(); line(base, 20, 180, 30); line(base, 20, 180, 70);
+  assert.equal(compare(base, base.slice()).fullPaint.state, "equal");
+  // The whole drawing shifted by 4 pixels: different pixels, but the shift taken out leaves nothing to list.
+  const shifted = sheet(); line(shifted, 24, 184, 30); line(shifted, 24, 184, 70);
+  const moved = compare(base, shifted, [], [], { dx: 4 / width, dy: 0 });
+  assert.equal(moved.fullPaint.state, "different", "pixels that differ are never called the same");
+  assert.equal(moved.regions.length, 0);
+  assert.equal(moved.fullPaint.nudged, "lines");
+  // A line that turned red: a spot of its own, boxed where it is.
+  const red = sheet(); line(red, 20, 180, 30); line(red, 60, 120, 70, [220, 30, 30]); line(red, 20, 60, 70); line(red, 120, 180, 70);
+  const coloured = compare(base, red);
+  assert.equal(coloured.regions.length, 1);
+  assert.ok(coloured.regions[0].paintOnly && coloured.regions[0].box.x >= 0.29 && coloured.regions[0].box.x + coloured.regions[0].box.width <= 0.61, JSON.stringify(coloured.regions[0].box));
+  // The same change inside a difference already listed, or on words (compared by content): not listed again.
+  const listed = [{ x: 0.25, y: 0.6, width: 0.4, height: 0.2 }];
+  assert.equal(compare(base, red, listed).regions.length, 0);
+  const onWords = compare(base, red, [], listed);
+  assert.equal(onWords.regions.length, 0);
+  assert.equal(onWords.fullPaint.nudged, "words");
+  // A line drawn one pixel lower and a faint grey change of colour: not differences of the drawing.
+  const offset = sheet(); line(offset, 20, 180, 31); line(offset, 20, 180, 70, [30, 30, 30]);
+  assert.equal(compare(base, offset).regions.length, 0);
 });
 
 test("drawn again sharp: a speck is gone, a junction dot stays, a box or a dashed line around what is there is a mark", () => {
@@ -351,17 +383,50 @@ test("a name the page both loses and gains moved; a name never turns into a numb
   // A test point's wire label carried 15 % across: its old place paired with a sheet number there, its new place «added».
   const moved = titles(page([{ kind: "changed", before: item("TP71", 0.78, 0.43), after: item("8", 0.78, 0.43) }, { kind: "added", after: item("TP71", 0.63, 0.43) }]));
   assert.ok(!moved.some(title => /TP71 → 8|比對版多了：TP71|本頁只在比對版讀到的零件編號：TP71/.test(title)), moved.join(" | "));
-  assert.ok(moved.some(title => title.includes("只是換了位置") && title.includes("TP71")), moved.join(" | "));
+  assert.ok(moved.includes("不算錯：1 段字內容一樣，只是位置不同（文字只比內容，不比位置）"), moved.join(" | "));
   // A line renamed in place, the PDF pairing each name with a pin number beside it.
   const renamed = titles(page([{ kind: "changed", before: item("NET_X", 0.3, 0.5), after: item("1", 0.3, 0.5) }, { kind: "changed", before: item("1", 0.36, 0.5), after: item("NET_X_OUT", 0.301, 0.5) }]));
   assert.ok(renamed.includes("字改了：NET_X → NET_X_OUT"), renamed.join(" | "));
   assert.ok(!renamed.some(title => /NET_X → 1|1 → NET_X_OUT/.test(title)), renamed.join(" | "));
   assert.deepEqual(["VCCB,", "GND;", "P3V3:"].map(k.circuitTokenType), ["other", "other", "other"]);
   assert.equal(k.circuitTokenType("VCCB"), "net");
-  // A sheet laid out again as a whole: every pin number moved with its part; one reference line, nothing to judge.
+  // A sheet laid out again as a whole: every pin number moved with its part; where words sit is not compared (method 19).
   const terminals = ["1", "2", "3"].map((pin, index) => ({ kind: "moved", checkPlacement: "terminal", before: item(pin, 0.2, 0.3 + index * 0.01), after: item(pin, 0.15, 0.25 + index * 0.01) }));
   const laidOut = titles(page(terminals, { graphicsComparable: false, redrawn: "layout", contentChanges: [] }));
-  assert.deepEqual(plain(laidOut.filter(title => /腳號|數字標示/.test(title))), ["參考：3 個腳號只是換了位置（1、2、3）（整頁重新排過）"]);
+  assert.deepEqual(plain(laidOut.filter(title => /腳號|數字標示|位置/.test(title))), []);
+});
+
+test("words are compared by content: words that traded places or moved far are no difference, a word printed more often is", () => {
+  // Owner 2026-12-02: 「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」.
+  const k = diffs();
+  const page = (before, after) => ({ textComparable: true, graphicsComparable: true, sizeChanged: false, regions: [], textChanges: k.diffCircuitPageTexts(before, after).changes });
+  const titles = diff => plain(k.summarizeCircuitLocalDiff(diff).findings.map(finding => finding.title));
+  // Two notes that traded places: each spot reads «rewritten», but both pages print both notes.
+  const fixed = Array.from({ length: 12 }, (_, index) => item(`R${300 + index}`, 0.1 + index * 0.06, 0.9));
+  const traded = titles(page([...fixed, item("LOAD SWITCH", 0.2, 0.3), item("POWER GOOD", 0.6, 0.3)], [...fixed, item("POWER GOOD", 0.2, 0.3), item("LOAD SWITCH", 0.6, 0.3)]));
+  assert.deepEqual(traded, ["不算錯：2 段字內容一樣，只是位置不同（文字只比內容，不比位置）"]);
+  // A value moved across the sheet and a part number moved next to it: the same words.
+  const far = titles(page([...fixed, item("NET_PWR_EN", 0.1, 0.1), item("U17", 0.15, 0.12)], [...fixed, item("NET_PWR_EN", 0.8, 0.6), item("U17", 0.85, 0.62)]));
+  assert.deepEqual(far, ["不算錯：2 段字內容一樣，只是位置不同（文字只比內容，不比位置）"]);
+  // One word really rewritten among words that moved: only it is listed, as it is written.
+  const edited = titles(page([...fixed, item("NET_A", 0.2, 0.3), item("NET_B", 0.6, 0.3)], [...fixed, item("NET_B", 0.2, 0.3), item("NET_C", 0.6, 0.3)]));
+  assert.ok(edited.some(title => /^(?:字改了：NET_A → NET_C|比對版少了：NET_A)/.test(title)), edited.join(" | "));
+  assert.ok(edited.some(title => /NET_C/.test(title)), edited.join(" | "));
+  assert.ok(!edited.some(title => /NET_B/.test(title.replace(/^不算錯：.*/, ""))), `NET_B is on both pages: ${edited.join(" | ")}`);
+  // The same word printed twice on one page and once on the other is a difference, wherever it sits.
+  const twice = titles(page([...fixed, item("TP5", 0.3, 0.5)], [...fixed, item("TP5", 0.7, 0.2), item("TP5", 0.3, 0.5)]));
+  assert.ok(twice.some(title => title.startsWith("比對版多了：TP5")), twice.join(" | "));
+  // A line name both pages print, printed once more on one: one reference line, not a line only one side has.
+  const withNames = (before, after) => ({ ...page(before, after), contents: k.diffCircuitPageContents(before, after).contents });
+  const rail = titles(withNames([...fixed, item("NET_RAIL_A", 0.3, 0.5)], [...fixed, item("NET_RAIL_A", 0.3, 0.5), item("NET_RAIL_A", 0.7, 0.2)]));
+  assert.ok(rail.includes("參考：NET_RAIL_A 這一頁兩版都有，比對版多印 1 次"), rail.join(" | "));
+  assert.ok(!rail.some(title => title.startsWith("比對版多了")), rail.join(" | "));
+  // A note the PDF stores word by word, on one line: one 說明文字 line; pin numbers side by side stay pin numbers.
+  const sentence = ["The", "switch", "has", "an", "internal", "pull-up"].map((word, index) => item(word, 0.1 + index * 0.03, 0.6, 0.025, 0.008));
+  const noted = titles(page(fixed, [...fixed, ...sentence, item("1", 0.5, 0.7, 0.005, 0.008), item("2", 0.508, 0.7, 0.005, 0.008)]));
+  assert.ok(noted.includes("參考：說明文字不一樣 1 段（The switch has an internal pull-up（只在比對版））"), noted.join(" | "));
+  assert.ok(!noted.some(title => /^比對版多了：(The|has|an)$/.test(title)), noted.join(" | "));
+  assert.ok(noted.some(title => title.startsWith("參考：符號上的腳位名稱或腳號只在一邊印 2 個")), noted.join(" | "));
 });
 
 test("one name gone from two places is one item; sheet numbers, captions and specks are one reference line or none", () => {

@@ -460,7 +460,8 @@ button.circuit-pdf-align > svg { width: 14px; height: 14px; }
   box-shadow: 0 10px 28px hsl(var(--background) / .7); font-size: 14px; line-height: 1.5; text-align: left; overscroll-behavior: contain; }
 .circuit-finding-card[data-place="top"] { top: var(--card-top, 44px); bottom: auto; }
 .circuit-finding-card:focus-visible { outline: 2px solid hsl(var(--primary) / .7); outline-offset: 2px; }
-.circuit-finding-card > header { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+/* The heading row stays at the top while a long card (a box holding many items) scrolls, so 關閉 is always within reach. */
+.circuit-finding-card > header { position: sticky; z-index: 1; top: -10px; display: flex; align-items: center; gap: 8px; min-height: 32px; margin: -10px -12px 0; padding: 10px 12px 6px; background: hsl(var(--popover)); }
 .circuit-finding-card-tag { flex: none; min-width: 26px; padding: 0 6px; border-radius: 4px; font: 700 12px/20px system-ui, sans-serif; text-align: center; }
 .circuit-finding-card-side { flex: 1 1 auto; min-width: 0; overflow: hidden; color: hsl(var(--muted-foreground)); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .circuit-changes-dialog .circuit-finding-card-close { flex: none; width: 32px; height: 32px; padding: 0; }
@@ -475,6 +476,13 @@ button.circuit-pdf-align > svg { width: 14px; height: 14px; }
 .circuit-finding-card-evidence dd { font-size: 13px; }
 .circuit-finding-card > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
 .circuit-finding-card > footer > span { flex: 1 1 200px; color: hsl(var(--muted-foreground)); font-size: 12px; }
+/* A box holding several items of one place: each item one after another, most serious first, each with its own button. */
+.circuit-finding-card-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.circuit-finding-card-item { display: grid; gap: 6px; padding: 8px 0 0 10px; border-top: 1px solid hsl(var(--border)); border-left: 3px solid var(--item-edge); }
+.circuit-finding-card-item-head { display: flex; align-items: center; gap: 6px; }
+.circuit-finding-card-item > h5 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+.circuit-finding-card-item > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.circuit-finding-card-item > footer > span { flex: 1 1 200px; color: hsl(var(--muted-foreground)); font-size: 12px; }
 @media (prefers-reduced-motion: no-preference) {
   .circuit-finding-card { animation: circuit-finding-card-in 150ms ease-out; }
   .circuit-finding-card[data-place="top"] { animation-name: circuit-finding-card-down; }
@@ -488,5 +496,6 @@ button.circuit-pdf-align > svg { width: 14px; height: 14px; }
     padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); border-width: 4px 0 0; border-top: 4px solid var(--edge); border-radius: 14px 14px 0 0;
     box-shadow: 0 -12px 32px hsl(var(--background) / .75); font-size: 15px; }
   .circuit-changes-dialog .circuit-finding-card-close { width: 44px; height: 44px; }
-  .circuit-finding-card > footer > button { min-height: 44px; flex: 1 1 auto; }
+  .circuit-finding-card > header { top: -12px; margin: -12px -14px 0; padding: 12px 14px 6px; border-radius: 14px 14px 0 0; }
+  .circuit-finding-card > footer > button, .circuit-finding-card-item > footer > button { min-height: 44px; flex: 1 1 auto; }
 }

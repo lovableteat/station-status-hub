@@ -22,6 +22,7 @@ import type { CircuitPdfAiPageResult, CircuitPdfAiResults } from "./useCircuitPd
 import type { CircuitPdfAiFinding } from "./circuitPdfAiReview";
 import { CircuitFindingCard } from "./CircuitFindingCard";
 import { circuitMarkLook, circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkLook, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
+import { groupCircuitMarks, type CircuitMarkGroup } from "./circuitPdfMarkGroups";
 import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitFindingTitle, type CircuitSeverity } from "./circuitCheckRules";
 import "./circuitPdf.css";
 import "./circuitPdfMarks.css";
@@ -48,8 +49,17 @@ function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; wo
 }
 interface AiStrip { cells: Array<{ state: AiPageState; words: string; severity?: CircuitSeverity }>; title: string }
 interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; look: CircuitMarkLook; finding: CircuitPdfAiFinding }
-/** The AI mark whose card is open, and the drawing it was clicked on (its box is marked on both). */
-interface OpenMark { id: string; pane: Pane }
+/**
+ * The AI box whose card is open: its id (a mark's, or a group's from groupCircuitMarks), the drawing it was clicked on, and
+ * the findings it holds (their boxes are marked on both drawings, and the card stays when zooming regroups the boxes).
+ */
+interface OpenMark { id: string; pane: Pane; members: string[] }
+/** How a box is drawn: alone, as its finding; holding several, in the colour of the most serious and saying how many. */
+function groupLook(group: CircuitMarkGroup<AiMark>): CircuitMarkLook {
+  if (group.members.length === 1) return group.members[0].look;
+  const top = [...group.members].sort((left, right) => CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity))[0];
+  return { ...top.look, confirmed: group.members.every(member => member.look.confirmed), tag: `${top.look.tag} 等 ${group.members.length} 項` };
+}
 interface Selection { pane: Pane; rect: CircuitCropRect }
 const SHORT_SIDE: Record<CircuitImageSide, string> = { before: "前", after: "後", reference: "補" };
 const STATE_LABEL: Record<CircuitPdfPageState, string> = { here: "在這版看過", older: "在較早的版本看過", none: "還沒看" };
@@ -770,11 +780,16 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
   const surface = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [rendering, setRendering] = useState(true);
-  // Tags of neighbouring marks step aside instead of piling up (2026-11-24).
-  const tagOffsets = useMemo(() => size ? placeCircuitMarkTags(aiMarks.map(mark => ({ id: mark.id, rect: mark.rect, tag: mark.look.tag })), size.width, size.height) : new Map<string, CircuitMarkTagOffset>(),
+  // Boxes of one place drawn as one, holding all of them (groupCircuitMarks, owner 2026-12-02: 「框一個大的，然後把所有內容
+  // 貼進去就好」); then the tags of neighbouring boxes step aside instead of piling up (2026-11-24).
+  const shownMarks = useMemo(() => size ? groupCircuitMarks(aiMarks, size.width, size.height).map(group => ({ ...group, look: groupLook(group) })) : [],
     // aiMarks is rebuilt on every render of the panel; what matters is which marks, where and what their tags say.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [size?.width, size?.height, aiMarks.map(mark => `${mark.look.tag}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
+    [size?.width, size?.height, aiMarks.map(mark => `${mark.id}:${mark.look.tag}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
+  const tagOffsets = useMemo(() => size ? placeCircuitMarkTags(shownMarks.map(mark => ({ id: mark.id, rect: mark.rect, tag: mark.look.tag })), size.width, size.height) : new Map<string, CircuitMarkTagOffset>(),
+    // The drawing's size is read by its width and height (a new size object with the same numbers changes nothing).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [size?.width, size?.height, shownMarks]);
   const [error, setError] = useState("");
   const budget = scale > 4 ? DEEP_ZOOM_BUDGET : CIRCUIT_PDF_RENDER_BUDGET;
   const sharp = useSharpPdfRegion({ pdf, page, scale, size: rendering ? null : size, surface, clip: [viewportRef, stage], budget });
@@ -783,10 +798,15 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
   const drag = useRef<{ start: { x: number; y: number }; pan?: { left: number; top: number; x: number; y: number }; held?: number } | null>(null);
   const moved = useRef(false);
   const space = useRef(false);
+  // The card of the box clicked on this drawing: the findings it holds, and the box that holds the first of them now (zooming
+  // regroups the boxes; the card stays). Both drawings mark every box holding one of them.
+  const openHere = openMark?.pane === pane ? openMark : null;
+  const openItems = openHere ? openHere.members.flatMap(id => { const mark = aiMarks.find(item => item.id === id); return mark ? [{ finding: mark.finding, look: mark.look }] : []; }) : [];
+  const openSet = new Set(openMark?.members ?? []);
+  const openTarget = openHere ? shownMarks.find(mark => mark.members.some(member => member.id === openHere.members[0]))?.id : undefined;
   // Where the open card sits: away from its box (below it when the box is in the upper half of the view), under the caption.
-  const openHere = openMark?.pane === pane ? aiMarks.find(mark => mark.id === openMark.id) ?? null : null;
   const [cardPlace, setCardPlace] = useState<{ place: "top" | "bottom"; top: number }>({ place: "bottom", top: 0 });
-  const openId = openHere?.id;
+  const openId = openTarget;
   useLayoutEffect(() => {
     const view = viewportRef.current;
     if (!openId || !view) return;
@@ -880,18 +900,23 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
       {size && !rendering && !error && <CircuitPdfInkLayer key={`${row.id}:${page}:${tool}`} strokes={strokes} width={size.width} height={size.height} tool={tool} space={space}
         label={`${row.name} 第 ${page} 頁`} onAdd={onAddInk} onRemove={onRemoveInk} onTarget={onInkTarget} />}
       {crops.map(crop => <span key={crop.id} className="circuit-pdf-crop" data-side={crop.side} style={box(crop.rect)}><span>{SHORT_SIDE[crop.side]}</span></span>)}
-      {size && !rendering && !error && aiMarks.map(mark => <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-mark-id={mark.id} data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-certainty={mark.certainty} data-decision={mark.decision}
-        data-selected={openMark?.id === mark.id || undefined} aria-haspopup="dialog" aria-expanded={openHere?.id === mark.id} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
-        title={`${mark.id}（${mark.look.words}）：點一下看完整內容；按住拖曳可移動圖面`} aria-label={`AI 標記 ${mark.id}：${circuitFindingTitle(mark.title)}`}
-        onClick={() => { if (moved.current) { moved.current = false; return; } if (openHere?.id === mark.id) onCloseMark?.(); else onOpenMark?.({ id: mark.id, pane }); }}><span aria-hidden="true">{mark.look.tag}</span></button>)}
+      {size && !rendering && !error && shownMarks.map(mark => {
+        const first = mark.members[0], many = mark.members.length > 1, ids = mark.members.map(member => member.id);
+        return <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-mark-id={mark.id} data-mark-ids={ids.join(" ")} data-group={many || undefined} data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined}
+          data-certainty={many ? undefined : first.certainty} data-decision={many ? undefined : first.decision}
+          data-selected={ids.some(id => openSet.has(id)) || undefined} aria-haspopup="dialog" aria-expanded={openTarget === mark.id} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
+          title={many ? `這一處有 ${ids.length} 項（${ids.join("、")}）：點一下看全部內容；按住拖曳可移動圖面；放大圖面可以分開成各自的框` : `${first.id}（${first.look.words}）：點一下看完整內容；按住拖曳可移動圖面`}
+          aria-label={many ? `AI 標記，這一處有 ${ids.length} 項：${mark.members.map(member => `${member.id} ${circuitFindingTitle(member.title)}`).join("；")}` : `AI 標記 ${first.id}：${circuitFindingTitle(first.title)}`}
+          onClick={() => { if (moved.current) { moved.current = false; return; } if (openTarget === mark.id) onCloseMark?.(); else onOpenMark?.({ id: mark.id, pane, members: ids }); }}><span aria-hidden="true">{mark.look.tag}</span></button>;
+      })}
       {shown && <span className="circuit-pdf-selection" data-mirror={shown.pane !== pane} style={box(shown.rect)} />}
       {flash && <span key={flash.id} className="circuit-pdf-flash" style={box(flash.rect)} aria-hidden="true" />}
       {rendering && !error && <span className="circuit-pdf-rendering" role="status"><CircuitSpinner />正在繪製第 {page} 頁</span>}
       {error && <p className="circuit-pdf-page-error" role="alert">{error}</p>}
     </div>
     </div>
-    {openHere && <CircuitFindingCard key={openHere.id} finding={openHere.finding} look={openHere.look} side={pane === "compare" ? "official" : "working"} place={cardPlace.place}
-      style={{ "--card-top": `${cardPlace.top + 8}px` } as CSSProperties} onOpen={() => onAiMark?.(openHere.id)} onClose={() => onCloseMark?.()} />}
+    {openHere && openItems.length > 0 && <CircuitFindingCard key={openHere.id} items={openItems} side={pane === "compare" ? "official" : "working"} place={cardPlace.place}
+      style={{ "--card-top": `${cardPlace.top + 8}px` } as CSSProperties} onOpen={id => onAiMark?.(id)} onClose={() => onCloseMark?.()} />}
   </figure>;
 }
 /**

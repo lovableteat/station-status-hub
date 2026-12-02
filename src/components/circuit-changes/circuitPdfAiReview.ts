@@ -228,8 +228,13 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * left unread (a whole page was 「判讀有問題」 for it), arrow notes are no line names, one name gone from two places is one
  * item, sheet numbers beside off-page names and captions of plain words are one reference line each, specks under a
  * point are not listed. Same: older reports stay until their page is compared again.
+ * 19: words are compared by content only, never by where they sit (owner 2026-12-02: 「文字比對你只需要比對他寫的對不對？不需
+ * 要給我去比他的位置」): no more 「換了位置」, moved blocks or moved pin numbers, one 不算錯 line says how many words moved.
+ * One look per place (「不要給我重複比對」): the paint of the whole page is compared after the drawings' shift, never on
+ * the words, and a spot already listed is not listed again as 「框內影像不同」; on a page one drawing has as a picture of its
+ * words, drawing differences are not listed one by one (判讀有問題 says the page once). Same: older reports stay.
  */
-export const CIRCUIT_LOCAL_METHOD = 18;
+export const CIRCUIT_LOCAL_METHOD = 19;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */

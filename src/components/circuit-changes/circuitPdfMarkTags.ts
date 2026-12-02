@@ -21,9 +21,9 @@ export function circuitMarkLook(finding: { id: string; title: string; category?:
  */
 export interface CircuitMarkTagOffset { dx: number; dy: number }
 
-/** The tag as the CSS draws it: 18px high, 5px padding, bold 12px digits, at least 22px wide. */
+/** The tag as the CSS draws it: 18px high, 5px padding, bold 12px digits (a Chinese character about 12px), at least 22px wide. */
 const TAG_HEIGHT = 18, TAG_GAP = 6, TAG_INSET = 5, SPACE = 2;
-export const circuitMarkTagWidth = (id: string) => Math.max(22, Math.ceil(10 + 7.5 * id.length));
+export const circuitMarkTagWidth = (id: string) => Math.max(22, Math.ceil(10 + [...id].reduce((width, character) => { const code = character.codePointAt(0) ?? 0; return width + ((code >= 0x3000 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef) ? 12 : character === " " ? 3.5 : 7.5); }, 0)));
 
 type Box = { x: number; y: number; width: number; height: number };
 const clash = (a: Box, b: Box) => a.x < b.x + b.width + SPACE && b.x < a.x + a.width + SPACE && a.y < b.y + b.height + SPACE && b.y < a.y + a.height + SPACE;

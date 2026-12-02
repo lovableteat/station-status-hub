@@ -26,8 +26,17 @@ export interface CircuitTextChange { kind: CircuitTextChangeKind; before?: Circu
  */
 export interface CircuitGraphicRegion { box: CircuitCropRect; baseBox?: CircuitCropRect; base: boolean; work: boolean; faint?: boolean; unregistered?: boolean; paintOnly?: boolean; kind?: "annotation" | "frame" | "nudged" }
 export interface CircuitLocalPageDiff {
-  /** Exact opaque RGB reading of both complete unshifted, unfiltered pages at this inspection resolution. */
-  fullPaint?: { state: "equal" | "different" | "blank" | "unavailable"; width: number; height: number };
+  /**
+   * Exact opaque RGB reading of both complete unshifted, unfiltered pages at this inspection resolution. `nudged`: they
+   * differ, but no spot is left beyond the differences already found: what differs lies on the words, compared by content
+   * ("words"), or is a pixel's offset or a faint colour change of the lines ("lines").
+   */
+  fullPaint?: { state: "equal" | "different" | "blank" | "unavailable"; width: number; height: number; nudged?: "words" | "lines" };
+  /**
+   * The text changes that only changed place (contentOnlyText, filled when a page is summarised): the words are compared by
+   * content, so they are not differences; where they were and are tells which drawing differences moved with them.
+   */
+  movedText?: CircuitTextChange[];
   /** Both pages have selectable text, so the strings were matched one by one. */
   textComparable: boolean;
   /** How many words (strings) each drawing has on the page; absent on diffs made before 2026-12-02. */
@@ -261,10 +270,14 @@ const PACKAGE_SIZE = /^(01005|0201|0402|0603|0805|1206|1210|1806|1812|2010|2220|
  */
 // The size beside an underscore: a Ref Des such as R2010 or C1206 is never one.
 const FOOTPRINT = /(?:^|_)[A-Z]{0,3}(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)_|_[A-Z]{0,3}(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)$/;
+// A resistor's power rating (1/16W, 0.1W): how it is built, like its package.
+const POWER_RATING = /^(?:\d+\/\d+|\d+(?:\.\d+)?)W$/;
+const singleAttribute = (text: string) => PACKAGE_SIZE.test(text) || DIELECTRIC.test(text) || /^(COG|NPO)$/.test(text) || /^±?\d+(?:\.\d+)?%$/.test(text) || POWER_RATING.test(text) || FOOTPRINT.test(text);
 export const isCircuitPartAttribute = (word: string) => {
-  const text = word.trim().toUpperCase();
+  const text = word.trim().toUpperCase().replace(/\+\/-|\+-/g, "±");
   if (circuitTokenType(text) === "refdes") return false;
-  return PACKAGE_SIZE.test(text) || DIELECTRIC.test(text) || /^(COG|NPO)$/.test(text) || /^±?\d+(?:\.\d+)?%$/.test(text) || FOOTPRINT.test(text);
+  // Several of them joined by slashes (X6S/+/-20%, X7R/10%) are construction words too; a value among them (22UF/16V) is not.
+  return singleAttribute(text) || (text.includes("/") && text.split("/").every(piece => piece !== "" && singleAttribute(piece)));
 };
 /**
  * A maker's part number printed under a part (three or four letters and four or five digits, such as a sensor's type):
@@ -1273,20 +1286,8 @@ export interface CircuitLocalSummary {
   /** Findings that are this page's own differences: only these are worth an AI explanation. */
   own: number;
   counts: { changed: number; removed: number; added: number; moved: number; graphic: number };
-  /** Blocks of the sheet that were moved or redrawn, each listed as one finding (findCircuitChangeAreas). */
-  areas?: number;
 }
 
-/** Strings of one block lie this close (fraction of the page): a moved or redrawn block chains through its own strings. */
-const AREA_LINK = 0.04;
-/**
- * At least this many changed strings close together: a block of the sheet was moved or redrawn (2026-11-24, the user's
- * MCU1 sheet: one redrawn MCU1G block put 40 marks on top of each other, 「你自己看，幫我解決」). Such an area is compared
- * by content, like a redrawn sheet, and listed as one finding; the Ref Des and net names one side lacks there stay findings
- * of their own, so a missing part is never folded away.
- */
-const AREA_MIN = 8;
-export interface CircuitChangeArea { changes: CircuitTextChange[]; regions: CircuitGraphicRegion[] }
 const boundsOf = (boxes: readonly CircuitCropRect[]): CircuitCropRect | null => {
   if (!boxes.length) return null;
   const left = Math.min(...boxes.map(box => box.x)), top = Math.min(...boxes.map(box => box.y));
@@ -1294,60 +1295,6 @@ const boundsOf = (boxes: readonly CircuitCropRect[]): CircuitCropRect | null => 
 };
 const overlapOf = (a: CircuitCropRect, b: CircuitCropRect) => Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 const itemBox = (item: CircuitDiffText): CircuitCropRect => ({ x: item.x, y: item.y, width: item.width, height: item.height });
-
-/**
- * Groups the text changes of a page into the blocks that were moved or redrawn: changes whose strings (on either side)
- * lie within AREA_LINK of each other chain into one group, and a group of AREA_MIN or more is an area. A changed drawing
- * that lies mostly in the areas belongs to them (the redraw itself). `skip` keeps changes out (frame changes shared by
- * many sheets). `rest` / `regions` are what stays a difference of its own.
- */
-export function findCircuitChangeAreas(changes: readonly CircuitTextChange[], regions: readonly CircuitGraphicRegion[], skip: (change: CircuitTextChange) => boolean = () => false) {
-  const candidates = changes.filter(change => !skip(change));
-  const points = candidates.map(change => [change.before, change.after].filter((item): item is CircuitDiffText => Boolean(item)).map(center));
-  const parent = candidates.map((_, index) => index);
-  const root = (index: number) => { while (parent[index] !== index) { parent[index] = parent[parent[index]]; index = parent[index]; } return index; };
-  for (let i = 0; i < candidates.length; i++) for (let j = i + 1; j < candidates.length; j++) {
-    if (root(i) === root(j)) continue;
-    if (points[i].some(p => points[j].some(q => Math.abs(p.x - q.x) <= AREA_LINK && Math.abs(p.y - q.y) <= AREA_LINK && Math.hypot(p.x - q.x, p.y - q.y) <= AREA_LINK))) parent[root(i)] = root(j);
-  }
-  // A block moved farther than a string's own reach leaves its old place (strings only the baseline has there) and its
-  // new place (strings only the new version has) as two groups. They hold the same strings, so they are one block.
-  const members = new Map<number, number[]>();
-  candidates.forEach((_, index) => { const key = root(index); members.set(key, [...(members.get(key) ?? []), index]); });
-  const sizable = [...members.values()].filter(group => group.length >= 3);
-  const words = (group: number[], side: "before" | "after") => {
-    const map = new Map<string, number>();
-    for (const index of group) { const str = candidates[index][side]?.str; if (str) map.set(str, (map.get(str) ?? 0) + 1); }
-    return map;
-  };
-  const sides = sizable.map(group => ({ before: words(group, "before"), after: words(group, "after") }));
-  const shared = (from: Map<string, number>, to: Map<string, number>) => { let count = 0; for (const [str, times] of from) count += Math.min(times, to.get(str) ?? 0); return count; };
-  const total = (map: Map<string, number>) => [...map.values()].reduce((sum, times) => sum + times, 0);
-  for (let i = 0; i < sizable.length; i++) for (let j = i + 1; j < sizable.length; j++) {
-    for (const [from, to] of [[sides[i].before, sides[j].after], [sides[j].before, sides[i].after]] as const) {
-      const common = shared(from, to), fewer = Math.min(total(from), total(to));
-      if (common >= 3 && common >= fewer * 0.3) { parent[root(sizable[i][0])] = root(sizable[j][0]); break; }
-    }
-  }
-  const groups = new Map<number, CircuitTextChange[]>();
-  candidates.forEach((change, index) => { const key = root(index); groups.set(key, [...(groups.get(key) ?? []), change]); });
-  const areas: CircuitChangeArea[] = [...groups.values()].filter(group => group.length >= AREA_MIN).map(group => ({ changes: group, regions: [] }));
-  const grouped = new Set(areas.flatMap(area => area.changes));
-  const boxes = areas.map(area => boundsOf(area.changes.flatMap(change => [change.before, change.after]).filter((item): item is CircuitDiffText => Boolean(item)).map(itemBox)))
-    .map(box => box && pad(box, 0.01));
-  const loose: CircuitGraphicRegion[] = [];
-  for (const region of regions) {
-    const size = region.box.width * region.box.height, middle = { x: region.box.x + region.box.width / 2, y: region.box.y + region.box.height / 2 };
-    const shares = boxes.map(box => box ? overlapOf(box, region.box) : 0);
-    const inside = boxes.findIndex(box => box && middle.x >= box.x && middle.x <= box.x + box.width && middle.y >= box.y && middle.y <= box.y + box.height);
-    const best = shares.indexOf(Math.max(0, ...shares));
-    // Mostly inside the moved blocks (all of them together), or centred in one: the lines of that redraw.
-    if (inside >= 0) areas[inside].regions.push(region);
-    else if (best >= 0 && shares[best] > 0 && shares.reduce((sum, share) => sum + share, 0) >= size * 0.25) areas[best].regions.push(region);
-    else loose.push(region);
-  }
-  return { areas, rest: changes.filter(change => !grouped.has(change)), regions: loose };
-}
 
 const clip = (value: string, max = 180) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
 const textBox = (item: CircuitDiffText | undefined) => item ? pad({ x: item.x, y: item.y, width: Math.max(item.width, 0.006), height: Math.max(item.height, 0.006) }, 0.004) : null;
@@ -1671,11 +1618,13 @@ export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "te
 }
 /** Ends the title of a word or drawing difference the pins decided (pinsDecide): for reference, nothing to judge. */
 const PIN_CHECKED = "（接法照腳位比過）";
-/** Ends the title of a drawing difference on a page one drawing of which reads few words (said once by 判讀有問題). */
+/**
+ * Ended the title of a drawing difference on a page one drawing of which reads few words, in reports made before method 19;
+ * such differences are no longer listed (the page is said once by 判讀有問題).
+ */
 const SPARSE_PAGE = "（這一頁有一版的字讀不到）";
 const PIN_CHECKED_WORDS = "這段字不是位號，也不是任何一條線的線名（例如料號、備註）。這一頁兩版都照零件腳位讀得出來，接法已經一支一支比過，這段字不影響接法，列出來讓你知道，不用判定。";
 const PIN_CHECKED_DRAWING = "線或符號畫法不同。這一頁兩版都照零件腳位讀得出來，接法已經一支一支比過，有接錯會另外列出；這裡不影響接法，列出來讓你知道，不用判定。";
-const SPARSE_DRAWING = "這一頁有一版的字大多讀不到（見「判讀有問題」那一項），字變成的線條也會被當成圖形不同，所以這裡只列為參考。";
 /**
  * 以接法為準 (2026-12-02, owner: 「我不要那麼多大量要我自己判讀的…找找看有沒有什麼特別的方式」; schematics are compared as
  * netlists, not as pictures): on a page whose pins both drawings read, every pin of the parts both have is compared one by
@@ -1705,29 +1654,6 @@ function pinsDecide(diff: CircuitLocalPageDiff, view: PinView | null) {
     /** A rewritten, removed or added string with no Ref Des and no line name of either drawing in it. */
     word: (change: CircuitTextChange) => change.kind !== "moved" && !circuitWord(change.before) && !circuitWord(change.after),
   };
-}
-/**
- * Pin numbers that only moved (數字標示 N 的位置改變), on a page whose pins were compared one by one, away from every part only
- * one drawing has: the part was placed again and its numbers went with it (2026-12-02, cross-check on the user's riser
- * sheets: the screw sheet listed 35 of them to judge after the whole drawing shifted). Elsewhere each stays to check.
- */
-function splitMovedPinNumbers(changes: readonly CircuitTextChange[], decide: ReturnType<typeof pinsDecide>, redrawn = false) {
-  // On a sheet laid out again as a whole every number moved with its part; where a pin number sits says nothing there.
-  const quiet = changes.filter(change => change.checkPlacement === "terminal" && (redrawn || (decide !== null && decide.drawing(textBox(change.before), textBox(change.after)))));
-  return { quiet, check: changes.filter(change => !quiet.includes(change)) };
-}
-/** The sheet was laid out again as a whole and its pins could not be compared one by one. */
-const LAID_OUT_AGAIN = "（整頁重新排過）";
-/** Those pin numbers as one reference line for the page, with where each was and is. */
-function movedPinNumbersFinding(changes: readonly CircuitTextChange[], ending = PIN_CHECKED): (CircuitLocalFinding & { rank: number }) | null {
-  if (!changes.length) return null;
-  const sample = [...new Set(changes.map(change => collapse(change.before!.str)))].slice(0, 12).join("、");
-  return { rank: 7, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
-    title: clip(`${CIRCUIT_FOR_REFERENCE}${changes.length} 個腳號只是換了位置（${sample}）${ending}`, 280),
-    officialEvidence: clip(changes.map(change => `${change.before!.str}（${describeCircuitDiffPlace(change.before!)}）`).join("、"), 1900),
-    workingEvidence: clip(changes.map(change => `${change.after!.str}（${describeCircuitDiffPlace(change.after!)}）`).join("、"), 1900),
-    suggestion: ending === PIN_CHECKED ? "零件重新擺過，腳號跟著移動；每支腳接到哪裡已經照腳位一支一支比過，這不是線路改了。"
-      : "整頁重新排過，零件和腳號都跟著移動，腳號的位置不能拿來比；這一頁的零件、線名與數值另外照內容比對。", officialBox: null, workingBox: null };
 }
 /** A finding turned into a reference line: listed and boxed as before, nothing to judge, never counted. */
 const quieted = <T extends CircuitLocalFinding>(finding: T, ending: string, suggestion: string): T =>
@@ -1791,9 +1717,10 @@ function labelPlacementFinding(change: CircuitTextChange): CircuitLocalFinding {
       location: describeCircuitDiffPlace(candidate), officialEvidence: clip(evidence(change.before), 1900), workingEvidence: clip(evidence(change.after), 1900),
       suggestion: "請查看框內字元是否屬於同一個零件編號，或分別標示零件與接腳。", officialBox: textBox(change.before), workingBox: textBox(change.after) };
   }
+  // Two labels exchanged at the same places (pin numbers 1 and 2 of a part): what is printed at each place changed.
   const old = change.before!, next = change.after!;
   return { category: "label-name", priority: "medium", certainty: "unclear",
-    title: clip(change.checkPlacement === "swap" ? `同一位置的標示互換：${old.str} → ${next.str}` : `數字標示 ${old.str} 的位置改變`, 280),
+    title: clip(`同一位置的標示互換：${old.str} → ${next.str}`, 280),
     location: describeCircuitDiffPlace(next), officialEvidence: clip(`${old.str}（${describeCircuitDiffPlace(old)}）`, 1900),
     workingEvidence: clip(`${next.str}（${describeCircuitDiffPlace(next)}）`, 1900),
     suggestion: "請比較兩個框旁的線段與接腳，確認標示對應的位置。", officialBox: textBox(old), workingBox: textBox(next) };
@@ -1829,13 +1756,11 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   const holding = partHolding(diff), partWords = new Map<string, { base: string[]; work: string[] }>(), renamedWords: RenamedWord[] = [];
   // A drawing reading far fewer words than the other: that one finding (判讀有問題) stands for the other's words.
   const sparse = circuitSparseSide(diff), decide = pinsDecide(diff, view);
-  const placement = splitMovedPinNumbers(diff.textChanges.filter(change => change.checkPlacement), decide, diff.redrawn === "layout");
-  for (const change of placement.check) {
+  // Pin numbers exchanged at the same pins, a Ref Des split across text runs (a pin number that only moved is not compared).
+  for (const change of diff.textChanges.filter(change => change.checkPlacement)) {
     counts[change.kind]++;
     findings.push({ ...labelPlacementFinding(change), rank: 1, own: true });
   }
-  const movedPins = movedPinNumbersFinding(placement.quiet, decide ? PIN_CHECKED : LAID_OUT_AGAIN);
-  if (movedPins) findings.push({ ...movedPins, own: false });
   for (const change of diff.contentChanges ?? []) {
     if (change.value) continue;
     if (change.frame) { frames.push(change); continue; }
@@ -1876,10 +1801,10 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       suggestion: "放大兩邊的框，比對線段、接點和符號。",
       officialBox: region.unregistered && !region.base ? null : region.baseBox ?? region.box,
       workingBox: region.unregistered && !region.work ? null : region.box };
-    // The pins decide the wiring here, or one drawing's words are lines: for reference, nothing to judge.
+    // The pins decide the wiring here: for reference, nothing to judge. One drawing's words are lines: the page is looked
+    // at once as a whole (判讀有問題), not spot by spot again.
     if (decide?.drawing(finding.officialBox, finding.workingBox)) findings.push({ ...quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING), rank: 7, own: false });
-    else if (sparse) findings.push({ ...quieted(finding, SPARSE_PAGE, SPARSE_DRAWING), rank: 7, own: false });
-    else { counts.graphic++; findings.push(finding); }
+    else if (!sparse) { counts.graphic++; findings.push(finding); }
   }
   if (others.length) {
     const sample = others.slice(0, 8).map(change => `${change.token}（只在${change.side === "base" ? "基準版" : "比對版"}）`).join("、");
@@ -1920,94 +1845,9 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
 }
 
 /**
- * One moved or redrawn block as findings: the block itself (one finding, both sides boxed), and every Ref Des and net
- * name it has more of on one side, compared by name inside the block. Strings that only moved cancel out; a name one side
- * lacks keeps a finding of its own (renamed when one string was rewritten in place), one the other side still has on the
- * page or on another sheet is listed low. Values, pin names and notes are named in the block's evidence.
- */
-function summarizeArea(area: CircuitChangeArea, diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null, view?: PinView | null): Array<CircuitLocalFinding & { rank: number }> {
-  type Entry = { count: number; item: CircuitDiffText; type: CircuitContentType };
-  const befores = area.changes.flatMap(change => change.before ? [change.before] : []), afters = area.changes.flatMap(change => change.after ? [change.after] : []);
-  const tally = (items: readonly CircuitDiffText[]) => {
-    const map = new Map<string, Entry>();
-    for (const item of items) for (const word of collapse(item.str).split(" ")) {
-      const name = circuitNameKey(word);
-      if (!name) continue;
-      const token = name.key, type = name.type, entry = map.get(token);
-      if (entry) entry.count++; else map.set(token, { count: 1, item, type });
-    }
-    return map;
-  };
-  const base = tally(befores), work = tally(afters);
-  const extra = new Map<string, { side: "base" | "work"; count: number; entry: Entry }>(), others: string[] = [];
-  for (const token of new Set([...base.keys(), ...work.keys()])) {
-    const difference = (base.get(token)?.count ?? 0) - (work.get(token)?.count ?? 0);
-    if (!difference) continue;
-    const side = difference > 0 ? "base" : "work", entry = (side === "base" ? base : work).get(token)!;
-    if (entry.type === "other") others.push(`${token}（${side === "base" ? "基準版" : "比對版"}多 ${Math.abs(difference)}）`);
-    else extra.set(token, { side, count: Math.abs(difference), entry });
-  }
-  const findings: Array<CircuitLocalFinding & { rank: number }> = [];
-  // A string rewritten in place whose only named difference is one name for another: one rename, not two lines.
-  for (const change of area.changes) {
-    if (change.kind !== "changed") continue;
-    const gone = collapse(change.before!.str).split(" ").map(word => circuitNameKey(word)?.key ?? "").filter(token => extra.get(token)?.side === "base");
-    const came = collapse(change.after!.str).split(" ").map(word => circuitNameKey(word)?.key ?? "").filter(token => extra.get(token)?.side === "work");
-    if (gone.length !== 1 || came.length !== 1 || extra.get(gone[0])!.count !== 1 || extra.get(came[0])!.count !== 1) continue;
-    // The same line under another name (the pins show it): listed with the page's renamed lines, not as a change.
-    if (extra.get(gone[0])!.entry.type === "net" && extra.get(came[0])!.entry.type === "net" && view?.samePair(gone[0], came[0])) { extra.delete(gone[0]); extra.delete(came[0]); continue; }
-    const category = classifyCircuitDiffText(change.after!.str), part = partRefRewrite(diff, change.before!, change.after!);
-    findings.push({ rank: 0, category, priority: "high", certainty: "suspected", title: clip(`${part ? "位號改了" : "字改了"}：${change.before!.str} → ${change.after!.str}`, 280), location: describeCircuitDiffPlace(change.after!),
-      officialEvidence: clip(change.before!.str, 1900), workingEvidence: clip(change.after!.str, 1900), suggestion: part ? PART_REF_NOTE : "這一塊被搬走或重畫，這個名字也換了。是你要改的嗎？不是的話，就是改錯了。", officialBox: textBox(change.before), workingBox: textBox(change.after) });
-    extra.delete(gone[0]); extra.delete(came[0]);
-  }
-  for (const [token, { side, count, entry }] of extra) {
-    if (entry.type === "net" && view?.explained(side, token)) continue;
-    const place = describeCircuitDiffPlace(entry.item), box = textBox(entry.item), category: CircuitDiffCategory = entry.type === "refdes" ? "label-name" : "net-name";
-    const onPage = (side === "base" ? diff.contents?.work : diff.contents?.base)?.includes(token) ?? false;
-    const otherPages = onPage ? [] : (side === "base" ? cross?.work : cross?.base)?.get(token)?.filter(page => page !== (side === "base" ? diff.pages?.work : diff.pages?.base)) ?? [];
-    const boxes = { officialBox: side === "base" ? box : null, workingBox: side === "work" ? box : null };
-    if (onPage || otherPages.length) {
-      const moved = onAnotherSheet(side, token, otherPages);
-      findings.push({ rank: onPage ? 6 : 2, category, priority: onPage ? "low" : "medium", certainty: "unclear", location: place, ...boxes,
-        title: clip(onPage ? `${CIRCUIT_FOR_REFERENCE}${token} 在這一塊畫的次數不一樣（兩版這一頁都有）` : moved.title, 280),
-        officialEvidence: side === "base" ? `${token}（${place}）` : onPage ? `基準版這一頁其他地方有 ${token}` : `基準版在第 ${otherPages.slice(0, 3).join("、")} 頁`,
-        workingEvidence: side === "work" ? `${token}（${place}）` : onPage ? `比對版這一頁其他地方有 ${token}` : `比對版在第 ${otherPages.slice(0, 3).join("、")} 頁`,
-        suggestion: onPage ? `兩版都有 ${token}，只是這一塊畫的次數不一樣（重畫時常常會這樣）。確認它接到一樣的腳位就好。` : moved.suggestion });
-      continue;
-    }
-    const words = onlyOnOneSide(side, entry.type, token, count), partial = unreadAcross(cross, side);
-    findings.push({ rank: entry.type === "refdes" ? 0 : 1, category, priority: entry.type === "refdes" ? "high" : "medium", certainty: partial ? "unclear" : "suspected", location: place, ...boxes,
-      title: clip(`${words.title}${partial ? PARTIAL_NOTE : ""}`, 280),
-      officialEvidence: side === "base" ? `${token}（${place}）` : `基準版這一頁的可讀文字未找到 ${token}`,
-      workingEvidence: side === "work" ? `${token}（${place}）` : `比對版這一頁的可讀文字未找到 ${token}`,
-      suggestion: partial ? `${words.suggestion}${PARTIAL_HINT}` : words.suggestion });
-  }
-  const rewrites = area.changes.filter(change => change.kind === "changed").map(change => `${change.before!.str} → ${change.after!.str}`);
-  const sideBox = (items: readonly CircuitDiffText[], ink: "base" | "work") => {
-    const bounds = boundsOf([...items.map(itemBox), ...area.regions.filter(region => region[ink]).map(region => region.box)]);
-    return bounds && pad(bounds, 0.004);
-  };
-  const officialBox = sideBox(befores, "base"), workingBox = sideBox(afters, "work");
-  const named = findings.filter(item => item.rank < 6).length;
-  const evidence = (items: readonly CircuitDiffText[], label: string, side: "base" | "work") => {
-    const extraOthers = others.filter(word => word.includes(side === "base" ? "基準版多" : "比對版多"));
-    return clip([`${label}有 ${items.length} 段字換了位置${area.regions.some(region => region[side]) ? "，線也畫得不一樣" : ""}`,
-      extraOthers.length ? `只在這一邊的其他字：${extraOthers.slice(0, 12).join("、")}` : "",
-      side === "work" && rewrites.length ? `同一個位置改寫的字：${rewrites.slice(0, 8).join("、")}` : ""].filter(Boolean).join("；"), 1900);
-  };
-  findings.push({ rank: 3, category: "connectivity", priority: "medium", certainty: "unclear", location: officialBox ?? workingBox ? describeCircuitDiffPlace((officialBox ?? workingBox)!) : "這一頁",
-    title: clip(`這一塊整個搬走或重畫了：${area.changes.length} 段字的位置不一樣，${named ? `有 ${named} 個零件或線路名稱只在一邊（另外列出）` : "零件和線路名稱都一樣"}`, 280),
-    officialEvidence: evidence(befores, "基準版這一塊", "base"), workingEvidence: evidence(afters, "比對版這一塊", "work"),
-    suggestion: "這一塊被搬走或重畫，所以很多字的位置都變了。零件編號和線路名稱都已經一個一個比過（只在一邊的另外列出）。請把兩版放大，看線有沒有接到一樣的地方。",
-    officialBox, workingBox });
-  return findings;
-}
-
-/**
  * The differences of one page as findings a person can check, most telling first; at most `limit`. A redrawn page is
- * summarised by content (summarizeRedrawn); `cross` tells which sheets of each PDF hold every Ref Des and net name.
- * A moved or redrawn block of an otherwise unchanged page is one finding plus its named differences (summarizeArea).
+ * summarised by content (summarizeRedrawn); `cross` tells which sheets of each PDF hold every Ref Des and net name. The
+ * words of every page are compared by content, never by where they sit (contentOnlyText).
  */
 export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const diff = withoutPartAttributes(read);
@@ -2037,13 +1877,55 @@ function withoutPartAttributes(diff: CircuitLocalPageDiff): CircuitLocalPageDiff
     const before = words(change.before), after = words(change.after);
     return (!before.length && !after.length) || (change.kind === "changed" && before.length > 0 && before.join(" ") === after.join(" "));
   };
-  const textChanges = repairMovedWords(diff.textChanges.filter(change => !onlyAttributes(change)));
+  const { changes: textChanges, moved: movedText } = contentOnlyText(repairMovedWords(diff.textChanges.filter(change => !onlyAttributes(change))));
   const contentChanges = diff.contentChanges?.filter(change => !isCircuitPartAttribute(change.token));
   // A speck under about a point each way is the renderer's, not a drawing difference (nine such boxes, some half a point
   // across, on one page of the user's riser sheet in the cross-check with another AI, 2026-12-02).
   const regions = diff.regions.filter(region => Math.max(region.box.width, region.box.height) >= SPECK);
   return textChanges.length === diff.textChanges.length && textChanges.every((change, index) => change === diff.textChanges[index]) && contentChanges?.length === diff.contentChanges?.length && regions.length === diff.regions.length
-    ? diff : { ...diff, textChanges, regions, ...(contentChanges ? { contentChanges } : {}) };
+    ? diff : { ...diff, textChanges, regions, ...(movedText.length ? { movedText } : {}), ...(contentChanges ? { contentChanges } : {}) };
+}
+
+/**
+ * 文字只比內容 (owner 2026-12-02: 「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」): the words of a page are compared
+ * as a bag. A string is a difference only when one drawing prints it more often than the other (a value or part written
+ * another way counts as the same, circuitLabelKey); a word that moved, however far, and a rewrite that only traded places
+ * with words the other drawing also prints are not differences. What stays keeps where it is, for boxing. Pin numbers
+ * exchanged at the same pins and a Ref Des split across text runs are checks of their own and stay; a pin number that only
+ * moved does not. `moved`: the changes left out, every one of whose strings only changed place.
+ */
+function contentOnlyText(changes: readonly CircuitTextChange[]): { changes: CircuitTextChange[]; moved: CircuitTextChange[] } {
+  const own = (change: CircuitTextChange) => change.checkPlacement === "swap" || change.checkPlacement === "inferred-ref";
+  const key = (item: CircuitDiffText) => textKey(collapse(item.str));
+  // How many more times the reference prints each string than the checked drawing (negative: fewer times).
+  const surplus = new Map<string, number>();
+  for (const change of changes) {
+    if (own(change)) continue;
+    if (change.before) surplus.set(key(change.before), (surplus.get(key(change.before)) ?? 0) + 1);
+    if (change.after) surplus.set(key(change.after), (surplus.get(key(change.after)) ?? 0) - 1);
+  }
+  // One string of the side given (+1 the reference, -1 the checked drawing) that the other side does not print as often.
+  const take = (item: CircuitDiffText | undefined, side: 1 | -1) => {
+    if (!item) return false;
+    const at = key(item), left = surplus.get(at) ?? 0;
+    if (left * side <= 0) return false;
+    surplus.set(at, left - side);
+    return true;
+  };
+  // Rewrites first: a string rewritten in place stays one rewrite when both of its strings really differ.
+  const rank = (change: CircuitTextChange) => change.kind === "changed" ? 0 : change.kind === "moved" ? 2 : 1;
+  const decided = new Map<CircuitTextChange, CircuitTextChange | null>();
+  const moved: CircuitTextChange[] = [];
+  for (const change of [...changes].sort((left, right) => rank(left) - rank(right))) {
+    if (own(change)) { decided.set(change, change); continue; }
+    const before = change.kind !== "moved" && take(change.before, 1), after = change.kind !== "moved" && take(change.after, -1);
+    // What only changed place, of this change (its strings that the other side prints as often).
+    const gone = change.before && !before ? change.before : undefined, come = change.after && !after ? change.after : undefined;
+    if (gone || come) moved.push({ kind: "moved", ...(gone ? { before: gone } : {}), ...(come ? { after: come } : {}) });
+    // A rewrite of which only one string differs is that string removed or added; a string kept as it was stays the same object.
+    decided.set(change, before && after ? change : before ? (change.after ? { kind: "removed", before: change.before } : change) : after ? (change.before ? { kind: "added", after: change.after } : change) : null);
+  }
+  return { changes: changes.flatMap(change => { const kept = decided.get(change); return kept ? [kept] : []; }), moved };
 }
 /** A drawing difference smaller than this each way (a fraction of the page, about a point) is not listed. */
 const SPECK = 0.0015;
@@ -2313,13 +2195,19 @@ function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommon
   if (residual.length) {
     const summary = summarizeDrawingChanges({ ...diff, regions: diff.regions.filter(region => !region.paintOnly) }, common, limit, cross);
     const decide = pinsDecide(diff, pinView(diff, cross)), sparse = circuitSparseSide(diff);
-    const shown: CircuitLocalFinding[] = residual.map(region => ({
+    // One look per place (owner 2026-12-02: 「你就不要給我重複比對」): where a line, a word or a part is already listed, the
+    // same spot's paint is not listed again as 「框內影像不同」; on a page one drawing has as a picture of its words, the page
+    // is looked at once as a whole (判讀有問題).
+    const listedBoxes = [...summary.findings, ...summary.additionalFindings].flatMap(finding => [finding.officialBox, finding.workingBox]).filter((box): box is CircuitCropRect => Boolean(box));
+    const listedHere = (region: CircuitGraphicRegion) => [region.box, region.baseBox].some(box => box && listedBoxes.some(other => overlapOf(pad(box, 0.003), other) > 0));
+    const fresh = sparse ? [] : residual.filter(region => !listedHere(region));
+    const shown: CircuitLocalFinding[] = fresh.map(region => ({
       category: "connectivity", priority: "medium", certainty: "unclear", title: "框內影像不同，請核對符號、線條與顏色",
       location: describeCircuitDiffPlace(region.box), officialEvidence: "此區與比對版的影像不同", workingEvidence: "此區與基準版的影像不同",
       suggestion: "放大框內筆畫，確認是否改了符號、接點或標示。", officialBox: region.baseBox ?? region.box, workingBox: region.box,
     }));
-    // Where the pins decide the wiring (or one drawing's words are lines), an image difference is for reference only.
-    const quietImage = (finding: CircuitLocalFinding) => decide?.drawing(finding.officialBox, finding.workingBox) ? quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING) : sparse ? quieted(finding, SPARSE_PAGE, SPARSE_DRAWING) : null;
+    // Where the pins decide the wiring, an image difference is for reference only.
+    const quietImage = (finding: CircuitLocalFinding) => decide?.drawing(finding.officialBox, finding.workingBox) ? quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING) : null;
     const quietImages = shown.flatMap(finding => { const quiet = quietImage(finding); return quiet ? [quiet] : []; });
     const appearance = shown.filter(finding => !quietImage(finding));
     const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding));
@@ -2332,7 +2220,9 @@ function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommon
       own: summary.own + appearance.length, findings: listed.findings,
       additionalFindings: [...listed.additionalFindings, ...summary.additionalFindings], omitted: summary.omitted + listed.omitted };
   }
-  return summarizeDrawingChanges(diff, common, limit, cross);
+  const summary = summarizeDrawingChanges(diff, common, limit, cross);
+  const nudged = summary.findings.length ? null : nudgedPaintFinding(diff);
+  return nudged ? { ...summary, findings: [nudged], common: summary.common + 1 } : summary;
 }
 
 function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitCommonChanges | null | undefined, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
@@ -2358,8 +2248,20 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   const nudged = diff.regions.filter(region => !titleRegions.includes(region) && region.kind === "nudged");
   // Sheet numbers beside off-page names, and captions or notes of plain words: one reference line each kind, not compared one by one.
   const sheetNumbers = diff.textChanges.filter(change => !titleChanges.includes(change)).flatMap(change => { const sheet = sheetNumberChange(diff, change); return sheet ? [{ change, ...sheet }] : []; });
-  const notes = diff.textChanges.filter(change => !change.checkPlacement && change.kind !== "moved" && !titleChanges.includes(change) && (change.before ? noteWords(change.before) : true) && (change.after ? noteWords(change.after) : true));
-  const apart = new Set<CircuitTextChange>([...sheetNumbers.map(entry => entry.change), ...notes]);
+  // A note the PDF stores word by word is one phrase per line (notePhrases), compared with the other notes.
+  const phrased = notePhrases(diff.textChanges.filter(change => !titleChanges.includes(change)));
+  const notes = [...diff.textChanges.filter(change => !change.checkPlacement && change.kind !== "moved" && !titleChanges.includes(change) && !phrased.words.has(change) && (change.before ? noteWords(change.before) : true) && (change.after ? noteWords(change.after) : true)), ...phrased.phrases];
+  // A line name both pages print, one of them more often (a power label drawn once more): no line only one side has.
+  const extraPrints = new Map<string, { name: string; side: "base" | "work"; items: CircuitDiffText[] }>(), printedMore = new Set<CircuitTextChange>();
+  for (const change of diff.textChanges) {
+    if (change.checkPlacement || change.kind === "changed" || change.kind === "moved" || titleChanges.includes(change) || isCircuitCommonChange(change, common)) continue;
+    const item = (change.before ?? change.after)!, words = collapse(item.str).split(" "), name = words.length === 1 ? circuitNameKey(words[0]) : null;
+    const side = change.before ? "base" as const : "work" as const, other = side === "base" ? diff.contents?.work : diff.contents?.base;
+    if (!name || name.type !== "net" || !other?.includes(name.key)) continue;
+    const entry = extraPrints.get(`${side}:${name.key}`) ?? { name: words[0], side, items: [] };
+    entry.items.push(item); extraPrints.set(`${side}:${name.key}`, entry); printedMore.add(change);
+  }
+  const apart = new Set<CircuitTextChange>([...sheetNumbers.map(entry => entry.change), ...notes, ...phrased.words, ...printedMore]);
   const textChanges = diff.textChanges.filter(change => !titleChanges.includes(change) && !apart.has(change)), regions = diff.regions.filter(region => !titleRegions.includes(region) && !region.kind);
   const counts = { changed: 0, removed: 0, added: 0, moved: 0, graphic: regions.length };
   // A value label or not-fitted mark that a part-by-part change already shows (the same label, at the same place) is said
@@ -2367,26 +2269,21 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   // (2026-11-25: one named 9.1K → 4.7K hid the other three of sheet 22).
   const sameLabel = (left?: CircuitDiffText, right?: CircuitDiffText) => Boolean(left && right) && Math.abs(left!.x - right!.x) < 1e-6 && Math.abs(left!.y - right!.y) < 1e-6 && collapse(left!.str) === collapse(right!.str);
   const explainedText = (change: CircuitTextChange) => change.kind !== "moved" && (diff.valueChanges ?? []).some(value => sameLabel(change.before, value.baseItem) || sameLabel(change.after, value.workItem));
-  // Blocks moved or redrawn as a whole: one finding each, compared by name (summarizeArea), counted like any text change.
+  // The words are compared by content (contentOnlyText): every string left here differs, wherever it sits. A block of the
+  // sheet whose words moved is no longer one 「這一塊整個搬走或重畫了」 line: where words sit is not compared (owner
+  // 2026-12-02); its lines that differ are drawing differences like any other.
   const placement = textChanges.filter(change => change.checkPlacement);
-  const grouping = findCircuitChangeAreas(textChanges.filter(change => !change.checkPlacement && (change.kind === "moved" || !explainedText(change))), regions, change => isCircuitCommonChange(change, common));
-  for (const change of grouping.areas.flatMap(area => area.changes)) counts[change.kind]++;
+  const grouping = { rest: textChanges.filter(change => !change.checkPlacement && change.kind !== "moved" && !explainedText(change)), regions };
   const order: Record<CircuitTextChangeKind, number> = { changed: 0, removed: 1, added: 2, moved: 4 };
-  // A string that only moved is the same text in another place: not a change of the circuit by itself (a wire that moved
-  // with it is a drawing difference of its own). One reference line, never counted (2026-11-25: grid letters, pin numbers
-  // and a cover title listed one by one on the real E1.S pair).
-  const movedOnly = grouping.rest.filter(change => change.kind === "moved" && !isCircuitCommonChange(change, common));
   // A pin name shown on one side only (IO, GND, K, A on a diode another library draws with its pin names): part of a symbol
   // drawn another way, whose lines are listed as a drawing difference; never a difference of its own (2026-11-25).
-  const PIN_WORD = /^(IO\d*|GND|NC|VCC|VDD|VSS|K|A|G|S|D|B|C|E|IN|OUT|EN|PG|FB|SW|LX|BST|VIN|VOUT|[1-9]\d?)$/;
   const pinNames = grouping.rest.filter(change => (change.kind === "added" || change.kind === "removed") && !isCircuitCommonChange(change, common) && PIN_WORD.test(collapse((change.after ?? change.before)!.str)));
-  movedOnly.push(...pinNames);
   // The words a renamed line explains: where its names are printed, for boxing that line (renamedLinesFindings).
-  const renamedWords: RenamedWord[] = grouping.rest.filter(change => change.kind !== "moved" && renamedChange(change)).map(change => ({ base: change.before, work: change.after }));
+  const renamedWords: RenamedWord[] = grouping.rest.filter(change => renamedChange(change)).map(change => ({ base: change.before, work: change.after }));
   // Words printed inside a part (its pin names, IN_A1 against INA1): the part's own, compared by its pins; one line per part.
   const holding = partHolding(diff), partWords = new Map<string, { base: string[]; work: string[] }>(), inPart = new Set<CircuitTextChange>();
   for (const change of grouping.rest) {
-    if (change.kind === "moved" || movedOnly.includes(change) || renamedChange(change)) continue;
+    if (pinNames.includes(change) || renamedChange(change)) continue;
     const base = change.before ? holding("base", change.before) : null, work = change.after ? holding("work", change.after) : null;
     if ((change.before && !base) || (change.after && !work)) continue;
     const words = partWords.get((base ?? work)!) ?? { base: [], work: [] };
@@ -2398,7 +2295,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   // A drawing reading far fewer words than the other: that one finding (判讀有問題) stands for the other's words.
   const sparse = circuitSparseSide(diff), unread = (change: CircuitTextChange) => sparse !== null && change.kind === (sparse === "work" ? "removed" : "added");
   const decide = pinsDecide(diff, view);
-  const listedChanges = grouping.rest.filter(change => !movedOnly.includes(change) && !renamedChange(change) && !inPart.has(change) && !unread(change));
+  const listedChanges = grouping.rest.filter(change => !pinNames.includes(change) && !renamedChange(change) && !inPart.has(change) && !unread(change));
   const quiet = new Set(listedChanges.filter(change => decide && !isCircuitCommonChange(change, common) && decide.word(change)));
   const findings: Array<CircuitLocalFinding & { rank: number; shared: boolean }> = listedChanges.map(change => {
     const shared = isCircuitCommonChange(change, common);
@@ -2416,7 +2313,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
     }
     // A part or line name only one side prints here, while the other PDF has pages not read: it may be on one of them.
     const single = (item?: CircuitDiffText) => { const words = item ? collapse(item.str).split(" ") : []; const name = words.length === 1 ? circuitNameKey(words[0]) : null; return Boolean(name && name.type !== "other"); };
-    if (change.kind !== "moved" && !shared && single(change.before ?? change.after) && unreadAcross(cross, change.before ? "base" : "work")) {
+    if (!shared && single(change.before ?? change.after) && unreadAcross(cross, change.before ? "base" : "work")) {
       const name = collapse((change.before ?? change.after)!.str);
       return { rank, shared, category, priority: "medium" as const, certainty: "unclear" as const, title: clip(`${change.before ? "比對版少了" : "比對版多了"}：${name}${PARTIAL_NOTE}`, 280), location: place,
         officialEvidence: change.before ? clip(name, 1900) : "基準版這裡沒有這段字", workingEvidence: change.after ? clip(name, 1900) : "比對版這裡沒有這段字",
@@ -2425,35 +2322,24 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
     }
     if (change.kind === "removed") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版少了：${change.before!.str}`), location: place,
       officialEvidence: clip(change.before!.str, 1900), workingEvidence: "比對版這裡沒有這段字", suggestion: shared ? COMMON_NOTE : "基準版這裡有這段字，比對版拿掉了。是故意拿掉的嗎？不是的話，就是漏畫了。", officialBox: textBox(change.before), workingBox: null };
-    if (change.kind === "added") return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版多了：${change.after!.str}`), location: place,
-      officialEvidence: "基準版這裡沒有這段字", workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : "比對版多了這段字。確認字寫對、位置放對。", officialBox: null, workingBox: textBox(change.after) };
-    return { rank, shared, category, priority: "low" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`換了位置：${change.after!.str}`), location: place,
-      officialEvidence: `${clip(change.before!.str, 1800)}（${describeCircuitDiffPlace(change.before!)}）`, workingEvidence: `${clip(change.after!.str, 1800)}（${place}）`, suggestion: shared ? COMMON_NOTE : "字一樣，只是換了位置（通常是圖重新排過）。看看旁邊的線有沒有一起接好。", officialBox: textBox(change.before), workingBox: textBox(change.after) };
+    // What is left is a string only the checked drawing prints (the words are compared by content, never by place).
+    return { rank, shared, category, priority: shared ? "low" as const : "medium" as const, certainty: shared ? "unclear" as const : "suspected" as const, title: title(`比對版多了：${change.after!.str}`), location: place,
+      officialEvidence: "基準版這裡沒有這段字", workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : "比對版多了這段字。確認字寫對。", officialBox: null, workingBox: textBox(change.after) };
   }).map((finding, index) => quiet.has(listedChanges[index]) ? { ...quieted(finding, PIN_CHECKED, PIN_CHECKED_WORDS), rank: 6, shared: true } : finding);
   for (const finding of valueFindings(diff.valueChanges ?? [])) { counts.changed++; findings.push({ ...finding, shared: false }); }
   for (const { own: _own, ...finding } of pairValueFindings(diff)) { counts.changed++; findings.push({ ...finding, shared: false }); }
   // A label a text finding above already shows (rewritten, removed or added in place) is not counted a second time.
-  const shown = grouping.rest.filter(change => change.kind !== "moved" && !movedOnly.includes(change)).flatMap(change => [change.before, change.after]);
+  const shown = grouping.rest.filter(change => !pinNames.includes(change)).flatMap(change => [change.before, change.after]);
   for (const { own, ...finding } of valueCountFindings(diff, item => shown.some(other => sameLabel(other, item)))) { if (own) counts.changed++; findings.push({ ...finding, shared: !own }); }
-  const placed = splitMovedPinNumbers(placement, decide);
-  for (const change of placed.check) {
+  for (const change of placement) {
     counts[change.kind]++;
     findings.push({ ...labelPlacementFinding(change), rank: 1, shared: false });
   }
-  const movedPins = movedPinNumbersFinding(placed.quiet);
-  if (movedPins) findings.push({ ...movedPins, shared: true });
-  if (movedOnly.length) {
-    counts.moved += movedOnly.length;
-    const sample = movedOnly.slice(0, 12).map(change => (change.after ?? change.before)!.str);
-    findings.push({ rank: 6, shared: true, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
-      title: clip(`${CIRCUIT_FOR_REFERENCE}${movedOnly.length} 段字一樣，只是換了位置或是符號上的腳位名稱（${sample.slice(0, 6).join("、")}${movedOnly.length > 6 ? "…" : ""}）`, 280),
-      officialEvidence: clip(movedOnly.filter(change => change.before).map(change => `${change.before!.str}（${describeCircuitDiffPlace(change.before!)}）`).join("、") || "—", 1900),
-      workingEvidence: clip(movedOnly.filter(change => change.after).map(change => `${change.after!.str}（${describeCircuitDiffPlace(change.after!)}）`).join("、") || "—", 1900),
-      suggestion: "字的內容一樣，只是放的位置不同（圖重新排過、圖框位置不同）。這不是線路改了；線如果也畫得不一樣，會另外列出。", officialBox: null, workingBox: null });
-  }
-  // A block moved or redrawn as a whole is said once for reference; what it changed (a name only on one side) is counted on
-  // its own line (2026-11-25: consistent with redrawn sheets, where layout is never a difference by itself).
-  for (const area of grouping.areas) findings.push(...summarizeArea(area, diff, cross, view).map(finding => finding.rank === 3 ? { ...finding, title: clip(`${CIRCUIT_FOR_REFERENCE}${finding.title}`, 280), priority: "low" as const, shared: true } : { ...finding, shared: finding.rank >= 6 }));
+  const pinWords = pinNamesFinding(pinNames);
+  if (pinWords) findings.push({ ...pinWords, shared: true });
+  for (const entry of extraPrints.values()) findings.push({ ...extraPrintFinding(entry), rank: 6, shared: true });
+  const moved = movedTextFinding(diff);
+  if (moved) { counts.moved += movedWords(diff).length; findings.push({ ...moved, shared: true }); }
   if (marks.length) {
     const box = boundsOf(marks.map(region => region.box));
     findings.push({ rank: 6, shared: true, category: "connectivity", priority: "low", certainty: "unclear", location: box ? describeCircuitDiffPlace(box) : "這一頁",
@@ -2474,9 +2360,13 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       officialEvidence: "基準版的圖框位置", workingEvidence: "比對版的內容整片移了一點，圖框沒有跟著移",
       suggestion: "整頁的線路一起平移了一點，只有圖框（外框、格線字）留在原地，所以框線看起來不一樣。電路內容已經對齊比過。", officialBox: null, workingBox: null });
   }
+  // The lines of a block whose words moved together are that block's, moved or redrawn with it: one reference line each.
+  const blocks = movedBlocks(diff.movedText ?? []), blockLines = blocks.map(() => [] as CircuitGraphicRegion[]);
+  const looseRegions = grouping.regions.filter(region => { const at = blocks.findIndex(block => inBlock(block, region)); if (at < 0) return true; blockLines[at].push(region); return false; });
+  blocks.forEach((block, index) => { if (blockLines[index].length) findings.push({ ...movedBlockFinding(block, blockLines[index]), rank: 6, shared: true }); });
   // Drawing differences side by side are one place to look at, said once with how many spots it has.
   const clusters: Array<{ box: CircuitCropRect; regions: CircuitGraphicRegion[] }> = [];
-  for (const region of grouping.regions) {
+  for (const region of looseRegions) {
     const grown = { x: region.box.x - 0.03, y: region.box.y - 0.03, width: region.box.width + 0.06, height: region.box.height + 0.06 };
     const touching = clusters.filter(cluster => cluster.box.x <= grown.x + grown.width && grown.x <= cluster.box.x + cluster.box.width && cluster.box.y <= grown.y + grown.height && grown.y <= cluster.box.y + cluster.box.height);
     const merged = { box: boundsOf([region.box, ...touching.map(cluster => cluster.box)])!, regions: [region, ...touching.flatMap(cluster => cluster.regions)] };
@@ -2491,10 +2381,11 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       officialEvidence: region.base ? "基準版這裡多了一些線或圖形（看框起來的地方）" : "基準版這裡沒有這些線",
       workingEvidence: region.work ? "比對版這裡多了一些線或圖形（看框起來的地方）" : "比對版這裡沒有這些線",
       suggestion: region.faint ? "兩版這裡只差一點點，可能是多了或少了一個接點，或線長了、短了一點。請放大兩版看清楚。" : "字沒變，但線、接點或符號畫得不一樣。請把兩版放大，看線是不是接到一樣的地方。", officialBox, workingBox: box };
-    // The pins decide the wiring here, or one drawing's words are lines: for reference, nothing to judge.
+    // The pins decide the wiring here: for reference, nothing to judge. One drawing's words are lines (a picture of the
+    // words): the page is looked at once as a whole (判讀有問題), not compared again here spot by spot (owner 2026-12-02:
+    // 「有的是只有圖有的是只有文字，你就不要給我重複比對」).
     if (decide?.drawing(region.base ? officialBox : null, region.work ? box : null)) findings.push({ ...quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING), rank: 6, shared: true });
-    else if (sparse) findings.push({ ...quieted(finding, SPARSE_PAGE, SPARSE_DRAWING), rank: 6, shared: true });
-    else { counts.graphic++; findings.push(finding); }
+    else if (!sparse) { counts.graphic++; findings.push(finding); }
   }
   if (titleChanges.length || titleRegions.length) {
     const words = (side: "before" | "after") => [...new Set(titleChanges.flatMap(change => change[side] ? [change[side]!.str] : []))];
@@ -2520,7 +2411,144 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   merged.sort((left, right) => left.rank - right.rank);
   const listed = divideCircuitFindings(merged.map(({ rank: _rank, shared: _shared, ...finding }) => finding), limit);
   return { ...listed,
-    common: merged.filter(item => item.shared).length, own: merged.filter(item => !item.shared).length, counts, ...(grouping.areas.length ? { areas: grouping.areas.length } : {}) };
+    common: merged.filter(item => item.shared).length, own: merged.filter(item => !item.shared).length, counts };
+}
+
+/**
+ * Pin names printed on one side only (IO, GND, K on a diode another library draws with its pin names): one reference line
+ * for the page, with the names. They belong to a symbol drawn another way, whose lines are compared as a drawing.
+ */
+function pinNamesFinding(changes: readonly CircuitTextChange[]): (CircuitLocalFinding & { rank: number }) | null {
+  if (!changes.length) return null;
+  const said = changes.map(change => change.before ? `${collapse(change.before.str)}（只在基準版）` : `${collapse(change.after!.str)}（只在比對版）`);
+  return { rank: 6, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
+    title: clip(`${CIRCUIT_FOR_REFERENCE}符號上的腳位名稱或腳號只在一邊印 ${changes.length} 個（${said.slice(0, 6).join("、")}${said.length > 6 ? "…" : ""}）`, 280),
+    officialEvidence: clip(changes.filter(change => change.before).map(change => collapse(change.before!.str)).join("、") || "—", 1900),
+    workingEvidence: clip(changes.filter(change => change.after).map(change => collapse(change.after!.str)).join("、") || "—", 1900),
+    suggestion: "這些是零件符號上印的腳位名稱或腳號（IO、GND、K、1 這類），兩版用的符號寫法不同，不影響接線；符號的線畫得不一樣會另外列出。", officialBox: null, workingBox: null };
+}
+
+/**
+ * Words that only changed place: one line, not an error, with nothing boxed (owner 2026-12-02: 「文字比對你只需要比對他寫
+ * 的對不對？不需要給我去比他的位置」). It also says why the two pages do not paint the same pixels.
+ */
+function movedTextFinding(diff: CircuitLocalPageDiff): (CircuitLocalFinding & { rank: number }) | null {
+  const moved = movedWords(diff);
+  if (!moved.length) return null;
+  const sample = [...new Set(moved)];
+  return { rank: 8, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
+    title: `${CIRCUIT_NOT_AN_ERROR}${moved.length} 段字內容一樣，只是位置不同（文字只比內容，不比位置）`,
+    officialEvidence: "基準版這些字的內容和比對版一樣。", workingEvidence: clip(`比對版有 ${moved.length} 段字放在別的位置，內容一樣：${sample.slice(0, 20).join("、")}${sample.length > 20 ? "…" : ""}`, 1900),
+    suggestion: "文字只比寫的內容對不對，不比放在哪裡。字放的位置不同不是錯；線如果畫得不一樣，會另外列出。", officialBox: null, workingBox: null };
+}
+
+/** The strings of the checked drawing that only changed place. */
+const movedWords = (diff: CircuitLocalPageDiff) => (diff.movedText ?? []).flatMap(change => change.after ? [collapse(change.after.str)] : []);
+
+/** Strings of one block lie this close (fraction of the page): a block moved or redrawn chains through its own strings. */
+const AREA_LINK = 0.04;
+/** At least this many strings of a block moved together: the block was moved or redrawn, its lines with it. */
+const AREA_MIN = 8;
+/**
+ * The blocks of a page whose words moved together (2026-11-24, the user's MCU1 sheet: one redrawn MCU1G block put 40 marks
+ * on top of each other): words that only changed place, chained within AREA_LINK of each other through where they were and
+ * where they are, AREA_MIN or more. Boxed on each side where its words are there.
+ */
+function movedBlocks(moved: readonly CircuitTextChange[]): Array<{ base: CircuitCropRect | null; work: CircuitCropRect | null }> {
+  const points = moved.map(change => [change.before, change.after].filter((item): item is CircuitDiffText => Boolean(item)).map(center));
+  const parent = moved.map((_, index) => index);
+  const root = (index: number) => { while (parent[index] !== index) { parent[index] = parent[parent[index]]; index = parent[index]; } return index; };
+  for (let i = 0; i < moved.length; i++) for (let j = i + 1; j < moved.length; j++) {
+    if (root(i) !== root(j) && points[i].some(p => points[j].some(q => Math.hypot(p.x - q.x, p.y - q.y) <= AREA_LINK))) parent[root(i)] = root(j);
+  }
+  const groups = new Map<number, CircuitTextChange[]>();
+  moved.forEach((change, index) => { const key = root(index); groups.set(key, [...(groups.get(key) ?? []), change]); });
+  const side = (items: Array<CircuitDiffText | undefined>) => { const box = boundsOf(items.filter((item): item is CircuitDiffText => Boolean(item)).map(itemBox)); return box && pad(box, 0.01); };
+  return [...groups.values()].filter(group => group.length >= AREA_MIN).map(group => ({ base: side(group.map(change => change.before)), work: side(group.map(change => change.after)) }));
+}
+/**
+ * A drawing difference centred in a block whose words moved, or lying a quarter or more in it (the block's area from where
+ * it was to where it is): the block's own lines, moved or redrawn with it.
+ */
+const inBlock = (block: { base: CircuitCropRect | null; work: CircuitCropRect | null }, region: CircuitGraphicRegion) => {
+  const area = boundsOf([block.base, block.work].filter((box): box is CircuitCropRect => Boolean(box)));
+  if (!area) return false;
+  return [region.box, region.baseBox].some(box => box && (inside(area, { x: box.x + box.width / 2, y: box.y + box.height / 2 }) || overlapOf(area, box) >= 0.25 * box.width * box.height));
+};
+/** The lines of one block whose words moved: one reference line, boxed at the block on each side (2026-11-25, as for redrawn sheets). */
+function movedBlockFinding(block: { base: CircuitCropRect | null; work: CircuitCropRect | null }, regions: readonly CircuitGraphicRegion[]): CircuitLocalFinding {
+  const officialBox = boundsOf([...(block.base ? [block.base] : []), ...regions.filter(region => region.base).map(region => region.baseBox ?? region.box)]);
+  const workingBox = boundsOf([...(block.work ? [block.work] : []), ...regions.filter(region => region.work).map(region => region.box)]);
+  return { category: "connectivity", priority: "low", certainty: "unclear", location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+    title: `${CIRCUIT_FOR_REFERENCE}這一塊整塊搬到別的位置或重畫，線跟著不一樣（${regions.length} 處；字的內容照字比過）`,
+    officialEvidence: "基準版這一塊的線和字在框起來的地方。", workingEvidence: "比對版同一塊放在框起來的地方，線跟著搬或重畫。",
+    suggestion: "這一塊整塊換了位置，所以線在兩版不同的地方。字的內容已經照字比過（不比位置），只在一邊的字另外列出；要確認接線時，把兩版這一塊放大對照。",
+    officialBox: officialBox && pad(officialBox, 0.004), workingBox: workingBox && pad(workingBox, 0.004) };
+}
+
+/**
+ * Two pages that do not paint the same pixels, with nothing to list: what differs lies on the words (compared by content)
+ * or is a pixel's offset or a faint colour change of the lines (compareFullPaint `nudged`). Said once, not an error,
+ * nothing boxed, so the page is not left as 「尚未定位差異」.
+ */
+function nudgedPaintFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding | null {
+  const nudged = diff.fullPaint?.state === "different" ? diff.fullPaint.nudged : undefined;
+  if (!nudged) return null;
+  return { category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
+    // One wording whichever it was: which tiny spots land on a word can change from one drawing of the page to the next.
+    title: `${CIRCUIT_NOT_AN_ERROR}字的內容、線和符號都一樣，只差不到一個點的位置或很淡的顏色`,
+    officialEvidence: "基準版這一頁的內容和比對版一樣。", workingEvidence: nudged === "words" ? "比對版的字或線放的位置差一點點，內容一樣。" : "比對版的線差不到一個點，或顏色淡一點點。",
+    suggestion: "兩版整頁畫出來的點不完全一樣，但字的內容、線和符號都比過，沒有不同。", officialBox: null, workingBox: null };
+}
+
+/** A pin name or number printed on a symbol (IO, GND, K, A, 12): part of a symbol, never a word of a note. */
+const PIN_WORD = /^(IO\d*|GND|NC|VCC|VDD|VSS|K|A|G|S|D|B|C|E|IN|OUT|EN|PG|FB|SW|LX|BST|VIN|VOUT|[1-9]\d?)$/;
+/**
+ * Single plain words of one side (no Ref Des, line name or value) that sit next to each other on one line: a caption or note
+ * the PDF stores word by word (a note of eleven words listed as eleven 「比對版多了」 on the user's riser sheet, 2026-12-02).
+ * Two or more together are one phrase, compared with the other notes; a word alone stays a word.
+ */
+function notePhrases(changes: readonly CircuitTextChange[]): { words: Set<CircuitTextChange>; phrases: CircuitTextChange[] } {
+  const plain = (item?: CircuitDiffText) => {
+    const words = item ? collapse(item.str).split(" ") : [];
+    if (words.length !== 1 || !words[0]) return false;
+    const name = circuitNameKey(words[0]);
+    // A word of a sentence has a letter in it and is no pin name or number of a symbol.
+    return (!name || name.type === "other") && !isValueKey(circuitLabelKey(words[0])) && !PIN_WORD.test(words[0]) && /\p{L}/u.test(words[0]);
+  };
+  const words = new Set<CircuitTextChange>(), phrases: CircuitTextChange[] = [];
+  for (const side of ["before", "after"] as const) {
+    const items = changes.filter(change => !change.checkPlacement && change.kind === (side === "before" ? "removed" : "added") && plain(change[side]));
+    const parent = items.map((_, index) => index);
+    const root = (index: number) => { while (parent[index] !== index) { parent[index] = parent[parent[index]]; index = parent[index]; } return index; };
+    for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+      const a = items[i][side]!, b = items[j][side]!, height = Math.max(a.height, b.height, 0.004);
+      const oneLine = Math.abs(a.y + a.height / 2 - (b.y + b.height / 2)) <= height * 0.6, gap = Math.max(b.x - (a.x + a.width), a.x - (b.x + b.width));
+      if (oneLine && gap <= height * 2.5 && root(i) !== root(j)) parent[root(i)] = root(j);
+    }
+    const groups = new Map<number, CircuitTextChange[]>();
+    items.forEach((change, index) => { const key = root(index); groups.set(key, [...(groups.get(key) ?? []), change]); });
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const parts = group.map(change => change[side]!).sort((left, right) => left.x - right.x), box = boundsOf(parts.map(itemBox))!;
+      const phrase: CircuitDiffText = { str: parts.map(part => collapse(part.str)).join(" "), ...box };
+      phrases.push(side === "before" ? { kind: "removed", before: phrase } : { kind: "added", after: phrase });
+      for (const change of group) words.add(change);
+    }
+  }
+  return { words, phrases };
+}
+
+/** A line name both pages print, one of them more often: one reference line, boxed where the extra prints are. */
+function extraPrintFinding(entry: { name: string; side: "base" | "work"; items: CircuitDiffText[] }): CircuitLocalFinding {
+  const box = boundsOf(entry.items.map(itemBox)), here = entry.side === "base" ? "基準版" : "比對版";
+  const said = entry.items.map(item => describeCircuitDiffPlace(item)).join("、");
+  return { category: "net-name", priority: "low", certainty: "unclear", location: describeCircuitDiffPlace(entry.items[0]),
+    title: clip(`${CIRCUIT_FOR_REFERENCE}${entry.name} 這一頁兩版都有，${here}多印 ${entry.items.length} 次`, 280),
+    officialEvidence: entry.side === "base" ? clip(`${entry.name} 多印在：${said}`, 1900) : `基準版這一頁也有 ${entry.name}`,
+    workingEvidence: entry.side === "work" ? clip(`${entry.name} 多印在：${said}`, 1900) : `比對版這一頁也有 ${entry.name}`,
+    suggestion: "兩版這一頁都有這個線名，只是一版多印了幾次（例如多畫一個電源符號或線名）。名字一樣的線本來就接在一起；接法另外照腳位比。",
+    officialBox: entry.side === "base" && box ? pad(box, 0.004) : null, workingBox: entry.side === "work" && box ? pad(box, 0.004) : null };
 }
 
 /** Captions and notes of plain words added, removed or rewritten: one reference line for the page, each with its words. */
