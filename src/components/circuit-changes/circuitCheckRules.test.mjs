@@ -74,6 +74,8 @@ const TITLES = [
   ["同一位置的標示互換：13 → 14", "label-name", "unclear", "T1", "judge"],
   ["數字標示 12 的位置改變", "label-name", "unclear", "T1", "judge"],
   ["參考：35 個腳號只是換了位置（1、2、3）（接法照腳位比過）", "label-name", "unclear", "T1", "reference"],
+  ["參考：說明文字不一樣 1 段（POWER INPUT（只在比對版））", "label-name", "unclear", "T1", "reference"],
+  ["參考：13 個跨頁符號旁的頁碼改了（NET_A：3 → 8）", "net-name", "unclear", "N5", "reference"],
   ["兩版的線或符號不同", "connectivity", "suspected", "G1", "check"],
   ["比對版多了一段線或符號", "connectivity", "suspected", "G1", "check"],
   ["這裡的線或符號不一樣", "connectivity", "unclear", "G1", "check"],

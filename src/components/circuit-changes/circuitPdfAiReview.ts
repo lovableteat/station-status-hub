@@ -224,8 +224,12 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * Same: older reports stay until their page is compared again.
  * 17: a resistor or capacitor is compared by its Ref Des, its value and fitted or not only: package (0402), dielectric
  * (X7R), tolerance and a capacitor's voltage rating are never a difference (owner 2026-12-02). Same: older reports stay.
+ * 18: what a second cross-check with another AI showed (2026-12-02): a Ref Des printed again as a line label is no part
+ * left unread (a whole page was 「判讀有問題」 for it), arrow notes are no line names, one name gone from two places is one
+ * item, sheet numbers beside off-page names and captions of plain words are one reference line each, specks under a
+ * point are not listed. Same: older reports stay until their page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 17;
+export const CIRCUIT_LOCAL_METHOD = 18;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */

@@ -842,3 +842,18 @@ test("案例 46 一疊電阻上下只差 3.9 pt，編號同時壓到自己那列
     for (const [index, ref] of refs.entries()) assert.ok(lineOf(read, `${ref}.2`).includes(`U9.${index + 1}`), `${ref} is row ${index + 1} when drawn in the order ${order.join("")}: ${JSON.stringify(lineOf(read, `${ref}.2`))}`);
   }
 });
+
+test("案例 47 線用測試點的編號命名（線上印 TP 編號、測試點旁也印一次）：線上那個是名字，不是讀不到的零件，這一頁不算判讀有問題", () => {
+  // Cross-check with another AI, 2026-12-02 (the user's riser sheet): eight such labels made the page 「判讀有問題」, so
+  // nothing on it was compared by pins.
+  const k = netlist(), s = sheet();
+  ["R61", "R62", "R63"].forEach((ref, index) => {
+    const y = 100 + index * 30, r = s.resistor(ref, 300, y);
+    s.wire(r.right, [420, y]);
+    // The same number printed on the wire far from the part, as a line label.
+    s.word(ref, 380, y - 0.8, OWN.name);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 3, ROLES);
+  assert.equal(read.stats.refWords, read.stats.refsRead, `every number printed for a part went to it: ${JSON.stringify(read.stats)}`);
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+});

@@ -509,6 +509,7 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     blocks.set(index, block);
   }
   const owners = assignRefs(page.texts, refTexts, symbols, blocks, reach), takenRefs = new Set(owners.keys());
+  const takenWords = new Set([...takenRefs].map(index => page.texts[index].str.trim().toUpperCase()));
   // Free wire ends (off-page connectors, power symbols), for the names printed there.
   const freeEnds: Array<{ x: number; y: number; wire: number }> = [];
   // Only a pin of a part with a Ref Des closes a line's end: the stem of a ground or power symbol drawn in one ink with
@@ -616,7 +617,10 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     seenRefs.add(spot);
     if ((cx > page.width * 0.7 && cy > page.height * 0.82) || PINLESS.test(text.str.trim().toUpperCase())) return false;
     return !outlines.some(box => cx > box.x0 && cx < box.x1 && cy > box.y0 && cy < box.y1) && !pinGrid.near(cx, cy, Math.max(6, text.size * 1.6)).length;
-  });
+  // A Ref Des printed again where another print of it went to a part is a label of it (a line named after its test point,
+  // TP61 on the wire beside the connector pin and TP61 at the test point's circle, on the user's riser sheet): never a part
+  // missing its number. Eight such labels made that page 「判讀有問題」 (cross-check with another AI, 2026-12-02).
+  }).filter(({ text, index }) => takenRefs.has(index) || !takenWords.has(text.str.trim().toUpperCase()));
   // No-connect marks: a small cross centred on a pin's free end says the pin stays unconnected on purpose (2026-12-02,
   // owner: 「像是E9官方版應該打叉但我忘了，這個要檢查出來」). Each mark goes to the nearest pin end it sits on. A larger cross
   // on a pin's end (a sheet printing its marks bigger) counts too; readCrossedParts never takes such a one for not fitted.

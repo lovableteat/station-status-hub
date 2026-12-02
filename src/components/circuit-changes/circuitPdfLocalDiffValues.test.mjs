@@ -363,3 +363,29 @@ test("a name the page both loses and gains moved; a name never turns into a numb
   const laidOut = titles(page(terminals, { graphicsComparable: false, redrawn: "layout", contentChanges: [] }));
   assert.deepEqual(plain(laidOut.filter(title => /腳號|數字標示/.test(title))), ["參考：3 個腳號只是換了位置（1、2、3）（整頁重新排過）"]);
 });
+
+test("one name gone from two places is one item; sheet numbers, captions and specks are one reference line or none", () => {
+  // Cross-check with another AI on the user's riser sheets, 2026-12-02 (round 2 fixes).
+  const k = diffs();
+  const pinAt = (ref, pin, x, y) => ({ ref, pin, net: 1, box: { x, y, width: 0.01, height: 0.01 } });
+  const netlist = pins => ({ page: 3, roles: { wire: "#w", pin: "#p", body: "#b", name: null }, pins, names: [], stats: { wires: 1, pins: pins.length, parts: 1, unnamedParts: 0, unnumberedPins: 0, dots: 0 } });
+  const page = (textChanges, extra = {}) => ({ textComparable: true, graphicsComparable: true, sizeChanged: false, regions: [], textChanges, ...extra });
+  const titles = diff => k.summarizeCircuitLocalDiff(diff).findings.map(finding => finding.title);
+  // A test point's number and a wire label of the same name, both gone: one item.
+  const twice = titles(page([{ kind: "removed", before: item("TP91", 0.5, 0.4) }, { kind: "removed", before: item("TP91", 0.8, 0.4) }]));
+  assert.equal(twice.filter(title => title.includes("TP91")).length, 1, twice.join(" | "));
+  // Sheet numbers far from every pin: one reference line; a pin's own number stays to check.
+  const netlists = { base: netlist([pinAt("U1", "4", 0.6, 0.6)]), work: netlist([pinAt("U1", "4", 0.6, 0.6)]) };
+  const sheets = titles(page([{ kind: "changed", before: item("4", 0.2, 0.3, 0.003), after: item("8", 0.19, 0.3, 0.003) }, { kind: "changed", before: item("3,5", 0.2, 0.4, 0.006), after: item("3", 0.2, 0.4, 0.003) },
+    { kind: "changed", before: item("4", 0.605, 0.6, 0.003), after: item("8", 0.605, 0.6, 0.003) }], { netlists }));
+  assert.ok(sheets.includes("參考：2 個跨頁符號旁的頁碼改了（4 → 8、3,5 → 3）"), sheets.join(" | "));
+  assert.ok(sheets.includes("字改了：4 → 8"), "the number beside U1's pin is that pin's, still to check");
+  // A caption of plain words: one reference line, nothing to check.
+  const caption = titles(page([{ kind: "added", after: item("POWER INPUT STAGE", 0.1, 0.9, 0.08) }]));
+  assert.deepEqual(plain(caption), ["參考：說明文字不一樣 1 段（POWER INPUT STAGE（只在比對版））"]);
+  // A speck half a point across is not listed; a short line is.
+  const specks = titles(page([], { regions: [{ box: { x: 0.4, y: 0.4, width: 0.0004, height: 0.0005 }, base: true, work: true }, { box: { x: 0.5, y: 0.5, width: 0.0004, height: 0.012 }, base: false, work: true }] }));
+  assert.equal(specks.length, 1, specks.join(" | "));
+  // An arrow makes a note, never a line name.
+  assert.deepEqual(["GPIO7_X-->I2C_Y", "TX-->BOARD", "A<-B"].map(k.circuitTokenType), ["other", "other", "other"]);
+});
