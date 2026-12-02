@@ -2,7 +2,8 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { SpecFillModel } from "../material-requests/materialSpecFillService";
 import { CIRCUIT_PDF_MAX_PAGES, type CircuitCropRect } from "./circuitPdf";
 import { circuitCheckRulesPrompt, tagCircuitAiFinding } from "./circuitCheckRules";
-import { CIRCUIT_FOR_REFERENCE, circuitDiffWindows, describeCircuitDiffPlace, isCircuitPageIdentical, isCircuitReferenceFinding, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff, type CircuitLocalSummary } from "./circuitPdfLocalDiff";
+import { CIRCUIT_FOR_REFERENCE, circuitDiffWindows, describeCircuitDiffPlace, isCircuitPageIdentical, isCircuitPinExplainedFinding, isCircuitReferenceFinding, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff, type CircuitLocalSummary } from "./circuitPdfLocalDiff";
+import { circuitPairReadable } from "./circuitPdfNetlist";
 
 export interface CircuitPdfReviewPage { id: string; name: string; page: number; pdf: PDFDocumentProxy }
 export interface CircuitPdfAiReviewTarget { officialVersionId: string; workingVersionId: string; officialPage: number; workingPage: number }
@@ -211,8 +212,18 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * 14: 線路比對檢查規範 (2026-12-02): a Ref Des rewritten in place that both drawings read as a part's says 位號改了 (graded
  * 必須馬上修正); a part or line name not found while pages were left unread says so (需要判斷); a drawing difference only
  * the checked drawing has is boxed in the reference at the same place, moved by the drawings' shift. Listed again.
+ * 15: every renamed line is its own 不算錯 finding, boxed where each drawing prints its name (or at one of its pins), so the
+ * report crops each (2026-12-02, 「截圖最多300項我覺得不行必須全部因為N V要看全部」). It only adds detail: a method-14 report
+ * stays until its page is compared again (比對過的頁也重新比對), so an AI result of today is not replaced unasked.
+ * 16: a pin left open in both drawings with a no-connect mark (a small cross on its end) in one only is listed (C6, 2026-12-02,
+ * 「像是E9官方版應該打叉但我忘了，這個要檢查出來」). 以接法為準 (the same day, 「我不要那麼多大量要我自己判讀的」): where the
+ * pins of both drawings are read, words that are no Ref Des or line name and drawing differences are reference lines, the
+ * words inside a part are its pin names (one line per part), and a drawing reading far fewer words than the other is one
+ * finding. Value labels no part explains are listed one by one, each boxed, and a part whose value changed has its pair's
+ * other part (SCL / SDA, P / N) listed to check unless it changed too (the same day: 「另一側應該也會有一個」).
+ * Same: older reports stay until their page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 14;
+export const CIRCUIT_LOCAL_METHOD = 16;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
@@ -221,8 +232,18 @@ export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => 
     (report.local?.omitted ?? 0) > (report.additionalLocalFindings?.length ?? 0)));
 export const isCircuitLocalReportOutdated = hasOldCircuitLocalEvidence;
 
+/**
+ * Findings past the list of 40 someone still has to look at: everything but the reference items the pins themselves
+ * explain (a renamed line, the words inside a part, a word or drawing difference where the pins decided the wiring).
+ */
+const pendingPastList = (summary: CircuitLocalSummary) => (summary.additionalFindings ?? []).filter(finding => !isCircuitPinExplainedFinding(finding)).length;
+/**
+ * A page the comparison has fully explained, so no AI is asked about it: drawings that overlay, nothing of the page's own,
+ * and nothing past the list of 40 but what the pins explain (a page of many renamed lines, each its own 不算錯 finding since
+ * method 15, is no reason to pay for an AI look; any other overflow still is).
+ */
 export const circuitLocalReviewSettled = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary) =>
-  diff.graphicsComparable && summary.own === 0 && summary.omitted === 0 &&
+  diff.graphicsComparable && summary.own === 0 && pendingPastList(summary) === 0 &&
   (diff.fullPaint?.state === "equal" || (diff.fullPaint?.state === "different" && summary.findings.length > 0));
 
 const localInfo = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitPdfLocalInfo => ({ identical: isCircuitPageIdentical(diff), graphicsComparable: diff.graphicsComparable, fullPaint: diff.fullPaint?.state,
@@ -278,6 +299,13 @@ function describeLocalPage(diff: CircuitLocalPageDiff, summary: CircuitLocalSumm
 
 function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitPdfAiCheck[] {
   const all = [...summary.findings, ...summary.additionalFindings];
+  // What is past the list and still to look at (the pins explain the rest), and whether the pins compared every connection.
+  const pending = pendingPastList(summary), pinsRead = (diff.pins?.compared ?? 0) >= 2 && circuitPairReadable(diff.netlists);
+  const explained = (category: CircuitPdfAiFinding["category"]) => all.filter(item => item.category === category && isCircuitPinExplainedFinding(item)).length;
+  // A check says 沒有不同 only with nothing at all of its kind listed (the stored record's rule, parseAnalysis); with reference
+  // lines listed it stays to look at, saying the pins found the wiring the same.
+  const wired = (aside: number) => ({ category: "connectivity" as const, state: aside ? "unverifiable" as const : "no-visible-issue" as const,
+    note: `兩版都照零件腳位讀得出來，每支腳接到哪裡都比過，沒有不同。${aside ? `畫法不同的 ${aside} 處只列參考，不用判定。` : ""}` });
   if (diff.fullPaint?.state === "different" && !summary.findings.length) return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: "unverifiable", note: "兩版影像不同，仍需核對原圖。" }));
   if (diff.fullPaint?.state === "blank" || diff.fullPaint?.state === "unavailable") return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: summary.findings.some(item => item.category === category && !isCircuitReferenceFinding(item)) ? "possible-issue" : "unverifiable", note: "整頁影像缺少可核對的內容，請查看原圖。" }));
   if (diff.redrawn && diff.contentChanges) {
@@ -285,7 +313,8 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
       if (category === "connectivity") {
         const visible = all.filter(finding => finding.category === category && !isCircuitReferenceFinding(finding)).length;
         if (visible) return { category, state: "possible-issue" as const, note: `清單有 ${visible} 處圖形待核對。${diff.graphicsComparable ? "請核對接點。" : "其餘圖形仍需人工核對。"}` };
-        if (summary.omitted) return { category, state: "unverifiable" as const, note: "此項的其餘候選請展開完整清單核對。" };
+        if (pinsRead) return wired(all.filter(finding => finding.category === category).length);
+        if (pending) return { category, state: "unverifiable" as const, note: "此項的其餘候選請展開完整清單核對。" };
         return diff.graphicsComparable
           ? { category, state: "no-visible-issue" as const, note: "已對齊的圖形未見差異，電氣連接仍需核對。" }
           : { category, state: "unverifiable" as const, note: "線條與符號無法可靠疊合，這一頁的接線待核對。" };
@@ -296,26 +325,33 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
       const listed = all.filter(item => item.category === category), found = listed.filter(item => item.priority !== "low").length;
       if (found) return { category, state: "possible-issue" as const, note: `${label}有 ${found} 項待核對，請展開查看兩版證據。` };
       // Listed for reference only (drawn on another sheet, other words, the title block): never "no visible issue" while
-      // something is listed under it, which a stored report may not say.
-      if (listed.length) return { category, state: "unverifiable" as const, note: `兩版的${label}沒有只在一邊的；另外 ${listed.length} 項只是參考（畫到別頁、其他字或標題欄），需要時再看。` };
-      return summary.omitted ? { category, state: "unverifiable" as const, note: "此項仍待核對，請查看完整清單及原圖。" } : { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
+      // something is listed under it, which a stored report may not say. What the pins explain is no such doubt.
+      const doubtful = listed.length - explained(category);
+      if (doubtful) return { category, state: "unverifiable" as const, note: `兩版的${label}沒有只在一邊的；另外 ${listed.length} 項只是參考（畫到別頁、其他字或標題欄），需要時再看。` };
+      if (pending) return { category, state: "unverifiable" as const, note: "此項仍待核對，請查看完整清單及原圖。" };
+      if (listed.length) return { category, state: "unverifiable" as const, note: `本頁可讀的${label}沒有要判定的差異；另外 ${listed.length} 項只列參考（腳位已經比過），不用判定。` };
+      return { category, state: "no-visible-issue" as const, note: `本頁可讀的${label}未見差異。` };
     });
   }
   return CIRCUIT_AI_CATEGORIES.map(category => {
     const listed = all.filter(item => item.category === category), found = listed.filter(item => !isCircuitReferenceFinding(item)).length;
     // Only the title block or a change on every sheet: listed, not an error, so the check says that instead of "possible issue".
-    const aside = listed.length - found;
+    // What the pins explain (renamed lines, words inside parts, differences where the pins decided) is no doubt at all.
+    const aside = listed.length - found, doubtful = aside - explained(category);
     if (category === "connectivity") {
       if (found) return { category, state: "possible-issue", note: `線疊在一起比，有 ${found} 個地方不一樣，可能是線、接點或符號改了，請看一下。` };
+      if (pinsRead) return wired(aside);
       if (!diff.graphicsComparable) return { category, state: "unverifiable", note: "兩版紙張大小不一樣，沒辦法把線疊在一起比，請自己看線。" };
       if (aside) return { category, state: "unverifiable", note: `線疊在一起比，除了 ${aside} 項不算錯的（標題欄等），都一樣。` };
-      return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "請展開完整清單，逐項核對兩版的線。" : "兩版的線疊在一起比，都一樣。這只代表畫出來一樣，不代表電路一定對。" };
+      return { category, state: pending ? "unverifiable" : "no-visible-issue", note: pending ? "請展開完整清單，逐項核對兩版的線。" : "兩版的線疊在一起比，都一樣。這只代表畫出來一樣，不代表電路一定對。" };
     }
     const label = CIRCUIT_AI_CATEGORY_LABELS[category];
     if (found) return { category, state: "possible-issue", note: `字一個一個比，有 ${found} 個${label}不一樣。` };
     if (!diff.textComparable) return { category, state: "unverifiable", note: "這一頁的字選不起來（可能是圖片），沒辦法一個字一個字比，請看線的比對結果或自己看。" };
-    if (aside) return { category, state: "unverifiable", note: `字一個一個比，除了 ${aside} 項不算錯的（標題欄等），兩版的${label}都一樣。` };
-    return { category, state: summary.omitted ? "unverifiable" : "no-visible-issue", note: summary.omitted ? "請展開完整清單，逐項核對兩版標示。" : `字一個一個比，兩版的${label}都一樣。` };
+    if (doubtful) return { category, state: "unverifiable", note: `字一個一個比，除了 ${aside} 項不算錯的（標題欄等），兩版的${label}都一樣。` };
+    if (pending) return { category, state: "unverifiable", note: "請展開完整清單，逐項核對兩版標示。" };
+    if (aside) return { category, state: "unverifiable", note: `字一個一個比，兩版的${label}沒有要判定的差異；另外 ${aside} 項只列參考（腳位已經比過），不用判定。` };
+    return { category, state: "no-visible-issue", note: `字一個一個比，兩版的${label}都一樣。` };
   });
 }
 
@@ -330,9 +366,10 @@ function localReportFinding(finding: CircuitLocalSummary["findings"][number], in
   return { id: `F${index + 1}`, ...boundedLocalFinding(finding), decision: "pending", reviewNote: "", reviewedBy: "", reviewedAt: "" };
 }
 
-function additionalLocalEvidence(summary: CircuitLocalSummary) {
+/** The complete list past the summary, numbered on from the report's findings (`listed`: how many the report lists). */
+function additionalLocalEvidence(summary: CircuitLocalSummary, listed = summary.findings.length) {
   return summary.additionalFindings.length ? { additionalLocalFindings: summary.additionalFindings.map((finding, index) =>
-    localReportFinding(finding, summary.findings.length + index)) } : {};
+    localReportFinding(finding, listed + index)) } : {};
 }
 
 /** The report of a page settled by 本機比對 alone: no AI request, no tokens. */
@@ -512,7 +549,14 @@ ${circuitCheckRulesPrompt()}` },
 
 const WORST = { "possible-issue": 2, unverifiable: 1, "no-visible-issue": 0 } as const;
 /** The confirmed differences come first, then what the model added; each check takes the more careful of the two answers. */
-function mergeLocalIntoReport(report: CircuitPdfAiReviewReport, diff: CircuitLocalPageDiff, known: CircuitLocalSummary, common?: CircuitCommonChanges | null): CircuitPdfAiReviewReport {
+function mergeLocalIntoReport(report: CircuitPdfAiReviewReport, diff: CircuitLocalPageDiff, listed: CircuitLocalSummary, common?: CircuitCommonChanges | null): CircuitPdfAiReviewReport {
+  // What the model found is why the page was sent: reference items at the end of a full list make room for it and stay in
+  // the complete list (ChatGPT review 2026-12-02: 41 renamed lines left no room, and a wiring lead the model boxed was lost).
+  const wanted = Math.max(0, report.findings.length - (40 - listed.findings.length));
+  let moving = 0;
+  while (moving < wanted && moving < listed.findings.length && isCircuitReferenceFinding(listed.findings[listed.findings.length - 1 - moving])) moving++;
+  const known = moving ? { ...listed, findings: listed.findings.slice(0, listed.findings.length - moving),
+    additionalFindings: [...listed.findings.slice(listed.findings.length - moving), ...listed.additionalFindings], omitted: listed.omitted + moving } : listed;
   const own = known.findings.map(finding => ({ ...boundedLocalFinding(finding), decision: "pending" as const, reviewNote: "", reviewedBy: "", reviewedAt: "" }));
   // What the model adds is its reading of the picture, not a difference the comparison found: listed for reference, never
   // counted (2026-11-25, the real E1.S pair: 「跨頁端點未提供」「型號字串與旁註過近」 turned identical sheets into 11 differences).
@@ -533,5 +577,5 @@ function mergeLocalIntoReport(report: CircuitPdfAiReviewReport, diff: CircuitLoc
     return { category: check.category, state, note: `${other.note} AI：${check.note}`.slice(0, 2000) };
   });
   const summary = `${describeLocal(diff, known, common)} AI 說明：${report.summary}${cut ? `（AI 另外列的 ${cut} 筆超過清單上限，沒有列入）` : ""}`.slice(0, 4000).trim();
-  return { ...report, modelLabel: `${report.modelLabel}＋本機比對`.slice(0, 250), summary, checks, findings, ...additionalLocalEvidence(known), local: localInfo(diff, known) };
+  return { ...report, modelLabel: `${report.modelLabel}＋本機比對`.slice(0, 250), summary, checks, findings, ...additionalLocalEvidence(known, findings.length), local: localInfo(diff, known) };
 }

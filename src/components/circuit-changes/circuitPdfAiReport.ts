@@ -8,7 +8,7 @@ import { hasOldCircuitLocalEvidence, isCircuitReportIdentical, type CircuitPdfAi
 import type { CircuitCropRect } from "./circuitPdf";
 import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 import {
-  CIRCUIT_CHECK_RULES, CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_DECISION_LABELS, CIRCUIT_PAGE_RESULTS, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_PAGE_COLUMNS, CIRCUIT_SEVERITY,
+  CIRCUIT_CHECK_RULES, CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_DECISION_LABELS, CIRCUIT_PAGE_RESULTS, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_PAGE_COLUMNS, CIRCUIT_REPORT_REFERENCE_COLUMNS, CIRCUIT_SEVERITY,
   CIRCUIT_SEVERITY_ORDER, circuitFindingRule, circuitFindingSeverity, circuitFindingText, countCircuitSeverities, describeCircuitCheckRule, describeCircuitSeverityCounts,
   emptyCircuitSeverityCounts, explainCircuitAiFailure, topCircuitSeverity, type CircuitSeverity, type CircuitSeverityCounts,
 } from "./circuitCheckRules";
@@ -39,8 +39,6 @@ export interface CircuitAiPageView {
 }
 
 const ACTIONS: Record<Exclude<CircuitSeverity, "reference">, string> = { critical: "要馬上改圖", check: "要逐項核對", judge: "要人工判斷" };
-/** Findings that get the two crops in the report, most serious first; the rest are listed with their place. */
-export const CIRCUIT_AI_REPORT_CROP_LIMIT = 300;
 const taipei = (value: string) => { const time = Date.parse(value); return Number.isFinite(time) ? new Date(time).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false }) : ""; };
 
 export function allCircuitReportFindings(report: CircuitPdfAiReviewReport) {
@@ -123,8 +121,8 @@ export interface CircuitAiReportData {
   pageOutcomes: CircuitAiPageOutcome[];
   /** 問題清單: findings at 必須馬上修正, 必須檢查 and 需要判斷, most serious first; those judged 不是錯誤 last. */
   findingHeader: string[]; findingRows: Array<Array<string | number>>; findingItems: CircuitAiReportFindingItem[];
-  /** 參考（不是錯誤）. */
-  referenceHeader: string[]; referenceRows: Array<Array<string | number>>;
+  /** 參考（不是錯誤）, in page order; referenceItems[i] is the finding of referenceRows[i], cropped like the others. */
+  referenceHeader: string[]; referenceRows: Array<Array<string | number>>; referenceItems: CircuitAiReportFindingItem[];
   /** 欄位說明 and 檢查規則. */
   columnRows: Array<[string, string, string]>;
   ruleRows: Array<Array<string>>;
@@ -146,7 +144,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
   let readOnlyCount = 0, missingDetails = 0, failedOverEarlier = 0;
   const models = new Set<string>();
   const pageRows: CircuitAiReportData["pageRows"] = [], pageLevels: CircuitAiReportData["pageLevels"] = [], pageOutcomes: CircuitAiPageOutcome[] = [];
-  const items: Array<CircuitAiReportFindingItem & { index: number }> = [], referenceRows: CircuitAiReportData["referenceRows"] = [], markedPages: number[] = [];
+  const items: Array<CircuitAiReportFindingItem & { index: number }> = [], referenceRows: CircuitAiReportData["referenceRows"] = [], referenceItems: CircuitAiReportFindingItem[] = [], markedPages: number[] = [];
   for (const page of [...pages].sort((left, right) => left.workingPage - right.workingPage)) {
     const view = describeCircuitAiPage(page), report = page.report;
     totals[view.outcome]++;
@@ -174,10 +172,13 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     if (findings.some(finding => finding.decision !== "dismissed" && (finding.officialBox || finding.workingBox))) markedPages.push(page.workingPage);
     for (const [index, finding] of findings.entries()) {
       const readOnly = index >= report.findings.length, severity = circuitFindingSeverity(finding, report), rule = circuitFindingRule(finding);
-      if (!readOnly) decisions[finding.decision]++;
+      // Reference items need no decision: the overview counts what does, as the site does (ChatGPT review 2026-12-02).
+      if (!readOnly && severity !== "reference") decisions[finding.decision]++;
       if (finding.decision !== "dismissed") totals[severity]++;
       if (severity === "reference") {
-        referenceRows.push([report.workingPage, report.officialPage, finding.id, describeCircuitCheckRule(rule), circuitFindingText(finding.title), finding.officialEvidence, finding.workingEvidence, finding.suggestion]);
+        // The two crop columns are filled by the export.
+        referenceRows.push([report.workingPage, report.officialPage, finding.id, describeCircuitCheckRule(rule), circuitFindingText(finding.title), finding.officialEvidence, finding.workingEvidence, finding.suggestion, "", ""]);
+        referenceItems.push({ workingPage: report.workingPage, officialPage: report.officialPage, finding, severity, rule, readOnly });
         continue;
       }
       if (finding.decision !== "dismissed") totals.findings++;
@@ -218,13 +219,13 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     ["比對方式", [...models].join("、") || "尚無結果"],
     ["AI 用量", totals.inputTokens + totals.outputTokens ? `輸入 ${totals.inputTokens.toLocaleString()}、輸出 ${totals.outputTokens.toLocaleString()} tokens（服務商回報的數字；相同的頁沒有送 AI）` : "沒有使用 AI，或服務商沒有回報用量"],
     ...(note ? [["這次比對提早停止", note] as [string, string]] : []),
-    ["怎麼看這份報告", `先看「問題清單」：紅色是必須馬上修正，橘色是必須檢查，紫色是需要判斷。每一項附官方版本和自己畫的那一塊截圖，框起來的就是問題；那一版沒有可以框的位置時，截圖欄會寫明。截圖最多放最嚴重的 ${CIRCUIT_AI_REPORT_CROP_LIMIT} 項，其餘寫明到網站查看。黃色欄位給主管覆檢填寫。每一欄的意思在「欄位說明」，每條規則怎麼查在「檢查規則」。`],
+    ["怎麼看這份報告", `先看「問題清單」：紅色是必須馬上修正，橘色是必須檢查，紫色是需要判斷。每一項都附官方版本和自己畫的那一塊截圖（「參考（不是錯誤）」的項目也有），框起來的就是那一項；那一版沒有可以框的位置時，截圖欄會寫明。黃色欄位給主管覆檢填寫。每一欄的意思在「欄位說明」，每條規則怎麼查在「檢查規則」。`],
     ["限制", "程式比的是 PDF 上看得到的文字、線條與零件腳位；電氣連接仍需另行驗證。"],
   ];
   const columnRows: CircuitAiReportData["columnRows"] = [
     ...CIRCUIT_REPORT_COLUMNS.map(column => ["問題清單", `${column.name}${column.review ? "（覆檢，黃色）" : ""}`, column.meaning] as [string, string, string]),
     ...CIRCUIT_REPORT_PAGE_COLUMNS.map(column => ["各頁結果", column.name, column.meaning] as [string, string, string]),
-    ["參考（不是錯誤）", "全部欄位", "不算問題、只是讓人知道的項目，例如標題欄、改名但接法相同、AI 的補充說明。欄位和問題清單相同。"],
+    ...CIRCUIT_REPORT_REFERENCE_COLUMNS.map(column => ["參考（不是錯誤）", column.name, column.meaning] as [string, string, string]),
   ];
   const ruleRows: CircuitAiReportData["ruleRows"] = [
     ...CIRCUIT_SEVERITY_ORDER.map(level => ["嚴重度", CIRCUIT_SEVERITY[level].label, CIRCUIT_SEVERITY[level].meaning, CIRCUIT_SEVERITY[level].action, ""]),
@@ -234,6 +235,6 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
   return { title: `線路圖比對報告：${workingName}`, summary,
     pageHeader: CIRCUIT_REPORT_PAGE_COLUMNS.map(column => column.name), pageRows, pageLevels, pageOutcomes,
     findingHeader: CIRCUIT_REPORT_COLUMNS.map(column => column.name), findingRows, findingItems,
-    referenceHeader: ["比對版頁", "官方版頁", "編號", "規則", "內容", "官方版本畫的", "自己畫的", "說明"], referenceRows,
+    referenceHeader: CIRCUIT_REPORT_REFERENCE_COLUMNS.map(column => column.name), referenceRows, referenceItems,
     columnRows, ruleRows, markedPages, totals };
 }

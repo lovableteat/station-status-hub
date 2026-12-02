@@ -342,14 +342,16 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const drawn = Boolean(netlists?.base.roles.wire && netlists.base.roles.pin && netlists.work.roles.wire && netlists.work.roles.pin);
     const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((drawn ? netlists![side].crossed ?? [] : []).map(entry => [entry.ref, entry.box]));
     const crossed = { base: crossedOn("base"), work: crossedOn("work") };
-    const { changes: valueChanges, leftovers: valueLeftovers } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed) : { changes: [], leftovers: { base: [], work: [] } };
+    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;
     // A side with words beside a scanned one is not compared, but its names are still searched across sheets.
     const indexNames = !textComparable && (baseTexts.length || workTexts.length)
       ? { ...(baseTexts.length ? { base: circuitPageNames(baseTexts) } : {}), ...(workTexts.length ? { work: circuitPageNames(workTexts) } : {}) } : null;
-    const common = { textComparable, pages, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(content ? { contents: content.contents } : {}), ...(indexNames ? { indexNames } : {}), ...connections };
+    // How many words each drawing has here: one reading far fewer than the other is said once (circuitSparseSide).
+    const words = { base: baseTexts.length, work: workTexts.length };
+    const common = { textComparable, pages, words, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(valueParts ? { valueParts } : {}), ...(content ? { contents: content.contents } : {}), ...(indexNames ? { indexNames } : {}), ...connections };
     const longEdge = Math.min(LONG_EDGE_MAX, Math.max(baseSize.width, baseSize.height) * DENSITY), scale = longEdge / Math.max(baseSize.width, baseSize.height);
     const width = Math.max(1, Math.round(baseSize.width * scale)), height = Math.max(1, Math.round(baseSize.height * scale));
     // A very large translation clips the content and makes confirmation crops impractically large.

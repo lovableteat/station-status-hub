@@ -11,6 +11,9 @@ const fromParser = createRequire(require.resolve('@typescript-eslint/typescript-
 const fromRimraf = createRequire(require.resolve('rimraf'));
 const { Minimatch, minimatch } = fromParser('minimatch');
 const { glob } = fromRimraf('glob');
+// Paths as glob speaks them on every system: it returns `\` on Windows and reads `\` in a pattern as an escape, so a path
+// built with path.join is written with `/` (2026-12-02: these two checks only ever passed on Linux).
+const forwardSlashes = value => value.split(path.sep).join('/');
 
 test('the parser uses a patched narrow override while legacy consumers retain their supported major', async () => {
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
@@ -41,7 +44,7 @@ test('patched glob stops directory reads after cancellation and retains ordinary
       await mkdir(path.join(cwd, directory), { recursive: true });
       await writeFile(path.join(cwd, directory, 'fixture.ts'), '// synthetic fixture only\n');
     }
-    assert.deepEqual((await glob('**/*.ts', { cwd })).sort(), ['one/nested/fixture.ts', 'two/nested/fixture.ts']);
+    assert.deepEqual((await glob('**/*.ts', { cwd })).map(forwardSlashes).sort(), ['one/nested/fixture.ts', 'two/nested/fixture.ts']);
     const controller = new AbortController();
     let reads = 0;
     const observedFs = { ...fs, readdir(directory, options, callback) {
@@ -75,7 +78,7 @@ test('updated Rimraf glob only removes the selected synthetic directory and Sucr
     await mkdir(path.join(cwd, 'selected-fixture'));
     await writeFile(path.join(cwd, 'selected-fixture', 'discard.txt'), 'synthetic disposable fixture');
     await writeFile(path.join(cwd, 'retained.txt'), 'synthetic retained fixture');
-    assert.equal(await require('rimraf').rimraf(path.join(cwd, 'selected-*'), { glob: true }), true);
+    assert.equal(await require('rimraf').rimraf(forwardSlashes(path.join(cwd, 'selected-*')), { glob: true }), true);
     await assert.rejects(access(path.join(cwd, 'selected-fixture')), { code: 'ENOENT' });
     assert.equal(await readFile(path.join(cwd, 'retained.txt'), 'utf8'), 'synthetic retained fixture');
     const compiled = require('sucrase').transform('export const config: { value: number } = { value: 3 };', { transforms: ['typescript', 'imports'] }).code;

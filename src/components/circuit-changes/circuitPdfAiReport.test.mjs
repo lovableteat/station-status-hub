@@ -55,9 +55,11 @@ test("unassigned 10k labels on a redrawn CPU sheet remain visible as an uncertai
     valueLeftovers: { base: [], work: [{ key: "R:10000", item: tenK }, { key: "R:10000", item: { ...tenK, x: .58 } }] } });
   const row = { officialPage: 159, workingPage: 159, report };
   assert.equal(k.describeCircuitAiPage(row).outcome, "different");
-  assert.equal(report.findings[0].certainty, "unclear");
-  assert.match(report.findings[0].title, /10KΩ 多 2 個/);
-  assert.ok(report.findings[0].workingBox);
+  // Each label is its own item, boxed where it is (2026-12-02: one line 「10KΩ 多 2 個」 boxed only the first).
+  const labels = report.findings.filter(finding => finding.title === "1 顆電阻的數值不一樣：比對版這裡標 10KΩ，另一版沒有對到同樣的數值（旁邊對不到零件編號）");
+  assert.equal(labels.length, 2, report.findings.map(finding => finding.title).join(" | "));
+  assert.ok(labels.every(finding => finding.certainty === "unclear" && finding.workingBox && !finding.officialBox));
+  assert.notEqual(labels[0].workingBox.x, labels[1].workingBox.x);
   assert.doesNotMatch(report.summary, /未找到差異|都一樣/);
 });
 
@@ -123,9 +125,95 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(data.findingHeader.length, data.findingRows[0].length);
   assert.equal(data.pageHeader.length, data.pageRows[0].length);
   assert.deepEqual(plain(data.findingHeader.slice(14, 21)), ["覆檢結論", "覆檢後嚴重度", "負責人", "期限", "覆檢說明", "覆檢人", "覆檢日期"]);
-  // Every column is explained, and so is every rule.
-  for (const name of [...data.findingHeader, ...data.pageHeader]) assert.ok(data.columnRows.some(row => row[1].startsWith(name)), name);
+  // Every column is explained, those of 參考（不是錯誤） too, and so is every rule.
+  for (const [sheet, names] of [["問題清單", data.findingHeader], ["各頁結果", data.pageHeader], ["參考（不是錯誤）", data.referenceHeader]]) for (const name of names) assert.ok(data.columnRows.some(row => row[0] === sheet && row[1].startsWith(name)), `${sheet} ${name}`);
+  // Every item is cropped (2026-12-02: 「截圖最多300項我覺得不行必須全部」), and 總覽 says so without a cap.
+  assert.match(summary["怎麼看這份報告"], /每一項都附官方版本和自己畫的那一塊截圖（「參考（不是錯誤）」的項目也有）/);
+  assert.doesNotMatch(summary["怎麼看這份報告"], /最多|300|網站查看/);
   assert.ok(data.ruleRows.some(row => row[1] === "C2 腳位接法"));
+});
+
+test("a crop is drawn at the detail the page has there: the cell's width at least, twice it at most", () => {
+  const x = load("src/components/circuit-changes/circuitPdfAiReportExport.ts");
+  // A small label on a 2400 × 1600 page shows 336 pixels of the page: drawn at that, not blown up to 640 (2026-12-02:
+  // every item is cropped now, and the doubled pixels only made the file twice as big).
+  const small = x.planCircuitReportCrop({ x: .4, y: .4, width: .03, height: .012 }, 2400, 1600);
+  assert.deepEqual(plain([Math.round(small.sw), Math.round(small.sh), x.circuitReportCropWidth(small)]), [336, 189, 336]);
+  // A wide block is drawn at twice the cell, sharp when zoomed; a small box on a portrait page never below the cell.
+  assert.equal(x.circuitReportCropWidth(x.planCircuitReportCrop({ x: .1, y: .1, width: .5, height: .2 }, 2400, 1600)), 640);
+  assert.equal(x.circuitReportCropWidth(x.planCircuitReportCrop({ x: .4, y: .4, width: .01, height: .01 }, 1697, 2400)), 320);
+  // Kept on the page at its edge.
+  const corner = x.planCircuitReportCrop({ x: .98, y: .98, width: .02, height: .02 }, 2400, 1600);
+  assert.ok(corner.sx + corner.sw <= 2400 && corner.sy + corner.sh <= 1600 && corner.sx >= 0 && corner.sy >= 0);
+});
+
+test("every crop is planned from its own drawing and page into its own cell, those of 參考（不是錯誤） too", () => {
+  // ChatGPT review 2026-12-02: a count of pictures cannot show a crop taken from the wrong page or put in another row.
+  const x = load("src/components/circuit-changes/circuitPdfAiReportExport.ts");
+  const report = k.buildCircuitLocalReport({ official: side("official", 7), working: side("working", 3), userName: "RD", diff: changed });
+  const base = report.findings[0], at = value => ({ x: value, y: .5, width: .05, height: .02 });
+  report.findings = [
+    { ...base, id: "F1", title: "R5 第 2 腳接的地方不一樣", category: "connectivity", officialBox: at(.1), workingBox: at(.2) },
+    { ...base, id: "F2", title: "R6 的數值不一樣：10K → 4.7K", category: "label-name", officialBox: null, workingBox: at(.3) },
+    { ...base, id: "F3", title: "不算錯：線名和基準版不一樣、但接到同樣腳位的線 NET_A → NET_B", category: "net-name", officialBox: at(.4), workingBox: at(.5) },
+    { ...base, id: "F4", title: "參考：跨頁符號 NET_C 寫第 9 頁", category: "net-name", officialBox: null, workingBox: at(.6) },
+  ];
+  const data = k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: report.createdAt, pages: [{ workingPage: 3, officialPage: 7, report }] });
+  const plan = x.planCircuitReportCrops(data);
+  // The reference drawing first, each page once; every crop from the item's own page.
+  assert.deepEqual(plain(plan.pages.map(entry => [entry.side, entry.page, entry.targets.length])), [["official", 7, 2], ["working", 3, 4]]);
+  const cells = plain(plan.pages.flatMap(entry => entry.targets.map(target => [target.item.finding.id, target.sheet, target.row, target.column, target.side, target.page, target.box.x])));
+  assert.deepEqual(cells, [
+    ["F1", "problems", 2, 11, "official", 7, .1], ["F3", "references", 2, 9, "official", 7, .4],
+    ["F1", "problems", 2, 12, "working", 3, .2], ["F2", "problems", 3, 12, "working", 3, .3],
+    ["F3", "references", 2, 10, "working", 3, .5], ["F4", "references", 3, 10, "working", 3, .6],
+  ]);
+  // Drawings without a box say so in their own cell.
+  assert.deepEqual(plain(plan.noBox), [{ sheet: "problems", row: 3, column: 11, text: "（這一版沒有可以框的位置）" }, { sheet: "references", row: 3, column: 9, text: "（這一版沒有可以框的位置）" }]);
+  // A page's renamed lines merged into one line by an older comparison say how to get a crop of each.
+  report.findings = [{ ...base, id: "F1", title: "不算錯：線名和基準版不一樣、但接到同樣腳位的線 3 條", category: "net-name", officialBox: null, workingBox: null }];
+  const old = x.planCircuitReportCrops(k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: report.createdAt, pages: [{ workingPage: 3, officialPage: 7, report }] }));
+  assert.ok(old.noBox.length === 2 && old.noBox.every(cell => /勾「比對過的頁也重新比對」再比一次，就會每一條各列一項並附截圖/.test(cell.text)));
+  assert.deepEqual([data.findingHeader[10], data.findingHeader[11], data.referenceHeader[8], data.referenceHeader[9]], ["官方版截圖", "自己畫的截圖", "官方版截圖", "自己畫的截圖"]);
+});
+
+test("a zip step that fails while the report is written ends the wait with a plain error, not 寫入 Excel… for good", async () => {
+  // ExcelJS 4.4.0 never settles writeBuffer when JSZip rejects (ChatGPT review 2026-12-02); the rejection goes unhandled.
+  const target = new EventTarget(), x = loader({ window: target })("src/components/circuit-changes/circuitPdfAiReportExport.ts");
+  const never = { xlsx: { writeBuffer: () => new Promise(() => {}) } };
+  const unhandled = (reason) => { const event = new Event("unhandledrejection", { cancelable: true }); event.reason = reason; target.dispatchEvent(event); return event; };
+  const pending = x.writeCircuitReportWorkbook(never);
+  let settled = false;
+  pending.then(() => { settled = true; }, () => { settled = true; });
+  // Someone else's rejection meanwhile is left alone.
+  const other = unhandled(Object.assign(new Error("realtime channel closed"), { stack: "Error: realtime channel closed\n    at channel.js:1:1" }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(settled, false); assert.equal(other.defaultPrevented, false);
+  const zip = unhandled(Object.assign(new Error("FORCED_FAILURE is not a valid compression method !"), { stack: "Error: FORCED_FAILURE is not a valid compression method !\n    at exceljs.min.js:3:1" }));
+  await assert.rejects(pending, /^Error: 報告沒有寫成 Excel 檔（FORCED_FAILURE is not a valid compression method !）。截圖很多時可能是這台電腦的記憶體不夠/);
+  assert.equal(zip.defaultPrevented, true);
+  // Memory running out (a RangeError, whatever realm made it) ends it too; a write that works returns its bytes.
+  const memory = x.writeCircuitReportWorkbook(never);
+  unhandled(Object.assign(new Error("Array buffer allocation failed"), { name: "RangeError" }));
+  await assert.rejects(memory, /Array buffer allocation failed/);
+  const bytes = new ArrayBuffer(4);
+  assert.equal(await x.writeCircuitReportWorkbook({ xlsx: { writeBuffer: async () => bytes } }), bytes);
+  // Another part of the page failing with a RangeError of its own is left alone; a plain text reason from the zip step is read.
+  const waiting = x.writeCircuitReportWorkbook(never);
+  let done = false;
+  waiting.then(() => { done = true; }, () => { done = true; });
+  const ui = unhandled(Object.assign(new Error("UI array length"), { name: "RangeError", stack: "RangeError: UI array length\n    at list.js:1:1" }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(done, false); assert.equal(ui.defaultPrevented, false);
+  unhandled("Allocation failed");
+  await assert.rejects(waiting, /報告沒有寫成 Excel 檔（Allocation failed）/);
+  // Closing the window ends the wait; a write that throws at once is passed on. Neither leaves anything listening.
+  const controller = new AbortController(), closing = x.writeCircuitReportWorkbook(never, undefined, controller.signal);
+  controller.abort(new Error("視窗關了"));
+  await assert.rejects(closing, /視窗關了/);
+  await assert.rejects(x.writeCircuitReportWorkbook({ xlsx: { writeBuffer: () => { throw new Error("壞掉了"); } } }), /壞掉了/);
+  const after = unhandled(Object.assign(new Error("Array buffer allocation failed"), { name: "RangeError" }));
+  assert.equal(after.defaultPrevented, false, "no listener is left behind");
 });
 
 test("a page whose last comparison failed says so even while an earlier or unsaved result is listed", () => {
@@ -155,8 +243,14 @@ test("findings not errors go to their own list, and the problem list runs most s
   const data = k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: report.createdAt, pages: [{ workingPage: 9, officialPage: 9, report }] });
   assert.deepEqual(plain(data.findingItems.map(item => [item.finding.id, item.severity])), [["F2", "critical"], ["F1", "check"], ["F4", "judge"], ["F5", "critical"]]);
   assert.deepEqual(plain(data.referenceRows.map(row => [row[2], row[3]])), [["F3", "R1 不算錯的地方"]]);
+  // Each reference row has its finding beside it, so the export can crop it; the crop columns are left for the export.
+  assert.deepEqual(plain(data.referenceItems.map(item => [item.finding.id, item.severity, item.rule, item.workingPage, item.officialPage])), [["F3", "reference", "R1", 9, 9]]);
+  assert.equal(data.referenceRows[0].length, data.referenceHeader.length);
+  assert.deepEqual(plain(data.referenceRows[0].slice(-2)), ["", ""]);
   assert.deepEqual(plain(data.pageRows[0].slice(2, 8)), ["讀不完整・必修 1・檢查 1・判斷 1", "要馬上改圖", 1, 1, 1, 1]);
   assert.equal(data.totals.critical, 1, "a finding judged 不是錯誤 is not counted");
+  // The overview counts the decisions there are to make, as the site does: the reference item F3 needs none.
+  assert.equal(Object.fromEntries(plain(data.summary))["網站上的判定"], "待判定 3、確認要改 0、不是錯誤 1");
 });
 
 test("all 248 saved candidates on a dense sheet reach Excel with stable IDs, coordinates and accurate review counts", () => {

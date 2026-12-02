@@ -257,6 +257,42 @@ test('a redrawn page with matching names preserves side-specific ink evidence th
   assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0 }), false);
 });
 
+test('reference items past the list of 40 are no reason to ask an AI; anything else past it is', () => {
+  // Since method 15 every renamed line is its own 不算錯 finding (2026-12-02), so a page of many renames overflows the list.
+  const k = service();
+  const renamed = i => ({ title: `不算錯：線名和基準版不一樣、但接到同樣腳位的線 NET_${i} → NET_${i}_B` });
+  const diff = { graphicsComparable: true, fullPaint: { state: 'different', width: 800, height: 600 } };
+  const summary = { own: 0, omitted: 5, findings: Array.from({ length: 40 }, (_, i) => renamed(i)), additionalFindings: Array.from({ length: 5 }, (_, i) => renamed(40 + i)) };
+  assert.equal(k.circuitLocalReviewSettled(diff, summary), true);
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, omitted: 6, additionalFindings: [...summary.additionalFindings, { title: 'R5 第 2 腳接的地方不一樣' }] }), false);
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, own: 1 }), false);
+  assert.equal(k.circuitLocalReviewSettled({ ...diff, graphicsComparable: false }, summary), false);
+  // Only what the pins explain may overflow: other reference items past the list still ask for a look, as before.
+  const otherReference = { title: '參考：比對版的 NET_9 寫第 7 頁，那一頁找不到這個線名' };
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, additionalFindings: [...summary.additionalFindings, otherReference] }), false);
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, additionalFindings: [{ title: '參考：這裡的線或符號不一樣（接法照腳位比過）' }, { title: '不算錯：U3 零件裡印的字和另一版不同 4 處（腳名稱等）' }] }), true);
+});
+
+test('a full list of the comparison\'s own items makes room for what the AI found, and the record still loads', async () => {
+  // ChatGPT review 2026-12-02: the 40 local items left no room, and what the model found was dropped.
+  const k = service();
+  const contentChanges = Array.from({length:38}, (_, index) => ({side:'base',type:'refdes',token:`R${2000 + index}`,count:1,item:item(`R${2000 + index}`,.2,.4)}));
+  contentChanges.push({side:'work',type:'other',token:'NOTE_A',count:1,item:item('NOTE_A',.6,.6)}, {side:'work',type:'refdes',token:'U5A',alias:'U5',count:1,item:item('U5A',.7,.7)},
+    {side:'base',type:'other',token:'ACME',count:1,frame:true,item:item('ACME',.9,.95)});
+  const diff = { textComparable:true,graphicsComparable:false,fullPaint:{state:'different',width:1200,height:800},sizeChanged:false,textChanges:[],redrawn:'layout',contentChanges,regions:[] };
+  const built = k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
+  assert.equal(built.findings.length,40); assert.ok(built.findings.at(-1).title.startsWith('不算錯：') || built.findings.at(-1).title.startsWith('參考：'));
+  const {k: hybrid, input} = adapter();
+  const combined = await hybrid.runCircuitPdfAiReview({...input,local:{diff}});
+  assert.ok(combined.findings.some(finding => finding.title.includes('差分標籤 P/N 不一致')), combined.findings.map(finding => finding.title).join(' | '));
+  assert.equal(combined.findings.length, 40);
+  assert.equal(combined.additionalLocalFindings.length, combined.local.omitted);
+  assert.equal(combined.additionalLocalFindings[0].id, 'F41');
+  // The item that made room is kept in the complete list, not lost.
+  assert.equal(combined.findings.length + combined.additionalLocalFindings.length, built.findings.length + built.additionalLocalFindings.length + 1);
+  assert.ok(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(combined))));
+});
+
 test('a dense redrawn sheet persists all evidence while the provider receives only the 40-finding summary', async () => {
   const k = service(), spot = {x:.4,y:.5,width:.03,height:.02};
   const contentChanges = Array.from({length:65}, (_, index) => ({side:'base',type:'refdes',token:`R${1000 + index}`,count:1,item:item(`R${1000 + index}`,.2,.4)}));

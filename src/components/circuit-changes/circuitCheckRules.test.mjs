@@ -21,6 +21,18 @@ const TITLES = [
   ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（R8、R9）", "connectivity", "suspected", "C5", "check"],
   ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（有腳號是推測的，待確認）", "connectivity", "unclear", "C5", "judge"],
   ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 3 條", "net-name", "unclear", "N1", "reference"],
+  // 以接法為準 (2026-12-02): the words inside a part, a word or drawing difference the pins decided, a page read sparsely.
+  ["不算錯：U2 零件裡印的字和另一版不同 3 處（腳名稱等）", "label-name", "unclear", "R1", "reference"],
+  ["參考：字改了：QMX4410NV-GP → QMX4410NV_REV2_B（接法照腳位比過）", "label-name", "unclear", "T1", "reference"],
+  ["參考：這裡的線或符號不一樣（接法照腳位比過）", "connectivity", "unclear", "G1", "reference"],
+  ["參考：此區圖形位置或畫法不同，請對照兩版（這一頁有一版的字讀不到）", "connectivity", "unclear", "G1", "reference"],
+  ["判讀有問題：比對版這一頁讀到的字比基準版少很多（6 段，基準版 40 段）", "label-name", "unclear", "P2", "judge"],
+  // Since method 16 (2026-12-02): a pin open in both drawings, marked no-connect in one only.
+  ["CONN2E 的不接標記（X）不一樣：第 E9 腳基準版打叉（不接）、比對版沒有", "connectivity", "suspected", "C6", "check"],
+  ["U7 的不接標記（X）不一樣：第 3 腳基準版打叉（不接）、比對版沒有；第 5 腳比對版打叉（不接）、基準版沒有", "connectivity", "suspected", "C6", "check"],
+  // Since method 15 (2026-12-02) one finding per renamed line, both names in the title.
+  ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 P3V3_STBY → 3V3_SB", "net-name", "unclear", "N1", "reference"],
+  ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 PCIE_RX0_P／PCIE_RX0P → SSD_RX0_P", "net-name", "unclear", "N1", "reference"],
   ["線名對不上：基準版 SMB_SCL，比對版 SMB_SDA", "connectivity", "suspected", "N2", "critical"],
   ["參考：線名對不上：基準版 A，比對版 B", "connectivity", "unclear", "N2", "reference"],
   ["差動對正負接反：基準版 PCIE_TX_P，比對版 PCIE_TX_N", "connectivity", "suspected", "N3", "critical"],
@@ -50,6 +62,9 @@ const TITLES = [
   ["R3410 的數值不一樣：2.21KΩ → 100KΩ", "label-name", "suspected", "V1", "check"],
   ["2 顆電阻的數值不一樣：10KΩ → 4.7KΩ（標示離零件編號太遠，沒有逐顆對到）", "label-name", "suspected", "V1", "check"],
   ["電阻的標示數量不一樣（沒有對到同一個零件編號）：基準版 10KΩ 多 2 個；比對版沒有多的", "label-name", "unclear", "V1", "check"],
+  ["1 顆電阻的數值不一樣：基準版這裡標 0Ω，另一版沒有對到同樣的數值（旁邊對不到零件編號）", "label-name", "unclear", "V1", "check"],
+  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 基準版讀到 0Ω、比對版沒有讀到數值", "label-name", "unclear", "V1", "judge"],
+  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge"],
   ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
   ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
   ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "check"],
@@ -242,4 +257,15 @@ test("the report explains every column, and the reviewer's columns are marked", 
   const plain = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(plain(k.CIRCUIT_REPORT_COLUMNS.filter(column => column.review).map(column => column.name)), ["覆檢結論", "覆檢後嚴重度", "負責人", "期限", "覆檢說明", "覆檢人", "覆檢日期"]);
   assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), ["確認要改", "不是錯誤", "待查"]);
+  // 參考（不是錯誤） is explained column by column and cropped like 問題清單 (2026-12-02: 「必須全部因為N V要看全部」).
+  assert.ok(k.CIRCUIT_REPORT_REFERENCE_COLUMNS.every(column => column.name && column.meaning));
+  assert.deepEqual(plain(k.CIRCUIT_REPORT_REFERENCE_COLUMNS.slice(-2).map(column => column.name)), ["官方版截圖", "自己畫的截圖"]);
+});
+
+test("the report crops every item, with no cap, and says so wherever it is described", () => {
+  const docs = k.renderCircuitCheckRulesMarkdown();
+  assert.match(docs, /每一項都附截圖，沒有數量上限；參考（不是錯誤）的項目（例如線名改名、跨頁符號）也一樣/);
+  assert.match(docs, /參考（不是錯誤）的欄位：/);
+  assert.match(k.CIRCUIT_CHECK_STEPS.at(-1), /每一項都有（參考項目也有/);
+  for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS]) assert.doesNotMatch(text, /最多放|300 項|其餘寫明到網站/);
 });

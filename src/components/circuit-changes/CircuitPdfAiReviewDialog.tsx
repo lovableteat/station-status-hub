@@ -14,6 +14,8 @@ import { circuitSideIndexed, findCircuitCommonChanges, indexCircuitPageContents,
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
 import { checkCircuitSheetLinks, compareCircuitLineNames } from "./circuitPdfNetlist";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
+// Type only: the export itself (with ExcelJS) is loaded when a report is made.
+import type { CircuitReportExportStage } from "./circuitPdfAiReportExport";
 import { CircuitPdfAiAnnotations } from "./CircuitPdfAiAnnotations";
 import { CircuitPdfAdditionalCandidates } from "./CircuitPdfAdditionalCandidates";
 import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
@@ -156,7 +158,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const [useAi, setUseAi] = useState(true);
   /** Compare again pages that already have a saved result. */
   const [redo, setRedo] = useState(false);
-  const [exporting, setExporting] = useState<{ done: number; total: number } | null>(null);
+  const [exporting, setExporting] = useState<{ done: number; total: number; stage?: CircuitReportExportStage } | null>(null);
   const [pageInput, setPageInput] = useState("");
   /** The run started in this window: which pages it covers (the rest keep their earlier results). */
   const [lastRun, setLastRun] = useState<{ scope: "all" | "selected"; pages: number[] } | null>(null);
@@ -568,8 +570,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       const { exportCircuitPdfAiReport } = await import("./circuitPdfAiReportExport");
       const done = await exportCircuitPdfAiReport({ official: sourceOfficial, working: sourceWorking, pages, userName, signal: controller.signal,
         note: [stop?.message, offline && `已存的比對結果讀不到（${offline}），這份報告只包含這次視窗裡看得到的結果。`].filter(Boolean).join(" ") || undefined,
-        onProgress: (drawn, total) => { if (active.current && !controller.signal.aborted) setExporting({ done: drawn, total }); } });
-      if (active.current && current.current === captured) setNotice(`報告已下載：${done.fileName}（問題清單 ${done.findings} 項，每項截取官方版本與自己畫的出問題那一塊；那一版沒有可以框的位置時截圖欄會寫明${done.findings > done.cropped ? `；截圖放了最嚴重的前 ${done.cropped} 項，其餘請到網站查看` : ""}）${offline ? `（已存的比對結果讀不到：${offline}；只包含這次視窗裡的結果）` : ""}`);
+        onProgress: (drawn, total, stage) => { if (active.current && !controller.signal.aborted) setExporting({ done: drawn, total, stage }); } });
+      if (active.current && current.current === captured) setNotice(`報告已下載：${done.fileName}（問題清單 ${done.findings} 項、參考 ${done.references} 項，每一項都截取官方版本與自己畫的那一塊，共 ${done.crops} 張；那一版沒有可以框的位置時截圖欄會寫明${done.unavailable ? `；${done.unavailable} 張畫不出來，截圖欄寫明是哪一版第幾頁，請到網站查看` : ""}）${offline ? `（已存的比對結果讀不到：${offline}；只包含這次視窗裡的結果）` : ""}`);
     } catch (failure) {
       if (active.current && current.current === captured && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : "報告沒有產生，請重試。");
     } finally { if (exportRequest.current === controller) exportRequest.current = null; if (active.current) setExporting(null); }
@@ -628,7 +630,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       <label>AI 服務<select title="選擇複查差異與待核對頁面的 AI 服務" aria-label="AI 初審服務" value={modelId} disabled={disabled || busy || loadingModels} onChange={event => setModelId(event.target.value)}><option value="">{loadingModels ? "讀取 AI 服務中…" : models.length ? "選擇 AI 服務" : "沒有 AI 服務（只做本機比對）"}</option>{models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
       <Button title="比對目前這一頁，依所選設定複查差異與疑點；其他頁保留先前的結果" type="button" variant="outline" disabled={!validPair || disabled || busy || dirty || Boolean(historyId)} onClick={() => void analyse()}><Sparkles aria-hidden="true" />{result ? "重新比對這一頁" : "只比對這一頁"}</Button>
       <Button title="依已確認的頁面配對逐頁核對，沿用目前版本的已儲存結果" type="button" variant="outline" disabled={cannotStartBatch || !coverage.paired} onClick={() => void analyseBatch("all")}><Files aria-hidden="true" />全部頁面比對</Button>
-      <Button title={historyOnlyReason || "把目前所有頁的比對結果做成 Excel 報告：總覽、問題清單（截取兩版出問題的那一塊；那一版沒有可框的位置時寫明；附覆檢欄位）、各頁結果、參考、欄位說明、檢查規則"} type="button" variant="outline" data-circuit-tone="done" disabled={!validSources || busy || Boolean(historyOnlyReason)} aria-busy={Boolean(exporting)} onClick={() => void exportReport()}>{exporting ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? (exporting.total ? `製作報告：截圖 ${exporting.done}／${exporting.total} 頁` : "製作報告…") : "下載報告"}</Button>
+      <Button title={historyOnlyReason || "把目前所有頁的比對結果做成 Excel 報告：總覽、問題清單（每一項都截取兩版的那一塊；那一版沒有可框的位置時寫明；附覆檢欄位）、各頁結果、參考（也附截圖）、欄位說明、檢查規則"} type="button" variant="outline" data-circuit-tone="done" disabled={!validSources || busy || Boolean(historyOnlyReason)} aria-busy={Boolean(exporting)} onClick={() => void exportReport()}>{exporting ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? (exporting.stage === "file" ? "製作報告：寫入 Excel…" : exporting.total ? `製作報告：截圖 ${exporting.done}／${exporting.total} 頁` : "製作報告…") : "下載報告"}</Button>
       <Button title="看比對照哪些規則檢查、每種顏色代表什麼、各頁結果與失敗時怎麼處理" type="button" variant="outline" aria-pressed={rules.open} onClick={() => setRules(value => ({ open: !value.open }))}><BookOpenCheck aria-hidden="true" />檢查規則</Button>
       {(analysing || batchRunning) && <Button title="停止比對；已完成的頁面會保留" type="button" variant="outline" onClick={() => request.current?.abort()}>{batchRunning ? stopBatchLabel : "取消比對"}</Button>}
       {previousReports.some(item => item.key === key && item.id !== savedCurrent?.id) && <label className="circuit-pdf-ai-history">歷次比對<select title="查看這一對圖紙先前儲存的比對結果、判定與備註" aria-label="歷次 AI 初審" value={historyId} disabled={busy} onChange={event => { if (dirty) { setError("請先儲存判定，再切換比對紀錄。"); return; } const id = event.target.value; setHistoryId(id); setError(""); if (id) setResult(previousReports.find(item => item.id === id && item.key === key) ?? null); }}><option value="">目前結果</option>{previousReports.filter(item => item.key === key && item.id !== savedCurrent?.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString("zh-TW")} · {item.generatedBy} · {item.modelLabel}</option>)}</select></label>}
@@ -638,7 +640,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       {working && validSources && <CircuitPdfPairEvidence value={projectPairEvidence(working.page, official?.page ?? null, allPages?.matchFor?.(working.page))} />}
       {allPages && validSources && <div className="circuit-pdf-ai-options" role="group" aria-label="比對方式">
         <label title="勾選後，差異頁及無法可靠比對圖形的頁面會交給所選 AI；取消可只用本機比對"><input type="checkbox" checked={useAi} disabled={disabled || busy} onChange={event => setUseAi(event.target.checked)} /><span>用 AI 複查差異與待核對頁<small>{model ? "只傳差異頁或無法確認的頁面" : "目前沒有可用的 AI 服務，只做本機比對"}</small></span></label>
-        <label title="預設不打勾：比對過、已經有結果的頁會沿用，中斷後再按一次只做還沒比對的頁。打勾：全部重新比對"><input type="checkbox" checked={redo} disabled={disabled || busy} onChange={event => setRedo(event.target.checked)} /><span>比對過的頁也重新比對<small>不打勾時只做還沒有結果的頁</small></span></label>
+        <label title="預設不打勾：比對過、已經有結果的頁沿用，不再花 AI 費用；中斷後再按一次只做還沒比對的頁。打勾：全部重新比對；同時勾「用 AI 複查差異與待核對頁」時，有差異或沒辦法確認的頁會再送 AI（會再花費用），兩版相同的頁不送"><input type="checkbox" checked={redo} disabled={disabled || busy} onChange={event => setRedo(event.target.checked)} /><span>比對過的頁也重新比對<small>{!redo ? "不打勾：已有結果的頁沿用，不再花 AI 費用" : useAi && model ? "已勾：全部重新比對，有差異的頁再送 AI（會再花費用）" : "已勾：全部重新比對（只用本機，不花錢）"}</small></span></label>
       </div>}
       {allPages && validSources && <form className="circuit-pdf-ai-selection" onSubmit={event => { event.preventDefault(); void analyseBatch("selected"); }}>
         <label htmlFor={selectionId}>指定比對頁碼</label>
@@ -720,7 +722,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
           official={result.key === key ? official : null} working={result.key === key ? working : null} />
         <dl className="circuit-pdf-ai-checks">{result.checks.map(item => <div key={item.category} data-state={item.state}><dt>{CIRCUIT_AI_CATEGORY_LABELS[item.category]}<strong>{checkLabels[item.state]}</strong></dt><dd>{item.note}</dd></div>)}</dl>
         {result.key === key && official && working && <CircuitPdfAiAnnotations report={result} official={official} working={working} onFinding={id => { if (!openFinding(id)) { setSeverityFilter(null); window.setTimeout(() => openFinding(id), 0); } }} />}
-        <div className="circuit-pdf-ai-findings-head"><h3>這一頁的項目 <span>{result.findings.filter(item => item.decision === "pending").length} 項{CIRCUIT_DECISION_LABELS.pending}／共 {result.findings.length} 項</span></h3></div>
+        <div className="circuit-pdf-ai-findings-head"><h3>這一頁的項目 <span>{result.findings.filter(item => item.decision === "pending" && levelOf(item) !== "reference").length} 項{CIRCUIT_DECISION_LABELS.pending}／共 {result.findings.length} 項</span></h3></div>
         {levelCounts && result.findings.length > 0 && <div className="circuit-pdf-ai-severity-filters" role="group" aria-label="只看一種嚴重度">
           {CIRCUIT_SEVERITY_ORDER.map(level => <button key={level} type="button" className="circuit-severity-filter" data-severity={level} aria-pressed={severityFilter === level} disabled={!levelCounts[level]}
             title={levelCounts[level] ? `只看${CIRCUIT_SEVERITY[level].label}的項目：${CIRCUIT_SEVERITY[level].action}` : `這一頁沒有${CIRCUIT_SEVERITY[level].label}的項目`} onClick={() => setSeverityFilter(value => value === level ? null : level)}>{CIRCUIT_SEVERITY[level].label}<strong>{levelCounts[level]}</strong></button>)}
@@ -730,7 +732,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         {result.findings.length > 0 && !shownFindings.length && <p className="circuit-pdf-ai-message">目前篩選條件沒有符合的項目</p>}
         {shownFindings.map(({ item, level }) => {
           const ruleId = circuitFindingRule(item), rule = circuitCheckRule(ruleId), look = CIRCUIT_SEVERITY[level];
-          return <details key={item.id} id={`${selectionId}-${item.id}`} className="circuit-pdf-ai-finding" data-severity={level}><summary><span className="circuit-severity" data-severity={level}>{look.symbol && <b aria-hidden="true">{look.symbol}</b>}{look.label}</span><small className="circuit-pdf-ai-rule-tag">{describeCircuitCheckRule(ruleId)}</small><b title={item.title}>{item.id} · {circuitFindingText(item.title)}</b><small data-decision={item.decision}>{CIRCUIT_DECISION_LABELS[item.decision]}</small></summary>
+          return <details key={item.id} id={`${selectionId}-${item.id}`} className="circuit-pdf-ai-finding" data-severity={level}><summary><span className="circuit-severity" data-severity={level}>{look.symbol && <b aria-hidden="true">{look.symbol}</b>}{look.label}</span><small className="circuit-pdf-ai-rule-tag">{describeCircuitCheckRule(ruleId)}</small><b title={item.title}>{item.id} · {circuitFindingText(item.title)}</b><small data-decision={item.decision}>{level === "reference" && item.decision === "pending" ? "不用判定" : CIRCUIT_DECISION_LABELS[item.decision]}</small></summary>
             <div className="circuit-pdf-ai-finding-content">
               <p className="circuit-pdf-ai-finding-rule"><strong>{describeCircuitCheckRule(ruleId)}</strong>{rule.what}<button type="button" className="circuit-pdf-ai-link" title={`打開檢查規則，看 ${ruleId} 怎麼查、什麼時候算哪個嚴重度`} onClick={() => setRules({ open: true, focus: ruleId })}>看這條規則怎麼查</button></p>
               <p><strong>{look.label}</strong>{look.action}</p>

@@ -25,7 +25,8 @@ export interface CircuitInkRoles { wire: string | null; pin: string | null; body
  * number was not printed (a two-pin part drawn without numbers); `anchored`: the other pin's number was printed, so
  * this one is fixed too.
  */
-export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean }
+/** `noConnect`: the pin's free end carries a no-connect mark (a small cross), so it is left unconnected on purpose. */
+export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean; noConnect?: boolean }
 /** What one page joins: every pin read with the line it is on, and the names printed on each line. */
 export interface CircuitPageNetlist {
   page: number;
@@ -39,6 +40,13 @@ export interface CircuitPageNetlist {
     segments?: number; texts?: number; refWords?: number; refsRead?: number };
   /** Round power symbols on the page (a small circle on a stem at the end of a line, its name beside it). */
   roundPower?: CircuitPowerMark[];
+  /**
+   * The body outline of each named part of three pins or more: words printed inside it are the part's own (its pin names),
+   * never a Ref Des, line name or text difference of the page (2026-12-02, owner: 「為什麼他會去看零件內部寫什麼？他不是應該看pin角而已嗎？」).
+   */
+  parts?: Array<{ ref: string; box: CircuitCropRect }>;
+  /** The words printed with a part's Ref Des (its value, part number, package, notes): a part's own label, never a line name. */
+  partWords?: string[];
   /** Parts with a cross drawn over them (not fitted, the user's company's way), with where the cross is. */
   crossed?: Array<{ ref: string; box: CircuitCropRect }>;
   /** Off-page connectors: a line name with the sheet numbers printed beside it ("3,5"), and where the name is. */
@@ -56,6 +64,8 @@ const PLATE_GAP = 3.5;    // the plates of one capacitor sit this close (1–3 p
 const NAME_SHARE = 0.6;   // a text colour is the name colour when this share of its words beside lines are shaped like line names
 const POWER_NAME = 12;    // the name of a round power symbol is printed this close to its circle (2–5 pt measured)
 const CROSS_MIN = 6;      // strokes of a not-fitted cross are at least this long (7–14 pt measured; no-connect marks 4.6 pt)
+const NC_MIN = 2;         // strokes of a no-connect mark on a pin's free end: at least this long, shorter than CROSS_MIN
+const NC_AT = 1.5;        // the middle of a no-connect mark sits this close to the pin's free end
 const SHEET_LIST = /^\d{1,3}(?:\s*[,，]\s*\d{1,3})*$/;   // the sheet numbers beside an off-page name: "4", "3,5", "1,51"
 const SHEET_GAP = 15;     // they are printed this close to the name (points)
 const GRID_PLACE = /^\d{1,3}(?:\.\d)?[A-Z]$/;   // the place an off-page name points to on the user's sheets: 19.3H, 15.2H
@@ -285,6 +295,8 @@ interface PageStructure {
   refWords: number;
   /** Crosses drawn over a part (two slanted strokes crossing in their middles): where each is. */
   crosses: Box[];
+  /** Pins with a no-connect mark (a small cross) on their free end: left unconnected on purpose. */
+  noConnect: Set<Pin>;
   /** The page's ruler (pageScale). */
   scale: { reach: number; snug: number };
 }
@@ -293,10 +305,11 @@ interface PageStructure {
  * Crosses drawn over parts: the user's company marks a part not fitted with a red X over it, often with no word at all,
  * where the reference writes NOPOP (2026-12-01, owner: 「零件直接打叉你應該也要能夠比得出來，我在 TPM 跟 FIO 上面都有發現你沒有做到」).
  * Two slanted strokes of one colour crossing each other between 20 % and 80 % of their length, about as long as each
- * other. A no-connect mark on a pin is a cross too, but smaller (4.6 pt strokes on the user's sheets, against 7–14 pt).
+ * other. A no-connect mark on a pin is a cross too, but smaller (4.6 pt strokes on the user's sheets, against 7–14 pt):
+ * found with `min` NC_MIN and `max` CROSS_MIN.
  */
-function findCrosses(segments: readonly CircuitVectorSegment[], reach = 1) {
-  const slanted = segments.filter(s => !s.curved && Math.abs(s.x1 - s.x2) > 0.3 && Math.abs(s.y1 - s.y2) > 0.3 && length(s) >= CROSS_MIN * reach);
+function findCrosses(segments: readonly CircuitVectorSegment[], reach = 1, min = CROSS_MIN, max = Infinity) {
+  const slanted = segments.filter(s => !s.curved && Math.abs(s.x1 - s.x2) > 0.3 && Math.abs(s.y1 - s.y2) > 0.3 && length(s) >= min * reach && length(s) < max * reach);
   const used = new Set<CircuitVectorSegment>(), crosses: Box[] = [];
   for (let a = 0; a < slanted.length; a++) for (let b = a + 1; b < slanted.length; b++) {
     const p = slanted[a], q = slanted[b];
@@ -603,7 +616,17 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     if ((cx > page.width * 0.7 && cy > page.height * 0.82) || PINLESS.test(text.str.trim().toUpperCase())) return false;
     return !outlines.some(box => cx > box.x0 && cx < box.x1 && cy > box.y0 && cy < box.y1) && !pinGrid.near(cx, cy, Math.max(6, text.size * 1.6)).length;
   });
-  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, crosses, refWords: printedRefs.length, scale };
+  // No-connect marks: a small cross centred on a pin's free end says the pin stays unconnected on purpose (2026-12-02,
+  // owner: 「像是E9官方版應該打叉但我忘了，這個要檢查出來」). Each mark goes to the nearest pin end it sits on. A larger cross
+  // on a pin's end (a sheet printing its marks bigger) counts too; readCrossedParts never takes such a one for not fitted.
+  const noConnect = new Set<Pin>();
+  for (const mark of [...crosses, ...findCrosses(drawn, reach, NC_MIN, CROSS_MIN).crosses]) {
+    const cx = (mark.x0 + mark.x1) / 2, cy = (mark.y0 + mark.y1) / 2;
+    let nearest: Pin | null = null, best = NC_AT * reach;
+    for (const index of pinGrid.near(cx, cy, NC_AT * reach + 1)) { const item = pins[index], gap = dist(item.outer[0], item.outer[1], cx, cy); if (gap <= best) { best = gap; nearest = item; } }
+    if (nearest) noConnect.add(nearest);
+  }
+  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, crosses, noConnect, refWords: printedRefs.length, scale };
 }
 
 const wireKey = (index: number) => `w${index}`;
@@ -972,10 +995,15 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     return { x: Math.max(0, x0 / page.width), y: Math.max(0, y0 / page.height), width: (x1 - x0) / page.width, height: (y1 - y0) / page.height };
   };
   const read: CircuitPinRead[] = [];
+  const parts: NonNullable<CircuitPageNetlist["parts"]> = [];
   let unnamedParts = 0, unnumberedPins = 0;
   for (const symbol of symbols.values()) {
     const name = symbol.ref ? circuitNameKey(symbol.ref) : null;
     if (!name || name.type !== "refdes") { unnamedParts++; continue; }
+    // Parts that print pin names inside (three pins or more, as the pin-name colour is learned): a resistor's body holds none.
+    const { outline } = symbol;
+    if (symbol.pins.length >= 3 && outline.x1 > outline.x0 && outline.y1 > outline.y0)
+      parts.push({ ref: name.key, box: { x: Math.max(0, outline.x0 / page.width), y: Math.max(0, outline.y0 / page.height), width: (outline.x1 - outline.x0) / page.width, height: (outline.y1 - outline.y0) / page.height } });
     // A two-pin part drawn without pin numbers (resistors, capacitors): its pins are 1 and 2 in no particular order. A
     // number printed on one pin fixes both (only the other is a guess); a diode's pins are never guessed, since which way
     // round it sits is the point (ChatGPT review 2026-12-01: a reversed diode read as the same).
@@ -994,14 +1022,16 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
       // A part of one pin (a test point) has pin 1.
       const own = numberOf(item), number = own || (symbol.pins.length === 1 ? "1" : guessable ? (have ? (have === "1" ? "2" : "1") : String(unnumbered.indexOf(item) + 1)) : "");
       if (!number) { unnumberedPins++; continue; }
-      read.push({ ref: name.key, pin: number, net: idOf(nets.find(item.key)), box: box(item.s), ...(guessable && !own ? { guessed: true } : {}), ...(guessable && have && !own ? { anchored: true } : {}) });
+      read.push({ ref: name.key, pin: number, net: idOf(nets.find(item.key)), box: box(item.s), ...(guessable && !own ? { guessed: true } : {}), ...(guessable && have && !own ? { anchored: true } : {}),
+        ...(structure.noConnect.has(item) ? { noConnect: true } : {}) });
     }
   }
   const names = [...named].map(([root, set]) => ({ net: idOf(root), names: [...set].sort() }));
   const roundPower = readRoundPower(page, structure, roles), crossed = readCrossedParts(page, structure), offPage = readOffPage(page, structure, roles);
+  const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];
   return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, dots: page.dots.length,
       segments: page.segments.length, texts: page.texts.length, refWords: structure.refWords, refsRead: takenRefs.size },
-    ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}) };
+    ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}), ...(parts.length ? { parts } : {}), ...(partWords.length ? { partWords } : {}) };
 }
 
 /**
@@ -1092,6 +1122,11 @@ export interface CircuitPinDifference {
 }
 /** One line both drawings have (the same pins) printed with names that have nothing in common, and where one of its pins is. */
 export interface CircuitLinePair { base: string[]; work: string[]; pins: number; box: { base: CircuitCropRect; work: CircuitCropRect } }
+/**
+ * A pin of a part both drawings have, joined to nothing in either, with a no-connect mark in one drawing only (`marked`):
+ * a mark forgotten, or a pin meant to be wired (2026-12-02, owner: 「像是E9官方版應該打叉但我忘了，這個要檢查出來」).
+ */
+export interface CircuitNoConnectDifference { ref: string; pin: string; marked: "base" | "work"; base: { page: number; box: CircuitCropRect }; work: { page: number; box: CircuitCropRect } }
 /** Two drawings compared pin by pin. */
 export interface CircuitPinComparison {
   /** Pins of parts both drawings have, compared. */
@@ -1103,6 +1138,8 @@ export interface CircuitPinComparison {
   pairs: CircuitLinePair[];
   /** Parts each side drew that the other side did not (their pins cannot be compared). */
   onlyBase: number; onlyWork: number;
+  /** Pins joined to nothing in either drawing whose no-connect mark only one drawing has. A pin joined in one drawing only is a difference above instead. */
+  noConnect?: CircuitNoConnectDifference[];
 }
 
 type SideNet = { root: string; names: Set<string>; pins: Set<string>; pages: Set<number> };
@@ -1124,7 +1161,7 @@ function pinsPerPart(pins: ReadonlyMap<string, { ref: string }>) {
   if (!counts) { counts = new Map(); for (const pin of pins.values()) counts.set(pin.ref, (counts.get(pin.ref) ?? 0) + 1); partCounts.set(pins, counts); }
   return counts;
 }
-type SidePin = { key: string; ref: string; pin: string; root: string; page: number; box: CircuitCropRect; guessed: boolean };
+type SidePin = { key: string; ref: string; pin: string; root: string; page: number; box: CircuitCropRect; guessed: boolean; noConnect: boolean };
 /** One drawing's lines across the pages given: lines of different pages carrying one name are one line. */
 function joinSide(pages: readonly CircuitPageNetlist[]) {
   const union = new Union();
@@ -1133,7 +1170,7 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   const pins = new Map<string, SidePin>();
   for (const page of pages) for (const pin of page.pins ?? []) {
     const key = `${pin.ref}.${pin.pin}`;
-    if (!pins.has(key)) pins.set(key, { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored });
+    if (!pins.has(key)) pins.set(key, { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored, noConnect: Boolean(pin.noConnect) });
   }
   const nets = new Map<string, SideNet>();
   const netOf = (root: string) => { let net = nets.get(root); if (!net) { net = { root, names: new Set(), pins: new Set(), pages: new Set() }; nets.set(root, net); } return net; };
@@ -1199,7 +1236,7 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     // A part turned round has its other pin on this line in the checked drawing: that pin is this one, not a neighbour.
     const turned = w !== workPin.root;
     const baseWith = partners(baseNet, pin.key, workRefs), workWith = partners(workNet, pin.key, baseRefs).filter(key => !turned || key.split(".")[0] !== pin.ref);
-    // A pin alone on both sides (not connected anywhere either way) is the same.
+    // A pin alone on both sides (not connected anywhere either way) is joined the same; its no-connect mark is compared below.
     if (!baseWith.length && !workWith.length && !baseNet?.names.size && !workNet?.names.size) { agreeing[pin.ref] = (agreeing[pin.ref] ?? 0) + 1; continue; }
     // Turned round, the checked drawing's pin on the compared line is the part's other pin: that one is boxed (ChatGPT review 2026-12-02).
     const shown = turned ? shared.map(other => work.pins.get(other.key)!).find(other => other.ref === pin.ref && other.key !== pin.key && other.root === w) ?? workPin : workPin;
@@ -1214,12 +1251,30 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     const common = shared.filter(pin => pin.root === b && workOf(pin) === w);
     // Only a part read the same on both sides vouches for a line's names (R9 and R10 swapped read as a P line named N).
     if (!common.some(pin => !differences.some(entry => entry.ref === pin.ref))) continue;
-    pairs.push({ base: [...baseNet.names].sort(), work: [...workNet.names].sort(), pins: common.length,
-      box: { base: common[0].box, work: work.pins.get(common[0].key)!.box } });
+    // Where the line is in each drawing: a pin of it in both. A part turned round has its other pin on this line in the
+    // checked drawing, so that one is taken (ChatGPT review 2026-12-02: R1's same number boxed another line).
+    const anchor = common.find(pin => work.pins.get(pin.key)!.root === w) ?? common[0];
+    const workAnchor = work.pins.get(anchor.key)!.root === w ? work.pins.get(anchor.key)! : [...work.pins.values()].find(other => other.ref === anchor.ref && other.root === w) ?? work.pins.get(anchor.key)!;
+    pairs.push({ base: [...baseNet.names].sort(), work: [...workNet.names].sort(), pins: common.length, box: { base: anchor.box, work: workAnchor.box } });
   }
   pairs.sort((left, right) => right.pins - left.pins || left.base.join().localeCompare(right.base.join()));
   differences.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }) || left.pin.localeCompare(right.pin, undefined, { numeric: true }));
-  return { compared: shared.length, differences, agreeing, pairs,
+  // A pin joined to nothing on either side, marked no-connect on one side only: the mark was forgotten, or the pin is meant
+  // to be wired. A pin joined on one side is a difference above already; a part turned round is not compared pin by pin.
+  // A mark only the checked drawing has counts only where the reference marks pins at all: a reference that draws no
+  // no-connect marks would otherwise list every one the redraw has.
+  const lone = (net: SideNet | undefined, self: string) => !net || (net.names.size === 0 && [...net.pins].every(key => key === self));
+  const referenceMarks = [...base.pins.values()].some(pin => pin.noConnect);
+  const noConnect: CircuitNoConnectDifference[] = [];
+  for (const pin of shared) {
+    const workPin = work.pins.get(pin.key)!;
+    if (pin.noConnect === workPin.noConnect || (!pin.noConnect && !referenceMarks)) continue;
+    if (workOf(pin) !== workPin.root || differences.some(entry => entry.ref === pin.ref && entry.pin === pin.pin)) continue;
+    if (!lone(base.nets.get(pin.root), pin.key) || !lone(work.nets.get(workPin.root), pin.key)) continue;
+    noConnect.push({ ref: pin.ref, pin: pin.pin, marked: pin.noConnect ? "base" : "work", base: { page: pin.page, box: pin.box }, work: { page: workPin.page, box: workPin.box } });
+  }
+  noConnect.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }) || left.pin.localeCompare(right.pin, undefined, { numeric: true }));
+  return { compared: shared.length, differences, agreeing, pairs, noConnect,
     onlyBase: [...baseRefs].filter(ref => !workRefs.has(ref)).length, onlyWork: [...workRefs].filter(ref => !baseRefs.has(ref)).length };
 }
 
@@ -1261,6 +1316,26 @@ export function circuitPairPartners(name: string): string[] {
   if (match) return [`${match[1]}_${match[2] === "P" ? "N" : "P"}${match[3]}`];
   match = /^(.+?)([+-])$/.exec(name);
   return match ? [`${match[1]}${match[2] === "+" ? "-" : "+"}`] : [];
+}
+/** The two lines of a two-wire bus: what sits on one (a series resistor, a pull-up) normally sits on the other too. */
+const BUS_PAIRS: ReadonlyArray<[string, string]> = [["SCL", "SDA"], ["CLK", "DATA"], ["CLK", "DAT"], ["MOSI", "MISO"], ["SDI", "SDO"], ["SI", "SO"], ["TXD", "RXD"], ["TX", "RX"]];
+/**
+ * The other line of a two-wire bus, as the name would be written (one word of the name swapped, its number kept): SMB_SCL ↔
+ * SMB_SDA, I2C1_SCL0 ↔ I2C1_SDA0, SPI_MOSI ↔ SPI_MISO, UART_TX ↔ UART_RX (2026-12-02, a sheet of the user's: the series
+ * resistors on SCL and on SDA both 0Ω → 51Ω, only one of them found).
+ */
+export function circuitBusPartners(name: string): string[] {
+  const parts = name.split(/([_\s.]+)/), found = new Set<string>();
+  parts.forEach((part, index) => {
+    const word = /^([A-Za-z]+)(\d*)$/.exec(part);
+    if (!word) return;
+    const upper = word[1].toUpperCase(), lower = word[1] !== upper;
+    for (const [one, other] of BUS_PAIRS) for (const [from, to] of [[one, other], [other, one]]) {
+      if (upper === from) found.add([...parts.slice(0, index), `${lower ? to.toLowerCase() : to}${word[2]}`, ...parts.slice(index + 1)].join(""));
+    }
+  });
+  found.delete(name);
+  return [...found];
 }
 const polarity = (name: string) => /_(P|DP)\d{0,2}$|\+$/.test(name) ? "+" : /_(N|DN|DM)\d{0,2}$|-$/.test(name) ? "-" : null;
 /** Signals of one bus that must not be swapped; `strict` false when a name may be given from the other chip's side. */

@@ -263,6 +263,13 @@ async function runLocalFirst(browser,origin,width) {
     const images=problems.getImages();
     assert.equal(images.length,(problems.rowCount-1)*2,'both drawings of every finding');
     assert.ok(images.every(image=>image.range.ext.width===320&&image.range.ext.height===180));
+    // Every item of 參考（不是錯誤） is cropped too (the model's additions here), or says that drawing has no box.
+    const references=book.getWorksheet('參考（不是錯誤）');
+    assert.ok(references.rowCount>1,'the model\'s additions are listed for reference');
+    assert.deepEqual(cropGaps(problems,[11,12]),[]);assert.deepEqual(cropGaps(references,[9,10]),[]);
+    assert.ok(references.getImages().length>0,'a reference item boxed on a drawing has its crop');
+    assert.match(summary['截圖'],/^\d+ 張：問題清單 \d+ 項、參考 \d+ 項/);
+    if(width===1440) await verifyEveryCrop(page,path.join(evidence,'every-crop.xlsx'));
     assert.ok(book.getWorksheet('欄位說明').rowCount>20);
     assert.ok(book.getWorksheet('檢查規則').getSheetValues().some(row=>row&&String(row[2]).startsWith('C2 腳位接法')));
 
@@ -475,6 +482,69 @@ async function runTerminalLabels(browser,origin,width) {
     await dialog.locator('.circuit-pdf-ai-finding[open]').filter({hasText:'同一位置的標示互換：13 → 14'}).waitFor();
     return {width,checks:['real PDF.js separate K1 plus terminal 2 stays distinct from K12','13/14 exchange and 101 placement flagged and boxed','tapping the swapped terminal opens the correct finding']};
   } finally { await context.close(); }
+}
+
+// The crop cells of a sheet that hold neither a picture anchored in them nor the words saying that drawing has no box.
+function cropGaps(sheet, columns) {
+  const anchored = new Set(sheet.getImages().map(image => `${image.range.tl.nativeRow + 1}:${image.range.tl.nativeCol + 1}`));
+  const gaps = [];
+  sheet.eachRow((row, number) => { if (number > 1) for (const column of columns) if (!anchored.has(`${number}:${column}`) && row.getCell(column).value !== '（這一版沒有可以框的位置）') gaps.push(`${number}:${column} ${row.getCell(column).value}`); });
+  return gaps;
+}
+
+// 2026-12-02 (「截圖最多300項我覺得不行必須全部因為N V要看全部」): every item is cropped, past the old 300, and the renamed
+// nets that land in 參考（不是錯誤） too. Real PDF.js documents of three pages (official page 3 against page 2 of the redraw,
+// so a crop from the wrong page shows), 200 N6 + 130 V1 findings and 40 N1 references, all boxed.
+async function verifyEveryCrop(page, file) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.evaluate(async () => {
+    const { exportCircuitPdfAiReport } = await import('/src/components/circuit-changes/circuitPdfAiReportExport.ts');
+    const qa = window.__circuitAiQA, report = structuredClone(qa.rows[0]), base = { ...report.findings[0], decision: 'pending' };
+    const drawn = { official: [], working: [] };
+    const watched = async (label, side) => { const pdf = await qa.make.pdf(label, 3), getPage = pdf.getPage.bind(pdf); pdf.getPage = number => { drawn[side].push(number); return getPage(number); }; return pdf; };
+    const official = await watched('OFFICIAL_SHEET', 'official'), working = await watched('WORKING_SHEET', 'working');
+    report.workingPage = 2; report.officialPage = 3;
+    delete base.certainty; delete base.reviewNote; delete base.reviewedBy; delete base.reviewedAt;
+    const box = i => ({ x: .02 + (i % 24) * .04, y: .04 + (Math.floor(i / 24) % 20) * .045, width: .03, height: .02 });
+    const item = (i, title, category) => ({ ...base, id: `F${i + 1}`, title, category, officialBox: box(i), workingBox: box(i) });
+    const all = [
+      ...Array.from({ length: 200 }, (_, i) => item(i, `字改了：NET_${i} → NET_${i}_NEW`, 'net-name')),
+      ...Array.from({ length: 130 }, (_, i) => item(200 + i, `R${300 + i} 的數值不一樣：10K → 4.7K`, 'label-name')),
+      ...Array.from({ length: 40 }, (_, i) => item(330 + i, `線名和基準版不一樣、但接到同樣腳位的線 NET_${i} → NET_${i}_B`, 'net-name')),
+    ];
+    report.findings = all.slice(0, 40); report.additionalLocalFindings = all.slice(40); report.local.omitted = all.length - 40;
+    const stages = [];
+    const result = await exportCircuitPdfAiReport({ official: { name: 'official.pdf', pdf: official }, working: { name: 'working.pdf', pdf: working },
+      pages: [{ workingPage: 2, officialPage: 3, report }], userName: 'QA', onProgress: (_done, _total, stage) => stages.push(stage) });
+    qa.everyCrop = { result, stages: [...new Set(stages)], drawn };
+  })]);
+  await download.saveAs(file);
+  const { result, stages, drawn } = await page.evaluate(() => window.__circuitAiQA.everyCrop);
+  assert.match(result.fileName, /^working-比對報告-\d{8}\.xlsx$/);
+  assert.deepEqual({ ...result, fileName: undefined }, { fileName: undefined, findings: 330, references: 40, crops: 740, unavailable: 0 });
+  assert.deepEqual(stages, ['crops', 'file'], 'the button says when the file itself is being written');
+  assert.deepEqual(drawn, { official: [3], working: [2] }, 'each crop from its own drawing and page, each page drawn once');
+  // ExcelJS never settles a write whose zip step fails; the report ends the wait with a plain error instead.
+  const failed = await page.evaluate(async () => {
+    const { writeCircuitReportWorkbook } = await import('/src/components/circuit-changes/circuitPdfAiReportExport.ts');
+    const { default: ExcelJS } = await window.__circuitAiQA.make.excel(), book = new ExcelJS.Workbook();
+    book.addWorksheet('QA').addRow(['QA']);
+    const timeout = new Promise(resolve => setTimeout(() => resolve('still waiting after 10 s'), 10000));
+    return Promise.race([writeCircuitReportWorkbook(book, { zip: { compression: 'FORCED_FAILURE' } }).then(() => 'written', error => error.message), timeout]);
+  });
+  assert.match(failed, /^報告沒有寫成 Excel 檔（.*）。截圖很多時可能是這台電腦的記憶體不夠/);
+  const ExcelJS = require('exceljs'), book = new ExcelJS.Workbook();
+  await book.xlsx.readFile(file);
+  const problems = book.getWorksheet('問題清單'), references = book.getWorksheet('參考（不是錯誤）');
+  assert.equal(problems.rowCount - 1, 330); assert.equal(references.rowCount - 1, 40);
+  assert.equal(problems.getImages().length, 660, 'both drawings of all 330 findings, past the old cap of 300');
+  assert.equal(references.getImages().length, 80, 'and of the 40 renamed nets in 參考（不是錯誤）');
+  assert.deepEqual(cropGaps(problems, [11, 12]), []); assert.deepEqual(cropGaps(references, [9, 10]), []);
+  const rulesOf = (sheet, column) => { const counts = {}; sheet.eachRow((row, number) => { if (number > 1) counts[row.getCell(column).value] = (counts[row.getCell(column).value] ?? 0) + 1; }); return counts; };
+  assert.deepEqual(rulesOf(problems, 2), { 'N6 只有一版有的線名': 200, 'V1 零件數值': 130 });
+  assert.deepEqual(rulesOf(references, 4), { 'N1 線名改名': 40 });
+  const summary = Object.fromEntries(book.getWorksheet('總覽').getSheetValues().filter(Boolean).map(row => [String(row[1]), String(row[2] ?? '')]));
+  assert.match(summary['截圖'], /^740 張：問題清單 330 項、參考 40 項，每一項都截官方版與自己畫的那一塊/);
+  assert.doesNotMatch(JSON.stringify(book.getWorksheet('總覽').getSheetValues()), /300|網站查看/);
 }
 
 async function verifyLiteralExcel(page, file) {
