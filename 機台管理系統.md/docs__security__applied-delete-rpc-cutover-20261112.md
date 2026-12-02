@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/security/applied-delete-rpc-cutover-20261112.md`；程式參考基準：`b846653736516a164b586695088cae6c331d9a82`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/security/applied-delete-rpc-cutover-20261112.md`；程式參考基準：`fb82b9b36037b8466a410a2f518a1beb1e0fdb7f`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Applied anonymous machine-delete containment
 
@@ -17,7 +17,7 @@ Fresh preflight at 01:35:28 UTC matched exact definitions, owner and ACLs and fo
 
 ## Exact history reconciliation
 
-The [repository SQL](https://github.com/lovableteat/station-status-hub/blob/b846653736516a164b586695088cae6c331d9a82/supabase/migrations/20261112013540_restrict_anonymous_delete_test_system_execution.sql) was copied from the existing server `supabase_migrations.schema_migrations` record. An independent read matched the retained cutover SQL byte-for-byte:
+The [repository SQL](https://github.com/lovableteat/station-status-hub/blob/fb82b9b36037b8466a410a2f518a1beb1e0fdb7f/supabase/migrations/20261112013540_restrict_anonymous_delete_test_system_execution.sql) was copied from the existing server `supabase_migrations.schema_migrations` record. An independent read matched the retained cutover SQL byte-for-byte:
 
 - Version: `20261112013540`
 - Name: `restrict_anonymous_delete_test_system_execution`
