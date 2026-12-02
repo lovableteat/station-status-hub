@@ -298,7 +298,9 @@ async function managerFits(page, label) {
       const findings = Array.from({ length: 248 }, (_, i) => {
         const box = i === 247 ? { x: .86, y: .16, width: .025, height: .018 }
           : { x: .04 + (i % 16) * .043, y: .04 + Math.floor(i / 16) * .052, width: .025, height: .018 };
-        return { id: `F${i + 1}`, title: `QA_NET_${i + 1}`, category: 'net-name', priority: 'medium', certainty: 'suspected',
+        // F247 is a line name rewritten one character off, as the owner's sheet had it (2026-12-02): its card marks that
+        // character. A 必須檢查 form, so the page's counts below stay the same.
+        return { id: `F${i + 1}`, title: i === 246 ? '字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA' : `QA_NET_${i + 1}`, category: 'net-name', priority: 'medium', certainty: 'suspected',
           location: '圖面', officialEvidence: `OLD_${i + 1}`, workingEvidence: `NEW_${i + 1}`, suggestion: '核對兩側原圖',
           officialBox: box, workingBox: box, decision: i < 40 ? 'dismissed' : 'pending', reviewNote: '',
           reviewedAt: i < 40 ? at : '', reviewedBy: i < 40 ? 'QA' : '' };
@@ -320,7 +322,69 @@ async function managerFits(page, label) {
       assert.equal(await marks.count(), 208);
       assert.deepEqual(await marks.locator('span').allTextContents(), Array.from({length: 208}, (_, i) => `F${i + 41}`));
     }
+    // A click on a mark's box (not only its number) opens its card at once, with the whole finding (owner 2026-12-02:
+    // 「我希望我點一下那個框就可以看到完整內容，不要每次我滑上去還要等一下子他才會顯示出來」).
+    const card = panel(page).locator('.circuit-finding-card');
+    const pairMark = panel(page).locator('[data-pane="active"] [data-mark-id="F247"]');
+    await pairMark.scrollIntoViewIfNeeded();
+    const pairBox = await pairMark.boundingBox();
+    await page.mouse.click(pairBox.x + pairBox.width / 2, pairBox.y + pairBox.height / 2);
+    await card.waitFor();
+    assert.equal(await card.count(), 1, 'one card, on the drawing that was clicked');
+    assert.match(await card.locator('h4').innerText(), /字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA/);
+    assert.deepEqual(await card.locator('.circuit-finding-card-pair mark').allTextContents(), ['1', '0'], 'only the differing character is marked on each side');
+    assert.match(await card.innerText(), /OLD_247[\s\S]*NEW_247[\s\S]*核對兩側原圖/);
+    for (const side of ['compare', 'active']) assert.equal(await panel(page).locator(`[data-pane="${side}"] [data-mark-id="F247"]`).getAttribute('data-selected'), 'true', `the clicked mark is marked on ${side}`);
+    await page.screenshot({ path: path.join(evidence, 'finding-card-1440.png') });
+    // Esc closes the card only; the 線路修改 window stays open and the keyboard is back on the box.
+    await page.keyboard.press('Escape');
+    await card.waitFor({ state: 'hidden' });
+    assert.ok(await dialog(page).isVisible(), 'Esc on the card must not close the window');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-mark-id') === 'F247');
+    // A drag that starts on a box moves the drawing and opens nothing (zoomed in, so there is room to move).
+    for (let step = 0; step < 3; step++) await panel(page).getByRole('button', { name: '放大', exact: true }).first().click();
+    await rendered(page);
+    await pairMark.scrollIntoViewIfNeeded();
+    const viewport = panel(page).locator('.circuit-pdf-page[data-pane="active"] .circuit-pdf-viewport');
+    const before = await viewport.evaluate(node => [node.scrollLeft, node.scrollTop]);
+    const dragBox = await pairMark.boundingBox();
+    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + dragBox.height / 2); await page.mouse.down();
+    await page.mouse.move(dragBox.x + dragBox.width / 2 - 60, dragBox.y + dragBox.height / 2 - 40, { steps: 6 }); await page.mouse.up();
+    assert.notDeepEqual(await viewport.evaluate(node => [node.scrollLeft, node.scrollTop]), before, 'the drawing moved');
+    assert.equal(await card.count(), 0, 'a drag opens no card');
+    await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
+    await rendered(page);
+    // Phone: a tap on the box opens the same card inside the screen, its buttons big enough and not covered.
+    await page.setViewportSize({ width: 390, height: 844 });
+    // A phone opens the drawings when AI 比對 is chosen (the resize alone keeps the desktop's state).
+    await dialog(page).getByRole('tab', { name: /^AI 比對/ }).tap();
+    await rendered(page);
+    const phoneMark = panel(page).locator('[data-pane="active"] [data-mark-id="F247"]');
+    await phoneMark.scrollIntoViewIfNeeded();
+    await phoneMark.tap();
+    await card.waitFor();
+    const cardBounds = await card.boundingBox();
+    assert.ok(cardBounds.x >= 0 && cardBounds.x + cardBounds.width <= 390 && cardBounds.y >= 0 && cardBounds.y + cardBounds.height <= 844, `the card fits the phone screen: ${JSON.stringify(cardBounds)}`);
+    const openReview = card.getByRole('button', { name: '看兩版並判定', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一項的內容', exact: true });
+    const [openBounds, closeBounds] = [await openReview.boundingBox(), await closeCard.boundingBox()];
+    assert.ok(openBounds.height >= 44 && closeBounds.width >= 44 && closeBounds.height >= 44, 'touch targets of at least 44 px');
+    await page.screenshot({ path: path.join(evidence, 'finding-card-390.png') });
+    for (const button of [openReview, closeCard]) {
+      const cover = await button.evaluate(node => { const r = node.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return node.contains(hit) ? '' : `${hit?.tagName}.${hit?.className} at ${Math.round(r.x)},${Math.round(r.y)}`; });
+      assert.equal(cover, '', 'nothing covers the card buttons');
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, 'the card does not widen the phone page');
+    await closeCard.tap();
+    await card.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1440, height: 884 });
+    await rendered(page);
+    report.checks.push('390 px: a tap on a mark box opens the card inside the screen with 44 px buttons nobody covers; its close button closes it');
+    report.checks.push('a click on a mark box opens its card at once with the differing characters marked; Esc closes only the card; a drag from a box moves the drawing');
+    // The number tag opens the card too; 看兩版並判定 opens the review there, as the tag used to.
     await panel(page).locator('[data-pane="active"]').getByRole('button', {name: 'AI 標記 F248：QA_NET_248', exact: true}).locator('span').click();
+    await card.waitFor();
+    assert.match(await card.locator('h4').innerText(), /QA_NET_248/);
+    await card.getByRole('button', { name: '看兩版並判定', exact: true }).click();
     const zoom = page.getByTestId('circuit-pdf-ai-zoom');
     for (const side of ['比對版', '基準版']) {
       const mark = zoom.getByRole('button', {name: `放大圖 ${side} F248：QA_NET_248`, exact: true});

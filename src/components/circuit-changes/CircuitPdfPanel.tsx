@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { ArrowLeftRight, Check, ChevronDown, ImagePlus, ChevronLeft, ChevronRight, Crop, Eraser, Eye, EyeOff, FileUp, Hand, Link2, Minus, Pencil, PenLine, Plus, RotateCcw, ShieldCheck, Sparkles, Trash2, Undo2, UnfoldHorizontal, Unlink, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,8 @@ import { CircuitPdfPairPreview } from "./CircuitPdfPairPreview";
 import { projectPairEvidence } from "./circuitPdfPairEvidence";
 import { describeCircuitAiPage, hasUnverifiedCircuitGraphics } from "./circuitPdfAiReport";
 import type { CircuitPdfAiPageResult, CircuitPdfAiResults } from "./useCircuitPdfAiResults";
+import type { CircuitPdfAiFinding } from "./circuitPdfAiReview";
+import { CircuitFindingCard } from "./CircuitFindingCard";
 import { circuitMarkLook, circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkLook, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
 import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitFindingTitle, type CircuitSeverity } from "./circuitCheckRules";
 import "./circuitPdf.css";
@@ -45,7 +47,9 @@ function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; wo
   return { state: "clear", words: view.label };
 }
 interface AiStrip { cells: Array<{ state: AiPageState; words: string; severity?: CircuitSeverity }>; title: string }
-interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; look: CircuitMarkLook }
+interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; look: CircuitMarkLook; finding: CircuitPdfAiFinding }
+/** The AI mark whose card is open, and the drawing it was clicked on (its box is marked on both). */
+interface OpenMark { id: string; pane: Pane }
 interface Selection { pane: Pane; rect: CircuitCropRect }
 const SHORT_SIDE: Record<CircuitImageSide, string> = { before: "前", after: "後", reference: "補" };
 const STATE_LABEL: Record<CircuitPdfPageState, string> = { here: "在這版看過", older: "在較早的版本看過", none: "還沒看" };
@@ -93,6 +97,23 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   // 隱藏標註 (2026-11-23 「標註蓋掉導致看不到原本是甚麼」): the drawing without any AI box, remembered on this computer.
   const [aiMarksHidden, setAiMarksHidden] = useState(() => { try { return window.localStorage.getItem(AI_MARKS_HIDDEN_KEY) === "1"; } catch { return false; } });
   const toggleAiMarks = useCallback(() => setAiMarksHidden(value => { try { window.localStorage.setItem(AI_MARKS_HIDDEN_KEY, value ? "0" : "1"); } catch { /* storage unavailable */ } return !value; }), []);
+  // The card of the AI mark clicked on the drawing (CircuitFindingCard): closed by another page, hidden marks or Esc.
+  const [openMark, setOpenMark] = useState<OpenMark | null>(null);
+  useEffect(() => { setOpenMark(null); }, [page, pdfs.comparePage, aiMarksHidden, mode]);
+  const openMarkRef = useRef(openMark); openMarkRef.current = openMark;
+  const closeMark = useCallback(() => {
+    const current = openMarkRef.current;
+    setOpenMark(null);
+    // The keyboard goes back to the box the card was opened from, once the card is gone.
+    if (current) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.circuit-pdf-page[data-pane="${current.pane}"] [data-mark-id="${current.id}"]`)?.focus({ preventScroll: true }));
+  }, []);
+  useEffect(() => {
+    if (!openMark) return;
+    // Esc closes the card only, never the 線路修改 window around it (its own Esc listens later on the document).
+    const key = (event: KeyboardEvent) => { if (event.key !== "Escape") return; event.preventDefault(); event.stopPropagation(); closeMark(); };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [openMark, closeMark]);
   const [fitScale, setFitScale] = useState(1);
   const [tool, setTool] = useState<CircuitPdfTool>(() => finePointer() ? "crop" : "pan");
   const [inkPane, setInkPane] = useState<Pane>("active");
@@ -489,7 +510,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   // Most serious drawn last, so a red mark is never under a grey one.
   const aiMarks = (side: "officialBox" | "workingBox"): AiMark[] => aiMarksHidden || !aiPage ? [] : [...aiPage.reference, ...aiPage.live].flatMap(item => {
     const rect = item[side];
-    return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, look: circuitMarkLook(item, aiPage.report) }] : [];
+    return rect ? [{ id: item.id, title: item.title, rect, certainty: item.certainty ?? "suspected", decision: item.decision, look: circuitMarkLook(item, aiPage.report), finding: item }] : [];
   }).sort((left, right) => CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity));
   const aiPageStatus = aiPage ? drawingResult(aiPage) : null;
   const aiStatus = mode !== "ai" || !compare ? null
@@ -612,7 +633,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
       </div>
         : !pdfs.activePdf || !active ? pdfs.opening ? <div className="circuit-pdf-skeleton" role="status"><span className="circuit-pdf-skeleton-page" aria-hidden="true"><i style={{ top: "18%" }} /><i style={{ top: "38%" }} /><i style={{ top: "58%" }} /><i style={{ top: "78%" }} /><span className="circuit-pdf-skeleton-label"><CircuitSpinner />正在開啟 PDF…</span></span></div> : <p className="circuit-pdf-loading">選一份 PDF</p>
         : <div className="circuit-pdf-pages" data-compare={Boolean(compare)} data-stacked={Boolean(compare) && stacked}>
-          {compare && (pdfs.comparePage ? <PdfPage key={`compare:${compare.id}`} pane="compare" pdf={pdfs.comparePdf} row={compare} page={pdfs.comparePage} scale={scale} header={compareHeader} aiMarks={aiMarks("officialBox")} onAiMark={id => onAiReview?.(id)} heading={`基準版${compare.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(compare)} 第 ${pdfs.comparePage} 頁`}
+          {compare && (pdfs.comparePage ? <PdfPage key={`compare:${compare.id}`} pane="compare" pdf={pdfs.comparePdf} row={compare} page={pdfs.comparePage} scale={scale} header={compareHeader} aiMarks={aiMarks("officialBox")} onAiMark={id => onAiReview?.(id)} openMark={openMark} onOpenMark={setOpenMark} onCloseMark={closeMark} heading={`基準版${compare.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(compare)} 第 ${pdfs.comparePage} 頁`}
             tool={canEdit && ink && !ink.loading ? tool : cropMode ? "crop" : "pan"} strokes={ink?.pages[`${compare.id}:${pdfs.comparePage}`] || []}
             onAddInk={points => ink?.add(compare.id, pdfs.comparePage, points)} onRemoveInk={id => ink?.remove(compare.id, pdfs.comparePage, id)} onInkTarget={() => setInkPane("compare")}
             crops={crops.filter(crop => crop.documentId === compare.id && crop.page === pdfs.comparePage)} flash={flash && flash.documentId === compare.id && flash.page === pdfs.comparePage ? flash : null} selection={selection} cropMode={cropMode} onSelection={setSelection}
@@ -623,7 +644,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
               : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。{alignment.match?.candidateDiagnostic ? `建議先核對基準版第 ${alignment.match.candidateDiagnostic.baselinePage} 頁。${alignment.match.candidateDiagnostic.reason}。` : "請核對圖面後輸入基準版頁碼。"}</span></>
               : <><strong>基準版沒有對應的第 {page + pdfs.compareOffset} 頁</strong><span>{mode === "ai" ? `請在上方輸入基準版頁碼（1–${compare.pages}）。` : `請在「${comparePageLabel}」輸入 1–${compare.pages}，再比對或加入修改前截圖。`}</span></>}
           </div></figure>)}
-          <PdfPage key={`active:${active!.id}`} pane="active" pdf={pdfs.activePdf} row={active!} page={page} scale={scale} header={activeHeader} aiMarks={aiMarks("workingBox")} onAiMark={id => onAiReview?.(id)} heading={compare ? `比對版${active.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(active)} 第 ${page} 頁` : ""}
+          <PdfPage key={`active:${active!.id}`} pane="active" pdf={pdfs.activePdf} row={active!} page={page} scale={scale} header={activeHeader} aiMarks={aiMarks("workingBox")} onAiMark={id => onAiReview?.(id)} openMark={openMark} onOpenMark={setOpenMark} onCloseMark={closeMark} heading={compare ? `比對版${active.id === official?.id ? "（官方）" : ""} · ${circuitPdfVersionLabel(active)} 第 ${page} 頁` : ""}
             tool={canEdit && ink && !ink.loading ? tool : cropMode ? "crop" : "pan"} strokes={ink?.pages[`${active.id}:${page}`] || []}
             onAddInk={points => ink?.add(active.id, page, points)} onRemoveInk={id => ink?.remove(active.id, page, id)} onInkTarget={() => setInkPane("active")}
             crops={crops.filter(crop => crop.documentId === active!.id && crop.page === page)} flash={flash && flash.documentId === active!.id && flash.page === page ? flash : null} selection={selection} cropMode={cropMode} onSelection={setSelection}
@@ -730,12 +751,16 @@ const PageStrip = memo(function PageStrip({ registry, documentId, pages, current
   </div>;
 });
 
-function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], onAiMark, crops, flash, selection, cropMode, tool, strokes, onAddInk, onRemoveInk, onInkTarget, onSelection, stage, viewportRef, onScroll, onResize }: {
+function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], onAiMark, openMark = null, onOpenMark, onCloseMark, crops, flash, selection, cropMode, tool, strokes, onAddInk, onRemoveInk, onInkTarget, onSelection, stage, viewportRef, onScroll, onResize }: {
   pane: Pane; pdf: PDFDocumentProxy | null; row: CircuitPdfDocument; page: number; scale: number; heading: string; crops: CircuitPdfCrop[];
   /** AI 比對: the version picker and page of this drawing, in place of the plain caption. */
   header?: ReactNode;
-  /** AI 比對: where AI found something on this page; a click opens that finding. */
+  /**
+   * AI 比對: where AI found something on this page. A click on a box or its number opens the card with all of it
+   * (openMark, on whichever drawing was clicked); the card's 看兩版並判定 opens the review there (onAiMark).
+   */
   aiMarks?: AiMark[]; onAiMark?: (id: string) => void;
+  openMark?: OpenMark | null; onOpenMark?: (mark: OpenMark) => void; onCloseMark?: () => void;
   flash: { id: number; rect: CircuitCropRect } | null;
   tool: CircuitPdfTool; strokes: CircuitPdfInkStroke[]; onAddInk: (points: CircuitPdfInkStroke["points"]) => void; onRemoveInk: (id: string) => void; onInkTarget: () => void;
   selection: Selection | null; cropMode: boolean; onSelection: (value: Selection | null) => void; stage: RefObject<HTMLDivElement>;
@@ -753,8 +778,28 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
   const [error, setError] = useState("");
   const budget = scale > 4 ? DEEP_ZOOM_BUDGET : CIRCUIT_PDF_RENDER_BUDGET;
   const sharp = useSharpPdfRegion({ pdf, page, scale, size: rendering ? null : size, surface, clip: [viewportRef, stage], budget });
-  const drag = useRef<{ start: { x: number; y: number }; pan?: { left: number; top: number; x: number; y: number } } | null>(null);
+  // `held`: a drag that began on an AI box, not yet moved: the pointer is taken only once it moves, so a plain click still
+  // reaches the box. `moved`: the last press moved the drawing, so the click that ends it opens and closes nothing.
+  const drag = useRef<{ start: { x: number; y: number }; pan?: { left: number; top: number; x: number; y: number }; held?: number } | null>(null);
+  const moved = useRef(false);
   const space = useRef(false);
+  // Where the open card sits: away from its box (below it when the box is in the upper half of the view), under the caption.
+  const openHere = openMark?.pane === pane ? aiMarks.find(mark => mark.id === openMark.id) ?? null : null;
+  const [cardPlace, setCardPlace] = useState<{ place: "top" | "bottom"; top: number }>({ place: "bottom", top: 0 });
+  const openId = openHere?.id;
+  useLayoutEffect(() => {
+    const view = viewportRef.current;
+    if (!openId || !view) return;
+    const measure = () => {
+      const box = surface.current?.querySelector<HTMLElement>(`[data-mark-id="${openId}"]`)?.getBoundingClientRect(), frame = view.getBoundingClientRect();
+      if (!box) return;
+      const place = box.top + box.height / 2 < frame.top + frame.height / 2 ? "bottom" : "top";
+      setCardPlace(current => current.place === place && current.top === view.offsetTop ? current : { place, top: view.offsetTop });
+    };
+    measure();
+    view.addEventListener("scroll", measure, { passive: true });
+    return () => view.removeEventListener("scroll", measure);
+  }, [openId, viewportRef]);
   const resizeCallback = useRef(onResize);
   resizeCallback.current = onResize;
   useLayoutEffect(() => { resizeCallback.current(); }, [size]);
@@ -786,7 +831,15 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
     <div ref={viewportRef} className="circuit-pdf-viewport" role="region" aria-label={pane === "compare" ? "對照版本圖面" : "工作版本圖面"} tabIndex={0} onScroll={onScroll}>
     <div ref={surface} className="circuit-pdf-surface" data-rendering={rendering} data-tool={tool} style={size ? { width: size.width, height: size.height } : undefined}
       onPointerDown={event => {
-        if ((event.target as Element).closest?.(".circuit-pdf-ai-mark")) return;
+        moved.current = false;
+        const target = event.target as Element;
+        if (target.closest?.(".circuit-pdf-ai-mark")) {
+          // Its number, a touch or another button: a plain click on the box. A mouse drag from the box moves the drawing.
+          if (target.closest(".circuit-pdf-ai-mark > span") || event.pointerType !== "mouse" || cropMode || event.button > 1) return;
+          const host = stage.current; if (!host) return;
+          drag.current = { start: { x: 0, y: 0 }, pan: { left: host.scrollLeft, top: host.scrollTop, x: event.clientX, y: event.clientY }, held: event.pointerId };
+          return;
+        }
         if (event.button === 1 || space.current || !cropMode) {
           if (event.pointerType !== "mouse" && !cropMode) return;
           const host = stage.current; if (!host) return;
@@ -801,7 +854,15 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
       onPointerMove={event => {
         const current = drag.current;
         if (!current) return;
-        if (current.pan) { const host = stage.current; if (host) { host.scrollLeft = current.pan.left - (event.clientX - current.pan.x); host.scrollTop = current.pan.top - (event.clientY - current.pan.y); } return; }
+        if (current.pan) {
+          // Released outside the drawing before it ever moved (the pointer was not taken yet): nothing is being dragged.
+          if (event.buttons === 0) { drag.current = null; return; }
+          const dx = event.clientX - current.pan.x, dy = event.clientY - current.pan.y;
+          if (!moved.current && Math.hypot(dx, dy) < 4) return;
+          moved.current = true;
+          if (current.held !== undefined) { event.currentTarget.setPointerCapture(current.held); current.held = undefined; }
+          const host = stage.current; if (host) { host.scrollLeft = current.pan.left - dx; host.scrollTop = current.pan.top - dy; } return;
+        }
         const rect = normalizeCropRect(current.start, point(event));
         if (rect) onSelection({ pane, rect });
       }}
@@ -811,21 +872,26 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
         const rect = normalizeCropRect(current.start, point(event));
         onSelection(rect ? { pane, rect } : null);
       }}
-      onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}>
+      onPointerCancel={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}
+      /* A click on the drawing itself (not a drag) closes the open card. */
+      onClick={event => { if (moved.current) { moved.current = false; return; } if (openMark && !(event.target as Element).closest?.(".circuit-pdf-ai-mark")) onCloseMark?.(); }}>
       <canvas ref={canvas} aria-label={`${row.name} 第 ${page} 頁`} role="img" />
       <canvas ref={sharp.canvas} className="circuit-pdf-sharp-region" aria-hidden="true" hidden={!sharp.shown || rendering} />
       {size && !rendering && !error && <CircuitPdfInkLayer key={`${row.id}:${page}:${tool}`} strokes={strokes} width={size.width} height={size.height} tool={tool} space={space}
         label={`${row.name} 第 ${page} 頁`} onAdd={onAddInk} onRemove={onRemoveInk} onTarget={onInkTarget} />}
       {crops.map(crop => <span key={crop.id} className="circuit-pdf-crop" data-side={crop.side} style={box(crop.rect)}><span>{SHORT_SIDE[crop.side]}</span></span>)}
-      {size && !rendering && !error && aiMarks.map(mark => <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-certainty={mark.certainty} data-decision={mark.decision} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
-        title={`${mark.id}：${circuitFindingTitle(mark.title)}（${mark.look.words}）。點編號看兩版並判定`} aria-label={`AI 標記 ${mark.id}：${circuitFindingTitle(mark.title)}`}
-        onClick={() => onAiMark?.(mark.id)}><span aria-hidden="true">{mark.look.tag}</span></button>)}
+      {size && !rendering && !error && aiMarks.map(mark => <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-mark-id={mark.id} data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-certainty={mark.certainty} data-decision={mark.decision}
+        data-selected={openMark?.id === mark.id || undefined} aria-haspopup="dialog" aria-expanded={openHere?.id === mark.id} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
+        title={`${mark.id}（${mark.look.words}）：點一下看完整內容；按住拖曳可移動圖面`} aria-label={`AI 標記 ${mark.id}：${circuitFindingTitle(mark.title)}`}
+        onClick={() => { if (moved.current) { moved.current = false; return; } if (openHere?.id === mark.id) onCloseMark?.(); else onOpenMark?.({ id: mark.id, pane }); }}><span aria-hidden="true">{mark.look.tag}</span></button>)}
       {shown && <span className="circuit-pdf-selection" data-mirror={shown.pane !== pane} style={box(shown.rect)} />}
       {flash && <span key={flash.id} className="circuit-pdf-flash" style={box(flash.rect)} aria-hidden="true" />}
       {rendering && !error && <span className="circuit-pdf-rendering" role="status"><CircuitSpinner />正在繪製第 {page} 頁</span>}
       {error && <p className="circuit-pdf-page-error" role="alert">{error}</p>}
     </div>
     </div>
+    {openHere && <CircuitFindingCard key={openHere.id} finding={openHere.finding} look={openHere.look} side={pane === "compare" ? "official" : "working"} place={cardPlace.place}
+      style={{ "--card-top": `${cardPlace.top + 8}px` } as CSSProperties} onOpen={() => onAiMark?.(openHere.id)} onClose={() => onCloseMark?.()} />}
   </figure>;
 }
 /**

@@ -10,9 +10,10 @@
    halo so it shows on lines and text too; a faint tint shows how far it reaches without hiding what is under it.
    必須馬上修正 is red, thicker, with 「!」 before its number; 必須檢查 orange; 需要判斷 purple dashed with 「?」; 參考 grey
    dashed. A finding judged 確認要改 keeps its colour and its tag ends with 「✓」. A tiny mark is drawn at least 18 px wide so
-   it can be found at whole-page zoom. Only the number tag takes clicks, so the drawing can still be dragged and read
-   through a mark; 隱藏標註 (H) removes them all. */
-.circuit-pdf-ai-mark { --mark: #c2410c; --tint: #c2410c12; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: none; outline: none; }
+   it can be found at whole-page zoom. A click on the box or its number opens the card with everything about it (owner
+   2026-12-02: 「我希望我點一下那個框就可以看到完整內容」); a drag that starts on a box still moves the drawing, and
+   隱藏標註 (H) removes them all. */
+.circuit-pdf-ai-mark { --mark: #c2410c; --tint: #c2410c12; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; outline: none; }
 .circuit-pdf-ai-mark::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(calc(100% + 8px), 18px); height: max(calc(100% + 8px), 18px); transform: translate(-50%, -50%);
   box-sizing: border-box; border: 2px solid var(--mark); border-radius: 3px; background: var(--tint); box-shadow: 0 0 0 1.5px #ffffffd9, 0 0 0 3px #00000026; pointer-events: none; }
 .circuit-pdf-ai-mark[data-severity="critical"] { --mark: #e11d48; --tint: #e11d4814; z-index: 4; }
@@ -28,6 +29,19 @@
 .circuit-pdf-ai-mark:hover, .circuit-pdf-ai-mark:focus-within { z-index: 5; outline: none; }
 .circuit-pdf-ai-mark:hover::before, .circuit-pdf-ai-mark:focus-within::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 6px color-mix(in srgb, var(--mark) 30%, transparent); }
 .circuit-pdf-ai-mark > span:focus-visible { outline: 2px solid #121826; outline-offset: 2px; }
+.circuit-pdf-ai-mark:focus-visible::before { outline: 2px solid #121826; outline-offset: 2px; }
+/* The mark whose card is open, on both drawings. */
+.circuit-pdf-ai-mark[data-selected] { z-index: 6; }
+.circuit-pdf-ai-mark[data-selected]::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 7px color-mix(in srgb, var(--mark) 35%, transparent); }
+
+/* The card of one mark (CircuitFindingCard): its level as the edge and the number tag, and the characters two names or
+   values differ by marked in yellow, readable on the dark and the light theme alike. */
+.circuit-finding-card { --edge: #c2410c; }
+.circuit-finding-card[data-severity="critical"] { --edge: #e11d48; }
+.circuit-finding-card[data-severity="judge"] { --edge: #9333ea; }
+.circuit-finding-card[data-severity="reference"] { --edge: #64748b; }
+.circuit-finding-card-tag { background: var(--edge); color: #fff; }
+.circuit-finding-card-pair mark { background: #fde047; color: #111827; box-shadow: 0 0 0 1px #a16207; }
 
 /* The same marks on the review drawings and in 放大檢視. */
 .circuit-pdf-ai-annotation-box { --mark: #c2410c; --tint: #c2410c12; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: none; outline: none; }
