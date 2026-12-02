@@ -46,10 +46,38 @@ async function desktop(browser, origin) {
     await form.getByRole('button', { name: '送出問題', exact: true }).click();
     assert.deepEqual(await form.locator('ul.mq-error li').allInnerTexts(), ['請填寫問題標題', '請至少寫一條問題說明', '請選擇負責回覆的人'], 'sending an empty form says what is missing');
     await form.getByLabel('問題標題').fill('C1 的料號申請被退回，要補什麼？');
-    await form.getByLabel('問題說明第 1 條').fill('PLM 退件原因寫「缺 SPEC」');
+    assert.deepEqual(await form.locator('ul.mq-error li').allInnerTexts(), ['請至少寫一條問題說明', '請選擇負責回覆的人'], 'what is filled in stops being listed as missing');
+    // The explanation is a list: a blank point is written before another is added, Enter goes to the next point,
+    // Backspace on a blank one takes it away, and several pasted lines become one point each.
+    const first = form.getByLabel('問題說明第 1 條');
     await form.getByRole('button', { name: '再加一條說明', exact: true }).click();
-    await form.getByLabel('問題說明第 2 條').fill('SPEC 已經上傳過一次');
+    assert.equal(await form.locator('.mq-point-input').count(), 1, 'no second blank point while the first is blank');
+    assert.ok((await first.boundingBox()).height <= 44, 'a blank point is one line high');
+    await first.fill('PLM 退件原因寫「缺 SPEC」');
+    await first.press('Enter');
+    const second = form.getByLabel('問題說明第 2 條');
+    await second.waitFor();
+    assert.ok(await second.evaluate(node => node === document.activeElement), 'Enter moves to the new point');
+    await second.press('Backspace');
+    assert.equal(await form.locator('.mq-point-input').count(), 1, 'Backspace on a blank point removes it');
+    await first.press('Enter');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '問題說明第 2 條');
+    await page.evaluate(() => { const transfer = new DataTransfer(); transfer.setData('text/plain', '1. SPEC 已經上傳過一次\n- 退件單號 A-1\n\n'); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true })); });
+    await form.getByLabel('問題說明第 3 條').waitFor();
+    assert.deepEqual(await form.locator('.mq-point-input').evaluateAll(nodes => nodes.map(node => node.value)), ['PLM 退件原因寫「缺 SPEC」', 'SPEC 已經上傳過一次', '退件單號 A-1'], 'pasted lines become points, their own marks dropped');
+    await form.getByRole('button', { name: '刪掉第 3 條說明', exact: true }).click();
+    // Removing a point puts the cursor at the end of the one before it; wait for that before typing.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '問題說明第 2 條');
+    await second.fill('第一行');
+    await second.press('Shift+Enter');
+    await second.pressSequentially('第二行');
+    assert.equal(await second.inputValue(), '第一行\n第二行', 'Shift+Enter stays in the point');
+    assert.ok((await second.boundingBox()).height > (await first.boundingBox()).height, 'a point grows with its lines');
+    await second.fill('SPEC 已經上傳過一次');
     await form.getByLabel('負責回覆的人').selectOption({ label: 'QA 負責人' });
+    // What is asked and who answers share a row; the footer with 送出問題 stays inside the window.
+    const [titleBox, whoBox] = [await form.getByLabel('問題標題').boundingBox(), await form.getByLabel('負責回覆的人').boundingBox()];
+    assert.ok(Math.abs(titleBox.y - whoBox.y) < 4 && whoBox.x > titleBox.x + titleBox.width - 1, 'title and person on one row');
     // Three screenshots pasted with Ctrl+V, a failing one chosen from the computer, and seven common files.
     await pasteScreenshots(page, 3);
     await form.locator('input[type="file"][accept^=".png"]').setInputFiles([png('fail-1.png')]);
@@ -61,6 +89,9 @@ async function desktop(browser, origin) {
     await page.waitForFunction(() => !document.querySelector('[data-testid="material-questions"] [data-status="uploading"], [data-testid="material-questions"] [data-status="failed"]'));
     assert.equal(await form.locator('.mq-files li').count(), 7, 'PDF, DSN, Excel, PPT, 7z, zip and rar are all taken');
     assert.match(await form.locator('.mq-stamp').innerText(), /送出人：QA 提問人，送出時會自動記下時間；附上目前的 BOM：QA 主板 V2/);
+    assert.match(await form.locator('.mq-attach-label').innerText(), /截圖與檔案（選填）\s*截圖 4 張 · 檔案 7 個/);
+    const sendBox = await form.getByRole('button', { name: '送出問題', exact: true }).boundingBox();
+    assert.ok(sendBox.y + sendBox.height <= 900, '送出問題 stays in view whatever the form holds');
     await page.screenshot({ path: path.join(evidence, 'questions-1440-form.png') });
     await form.getByRole('button', { name: '送出問題', exact: true }).click();
     await dialog.getByText('問題已送出，QA 負責人 會在「協作」收到通知。').waitFor();
@@ -96,10 +127,19 @@ async function desktop(browser, origin) {
     await dialog.waitFor();
     const list = dialog.getByRole('region', { name: '問題清單' });
     await list.getByText('待你回覆').waitFor();
-    await list.getByRole('button', { name: /^待我回覆 1$/ }).click();
+    await list.getByRole('button', { name: /^待我回覆 1 只看這些$/ }).click();
     assert.deepEqual(await list.locator('.mq-chip').allInnerTexts(), ['狀態：待回覆', '負責人：我（QA 負責人）']);
+    await list.getByRole('button', { name: /^待我回覆 1 看全部$/ }).waitFor();
     await list.getByRole('button', { name: '全部清除', exact: true }).click();
     assert.equal(await list.locator('.mq-chip').count(), 0);
+    // The statuses say how many each holds; choosing one shows as a chip like every other condition.
+    const tabs = list.getByRole('group', { name: '依狀態篩選' });
+    assert.deepEqual((await tabs.getByRole('button').allInnerTexts()).map(label => label.replace(/\s+/g, ' ')), ['全部 1', '待回覆 1', '已回覆 0', '已結案 0']);
+    await tabs.getByRole('button', { name: /^已回覆/ }).click();
+    assert.deepEqual(await list.locator('.mq-chip').allInnerTexts(), ['狀態：已回覆']);
+    await list.getByText('目前篩選條件沒有符合的問題').waitFor();
+    await list.getByRole('button', { name: '狀態：已回覆', exact: true }).click();
+    await page.screenshot({ path: path.join(evidence, 'questions-1440-waiting.png') });
     await list.getByPlaceholder('搜尋標題、說明、回覆、人名').fill('不存在的字');
     await list.getByText('目前篩選條件沒有符合的問題').waitFor();
     await list.getByRole('button', { name: '搜尋：不存在的字', exact: true }).click();
@@ -137,16 +177,23 @@ async function phone(browser, origin) {
     await page.getByRole('button', { name: '以提問人開啟', exact: true }).tap();
     const dialog = page.getByTestId('material-questions');
     await dialog.waitFor();
-    // One screen at a time: the list first, with 新增問題 on top.
+    // One screen at a time: the list first, with 新增問題 in the row at the bottom, under the thumb.
     await dialog.getByText('還沒有人提問。').waitFor();
     assert.equal(await dialog.getByRole('region', { name: '新增問題' }).count(), 0);
-    await dialog.getByRole('button', { name: '新增問題', exact: true }).tap();
+    const add = dialog.getByRole('button', { name: '新增問題', exact: true }), addBox = await add.boundingBox();
+    await page.screenshot({ path: path.join(evidence, 'questions-390-empty.png') });
+    assert.ok(addBox.height >= 52 && addBox.y > 844 - 80, '新增問題 is the bottom row, 52 px high: ' + JSON.stringify(addBox));
+    await add.tap();
     const form = dialog.getByRole('region', { name: '新增問題' });
     await form.waitFor();
     assert.equal(await dialog.getByRole('region', { name: '問題清單' }).count(), 0, 'the form has the screen to itself');
     const back = form.getByRole('button', { name: '返回清單', exact: true });
     assert.ok((await back.boundingBox()).height >= 44);
     await form.getByLabel('問題標題').fill('手機上的提問');
+    await form.getByLabel('問題說明第 1 條').fill('在手機貼不到截圖時，用「選擇截圖」');
+    // On a phone Enter is a new line; another point comes from the button.
+    await form.getByLabel('問題說明第 1 條').press('Enter');
+    assert.equal(await form.locator('.mq-point-input').count(), 1);
     await form.getByLabel('問題說明第 1 條').fill('在手機貼不到截圖時，用「選擇截圖」');
     await form.getByLabel('負責回覆的人').selectOption({ label: 'QA 負責人' });
     await form.locator('input[type="file"][accept^=".png"]').setInputFiles([png('phone.png')]);

@@ -1,44 +1,65 @@
-/* 問題收集 (MaterialQuestionsDialog): the list with its filters on the left, the chosen question or the new form on the
-   right; under 1024 px one screen at a time (list, question, form) with 返回清單 on top and its actions at the bottom.
+/* 問題收集 (MaterialQuestionsDialog). 2026-12-02 redesign (owner: 「uiux設計一下」): a black window holding two panels framed
+   in the accent colour (the 比對檢查 look) — the list with its filters on the left, the chosen question or the new form on
+   the right. Each right-hand panel is a scrolling body over a footer that stays put, so 送出 is never scrolled away. Under
+   1024 px one screen at a time (list, question, form): 返回清單 on top, its actions in one row at the bottom.
    Doubled class selectors win over the dialog's Tailwind sizes, whichever order the stylesheets load in. */
 .material-questions-dialog.material-questions-dialog { display: flex; flex-direction: column; gap: 0; width: min(1240px, calc(100vw - 2rem)); max-width: none; height: calc(100dvh - 2rem); max-height: none;
   padding: 0; overflow: hidden; border-radius: 16px; background: hsl(var(--background)); }
-.mq-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; border-bottom: 1px solid hsl(var(--foreground) / .1); }
+/* Focus that falls back to the window itself (the screen it was on went away) frames nothing. */
+.material-questions-dialog.material-questions-dialog:focus, .material-questions-dialog.material-questions-dialog:focus-visible { outline: none; --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000; }
+.mq-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 10px 10px 18px; }
 .mq-head h2 { margin: 0; font-size: 18px; font-weight: 800; line-height: 1.3; }
-.mq-head p { margin: 2px 0 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.5; }
+.mq-head p { margin: 1px 0 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.5; }
 .mq-close { flex: none; width: 44px; height: 44px; }
-.mq-flash { display: flex; align-items: center; gap: 10px; margin: 8px 16px 0; padding: 8px 12px; border: 1px solid hsl(var(--success) / .45); border-radius: 8px; background: hsl(var(--success) / .1); font-size: 14px; }
-.mq-body { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
+.mq-flash { display: flex; align-items: center; gap: 10px; margin: 0 12px 10px; padding: 8px 12px; border: 1px solid hsl(var(--success) / .45); border-radius: 8px; background: hsl(var(--success) / .1); font-size: 14px; }
+.mq-body { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 12px; flex: 1 1 auto; min-height: 0; padding: 0 12px 12px; }
 .mq-link { flex: none; margin-left: auto; padding: 0 4px; white-space: nowrap; border: 0; background: none; color: hsl(var(--primary)); font-size: 13px; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .mq-error { margin: 0; padding: 8px 10px; border-radius: 6px; background: hsl(var(--destructive) / .12); color: hsl(var(--destructive)); font-size: 13px; line-height: 1.5; }
-ul.mq-error { padding-left: 26px; }
+ul.mq-error { display: flex; flex-wrap: wrap; gap: 2px 22px; padding-left: 26px; }
 .mq-muted { color: hsl(var(--muted-foreground)); font-size: 14px; }
+.mq-list-pane, .mq-detail { min-width: 0; min-height: 0; border: 1px solid hsl(var(--primary) / .4); border-radius: 12px; background: hsl(var(--card)); }
+.material-questions-dialog ::placeholder { color: hsl(var(--muted-foreground) / .72); }
 
-/* The list: new question and 待我回覆 on top, the filters right above the results, their chips, then the questions. */
-.mq-list-pane { display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 12px; border-right: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--card)); }
-.mq-list-top { display: flex; align-items: center; gap: 8px; }
+/* The list: 新增問題 on top, 待我回覆 when something waits, the filters right above the results, their chips, the questions. */
+.mq-list-pane { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.mq-list-top { display: flex; align-items: center; gap: 6px; }
 .mq-new { flex: 1 1 auto; min-height: 40px; gap: 6px; font-weight: 700; }
-.mq-waiting { min-height: 40px; gap: 4px; }
-.mq-waiting[aria-pressed="true"] { border-color: hsl(var(--warning)); background: hsl(var(--warning) / .16); }
-.mq-waiting strong { min-width: 20px; padding: 0 5px; border-radius: 10px; background: hsl(var(--warning)); color: hsl(var(--background)); font-size: 12px; line-height: 18px; }
+/* While the form is open its own 送出問題 is the one filled button of the window. */
+.mq-new[aria-current="true"] { border: 1px solid hsl(var(--primary) / .5); background: hsl(var(--primary) / .1); color: hsl(var(--primary)); }
 .mq-refresh { flex: none; width: 40px; height: 40px; }
-.mq-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mq-waiting { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 38px; padding: 0 10px 0 12px; border: 1px solid hsl(var(--warning) / .6); border-radius: 8px; background: hsl(var(--warning) / .08);
+  color: hsl(var(--foreground)); font-size: 14px; font-weight: 700; text-align: left; cursor: pointer; transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.mq-waiting:hover { background: hsl(var(--warning) / .14); }
+.mq-waiting[aria-pressed="true"] { border-color: hsl(var(--warning)); background: hsl(var(--warning) / .2); }
+.mq-waiting strong { display: inline-block; min-width: 20px; margin-left: 2px; padding: 0 6px; border-radius: 10px; background: hsl(var(--warning)); color: hsl(var(--background)); font-size: 12px; line-height: 18px; text-align: center; }
+.mq-waiting-act { color: hsl(var(--warning)); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mq-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .mq-search { position: relative; grid-column: 1 / -1; display: block; }
-.mq-search > svg { position: absolute; left: 10px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: hsl(var(--muted-foreground)); pointer-events: none; }
-.mq-search input { height: 38px; padding-left: 32px; font-size: 14px; }
-.mq-select { display: grid; gap: 2px; min-width: 0; color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 600; }
-.mq-select select, .mq-field select, .mq-assignee select { width: 100%; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--background)); color: hsl(var(--foreground)); font-size: 14px; }
+.mq-search > svg { position: absolute; z-index: 1; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: hsl(var(--muted-foreground)); pointer-events: none; }
+.mq-search input { height: 38px; padding-left: 34px; border-radius: 10px; font-size: 14px; }
+.mq-status-tabs { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.mq-status-tabs button { --mq-tone: var(--primary); display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; min-height: 32px; padding: 0 4px; border: 1px solid hsl(var(--foreground) / .14); border-radius: 8px; background: transparent;
+  color: hsl(var(--muted-foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
+.mq-status-tabs button[data-status="open"] { --mq-tone: var(--warning); }
+.mq-status-tabs button[data-status="answered"] { --mq-tone: var(--info); }
+.mq-status-tabs button[data-status="closed"] { --mq-tone: var(--muted-foreground); }
+.mq-status-tabs button span { color: hsl(var(--mq-tone)); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mq-status-tabs button:hover { border-color: hsl(var(--mq-tone) / .55); color: hsl(var(--foreground)); }
+.mq-status-tabs button[aria-pressed="true"] { border-color: hsl(var(--mq-tone) / .8); background: hsl(var(--mq-tone) / .14); color: hsl(var(--foreground)); }
+.mq-select { display: flex; align-items: center; gap: 6px; min-width: 0; color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mq-select select, .mq-field select, .mq-assignee select { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid hsl(var(--input) / .95); border-radius: 8px; background: hsl(var(--secondary)); color: hsl(var(--foreground)); font-size: 14px; }
+.mq-field select { height: 44px; padding: 0 12px; border-radius: 12px; font-size: 15px; }
 .mq-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mq-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; max-width: 100%; padding: 0 8px; border: 1px solid hsl(var(--primary) / .5); border-radius: 14px; background: hsl(var(--primary) / .12); color: hsl(var(--foreground)); font-size: 12px; cursor: pointer; }
 .mq-chip svg { width: 13px; height: 13px; flex: none; }
-.mq-list { display: flex; flex: 1 1 auto; flex-direction: column; gap: 6px; min-height: 0; margin: 0; padding: 0 2px 4px 0; overflow-y: auto; list-style: none; border-top: 1px solid hsl(var(--foreground) / .08); padding-top: 8px; }
-.mq-item { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 1px solid hsl(var(--foreground) / .1); border-left: 3px solid var(--mq-edge, hsl(var(--warning))); border-radius: 8px; background: hsl(var(--background) / .6);
+.mq-list { display: flex; flex: 1 1 auto; flex-direction: column; gap: 6px; min-height: 0; margin: 0; padding: 8px 2px 4px 0; overflow-y: auto; list-style: none; border-top: 1px solid hsl(var(--foreground) / .1); }
+.mq-item { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 1px solid hsl(var(--foreground) / .1); border-left: 3px solid var(--mq-edge, hsl(var(--warning))); border-radius: 8px; background: hsl(var(--background) / .55);
   color: inherit; text-align: left; cursor: pointer; transition: border-color 150ms ease-out, background-color 150ms ease-out; }
 .mq-item[data-status="answered"] { --mq-edge: hsl(var(--info)); }
 .mq-item[data-status="closed"] { --mq-edge: hsl(var(--muted-foreground) / .6); }
-.mq-item:hover { background: hsl(var(--foreground) / .05); }
+.mq-item:hover { background: hsl(var(--foreground) / .06); }
 .mq-item[aria-current="true"] { border-color: hsl(var(--primary) / .7); background: hsl(var(--primary) / .12); }
-.mq-item:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.mq-item:focus-visible, .mq-waiting:focus-visible, .mq-status-tabs button:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
 .mq-item-top { display: flex; align-items: center; gap: 6px; }
 .mq-item-time { margin-left: auto; color: hsl(var(--muted-foreground)); font-size: 12px; font-variant-numeric: tabular-nums; }
 .mq-item-title { display: -webkit-box; overflow: hidden; font-size: 14px; font-weight: 700; line-height: 1.45; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
@@ -47,70 +68,94 @@ ul.mq-error { padding-left: 26px; }
 .mq-status[data-status="answered"] { background: hsl(var(--info)); }
 .mq-status[data-status="closed"] { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
 .mq-mine { padding: 0 6px; border: 1px solid hsl(var(--warning)); border-radius: 4px; color: hsl(var(--warning)); font-size: 12px; font-weight: 700; }
-.mq-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 18px 8px; color: hsl(var(--muted-foreground)); font-size: 14px; line-height: 1.6; }
+.mq-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 14px 6px; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.6; }
 .mq-skeleton { height: 76px; border-radius: 8px; background: hsl(var(--foreground) / .06); }
 
-/* The right side: the chosen question with its replies, or the new form. */
-.mq-detail { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; padding: 14px 18px 18px; overflow-y: auto; }
+/* The right side: a body that scrolls over a footer that stays. */
+.mq-detail { display: flex; flex-direction: column; overflow: hidden; }
+.mq-detail-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 14px; min-height: 0; padding: 16px 18px 18px; overflow-y: auto; }
 .mq-detail h3 { margin: 0; font-size: 18px; font-weight: 800; line-height: 1.4; overflow-wrap: anywhere; }
-.mq-detail-empty { align-items: center; justify-content: center; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
-.mq-back { align-self: flex-start; min-height: 44px; gap: 4px; padding: 0 10px 0 4px; font-weight: 700; }
-.mq-field { display: grid; gap: 4px; margin: 0; min-width: 0; padding: 0; border: 0; }
-.mq-field > span, .mq-field > legend { color: hsl(var(--foreground)); font-size: 14px; font-weight: 700; }
-.mq-field input, .mq-field textarea { font-size: 15px; }
-.mq-points ol { display: grid; gap: 6px; margin: 4px 0 2px; padding-left: 24px; list-style: decimal; }
-.mq-points li { position: relative; }
-.mq-points li::marker { color: hsl(var(--muted-foreground)); font-weight: 700; }
-.mq-points textarea { min-height: 56px; padding-right: 40px; resize: vertical; }
+.mq-detail-empty { align-items: center; justify-content: center; padding: 24px; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
+.mq-back { align-self: flex-start; flex: none; min-height: 44px; gap: 4px; margin: 4px 6px 0; padding: 0 10px 0 4px; font-weight: 700; }
+.mq-foot { display: grid; flex: none; gap: 8px; padding: 10px 18px 12px; border-top: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--card)); }
+.mq-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.mq-stamp { flex: 1 1 260px; min-width: 0; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.5; }
+.mq-stamp strong { color: hsl(var(--foreground)); }
+.mq-send { min-height: 40px; gap: 6px; padding: 0 20px; font-weight: 700; }
+.mq-close-question { margin-right: auto; }
+
+/* The form: what is asked and who answers on one row, the explanation point by point, then screenshots and files. */
+.mq-field { display: grid; gap: 6px; margin: 0; min-width: 0; padding: 0; border: 0; }
+.mq-field > span, .mq-field > legend, .mq-attach-label strong { color: hsl(var(--foreground)); font-size: 14px; font-weight: 700; }
+.mq-field > legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 0; }
+.mq-field > legend small { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 500; }
+.mq-field input { height: 44px; border-radius: 12px; font-size: 15px; }
+.mq-field textarea { font-size: 15px; }
+.mq-field [aria-invalid="true"], .mq-points[data-invalid] li:first-child .mq-point-input { border-color: hsl(var(--destructive)); }
+.mq-form-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 280px); gap: 12px; align-items: start; }
+.mq-points ol { display: grid; gap: 6px; margin: 6px 0 2px; padding: 0; list-style: none; }
+.mq-points li { position: relative; display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: start; gap: 8px; }
+.mq-point-no { display: grid; place-items: center; width: 26px; height: 26px; margin-top: 7px; border: 1px solid hsl(var(--primary) / .5); border-radius: 50%; background: hsl(var(--primary) / .1); color: hsl(var(--primary)); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mq-point-input { display: block; width: 100%; min-height: 40px; max-height: 240px; margin: 0; padding: 8px 40px 8px 12px; border: 1px solid hsl(var(--input) / .95); border-radius: 12px; background: hsl(var(--secondary)); color: hsl(var(--foreground));
+  font: inherit; font-size: 15px; line-height: 1.5; resize: none; overflow-y: auto; field-sizing: content; transition: border-color 150ms ease-out; }
+.mq-point-input:hover { border-color: hsl(var(--primary) / .35); }
+.mq-point-input:focus-visible, .mq-field select:focus-visible, .mq-select select:focus-visible, .mq-assignee select:focus-visible { border-color: hsl(var(--primary) / .7); outline: 2px solid hsl(var(--ring) / .35); outline-offset: 0; }
 .mq-point-remove { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: hsl(var(--muted-foreground)); cursor: pointer; }
 .mq-point-remove:hover { background: hsl(var(--foreground) / .08); color: hsl(var(--foreground)); }
 .mq-point-remove svg { width: 16px; height: 16px; }
-.mq-points > button { justify-self: start; gap: 4px; }
-.mq-stamp { margin: 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.6; }
-.mq-stamp strong { color: hsl(var(--foreground)); }
-.mq-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
-.mq-send { min-height: 40px; gap: 6px; padding: 0 18px; font-weight: 700; }
+.mq-points > button { justify-self: start; gap: 4px; margin-left: 30px; color: hsl(var(--primary)); }
 
 /* Screenshots and files being added: paste anywhere in the window, drop here, or choose. */
-.mq-tray { display: grid; gap: 8px; padding: 10px; border: 1px dashed hsl(var(--foreground) / .25); border-radius: 10px; background: hsl(var(--foreground) / .02); }
-.mq-tray[data-dragging] { border-color: hsl(var(--primary)); background: hsl(var(--primary) / .1); }
-.mq-tray-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.mq-tray-hint { flex: 1 1 260px; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.55; }
-.mq-tray-hint strong { margin-right: 4px; color: hsl(var(--foreground)); }
+.mq-attach { display: grid; gap: 6px; }
+.mq-attach-label { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0; }
+.mq-attach-label span { color: hsl(var(--muted-foreground)); font-size: 12px; font-variant-numeric: tabular-nums; }
+.mq-tray { display: grid; gap: 10px; padding: 10px 10px 10px 12px; border: 1px dashed hsl(var(--primary) / .55); border-radius: 10px; background: hsl(var(--primary) / .05); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.mq-tray[data-dragging] { border-style: solid; border-color: hsl(var(--primary)); background: hsl(var(--primary) / .16); }
+.mq-tray-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.mq-tray-icon { flex: none; width: 22px; height: 22px; color: hsl(var(--primary)); }
+.mq-tray-hint { display: grid; flex: 1 1 240px; gap: 1px; min-width: 0; }
+.mq-tray-hint strong { color: hsl(var(--foreground)); font-size: 14px; font-weight: 650; line-height: 1.4; }
+.mq-tray-hint small { color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.5; }
 .mq-tray-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.mq-tray-actions button { gap: 4px; min-height: 36px; }
+.mq-tray-actions button { gap: 4px; min-height: 36px; border-color: hsl(var(--primary) / .4); background: hsl(var(--primary) / .08); color: hsl(var(--primary)); }
+.mq-tray-actions button:hover { border-color: hsl(var(--primary) / .7); background: hsl(var(--primary) / .15); color: hsl(var(--primary)); }
 .mq-tray-notice { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 8px; border-radius: 6px; background: hsl(var(--warning) / .14); font-size: 13px; }
-.mq-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
-.mq-thumbs li { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid hsl(var(--foreground) / .12); border-radius: 6px; background: hsl(var(--foreground) / .04); }
+.mq-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.mq-thumbs li { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid hsl(var(--foreground) / .16); border-radius: 8px; background: hsl(var(--background)); }
 .mq-thumbs li[data-status="failed"] { border-color: hsl(var(--destructive)); }
+.mq-thumbs li[data-status="uploading"] img { opacity: .55; }
 .mq-thumbs img { width: 100%; height: 100%; object-fit: cover; }
 .mq-thumb-open { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
 .mq-thumb-open:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: -2px; }
 .mq-thumb-name { display: flex; align-items: center; gap: 4px; height: 100%; padding: 6px; overflow: hidden; color: hsl(var(--muted-foreground)); font-size: 11px; word-break: break-all; }
 .mq-thumb-name svg { width: 14px; height: 14px; flex: none; }
-.mq-thumb-state { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 3px; padding: 2px 5px; background: hsl(var(--background) / .82); font-size: 11px; }
-.mq-thumbs li[data-status="done"] .mq-thumb-state { color: hsl(var(--success)); }
+/* Uploading and failed say so across the picture; done is a small tick so the picture stays visible. */
+.mq-thumb-state { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 3px; padding: 2px 6px; background: hsl(var(--background) / .85); font-size: 11px; }
+.mq-thumbs li[data-status="done"] .mq-thumb-state { left: 4px; right: auto; bottom: 4px; padding: 3px; border-radius: 50%; background: hsl(var(--success)); color: hsl(var(--background)); }
 .mq-thumbs li[data-status="failed"] .mq-thumb-state { color: hsl(var(--destructive)); }
 .mq-thumb-state svg { width: 12px; height: 12px; }
-.mq-thumb-remove { position: absolute; top: 3px; right: 3px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 50%; background: hsl(var(--background) / .85); color: hsl(var(--foreground)); cursor: pointer; }
+.mq-thumb-remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 50%; background: hsl(var(--background) / .85); color: hsl(var(--foreground)); cursor: pointer; }
+.mq-thumb-remove:hover { background: hsl(var(--destructive)); color: hsl(var(--destructive-foreground, var(--background))); }
 .mq-thumb-remove svg { width: 14px; height: 14px; }
-.mq-thumb-retry { position: absolute; top: 3px; left: 3px; display: inline-flex; align-items: center; gap: 2px; min-height: 26px; padding: 0 6px; border: 0; border-radius: 13px; background: hsl(var(--destructive)); color: hsl(var(--background)); font-size: 11px; font-weight: 700; cursor: pointer; }
+.mq-thumb-retry { position: absolute; top: 4px; left: 4px; display: inline-flex; align-items: center; gap: 2px; min-height: 26px; padding: 0 6px; border: 0; border-radius: 13px; background: hsl(var(--destructive)); color: hsl(var(--background)); font-size: 11px; font-weight: 700; cursor: pointer; }
 .mq-thumb-retry svg { width: 12px; height: 12px; }
-.mq-files { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-.mq-files li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 2px 6px 2px 8px; border: 1px solid hsl(var(--foreground) / .1); border-radius: 6px; font-size: 13px; }
+.mq-files { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 8px; margin: 0; padding: 0; list-style: none; }
+.mq-files li { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding: 2px 6px 2px 8px; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; background: hsl(var(--background) / .5); font-size: 13px; }
 .mq-files li[data-status="failed"] { border-color: hsl(var(--destructive)); }
 .mq-files li > svg { width: 16px; height: 16px; flex: none; color: hsl(var(--muted-foreground)); }
 .mq-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mq-file-size, .mq-file-state { flex: none; color: hsl(var(--muted-foreground)); font-size: 12px; }
 .mq-file-state { display: inline-flex; align-items: center; gap: 3px; }
 .mq-file-state svg { width: 12px; height: 12px; }
+.mq-files li[data-status="done"] .mq-file-state { color: hsl(var(--success)); }
 .mq-files li[data-status="failed"] .mq-file-state { color: hsl(var(--destructive)); }
 .mq-file-remove { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border: 0; border-radius: 6px; background: none; color: hsl(var(--muted-foreground)); cursor: pointer; }
+.mq-file-remove:hover { background: hsl(var(--foreground) / .08); color: hsl(var(--foreground)); }
 .mq-file-remove svg { width: 14px; height: 14px; }
 .mq-files li > button:not(.mq-file-remove):not(.mq-link) { gap: 4px; }
 
 /* One question: what it is, who asks and who answers, then the explanation, the replies and the reply box. */
-.mq-question-head { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid hsl(var(--foreground) / .1); }
+.mq-question-head { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid hsl(var(--foreground) / .1); }
 .mq-question-head .mq-status { justify-self: start; }
 .mq-question-meta { margin: 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.6; }
 .mq-question-meta strong { color: hsl(var(--foreground)); }
@@ -118,18 +163,19 @@ ul.mq-error { padding-left: 26px; }
 .mq-assignee > span { flex: none; }
 .mq-block { display: grid; gap: 10px; }
 .mq-points-read { display: grid; gap: 6px; margin: 0; padding-left: 24px; font-size: 15px; line-height: 1.65; list-style: decimal; }
-.mq-points-read li::marker { color: hsl(var(--muted-foreground)); font-weight: 700; }
+.mq-points-read li::marker { color: hsl(var(--primary)); font-weight: 700; }
 .mq-points-read li { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mq-replies { display: grid; gap: 8px; }
 .mq-replies h4 { margin: 0; font-size: 15px; font-weight: 800; }
 .mq-replies ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.mq-reply { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid hsl(var(--foreground) / .1); border-radius: 10px; background: hsl(var(--card)); }
+.mq-reply { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid hsl(var(--foreground) / .12); border-radius: 10px; background: hsl(var(--background) / .55); }
 .mq-reply[data-assignee] { border-left: 3px solid hsl(var(--info)); }
 .mq-reply-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
 .mq-reply-head > span:last-child { margin-left: auto; color: hsl(var(--muted-foreground)); font-size: 12px; font-variant-numeric: tabular-nums; }
 .mq-tag { padding: 0 5px; border: 1px solid hsl(var(--foreground) / .25); border-radius: 4px; color: hsl(var(--muted-foreground)); font-size: 11px; }
 .mq-reply-body { margin: 0; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mq-compose { display: grid; gap: 8px; margin-top: 4px; padding-top: 12px; border-top: 1px solid hsl(var(--foreground) / .1); }
+.mq-compose { display: grid; gap: 10px; margin-top: 2px; padding-top: 14px; border-top: 1px solid hsl(var(--foreground) / .1); }
+.mq-compose textarea { min-height: 84px; border-radius: 12px; }
 
 /* One screenshot large, over the window. */
 .mq-viewer { position: absolute; inset: 0; z-index: 30; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px; padding: 10px; background: hsl(var(--background) / .97); }
@@ -141,27 +187,49 @@ ul.mq-error { padding-left: 26px; }
 .mq-viewer-steps { display: flex; justify-content: center; gap: 8px; }
 .mq-viewer-steps button { min-height: 44px; gap: 4px; }
 
+/* Motion: panels fade in, buttons give under the finger; none of it when reduced motion is asked for. */
 @media (prefers-reduced-motion: no-preference) {
   .mq-detail, .mq-list-pane { animation: mq-in 150ms ease-out; }
+  .mq-points li { animation: mq-in 150ms ease-out; }
+  .material-questions-dialog button { transition: transform 100ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
+  .material-questions-dialog button:active:not(:disabled) { transform: scale(.97); }
+  .mq-item:active:not(:disabled), .mq-waiting:active:not(:disabled) { transform: none; opacity: .8; }
 }
 @keyframes mq-in { from { opacity: 0; } }
 
-/* Under 1024 px: the whole screen, one screen at a time. */
+/* Under 1024 px: the whole screen, one screen at a time; the screen's actions are the one row at the bottom. */
 @media (max-width: 1023px) {
   .material-questions-dialog.material-questions-dialog { width: 100vw; height: 100dvh; border-radius: 0; }
-  .mq-body { grid-template-columns: minmax(0, 1fr); }
-  .mq-list-pane { border-right: 0; padding: 10px 12px; }
-  .mq-detail { padding: 10px 14px calc(16px + env(safe-area-inset-bottom)); }
-  .mq-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .mq-select select, .mq-field select, .mq-assignee select { height: 44px; font-size: 16px; }
+  .mq-head { padding: 6px 4px 6px 14px; border-bottom: 1px solid hsl(var(--foreground) / .1); }
+  .mq-head p { display: none; }
+  .mq-flash { margin: 8px 12px 0; }
+  .mq-body { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; }
+  .mq-list-pane, .mq-detail { border: 0; border-radius: 0; background: hsl(var(--background)); }
+  .mq-list-pane { padding: 10px 12px 0; }
+  .mq-list-top { order: 9; margin: 0 -12px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--card)); }
+  .material-questions-dialog .mq-new, .material-questions-dialog .mq-refresh { height: 52px; min-height: 52px; }
+  .material-questions-dialog .mq-new { font-size: 16px; }
+  .material-questions-dialog .mq-refresh { width: 52px; }
+  .mq-waiting { min-height: 44px; }
+  .mq-status-tabs button { min-height: 44px; }
+  .mq-select select, .mq-assignee select { height: 44px; font-size: 16px; }
+  .mq-field select { font-size: 16px; }
   .mq-search input { height: 44px; font-size: 16px; }
-  .mq-field input, .mq-field textarea { font-size: 16px; }
-  .mq-new, .mq-waiting, .mq-refresh { min-height: 44px; }
-  .mq-refresh { width: 44px; height: 44px; }
+  .mq-field input, .mq-field textarea, .mq-point-input { font-size: 16px; }
+  .mq-point-input { min-height: 44px; padding-top: 9px; padding-bottom: 9px; }
+  .mq-point-no { margin-top: 9px; }
   .mq-item { padding: 11px 12px; }
-  .mq-tray-actions button, .mq-send, .mq-actions button { min-height: 44px; }
+  .mq-detail-body { padding: 8px 14px 16px; }
+  .mq-form-top { grid-template-columns: minmax(0, 1fr); }
+  .mq-foot { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: hsl(var(--card)); }
+  .mq-stamp { flex: 1 1 100%; }
+  .material-questions-dialog .mq-actions > button { flex: 1 1 0; height: 52px; min-height: 52px; font-size: 16px; }
+  .mq-close-question { margin-right: 0; }
+  .mq-tray-icon { display: none; }
+  .mq-tray-actions { flex: 1 1 100%; }
+  .material-questions-dialog .mq-tray-actions button { flex: 1 1 0; height: 44px; min-height: 44px; }
   .mq-thumb-remove, .mq-file-remove, .mq-point-remove { width: 36px; height: 36px; }
-  .mq-actions { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); margin: 0 -14px calc(-16px - env(safe-area-inset-bottom)); padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--background)); }
-  .mq-actions > button { flex: 1 1 0; }
+  .mq-point-remove { top: 4px; right: 4px; }
+  .mq-files { grid-template-columns: minmax(0, 1fr); }
   .mq-assignee { max-width: none; }
 }

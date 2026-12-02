@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Download, FileText, ImagePlus, Loader2, MessageSquarePlus, Paperclip, Plus, RotateCcw, Search, Send, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Check, ChevronLeft, ChevronRight, ClipboardPaste, Download, FileText, ImagePlus, Loader2, MessageSquarePlus, Paperclip, Plus, RotateCcw, Search, Send, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import {
   addMaterialQuestionReply, createMaterialQuestion, EMPTY_MATERIAL_QUESTION_FILTERS, filterMaterialQuestions, formatMaterialQuestionTime,
-  isMaterialQuestionImage, MATERIAL_QUESTION_MAX_FILES, MATERIAL_QUESTION_MAX_IMAGES, MATERIAL_QUESTION_POINTS_MAX, MATERIAL_QUESTION_REPLY_MAX, MATERIAL_QUESTION_STATUS,
+  isMaterialQuestionImage, MATERIAL_QUESTION_MAX_FILES, MATERIAL_QUESTION_MAX_IMAGES, MATERIAL_QUESTION_POINT_MAX, MATERIAL_QUESTION_POINTS_MAX, MATERIAL_QUESTION_REPLY_MAX, MATERIAL_QUESTION_STATUS,
   MATERIAL_QUESTION_STATUS_ORDER, MATERIAL_QUESTION_TITLE_MAX, materialQuestionLink, materialQuestionNotices, materialQuestionProblems, materialQuestionsWaitingFor,
   nameMaterialQuestionScreenshot, reassignMaterialQuestion, setMaterialQuestionClosed,
   type MaterialQuestion, type MaterialQuestionActor, type MaterialQuestionContext, type MaterialQuestionFile, type MaterialQuestionFilters, type MaterialQuestionPerson, type MaterialQuestionStatus,
@@ -102,39 +102,45 @@ const carriesFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types 
 
 /** The screenshots and files being added, with how each upload went. */
 function AttachmentTray({ attachments, label }: { attachments: Attachments; label: string }) {
+  const compact = useIsCompactLayout();
   const images = attachments.items.filter(item => item.kind === "image"), files = attachments.items.filter(item => item.kind === "file");
   const imageInput = useRef<HTMLInputElement>(null), fileInput = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  return <div className="mq-tray" data-dragging={dragging || undefined}
-    onDragOver={event => { if (carriesFiles(event)) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)}
-    onDrop={event => { if (!carriesFiles(event)) return; event.preventDefault(); setDragging(false); attachments.add(Array.from(event.dataTransfer.files)); }}>
-    <div className="mq-tray-head">
-      <span className="mq-tray-hint"><strong>{label}</strong>在這個視窗按 Ctrl+V 貼上截圖、把檔案拖進這裡，或用「選擇截圖」「附加檔案」（截圖最多 {MATERIAL_QUESTION_MAX_IMAGES} 張、檔案 {MATERIAL_QUESTION_MAX_FILES} 個，每個 50 MB 內）</span>
-      <span className="mq-tray-actions">
-        <Button type="button" variant="outline" size="sm" title="從電腦選擇截圖，可以一次選很多張" onClick={() => imageInput.current?.click()}><ImagePlus />選擇截圖</Button>
-        <Button type="button" variant="outline" size="sm" title="附上 PDF、DSN、Excel、PPT、Word、7z、zip、rar 等檔案，可以一次選很多個" onClick={() => fileInput.current?.click()}><Paperclip />附加檔案</Button>
-      </span>
-      <input ref={imageInput} type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={event => { attachments.add(Array.from(event.target.files ?? []), "image"); event.target.value = ""; }} />
-      <input ref={fileInput} type="file" accept={MATERIAL_SPEC_ACCEPT} multiple hidden onChange={event => { attachments.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+  return <div className="mq-attach">
+    <p className="mq-attach-label"><strong>{label}</strong>{attachments.items.length > 0 && <span>{[images.length ? `截圖 ${images.length} 張` : "", files.length ? `檔案 ${files.length} 個` : ""].filter(Boolean).join(" · ")}</span>}</p>
+    <div className="mq-tray" data-dragging={dragging || undefined} data-filled={attachments.items.length > 0 || undefined}
+      onDragOver={event => { if (carriesFiles(event)) { event.preventDefault(); setDragging(true); } }} onDragLeave={() => setDragging(false)}
+      onDrop={event => { if (!carriesFiles(event)) return; event.preventDefault(); setDragging(false); attachments.add(Array.from(event.dataTransfer.files)); }}>
+      <div className="mq-tray-head">
+        <ClipboardPaste className="mq-tray-icon" aria-hidden="true" />
+        <span className="mq-tray-hint"><strong>{dragging ? "放開就加入" : compact ? "用下面的按鈕加入截圖或檔案" : "按 Ctrl+V 貼上截圖，或把檔案拖到這裡"}</strong>
+          <small>PDF、DSN、Excel、PPT、Word、7z、zip、rar 等都可以；每個 50 MB 內，截圖最多 {MATERIAL_QUESTION_MAX_IMAGES} 張、檔案最多 {MATERIAL_QUESTION_MAX_FILES} 個</small></span>
+        <span className="mq-tray-actions">
+          <Button type="button" variant="outline" size="sm" title="從電腦選擇截圖，可以一次選很多張" onClick={() => imageInput.current?.click()}><ImagePlus />選擇截圖</Button>
+          <Button type="button" variant="outline" size="sm" title="附上 PDF、DSN、Excel、PPT、Word、7z、zip、rar 等檔案，可以一次選很多個" onClick={() => fileInput.current?.click()}><Paperclip />附加檔案</Button>
+        </span>
+        <input ref={imageInput} type="file" accept={IMAGE_ACCEPT} multiple hidden onChange={event => { attachments.add(Array.from(event.target.files ?? []), "image"); event.target.value = ""; }} />
+        <input ref={fileInput} type="file" accept={MATERIAL_SPEC_ACCEPT} multiple hidden onChange={event => { attachments.add(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+      </div>
+      {attachments.notice && <p className="mq-tray-notice" role="status">{attachments.notice}<button type="button" className="mq-link" onClick={() => attachments.setNotice("")}>知道了</button></p>}
+      {images.length > 0 && <ul className="mq-thumbs" aria-label={`已加入的截圖 ${images.length} 張`}>
+        {images.map(item => <li key={item.key} data-status={item.status} title={item.name}>
+          {item.preview ? <img src={item.preview} alt={item.name} /> : <span className="mq-thumb-name"><FileText aria-hidden="true" />{item.name}</span>}
+          <span className="mq-thumb-state">{item.status === "uploading" ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />上傳中</> : item.status === "failed" ? "上傳失敗" : <><Check aria-hidden="true" /><span className="sr-only">已上傳</span></>}</span>
+          {item.status === "failed" && <button type="button" className="mq-thumb-retry" title={`${item.name}：${item.error}；按一下重新上傳`} onClick={() => attachments.retry(item.key)}><RotateCcw aria-hidden="true" />重試</button>}
+          <button type="button" className="mq-thumb-remove" aria-label={`移除截圖 ${item.name}`} title="不要這張截圖" onClick={() => attachments.remove(item.key)}><X aria-hidden="true" /></button>
+        </li>)}
+      </ul>}
+      {files.length > 0 && <ul className="mq-files" aria-label={`已加入的檔案 ${files.length} 個`}>
+        {files.map(item => <li key={item.key} data-status={item.status}>
+          <FileText aria-hidden="true" /><span className="mq-file-name" title={item.name}>{item.name}</span><span className="mq-file-size">{formatMaterialSpecSize(item.size)}</span>
+          <span className="mq-file-state">{item.status === "uploading" ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />上傳中</> : item.status === "failed" ? <span title={item.error}>上傳失敗</span> : <><Check aria-hidden="true" />已上傳</>}</span>
+          {item.status === "failed" && <button type="button" className="mq-link" title={`${item.error}；按一下重新上傳`} onClick={() => attachments.retry(item.key)}>重試</button>}
+          <button type="button" className="mq-file-remove" aria-label={`移除檔案 ${item.name}`} title="不要這個檔案" onClick={() => attachments.remove(item.key)}><X aria-hidden="true" /></button>
+        </li>)}
+      </ul>}
+      {attachments.failed.length > 0 && <p className="mq-error" role="alert">{attachments.failed.length} 個沒有上傳成功：{attachments.failed.slice(0, 5).map(item => item.name).join("、")}{attachments.failed.length > 5 ? "…" : ""}。按「重試」再傳一次，或移除；已上傳的會保留。</p>}
     </div>
-    {attachments.notice && <p className="mq-tray-notice" role="status">{attachments.notice}<button type="button" className="mq-link" onClick={() => attachments.setNotice("")}>知道了</button></p>}
-    {images.length > 0 && <ul className="mq-thumbs" aria-label={`已加入的截圖 ${images.length} 張`}>
-      {images.map(item => <li key={item.key} data-status={item.status}>
-        {item.preview ? <img src={item.preview} alt={item.name} /> : <span className="mq-thumb-name"><FileText aria-hidden="true" />{item.name}</span>}
-        <span className="mq-thumb-state">{item.status === "uploading" ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />上傳中</> : item.status === "failed" ? "上傳失敗" : "已上傳"}</span>
-        {item.status === "failed" && <button type="button" className="mq-thumb-retry" title={`${item.name}：${item.error}；按一下重新上傳`} onClick={() => attachments.retry(item.key)}><RotateCcw aria-hidden="true" />重試</button>}
-        <button type="button" className="mq-thumb-remove" aria-label={`移除截圖 ${item.name}`} title="不要這張截圖" onClick={() => attachments.remove(item.key)}><X aria-hidden="true" /></button>
-      </li>)}
-    </ul>}
-    {files.length > 0 && <ul className="mq-files" aria-label={`已加入的檔案 ${files.length} 個`}>
-      {files.map(item => <li key={item.key} data-status={item.status}>
-        <FileText aria-hidden="true" /><span className="mq-file-name">{item.name}</span><span className="mq-file-size">{formatMaterialSpecSize(item.size)}</span>
-        <span className="mq-file-state">{item.status === "uploading" ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />上傳中</> : item.status === "failed" ? <span title={item.error}>上傳失敗</span> : "已上傳"}</span>
-        {item.status === "failed" && <button type="button" className="mq-link" title={`${item.error}；按一下重新上傳`} onClick={() => attachments.retry(item.key)}>重試</button>}
-        <button type="button" className="mq-file-remove" aria-label={`移除檔案 ${item.name}`} title="不要這個檔案" onClick={() => attachments.remove(item.key)}><X aria-hidden="true" /></button>
-      </li>)}
-    </ul>}
-    {attachments.failed.length > 0 && <p className="mq-error" role="alert">{attachments.failed.length} 個沒有上傳成功：{attachments.failed.slice(0, 5).map(item => item.name).join("、")}{attachments.failed.length > 5 ? "…" : ""}。按「重試」再傳一次，或移除；已上傳的會保留。</p>}
   </div>;
 }
 
@@ -234,18 +240,25 @@ export default function MaterialQuestionsDialog({ open, onOpenChange, currentUse
     pasteTarget.current.add(files);
   };
   const close = () => { setViewer(null); onOpenChange(false); };
+  // How many questions each status holds under the other conditions, so a status says what choosing it would show.
+  const facet = filterMaterialQuestions(questions, { ...filters, status: "" });
+  const waitingOnly = filters.assigneeId === currentUser.id && filters.status === "open";
   const listPane = <section className="mq-list-pane" aria-label="問題清單">
     <div className="mq-list-top">
-      <Button type="button" className="mq-new" disabled={!canEdit} title={canEdit ? "寫一個新問題，指定一位負責人回覆" : "需要料號申請編輯權限才能提問"} onClick={() => setView({ kind: "new" })}><MessageSquarePlus />新增問題</Button>
-      <Button type="button" variant="outline" className="mq-waiting" aria-pressed={filters.assigneeId === currentUser.id && filters.status === "open"} title="只看指派給我、還沒回覆的問題"
-        onClick={() => setFilters(current => current.assigneeId === currentUser.id && current.status === "open" ? { ...current, assigneeId: "", status: "" } : { ...current, assigneeId: currentUser.id, status: "open" })}>待我回覆 <strong>{waiting}</strong></Button>
-      <Button type="button" variant="ghost" size="icon" className="mq-refresh" aria-label="重新整理問題清單" title="重新讀取最新的問題與回覆" onClick={() => void reload()} disabled={loading}><RotateCcw className={loading ? "motion-safe:animate-spin" : undefined} /></Button>
+      <Button type="button" className="mq-new" disabled={!canEdit} aria-current={view.kind === "new" ? "true" : undefined} title={canEdit ? "寫一個新問題，指定一位負責人回覆" : "需要料號申請編輯權限才能提問"} onClick={() => setView({ kind: "new" })}><MessageSquarePlus />新增問題</Button>
+      <Button type="button" variant="ghost" size="icon" className="mq-refresh" aria-label="重新整理問題清單" title="重新讀取最新的問題與回覆（每分鐘也會自動更新）" onClick={() => void reload()} disabled={loading}><RotateCcw className={loading ? "motion-safe:animate-spin" : undefined} /></Button>
     </div>
+    {(waiting > 0 || waitingOnly) && <button type="button" className="mq-waiting" aria-pressed={waitingOnly} title={waitingOnly ? "現在只看指派給我、還沒回覆的問題；按一下看全部" : "只看指派給我、還沒回覆的問題"}
+      onClick={() => setFilters(current => waitingOnly ? { ...current, assigneeId: "", status: "" } : { ...current, assigneeId: currentUser.id, status: "open" })}>
+      <span>待我回覆 <strong>{waiting}</strong></span>{" "}<span className="mq-waiting-act">{waitingOnly ? "看全部" : "只看這些"}</span></button>}
     <div className="mq-filters" role="group" aria-label="篩選問題">
       <label className="mq-search"><Search aria-hidden="true" /><span className="sr-only">搜尋問題</span>
         <Input value={filters.query} onChange={event => setFilters(current => ({ ...current, query: event.target.value }))} placeholder="搜尋標題、說明、回覆、人名" title="搜尋問題的標題、說明、回覆內容、發問人、負責人與 BOM" /></label>
-      <label className="mq-select"><span>狀態</span><select value={filters.status} onChange={event => setFilters(current => ({ ...current, status: event.target.value as MaterialQuestionStatus | "" }))} title="依問題狀態篩選">
-        <option value="">全部</option>{MATERIAL_QUESTION_STATUS_ORDER.map(status => <option key={status} value={status}>{MATERIAL_QUESTION_STATUS[status].label}</option>)}</select></label>
+      <div className="mq-status-tabs" role="group" aria-label="依狀態篩選">
+        {(["", ...MATERIAL_QUESTION_STATUS_ORDER] as Array<MaterialQuestionStatus | "">).map(status => <button key={status || "all"} type="button" data-status={status || "all"} aria-pressed={filters.status === status}
+          title={status ? `只看${MATERIAL_QUESTION_STATUS[status].label}的問題：${MATERIAL_QUESTION_STATUS[status].hint}` : "不分狀態，全部都看"} onClick={() => setFilters(current => ({ ...current, status }))}>
+          {status ? MATERIAL_QUESTION_STATUS[status].label : "全部"}<span>{status ? facet.filter(question => question.status === status).length : facet.length}</span></button>)}
+      </div>
       <label className="mq-select"><span>負責人</span><select value={filters.assigneeId} onChange={event => setFilters(current => ({ ...current, assigneeId: event.target.value }))} title="只看指派給某人回覆的問題">
         <option value="">全部</option><option value={currentUser.id}>我</option>{assigneeChoices.filter(([personId]) => personId !== currentUser.id).map(([personId, name]) => <option key={personId} value={personId}>{name}</option>)}</select></label>
       <label className="mq-select"><span>發問人</span><select value={filters.reporterId} onChange={event => setFilters(current => ({ ...current, reporterId: event.target.value }))} title="只看某人發的問題">
@@ -258,7 +271,7 @@ export default function MaterialQuestionsDialog({ open, onOpenChange, currentUse
     {loadError && <p className="mq-error" role="alert">{loadError}<button type="button" className="mq-link" onClick={() => void reload()}>重試</button></p>}
     <ol className="mq-list" aria-busy={loading || undefined}>
       {loading && !questions.length ? Array.from({ length: 3 }, (_, index) => <li key={index} className="mq-skeleton" aria-hidden="true" />)
-        : !shown.length ? <li className="mq-empty">{questions.length ? <>目前篩選條件沒有符合的問題<button type="button" className="mq-link" onClick={() => setFilters(EMPTY_MATERIAL_QUESTION_FILTERS)}>全部清除</button></> : <>還沒有人提問。按「新增問題」寫下標題與說明，指定一位負責人回覆。</>}</li>
+        : !shown.length ? <li className="mq-empty">{questions.length ? <>目前篩選條件沒有符合的問題<button type="button" className="mq-link" onClick={() => setFilters(EMPTY_MATERIAL_QUESTION_FILTERS)}>全部清除</button></> : compact ? <>還沒有人提問。按下面的「新增問題」寫下標題與說明，指定一位負責人回覆。</> : <>還沒有人提問。在右邊寫下第一個問題，送出後會列在這裡。</>}</li>
         : shown.map(question => {
           const mine = question.assigneeId === currentUser.id && question.status === "open";
           return <li key={question.id}><button type="button" className="mq-item" data-status={question.status} data-mine={mine || undefined} aria-current={view.kind === "question" && view.id === question.id ? "true" : undefined}
@@ -304,7 +317,7 @@ function NewQuestion({ store, currentUser, people, peopleError, personLabel, can
   const [saved] = useState(() => readDraft(currentUser.id));
   const [questionId] = useState(() => saved?.questionId ?? crypto.randomUUID());
   const [title, setTitle] = useState(saved?.title ?? "");
-  const [points, setPoints] = useState<string[]>(saved?.points?.length ? saved.points : [""]);
+  const [points, setPoints] = useState<string[]>(() => { const kept = (saved?.points ?? []).filter(point => point.trim()); return kept.length ? kept : [""]; });
   const [assigneeId, setAssigneeId] = useState(saved?.assigneeId ?? "");
   const attachments = useAttachments(store, questionId, currentUser.name, saved?.images, saved?.files);
   const [sending, setSending] = useState(false);
@@ -316,8 +329,42 @@ function NewQuestion({ store, currentUser, people, peopleError, personLabel, can
     const draft: StoredDraft = { questionId, title, points, assigneeId, images: attachments.images, files: attachments.files };
     try { if (title || points.some(Boolean) || assigneeId || draft.images.length || draft.files.length) window.localStorage.setItem(DRAFT_KEY(currentUser.id), JSON.stringify(draft)); } catch { /* storage unavailable */ }
   }, [questionId, title, points, assigneeId, attachments.images, attachments.files, currentUser.id]);
+  // What 送出 said was missing stops being said (and marked red) as soon as it is filled in.
+  useEffect(() => {
+    setProblems(current => {
+      if (!current.length) return current;
+      const still = materialQuestionProblems({ title, points, assigneeId }, attachments.uploading), next = current.filter(problem => still.includes(problem));
+      return next.length === current.length ? current : next;
+    });
+  }, [title, points, assigneeId, attachments.uploading]);
+  const compact = useIsCompactLayout();
   const pointRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
-  const addPoint = () => { if (points.length >= MATERIAL_QUESTION_POINTS_MAX) return; setPoints(current => [...current, ""]); requestAnimationFrame(() => pointRefs.current[points.length]?.focus()); };
+  // A point's box is as tall as its words: one line when empty, taller as it is typed (the browser does it where it can).
+  useLayoutEffect(() => {
+    if (typeof CSS !== "undefined" && CSS.supports?.("field-sizing", "content")) return;
+    for (const node of pointRefs.current) if (node) { node.style.height = "auto"; node.style.height = `${node.scrollHeight + 2}px`; }
+  }, [points]);
+  const focusPoint = (index: number) => requestAnimationFrame(() => { const node = pointRefs.current[index]; if (!node) return; node.focus(); node.setSelectionRange(node.value.length, node.value.length); });
+  /** Another point after this one; a point still blank is written first, so blank boxes never pile up. */
+  const addPoint = (after = points.length - 1) => {
+    const blank = points.findIndex(point => !point.trim());
+    if (blank >= 0) { focusPoint(blank); return; }
+    if (points.length >= MATERIAL_QUESTION_POINTS_MAX) return;
+    setPoints(current => [...current.slice(0, after + 1), "", ...current.slice(after + 1)]);
+    focusPoint(after + 1);
+  };
+  const removePoint = (index: number) => { setPoints(current => current.filter((_, at) => at !== index)); focusPoint(Math.max(0, index - 1)); };
+  /** Several lines pasted into a blank point become one point each (their own 1. / - marks dropped); past the limit they stay in the last. */
+  const pastePoints = (index: number, pasted: string) => {
+    const lines = pasted.split(/\r?\n/).map(line => line.replace(/^\s*(?:\d+[.)、．]|[-•*·])\s*/, "").trim()).filter(Boolean);
+    if (lines.length < 2) return false;
+    setPoints(current => {
+      const room = Math.max(1, MATERIAL_QUESTION_POINTS_MAX - (current.length - 1));
+      const taken = lines.length > room ? [...lines.slice(0, room - 1), lines.slice(room - 1).join("\n")] : lines;
+      return [...current.slice(0, index), ...taken, ...current.slice(index + 1)];
+    });
+    return true;
+  };
   const discard = () => { try { window.localStorage.removeItem(DRAFT_KEY(currentUser.id)); } catch { /* storage unavailable */ } attachments.clear(); onCancel(); };
   const send = async () => {
     const draft = { title, points, assigneeId };
@@ -339,33 +386,48 @@ function NewQuestion({ store, currentUser, people, peopleError, personLabel, can
     } catch (failure) { setError(failure instanceof Error ? failure.message : "問題沒有送出，請重試；你寫的內容仍保留。"); }
     finally { setSending(false); }
   };
+  const missing = (problem: string) => problems.includes(problem) || undefined;
   return <section className="mq-detail mq-form" aria-label="新增問題">
     {back}
-    <h3>新增問題</h3>
-    <label className="mq-field"><span>問題標題</span>
-      <Input value={title} maxLength={MATERIAL_QUESTION_TITLE_MAX} onChange={event => setTitle(event.target.value)} placeholder="例：C1 的料號申請被退回，要補什麼資料？" disabled={!canEdit} aria-invalid={problems.includes("請填寫問題標題") || undefined} /></label>
-    <fieldset className="mq-field mq-points"><legend>問題說明（一條寫一個重點）</legend>
-      <ol>{points.map((point, index) => <li key={index}>
-        <Textarea ref={node => { pointRefs.current[index] = node; }} value={point} rows={2} disabled={!canEdit} aria-label={`問題說明第 ${index + 1} 條`} placeholder={index === 0 ? "例：PLM 退件原因寫「缺 SPEC」" : "再補充一點"}
-          onChange={event => setPoints(current => current.map((value, at) => at === index ? event.target.value : value))}
-          onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); addPoint(); } }} />
-        {points.length > 1 && <button type="button" className="mq-point-remove" aria-label={`刪掉第 ${index + 1} 條說明`} title="刪掉這一條說明" onClick={() => setPoints(current => current.filter((_, at) => at !== index))}><X aria-hidden="true" /></button>}
-      </li>)}</ol>
-      <Button type="button" variant="ghost" size="sm" disabled={!canEdit || points.length >= MATERIAL_QUESTION_POINTS_MAX} onClick={addPoint} title="再加一條說明（也可以在說明裡按 Ctrl+Enter）"><Plus />再加一條說明</Button>
-    </fieldset>
-    <label className="mq-field"><span>負責回覆的人</span>
-      <select value={assigneeId} disabled={!canEdit} onChange={event => setAssigneeId(event.target.value)} aria-invalid={problems.includes("請選擇負責回覆的人") || undefined} title="這個人會收到通知，並在這裡回覆">
-        <option value="">請選擇</option>{people.map(person => <option key={person.id} value={person.id}>{personLabel(person)}{person.id === currentUser.id ? "（我）" : ""}</option>)}</select></label>
-    {peopleError && <p className="mq-error" role="alert">{peopleError}</p>}
-    <AttachmentTray attachments={attachments} label="截圖與檔案：" />
-    <p className="mq-stamp">送出人：<strong>{currentUser.name}</strong>，送出時會自動記下時間{context.workspaceName ? `；附上目前的 BOM：${context.workspaceName}${context.versionLabel ? ` ${context.versionLabel}` : ""}` : ""}。</p>
-    {problems.length > 0 && <ul className="mq-error" role="alert">{problems.map(problem => <li key={problem}>{problem}</li>)}</ul>}
-    {error && <p className="mq-error" role="alert">{error}</p>}
-    <div className="mq-actions">
-      <Button type="button" variant="ghost" onClick={discard} disabled={sending} title="不送出，清掉這份草稿">捨棄草稿</Button>
-      <Button type="button" className="mq-send" onClick={() => void send()} disabled={!canEdit || sending} aria-busy={sending || undefined} title={canEdit ? "送出問題並通知負責人" : "需要料號申請編輯權限才能提問"}>
-        {sending ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}{sending ? "送出中…" : "送出問題"}</Button>
+    <div className="mq-detail-body">
+      <h3>新增問題</h3>
+      <div className="mq-form-top">
+        <label className="mq-field"><span>問題標題</span>
+          <Input value={title} maxLength={MATERIAL_QUESTION_TITLE_MAX} onChange={event => setTitle(event.target.value)} placeholder="例：C1 的料號申請被退回，要補什麼資料？" disabled={!canEdit} aria-invalid={missing("請填寫問題標題")} title="一句話寫出要問什麼；清單和通知都顯示這一句" /></label>
+        <label className="mq-field"><span>負責回覆的人</span>
+          <select value={assigneeId} disabled={!canEdit} onChange={event => setAssigneeId(event.target.value)} aria-invalid={missing("請選擇負責回覆的人")} title="這個人會收到通知，並在這裡回覆">
+            <option value="">請選擇</option>{people.map(person => <option key={person.id} value={person.id}>{personLabel(person)}{person.id === currentUser.id ? "（我）" : ""}</option>)}</select></label>
+      </div>
+      {peopleError && <p className="mq-error" role="alert">{peopleError}</p>}
+      <fieldset className="mq-field mq-points" data-invalid={missing("請至少寫一條問題說明")}><legend>問題說明<small>一條寫一個重點{compact ? "" : "；按 Enter 寫下一條，Shift+Enter 在同一條換行"}</small></legend>
+        <ol>{points.map((point, index) => <li key={index}>
+          <span className="mq-point-no" aria-hidden="true">{index + 1}</span>
+          <textarea ref={node => { pointRefs.current[index] = node; }} className="mq-point-input" value={point} rows={1} maxLength={MATERIAL_QUESTION_POINT_MAX} disabled={!canEdit} aria-label={`問題說明第 ${index + 1} 條`}
+            placeholder={index === 0 ? "例：PLM 退件原因寫「缺 SPEC」" : "再補充一點"}
+            onChange={event => setPoints(current => current.map((value, at) => at === index ? event.target.value : value))}
+            onPaste={event => { if (!point.trim() && pastePoints(index, event.clipboardData.getData("text/plain"))) { event.preventDefault(); event.stopPropagation(); } }}
+            onKeyDown={event => {
+              // Enter that picks a word in the input method is not a new point.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter" && (event.ctrlKey || event.metaKey || (!event.shiftKey && !compact))) { event.preventDefault(); addPoint(index); }
+              else if (event.key === "Backspace" && !point && points.length > 1) { event.preventDefault(); removePoint(index); }
+            }} />
+          {points.length > 1 && <button type="button" className="mq-point-remove" aria-label={`刪掉第 ${index + 1} 條說明`} title="刪掉這一條說明" onClick={() => removePoint(index)}><X aria-hidden="true" /></button>}
+        </li>)}</ol>
+        <Button type="button" variant="ghost" size="sm" disabled={!canEdit || points.length >= MATERIAL_QUESTION_POINTS_MAX} onClick={() => addPoint()} title="再加一條說明；還有空白的一條時會先跳到那一條"><Plus />再加一條說明</Button>
+      </fieldset>
+      <AttachmentTray attachments={attachments} label="截圖與檔案（選填）" />
     </div>
+    <footer className="mq-foot">
+      {problems.length > 0 && <ul className="mq-error" role="alert">{problems.map(problem => <li key={problem}>{problem}</li>)}</ul>}
+      {error && <p className="mq-error" role="alert">{error}</p>}
+      <div className="mq-actions">
+        <p className="mq-stamp">送出人：<strong>{currentUser.name}</strong>，送出時會自動記下時間{context.workspaceName ? `；附上目前的 BOM：${context.workspaceName}${context.versionLabel ? ` ${context.versionLabel}` : ""}` : ""}。</p>
+        <Button type="button" variant="ghost" onClick={discard} disabled={sending} title="不送出，清掉這份草稿（沒送出的內容平常會自動留在這台電腦）">捨棄草稿</Button>
+        <Button type="button" className="mq-send" onClick={() => void send()} disabled={!canEdit || sending} aria-busy={sending || undefined} title={canEdit ? "送出問題並通知負責人" : "需要料號申請編輯權限才能提問"}>
+          {sending ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}{sending ? "送出中…" : "送出問題"}</Button>
+      </div>
+    </footer>
   </section>;
 }
 
@@ -375,6 +437,7 @@ function QuestionDetail({ question, store, currentUser, people, peopleById, pers
   canEdit: boolean; links: Record<string, string>; want: (paths: string[]) => void; pasteTarget: { current: Attachments | null }; back: ReactNode;
   onOpenImage: (images: MaterialQuestionFile[], index: number) => void; onDownload: (file: MaterialQuestionFile) => void; onSaved: (question: MaterialQuestion, message?: string) => void;
 }) {
+  const compact = useIsCompactLayout();
   const [replyId, setReplyId] = useState(() => crypto.randomUUID());
   const [body, setBody] = useState("");
   const attachments = useAttachments(store, question.id, currentUser.name);
@@ -424,6 +487,7 @@ function QuestionDetail({ question, store, currentUser, people, peopleById, pers
   const assigneeMissing = question.assigneeId && !peopleById.has(question.assigneeId);
   return <article className="mq-detail mq-question" aria-labelledby={`mq-title-${question.id}`}>
     {back}
+    <div className="mq-detail-body">
     <header className="mq-question-head">
       <span className="mq-status" data-status={question.status} title={MATERIAL_QUESTION_STATUS[question.status].hint}>{MATERIAL_QUESTION_STATUS[question.status].label}</span>
       <h3 id={`mq-title-${question.id}`}>{question.title}</h3>
@@ -449,15 +513,18 @@ function QuestionDetail({ question, store, currentUser, people, peopleById, pers
     </section>
     <section className="mq-compose" aria-label="寫回覆">
       <label className="mq-field"><span>{question.assigneeId === currentUser.id ? "回覆這個問題" : "補充或回覆"}</span>
-        <Textarea value={body} onChange={event => setBody(event.target.value)} rows={3} maxLength={MATERIAL_QUESTION_REPLY_MAX} disabled={!canEdit} placeholder="寫下回覆；可以在這個視窗按 Ctrl+V 貼上截圖" /></label>
-      <AttachmentTray attachments={attachments} label="附上：" />
+        <Textarea value={body} onChange={event => setBody(event.target.value)} rows={3} maxLength={MATERIAL_QUESTION_REPLY_MAX} disabled={!canEdit} placeholder={compact ? "寫下回覆" : "寫下回覆；可以在這個視窗按 Ctrl+V 貼上截圖"} /></label>
+      <AttachmentTray attachments={attachments} label="附上截圖或檔案（選填）" />
+    </section>
+    </div>
+    <footer className="mq-foot">
       {error && <p className="mq-error" role="alert">{error}</p>}
       <div className="mq-actions">
-        <Button type="button" variant="outline" onClick={() => void toggleClosed()} disabled={!canEdit || busy !== ""} aria-busy={busy === "close" || undefined} title={question.status === "closed" ? "重新打開，等待回覆" : "問題已經解決，結案"}>{question.status === "closed" ? "重新打開" : "結案"}</Button>
+        <Button type="button" variant="outline" className="mq-close-question" onClick={() => void toggleClosed()} disabled={!canEdit || busy !== ""} aria-busy={busy === "close" || undefined} title={question.status === "closed" ? "重新打開，等待回覆" : "問題已經解決，結案"}>{question.status === "closed" ? "重新打開" : "結案"}</Button>
         <Button type="button" className="mq-send" onClick={() => void reply()} disabled={!canEdit || busy !== ""} aria-busy={busy === "reply" || undefined} title={canEdit ? "送出回覆並通知相關的人" : "需要料號申請編輯權限才能回覆"}>
           {busy === "reply" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Send aria-hidden="true" />}{busy === "reply" ? "送出中…" : "送出回覆"}</Button>
       </div>
-    </section>
+    </footer>
   </article>;
 }
 
