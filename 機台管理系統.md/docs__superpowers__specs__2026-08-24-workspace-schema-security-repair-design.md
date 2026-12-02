@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-24-workspace-schema-security-repair-design.md`；程式參考基準：`362de147aea2084d1fe74421c905ce439f81c6e6`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-24-workspace-schema-security-repair-design.md`；程式參考基準：`9ad2c29c5365da9216850e345c2cc60f88ee87ab`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Workspace Schema and Security Repair Design
 
