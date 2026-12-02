@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-04-gemini-overview-visibility.md`；程式參考基準：`9ad2c29c5365da9216850e345c2cc60f88ee87ab`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-04-gemini-overview-visibility.md`；程式參考基準：`b846653736516a164b586695088cae6c331d9a82`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Gemini Overview Visibility Implementation Plan
 
