@@ -778,42 +778,41 @@ test("a differential pair the reference draws on this sheet needs both halves in
   assert.ok(!local.summarizeCircuitLocalDiff(pageDiff(chain), null, 40, null).findings.some(finding => finding.title.startsWith("差動對少一條")), "X, Y, X/Y: not missing");
 });
 
-// ChatGPT review 2026-12-02: only the pins both drawings have are compared, so a connected pin the checked drawing left out
-// was never listed. It is now its own finding; unsure when the other page has pins whose number was not read.
-test("a connected pin only one drawing has is its own finding, unsure when the other page has unnumbered pins", () => {
+// Owner 2026-12-02 (「他只是零件長的不同，腳位對的你也判不出來」): a pin only one drawing reads is never a finding. A part drawn
+// with another symbol has other pins, and a pin one reading missed is a gap in that reading; the pins both drawings have are
+// compared one by one. Such pins are one reference line a page (before: one finding per part, 26 on the E1.S sheets, none
+// of them a difference).
+test("a pin only one drawing has is one reference line a page, never a finding", () => {
   const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   const shared = [{ names: ["P3V3"], pins: ["U7.1", "C5.1", "R12.2", "R13.2"] }, { names: ["GND"], pins: ["U7.2", "C5.2"] }, { names: ["PWR_OK"], pins: ["U7.4", "R13.1"] }];
   // The reference joins U7 pin 3 to R12 (EN_CTRL); pin 5 is drawn there too, joined to nothing. The checked drawing has neither.
   const pair = pagePair(k, 9, [...shared, { names: ["EN_CTRL"], pins: ["U7.3", "R12.1"] }, { names: [], pins: ["U7.5"] }], [...shared, { names: ["EN_CTRL"], pins: ["R12.1"] }]);
   assert.deepEqual(plain(pair.pins.differences), [], "the pins both drawings have are joined the same way");
-  const lonely = diff => local.summarizeCircuitLocalDiff(pageDiff(diff), null, 40, null).findings.filter(finding => /^U7 /.test(finding.title));
-  const [sure, ...rest] = lonely(pair);
-  assert.equal(rest.length, 0, [sure, ...rest].map(finding => finding.title).join(" | "));
-  assert.equal(sure.title, "U7 第 3 腳只有基準版有");
-  assert.equal(sure.priority, "high");
-  assert.match(sure.officialEvidence, /第 3 腳和 R12\.1 接在一起/);
-  assert.match(sure.workingEvidence, /比對版的 U7 沒有第 3 腳/);
-  assert.ok(sure.officialBox && sure.workingBox, "boxed on both sides: the pin in the reference, the part in the checked drawing");
-  // The checked page has a pin whose number was not read: pin 3 may be drawn there after all.
-  const unnumbered = { ...pair, netlists: { ...pair.netlists, work: { ...pair.netlists.work, stats: { ...pair.netlists.work.stats, unnumberedPins: 1 } } } };
-  const [unsure] = lonely(unnumbered);
-  assert.equal(unsure.title, "U7 第 3 腳只有基準版有（另一版有讀不到腳號的腳，待確認）");
-  assert.equal(unsure.priority, "medium");
-  assert.equal(unsure.certainty, "unclear");
-  // U7's pins in the checked drawing were numbered by guess: pin 3 may be one of them (ChatGPT review 2026-12-02).
-  const guessed = { ...pair, netlists: { ...pair.netlists, work: { ...pair.netlists.work, pins: pair.netlists.work.pins.map(pin => pin.ref === "U7" ? { ...pin, guessed: true } : pin) } } };
-  assert.equal(lonely(guessed)[0].certainty, "unclear");
-  // A capacitor the reference read with one pin (its other plate's pin taken for a wire): a gap in that reading, unsure.
+  const findings = diff => local.summarizeCircuitLocalDiff(pageDiff(diff), null, 40, null).findings;
+  const lines = diff => findings(diff).filter(finding => /兩版讀到的腳不一樣多/.test(finding.title));
+  const [line, ...rest] = lines(pair);
+  assert.equal(rest.length, 0, [line, ...rest].map(finding => finding?.title).join(" | "));
+  assert.equal(line.title, "參考：1 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：U7");
+  assert.ok(local.isCircuitReferenceFinding(line), "for reference: it does not count as a difference of the page");
+  assert.equal(line.priority, "low");
+  assert.match(line.officialEvidence, /U7 第 3 腳（第 3 腳和 R12\.1 接在一起）/);
+  assert.equal(line.workingEvidence, "只有比對版讀到的腳：—。");
+  assert.ok(line.officialBox && line.workingBox, "boxed on both sides: the pin in the reference, the part in the checked drawing");
+  assert.ok(!findings(pair).some(finding => /^U7 /.test(finding.title)), "no finding of its own");
+  // A capacitor one drawing read with one pin, and a part drawn with other pins in each drawing: the same line.
   const half = pagePair(k, 12, [{ names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["GND"], pins: ["U5.2"] }],
     [{ names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["GND"], pins: ["C30.2", "U5.2"] }]);
-  const [c30] = local.summarizeCircuitLocalDiff(pageDiff(half), null, 40, null).findings.filter(finding => /^C30 /.test(finding.title));
-  assert.equal(c30.title, "C30 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）");
-  assert.equal(c30.certainty, "unclear");
-  // A part drawn with other pins in each drawing is one finding listing both sides, not one per pin.
+  assert.deepEqual(lines(half).map(finding => finding.title), ["參考：1 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：C30"]);
+  assert.ok(!findings(half).some(finding => /^C30 /.test(finding.title)));
   const both = pagePair(k, 10, [{ names: ["P3V3"], pins: ["C9.1", "U2.1"] }, { names: ["GND"], pins: ["C9.2", "U2.2"] }, { names: ["N3"], pins: ["C9.3"] }, { names: ["N4"], pins: ["C9.4"] }],
     [{ names: ["P3V3"], pins: ["C9.1", "U2.1"] }, { names: ["GND"], pins: ["C9.2", "U2.2"] }, { names: ["N5"], pins: ["C9.5"] }]);
-  const c9 = local.summarizeCircuitLocalDiff(pageDiff(both), null, 40, null).findings.filter(finding => /^C9 /.test(finding.title));
-  assert.deepEqual(c9.map(finding => finding.title), ["C9 第 3、4 腳只有基準版有，第 5 腳只有比對版有"]);
+  const [c9, ...more] = lines(both);
+  assert.equal(more.length, 0);
+  assert.match(c9.officialEvidence, /C9 第 3、4 腳/); assert.match(c9.workingEvidence, /C9 第 5 腳/);
+  // Several parts on a page are one line, in order.
+  const several = pagePair(k, 13, [...shared, { names: ["EN_CTRL"], pins: ["U7.3", "R12.1"] }, { names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["VSS"], pins: ["U5.2"] }],
+    [...shared, { names: ["EN_CTRL"], pins: ["R12.1"] }, { names: ["P1V8"], pins: ["C30.1", "U5.1"] }, { names: ["VSS"], pins: ["C30.2", "U5.2"] }]);
+  assert.deepEqual(lines(several).map(finding => finding.title), ["參考：2 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：C30、U7"]);
   // A resistor printed 1/3 in one drawing and unnumbered (guessed 1/2) in the other, joined the same way: the pins may be the
   // same, so the part drawn with other pins is unsure (ChatGPT review 2026-12-02).
   // C1 beside it is joined elsewhere, so R8 is reported as a part drawn with other pins.
@@ -823,6 +822,29 @@ test("a connected pin only one drawing has is its own finding, unsure when the o
   turnedGuess.pins = k.compareCircuitNetlists([turnedGuess.netlists.base], [turnedGuess.netlists.work]);
   const r8 = local.summarizeCircuitLocalDiff(pageDiff(turnedGuess), null, 40, null).findings.filter(finding => /^R8 /.test(finding.title));
   assert.ok(r8.length && r8.every(finding => finding.certainty === "unclear"), r8.map(finding => `${finding.title} ${finding.certainty}`).join(" | "));
+});
+
+// 2026-12-02, the E1.S sheets: a board connector numbered 1A / 1B in the reference and 1_1 / 1_2 in the redraw has no pin
+// number in common, so none of its pins was compared. It is compared by its lines: each line carries as many of its pins
+// in both drawings (pieces of a line with one name are one line).
+test("a part numbered another way in each drawing is compared by the lines its pins are on", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const rest = [{ names: ["P5V"], pins: ["U1.1", "C1.1"] }, { names: ["SIG_A"], pins: ["U1.2", "R1.1"] }, { names: ["SIG_B"], pins: ["U1.3", "R2.1"] }, { names: ["GND"], pins: ["U1.4", "C1.2"] }];
+  const baseJ = [{ names: ["P5V"], pins: ["J1.1A"] }, { names: ["P5V"], pins: ["J1.1B"] }, { names: ["GND"], pins: ["J1.2A", "J1.PAD1"] }, { names: ["GND"], pins: ["J1.2B"] }, { names: ["SIG_A"], pins: ["J1.3A"] }, { names: ["SIG_A"], pins: ["J1.3B"] }, { names: ["SIG_B"], pins: ["J1.4A"] }];
+  const workJ = last => [{ names: ["P5V"], pins: ["J1.1_1", "J1.1_2"] }, { names: ["GND"], pins: ["J1.2_1", "J1.2_2", "J1.15"] }, { names: ["SIG_A"], pins: ["J1.3_1"] }, { names: [last], pins: ["J1.3_2"] }, { names: ["SIG_B"], pins: ["J1.4_1"] }];
+  const findings = pair => local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, null).findings;
+  const same = findings(pagePair(k, 38, [...rest, ...baseJ], [...rest, ...workJ("SIG_A")]));
+  const line = same.filter(finding => /J1/.test(finding.title));
+  assert.deepEqual(line.map(finding => finding.title), ["參考：J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照：8 支腳接的線都一樣"]);
+  assert.ok(local.isCircuitReferenceFinding(line[0]));
+  assert.ok(!same.some(finding => /兩版讀到的腳不一樣多/.test(finding.title)), "not also listed as pins only one drawing has");
+  // One pin on another line in the checked drawing: the two lines whose count differs are named.
+  const off = findings(pagePair(k, 38, [...rest, ...baseJ], [...rest, ...workJ("SIG_B")])).filter(finding => /J1/.test(finding.title));
+  assert.deepEqual(off.map(finding => finding.title), ["J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照，有 2 條線接的腳數不一樣（待確認）"]);
+  assert.equal(off[0].certainty, "unclear");
+  assert.match(off[0].officialEvidence, /SIG_A：第 3A、3B 腳（2 支）/); assert.match(off[0].workingEvidence, /SIG_A：第 3_1 腳（1 支）/);
+  assert.match(off[0].officialEvidence, /SIG_B：第 4A 腳（1 支）/); assert.match(off[0].workingEvidence, /SIG_B：第 3_2、4_1 腳（2 支）/);
+  assert.ok(off[0].officialBox && off[0].workingBox);
 });
 
 test("a resistor numbered the other way round is boxed at the pin on the compared line, not at its other end", () => {

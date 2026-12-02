@@ -102,6 +102,9 @@ test("a value written as a part code and as a value is one value; a different va
   assert.equal(k.circuitLabelKey("SC1U25V2KX-10-GP"), k.circuitLabelKey("1uF/16V"), "only the capacitance is compared");
   assert.equal(k.circuitLabelKey("0.1UF"), k.circuitLabelKey("SCD1U16V2KX-1"), "a capacitance written without its rating is read");
   assert.notEqual(k.circuitLabelKey("SC1U25V2KX-10-GP"), k.circuitLabelKey("0.1uF/25V"), "another capacitance is another value");
+  // 1 K pF in a part code is 1000 pF (read as no value on the E1.S sheets, 2026-12-02).
+  assert.equal(k.circuitLabelKey("SC1KP50V2KX-1-GP"), k.circuitLabelKey("1000PF/50V"));
+  assert.equal(k.circuitLabelKey("SC1KP50V2KX-1-GP"), "C:1000");
   assert.equal(k.circuitLabelKey("P3V3_UART"), "P3V3_UART", "names stay as written");
   assert.deepEqual(["R:2210", "C:100000", "C:100000/16V", "R:0.005", "DNP"].map(k.describeCircuitValue), ["2.21KΩ", "0.1µF", "0.1µF/16V", "5mΩ", "不上件（NOPOP／NI）"]);
 });
@@ -459,4 +462,33 @@ test("one name gone from two places is one item; sheet numbers, captions and spe
   assert.equal(specks.length, 0, specks.join(" | "));
   // An arrow makes a note, never a line name.
   assert.deepEqual(["GPIO7_X-->I2C_Y", "TX-->BOARD", "A<-B"].map(k.circuitTokenType), ["other", "other", "other"]);
+});
+
+// 2026-12-02, the E1.S pair read item by item: what the redraw prints beside a bead is its impedance in ohms, where the
+// reference prints the maker's part code. Counted as resistor values, eleven such labels on one sheet were listed as
+// resistors only one drawing has.
+test("an ohm label beside a bead or a coil is its impedance, not a resistor's value", () => {
+  const k = diffs();
+  const sheet = bead => [item("L31", 0.20, 0.30), item(bead, 0.26, 0.30), item("R32", 0.20, 0.50), item("10Kohm", 0.26, 0.50)];
+  const { changes, leftovers } = k.matchCircuitPartValues(sheet("BEAD121-RL-15-GP"), sheet("120ohm"));
+  assert.deepEqual(plain(changes), []);
+  assert.deepEqual(plain([leftovers.base, leftovers.work].map(list => list.map(label => label.key))), [[], []]);
+  // A resistor's own value still changes.
+  const changed = k.matchCircuitPartValues(sheet("120ohm"), [item("L31", 0.20, 0.30), item("120ohm", 0.26, 0.30), item("R32", 0.20, 0.50), item("4.7Kohm", 0.26, 0.50)]).changes;
+  assert.deepEqual(plain(changed.map(change => [change.refdes, change.before, change.after])), [["R32", ["R:10000"], ["R:4700"]]]);
+});
+
+// A round mounting hole with its not-fitted word under the symbol, nearer the next hole's number than its own: one revision
+// of the riser board also crossed the hole's middle, and the hole was listed as fitted in the other revision.
+test("a part crossed out in one drawing with a not-fitted word at its symbol in the other is not fitted in both", () => {
+  const k = diffs();
+  const holes = [item("H1", 0.13, 0.20), item("NI", 0.132, 0.285, 0.01), item("H2", 0.13, 0.318), item("NI", 0.132, 0.403, 0.01)];
+  const crossed = { base: new Map([["H1", { x: 0.144, y: 0.237, width: 0.017, height: 0.024 }]]), work: new Map() };
+  const symbols = [{ ref: "H1", box: { x: 0.132, y: 0.212, width: 0.042, height: 0.059 } }, { ref: "H2", box: { x: 0.132, y: 0.331, width: 0.042, height: 0.059 } }];
+  const listed = given => k.matchCircuitPartValues(holes, holes, crossed, given).changes.filter(change => change.refdes === "H1" && change.crossed);
+  assert.equal(listed({ base: symbols, work: symbols }).length, 0, "the word under H1's symbol says so in the other drawing");
+  assert.equal(listed(undefined).length, 1, "without the symbols the cross is all there is to go by");
+  // No word at the symbol in the other drawing: fitted there, crossed out here.
+  const bare = [item("H1", 0.13, 0.20), item("H2", 0.13, 0.318)];
+  assert.equal(k.matchCircuitPartValues(bare, bare, crossed, { base: symbols, work: symbols }).changes.filter(change => change.crossed).length, 1);
 });

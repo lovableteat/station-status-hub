@@ -90,7 +90,7 @@ export const CIRCUIT_CHECK_RULES: readonly CircuitCheckRule[] = [
       "位號只是換了位置（字一樣）不算，也不列出；句子裡剛好有像位號的字（圖名、備註）算 T1。",
       "零件框裡印的字（三支腳以上零件的腳名稱，例如 INA1、OUTY1）不是位號，列在 R1。"],
     levels: "必須馬上修正：另一份 PDF 每一頁都讀過也找不到，或「位號改了」。必須檢查：「字改了」但沒讀到是零件的編號，或版面沒重畫的頁少了、多了位號（沒有到別頁找）。需要判斷：別頁有同名標示、其他頁這次沒有一起比對，或同一位置的標示互換。",
-    refine: [{ match: /頁有同名標示/, level: "judge" }, { match: /^(?:比對版(?:少|多)了|字改了)：/, level: "check" }], unclearIsJudge: true },
+    refine: [{ match: /頁才?有同名標示/, level: "judge" }, { match: /^(?:比對版(?:少|多)了|字改了)：/, level: "check" }], unclearIsJudge: true },
   { id: "C2", group: "零件", name: "腳位接法", level: "critical",
     what: "兩版都有的零件、同一支腳，要接在同一條線上（線名可以不同）。",
     how: ["每一條線讀出它接到哪些「零件編號＋腳號」。", "圖上只框有差異的那幾支腳；這幾支腳分散在零件各處時框第一支，其餘寫在說明裡，不把整顆零件連同半頁一起框起來。",
@@ -104,13 +104,18 @@ export const CIRCUIT_CHECK_RULES: readonly CircuitCheckRule[] = [
     how: ["和 C2 一樣比，但這顆零件沒有任何一支腳接得一樣，而且不只一支腳不同。", "多半是兩顆零件的位號對調，或整顆接錯。"],
     levels: "必須馬上修正。" },
   { id: "C4", group: "零件", name: "只有一版有的腳", level: "check",
-    what: "兩版都有的零件，有一支有接線的腳只有一版有。",
-    how: ["只比有接到其他零件或線名的腳。", "另一版這顆零件只讀到一支腳，或那一頁有讀不到腳號的腳：可能是讀圖缺口，標明「待確認」。"],
-    levels: "必須檢查：可能漏畫或多畫。標明「待確認」的：需要判斷。", unclearIsJudge: true },
+    what: "兩版都有的零件，有腳只有一版讀到（符號畫法不同，或其中一版有腳沒讀到）。",
+    how: ["接法只比兩版都讀得到的同一支腳（C2）。只有一版讀到的腳沒有東西可以比，不算差異。",
+      "一頁只列一行參考：哪幾顆零件、各是哪幾支腳、那支腳在讀到的那一版接到哪裡。需要時打開兩版看。",
+      "（2026-12-02 以前每顆零件列一項「第 N 腳只有某一版有」；在使用者的板子上 26 項沒有一項是真的差異：反相腳的小圓圈、分開畫的閘極、多畫幾個焊墊的符號。）"],
+    levels: "參考：不算差異，不計入頁面的差異數。", unclearIsJudge: true },
   { id: "C5", group: "零件", name: "符號腳位不同", level: "check",
-    what: "同一顆零件兩版用了不同的符號（腳的名稱或數量不同，例如四腳量測電阻畫成兩腳）。",
-    how: ["列出兩版各有哪些腳，以及旁邊因此接法跟著不同的零件。"],
-    levels: "必須檢查。有腳號是推測的：需要判斷。", unclearIsJudge: true },
+    what: "同一顆零件兩版用了不同的符號：腳的名稱或數量不同（四腳量測電阻畫成兩腳），或整顆的腳號寫法不同（連接器一版寫 1A、1B，另一版寫 1_1、1_2）。",
+    how: ["腳的數量不同：只有一版有的那支腳所在的線，旁邊零件的接法會跟著不同；這些差異算在這顆零件上，列出兩版各有哪些腳與受影響的零件。和那支腳無關的接法差異照 C2 另外列。",
+      "腳號是推測的兩腳零件（一版印 1／3、另一版沒印腳號），自己的腳接法不同也算在這裡，標明「待確認」。",
+      "腳號寫法完全不同（三支腳以上、兩版沒有任何一個相同的腳號）：沒辦法一支一支對，改用接的線對照。先用其他零件找出兩版哪一條線是同一條（三支腳以上零件的腳優先，其次同名的線），再比每一條線上接了幾支這顆零件的腳。",
+      "每條線的支數都一樣：列一行參考（哪一支對哪一支仍要對照規格書）。有線的支數不同：列一項，寫出是哪幾條線、兩版各是哪幾支腳，標明「待確認」。"],
+    levels: "必須檢查。標明「待確認」的：需要判斷。腳號寫法不同但每條線支數一樣：參考。", unclearIsJudge: true },
   { id: "C6", group: "零件", name: "腳的不接標記", level: "check",
     what: "兩版都有的零件、同一支腳，一版在腳的末端打叉（No Connect，刻意不接），另一版沒有打叉、也沒有接線。",
     how: ["讀每支腳末端的小叉：兩筆交叉的短斜線（約 2–6 pt），中心在腳的外端。零件上的大叉是不上件（V2），不是這一條。",
@@ -149,7 +154,7 @@ export const CIRCUIT_CHECK_RULES: readonly CircuitCheckRule[] = [
     how: ["先用腳位比對：同一條線改了名字的列在 N1，不列在這裡。", "兩版這一頁都有這個線名、只是一版多印了幾次（例如多畫一個電源符號）：不算只有一版有，整頁每個線名一行參考「X 這一頁兩版都有，比對版多印 N 次」。", "結尾是逗號、分號或冒號的字（例如備註句子裡的「VCCB,」）是句子裡的字，不是線名；有箭頭（--> 或 <--）的字是註記，不是線名。","到另一份 PDF 在這個視窗讀過、讀得到文字的其他頁找；別頁有同名標示，就可能是畫到別頁。",
       "另一份 PDF 有頁沒讀過或讀不到文字時，結果會寫「其他頁這次沒有一起比對」。"],
     levels: "必須檢查。需要判斷：別頁有同名標示，或其他頁這次沒有一起比對。",
-    refine: [{ match: /頁有同名標示/, level: "judge" }], unclearIsJudge: true },
+    refine: [{ match: /頁才?有同名標示/, level: "judge" }], unclearIsJudge: true },
   { id: "V1", group: "數值", name: "零件數值", level: "check",
     what: "同一個位號的數值（電阻值、電容值）兩版要一樣。電阻與電容只比三件事：位號、數值、上件或不上件（NI）。",
     how: ["寫法不同但數值相同不算不同（10KR2F-2-GP 等於 10KOhm，SCD1U16V2KX-3GP 等於 0.1UF/16V 0402 X7R）。",
@@ -393,6 +398,8 @@ const TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
   [/^\S+ (?:第 .+?腳|兩端|有一端)接的地方不一樣/, "C2"],
   [/^\S+ 第 .+?腳只有(?:基準版|比對版)有/, "C4"],
   [/^\S+ 兩版畫的腳不一樣/, "C5"],
+  [/^\S+ 兩版的腳號寫法不同/, "C5"],
+  [/^\d+ 顆零件兩版讀到的腳不一樣多/, "C4"],
   [/^\S+ 的不接標記（X）不一樣：/, "C6"],
   [/^(?:\S+ 的|\d+ 顆\S*的)數值不一樣：|^[^\s：]{1,12}的標示數量不一樣（沒有對到同一個零件編號）：|^\S+ 的數值要和同一組的 \S+ 一起核對：/, "V1"],
   [/^(?:\S+ 的|\d+ 顆零件的)上件狀態不一樣：|^\d+ 個不上件標示（NOPOP／NI）放的位置/, "V2"],
@@ -442,7 +449,7 @@ function classify(finding: { title: string; category?: string }): { rule: string
   if (text) return { rule: textRule(text[1].replace(/（[^（）]*）$/, "")), known: true };
   const swap = /^同一位置的標示互換：(.+)$/.exec(bare);
   if (swap) return { rule: textRule(swap[1]) === "C1" ? "C1" : "T1", known: true };
-  if (/^本頁未對到 \S+，(?:基準版|比對版)第 .+ 頁有同名標示$/.test(bare)) return { rule: finding.category === "net-name" ? "N6" : "C1", known: true };
+  if (/^(?:本頁未對到 \S+，(?:基準版|比對版)第 .+ 頁有同名標示|這一頁只有(?:基準版|比對版)有 \S+，(?:基準版|比對版)第 .+ 頁才有同名標示)$/.test(bare)) return { rule: finding.category === "net-name" ? "N6" : "C1", known: true };
   for (const [pattern, rule] of TITLE_RULES) if (pattern.test(bare)) return { rule, known: true };
   // The same rule an untagged AI finding is given when it is kept (tagCircuitAiFinding): wiring G1, line names N6, else T1.
   return { rule: finding.category === "connectivity" ? "G1" : finding.category === "net-name" ? "N6" : "T1", known: false };

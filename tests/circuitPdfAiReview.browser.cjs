@@ -445,7 +445,7 @@ async function runRedrawn(browser,origin,width) {
     await page.screenshot({path:path.join(evidence,`redrawn-page2-${width}.png`)});
     await press(chip(3));
     await dialog.getByRole('heading',resultHeading(3,3)).waitFor();
-    assert.match(await dialog.locator('.circuit-pdf-ai-finding summary').first().innerText(),/本頁未對到 U30，比對版第 4 頁有同名標示/);
+    assert.match(await dialog.locator('.circuit-pdf-ai-finding summary').first().innerText(),/這一頁只有基準版有 U30，比對版第 4 頁才有同名標示/);
     await press(chip(1));
     await dialog.getByRole('heading',resultHeading(1,1)).waitFor();
     await useAi.check();

@@ -19,6 +19,9 @@ const TITLES = [
   ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
   ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check"],
   ["C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", "connectivity", "unclear", "C4", "judge"],
+  ["參考：2 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：C30、U7", "connectivity", "unclear", "C4", "reference"],
+  ["參考：J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照：28 支腳接的線都一樣", "connectivity", "unclear", "C5", "reference"],
+  ["J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照，有 2 條線接的腳數不一樣（待確認）", "connectivity", "unclear", "C5", "judge"],
   ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（R8、R9）", "connectivity", "suspected", "C5", "check"],
   ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（有腳號是推測的，待確認）", "connectivity", "unclear", "C5", "judge"],
   ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 3 條", "net-name", "unclear", "N1", "reference"],
@@ -48,6 +51,8 @@ const TITLES = [
   ["本頁只在基準版讀到的零件編號：R99", "label-name", "suspected", "C1", "critical"],
   ["本頁只在比對版讀到的零件編號：R99（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge"],
   ["本頁未對到 R99，比對版第 6 頁有同名標示", "label-name", "unclear", "C1", "judge"],
+  ["這一頁只有基準版有 R99，比對版第 6 頁才有同名標示", "label-name", "unclear", "C1", "judge"],
+  ["這一頁只有比對版有 NEW_NET，基準版第 2 頁才有同名標示", "net-name", "unclear", "N6", "judge"],
   ["本頁只在比對版讀到的線路名稱：NEW_NET", "net-name", "suspected", "N6", "check"],
   ["本頁未對到 NEW_NET，基準版第 2 頁有同名標示", "net-name", "unclear", "N6", "judge"],
   // A Ref Des rewritten in place is 必須馬上修正 only when both drawings read it as a part's (位號改了); a part-like word

@@ -260,8 +260,18 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * now a reading case. Lines and paint are never a finding by themselves on any page; the same words printed as one string
  * or two are the same; sheet-link notes are one line a page and follow the page pairing; a round power symbol on a sheet
  * still the reference's own is for reference; a pin finding boxes its pins, not the part. Same: older reports stay.
+ * 23 (owner 2026-12-02: 「他是出貨前檢查的不能錯」, 「他只是零件長的不同，腳位對的你也判不出來」): every item left on the E1.S pair
+ * was looked at in both drawings and each false one traced to its cause, now reading cases 54–66: names stored in one
+ * string, circles on negated pins, ground symbols without a word, makers' part numbers, power triangles (on a rail's
+ * corner, named like a Ref Des, never the off-page mark «), round power symbols told from test pads by ink, a transistor's
+ * gate drawn apart, a chip's number nearer the capacitor over it, parts not fitted drawn in another ink, test pads whose
+ * circles touch, connector pins numbered 1A or 1_1. A pin only one drawing reads is never a finding (one reference line a
+ * page); a part numbered another way in each drawing is compared by the lines its pins are on; a difference is put down
+ * to a part's symbol only where one of the pins it has alone is on that line; a bead's impedance is no resistor value;
+ * pin numbers exchanged on a page compared by pins are not listed; 「本頁未對到」 says which drawing has the word. Same:
+ * older reports stay until their page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 22;
+export const CIRCUIT_LOCAL_METHOD = 23;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */

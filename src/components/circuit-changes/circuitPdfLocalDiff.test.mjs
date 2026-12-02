@@ -241,7 +241,7 @@ test("a same-name hit on another sampled sheet remains unresolved; absence from 
   const { changes, contents } = k.diffCircuitPageContents([...grid(sheetNames), item("R99", 0.5, 0.5)], grid(sheetNames, 0.02, 0.95));
   const summary = k.summarizeCircuitLocalDiff({ ...page(4, 4, contents.base, contents.work), contentChanges: changes }, null, 40, cross);
   const candidate = summary.findings.find(finding => finding.title.includes("R99"));
-  assert.match(candidate.title, /本頁未對到 R99，比對版第 6 頁有同名標示/);
+  assert.match(candidate.title, /這一頁只有基準版有 R99，比對版第 6 頁才有同名標示/);
   assert.equal(candidate.certainty, "unclear");
   assert.equal(k.isCircuitReferenceFinding(candidate), false);
   assert.match(candidate.suggestion, /核對/);

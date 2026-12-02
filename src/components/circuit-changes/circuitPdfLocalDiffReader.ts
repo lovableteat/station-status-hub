@@ -421,7 +421,7 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const drawn = Boolean(netlists?.base.roles.wire && netlists.base.roles.pin && netlists.work.roles.wire && netlists.work.roles.pin);
     const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((drawn ? netlists![side].crossed ?? [] : []).map(entry => [entry.ref, entry.box]));
     const crossed = { base: crossedOn("base"), work: crossedOn("work") };
-    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
+    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed, netlists ? { base: netlists.base.parts ?? [], work: netlists.work.parts ?? [] } : undefined) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;

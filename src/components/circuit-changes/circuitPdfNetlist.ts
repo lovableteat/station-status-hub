@@ -69,7 +69,9 @@ const NC_AT = 1.5;        // the middle of a no-connect mark sits this close to 
 const SHEET_LIST = /^\d{1,3}(?:\s*[,，]\s*\d{1,3})*$/;   // the sheet numbers beside an off-page name: "4", "3,5", "1,51"
 const SHEET_GAP = 15;     // they are printed this close to the name (points)
 const GRID_PLACE = /^\d{1,3}(?:\.\d)?[A-Z]$/;   // the place an off-page name points to on the user's sheets: 19.3H, 15.2H
-const PIN_NUMBER = /^[A-Z]{0,3}\d{1,4}$/;
+// (1A / 14B and 1_1 / 14_2: the two rows of a board connector, as the reference and the redraw number them.)
+const PIN_NUMBER = /^(?:[A-Z]{0,3}\d{1,4}|\d{1,3}[A-Z]|\d{1,3}_\d{1,2})$/;
+const ROW_PIN_NUMBER = /^\d{1,3}[A-Z]$|^\d{1,3}_\d{1,2}$/;
 // Parts whose two pins differ (diodes, LEDs, Zener and TVS diodes): their pin order is never guessed.
 const POLARISED = /^(D|LED|ZD|VD|TVS|CR)\d/;
 // Ref Des of parts with a handful of pins at most (resistors, capacitors, inductors, beads, diodes, fuses, test points).
@@ -127,6 +129,11 @@ function lineNameOf(text: CircuitVectorText, roles: CircuitInkRoles) {
   // is a part's label wherever it is printed: under a chip's section it sat by the unconnected pins there and named
   // them, so four pins of one chip read as joined on the user's E1.S sheets (2026-12-02).
   if (/-GP$/i.test(text.str.trim())) return null;
+  // Nor is a maker's part number without that ending (an analogue switch's, an ESD diode's): printed under a part by
+  // the end of its ground pin's line, or past a diode's far pin, it named those lines, in black like the names on the
+  // user's sheets (E1.S, 2026-12-02). A line name is words joined by _ (or carries # / +); a part number is one run of
+  // letters and digits, long, with digits in two places or more, or with dashes.
+  if (PART_NUMBER_WORD(text.str.trim())) return null;
   const name = circuitNameKey(text.str.trim());
   // Net classes printed along lines (50OHM_NETCLASS1, SENSITIVE_NETCLASS, COMMON on the reference CPU module) are
   // properties of a line, not its name: taken for names they joined unrelated lines (2026-12-01).
@@ -134,6 +141,8 @@ function lineNameOf(text: CircuitVectorText, roles: CircuitInkRoles) {
   if (name.type === "net") return name.key;
   return text.colour === roles.name && name.key.length >= 3 && /^[A-Z][A-Z0-9_#+./-]*$/.test(name.key) && name.key !== "DNP" ? name.key : null;
 }
+const PART_NUMBER_WORD = (word: string) => !/[_#+/]/.test(word) && !RAIL.test(word.toUpperCase()) && /[A-Za-z]/.test(word) && /\d/.test(word)
+  && (word.length >= 12 || (word.length >= 9 && (word.match(/\d+/g)?.length ?? 0) >= 2) || (/-/.test(word) && word.replace(/-/g, "").length >= 8));
 const NET_CLASS = /NETCLASS|^COMMON$|^\d+OHM(_|$)|^DIFF_?\d+OHM/;
 /**
  * Part properties printed beside a part, never a line's name: a rating with its value (MAX_CURRENT=1A, V_GS=20V) and
@@ -295,6 +304,14 @@ interface PageStructure {
   usedTexts: Set<number>; takenRefs: Set<number>; freeEnds: Array<{ x: number; y: number; wire: number }>; outlines: Box[];
   /** Small circles drawn on the page (round power symbols, test pads). */
   rings: CircuitVectorDot[];
+  /** Where lines meet the page's ground symbols. */
+  grounds: Array<[number, number]>;
+  /** Triangle power symbols: the point (apex) and the middle of the side the line comes to (foot). */
+  triangles: Array<{ apex: [number, number]; foot: [number, number] }>;
+  /** The name of each power symbol (triangle or round), with the line it names. */
+  symbolNames: Map<CircuitVectorText, string>;
+  /** The round power symbols among them: the circle and its name. */
+  roundSymbols: Array<{ ring: NonNullable<CircuitVectorPage["rings"]>[number]; word: CircuitVectorText }>;
   /** Words printed with a Ref Des (the part's value, package and notes). */
   partLabels: Set<number>;
   /** Words shaped like a Ref Des that are not pin numbers: each should name a part. */
@@ -326,6 +343,21 @@ function findCrosses(segments: readonly CircuitVectorSegment[], reach = 1, min =
     if (Math.abs(d) < 1e-6) continue;
     const along = ((q.x2 - q.x1) * (p.y1 - q.y1) - (q.y2 - q.y1) * (p.x1 - q.x1)) / d, across = ((p.x2 - p.x1) * (p.y1 - q.y1) - (p.y2 - p.y1) * (p.x1 - q.x1)) / d;
     if (along < 0.2 || along > 0.8 || across < 0.2 || across > 0.8) continue;
+    // A stroke of a hatching (two or more strokes of its ink running the same way beside it) crossed by a stroke that
+    // runs alone is no cross: the slanted lead of a pin crossing the hatching of a round mounting hole read as that hole
+    // crossed out, in one drawing of the user's riser board and not in the other (2026-12-02). A row of crosses (no-connect
+    // marks on pins 3.6 pt apart) has as many strokes each way: both arms have neighbours, and each is a cross.
+    const hatched = (s: CircuitVectorSegment) => {
+      const size = length(s), mx = (s.x1 + s.x2) / 2, my = (s.y1 + s.y2) / 2;
+      let beside = 0;
+      for (const t of slanted) {
+        if (t === s || t.colour !== s.colour) continue;
+        const other = length(t), turn = Math.abs((s.x2 - s.x1) * (t.y2 - t.y1) - (s.y2 - s.y1) * (t.x2 - t.x1)) / (size * other);
+        if (turn < 0.05 && dist(mx, my, (t.x1 + t.x2) / 2, (t.y1 + t.y2) / 2) <= Math.max(size, other) * 1.2 && ++beside >= 2) return true;
+      }
+      return false;
+    };
+    if (hatched(p) !== hatched(q)) continue;
     used.add(p); used.add(q);
     crosses.push({ x0: Math.min(p.x1, p.x2, q.x1, q.x2), y0: Math.min(p.y1, p.y2, q.y1, q.y2), x1: Math.max(p.x1, p.x2, q.x1, q.x2), y1: Math.max(p.y1, p.y2, q.y1, q.y2) });
   }
@@ -354,9 +386,26 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   const straight = drawn.filter(segment => !segment.curved);
   const wires = straight.filter(segment => segment.colour === roles.wire);
   const pinColour = straight.filter(segment => segment.colour === roles.pin);
+  const wireGrid = new SegmentGrid(wires);
+  // Parts not fitted are drawn in another ink on some sheets (light green, pins in the usual pin ink, on the E1.S reference
+  // and its redraw: seven resistors of one sheet read as numbers with no part, 2026-12-02). An ink is an outline's too
+  // when two pins or more run from a line's end to a stroke of it.
+  const alsoBody = new Set<string>();
+  if (roles.body && roles.pin !== roles.body && roles.pin !== roles.wire) {
+    const others = straight.filter(segment => segment.colour !== roles.wire && segment.colour !== roles.pin && segment.colour !== roles.body && segment.colour !== "#000000");
+    const otherGrid = new SegmentGrid(others), seen = new Map<string, number>();
+    for (const s of pinColour) {
+      if (!axial(s) || length(s) < 1.5 || length(s) > PIN_MAX * reach) continue;
+      const ends: Array<[number, number]> = [[s.x1, s.y1], [s.x2, s.y2]], onWire = ends.map(([x, y]) => wireGrid.near(x, y).length > 0);
+      if (onWire[0] === onWire[1]) continue;
+      const [x, y] = ends[onWire[0] ? 1 : 0];
+      for (const colour of new Set(otherGrid.near(x, y).map(index => others[index].colour))) seen.set(colour, (seen.get(colour) ?? 0) + 1);
+    }
+    for (const [colour, count] of seen) if (count >= 2) alsoBody.add(colour);
+  }
   // Symbol outlines include their arcs (the curved plate of a polarised capacitor, a transistor's circle).
-  const body = drawn.filter(segment => segment.colour === roles.body);
-  const wireGrid = new SegmentGrid(wires), bodyGrid = new SegmentGrid(body);
+  const body = drawn.filter(segment => segment.colour === roles.body || alsoBody.has(segment.colour));
+  const bodyGrid = new SegmentGrid(body);
   const nets = new Union();
   // Wires meeting end to end, and wires through one junction dot.
   wires.forEach((s, a) => { for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) for (const b of wireGrid.near(x, y)) {
@@ -369,10 +418,38 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   // Pins: short straight strokes of the pin colour with one end on a symbol body and the other free.
   const shapes = new Union();
   const joinReach = TOL * scale.snug;
-  body.forEach((s, a) => { for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) for (const b of bodyGrid.near(x, y, joinReach)) if (b !== a) shapes.join(`b${a}`, `b${b}`); });
   const bodyPaths = new Map<number, number[]>();
   body.forEach((s, index) => bodyPaths.set(s.path, [...(bodyPaths.get(s.path) ?? []), index]));
+  // A symbol's circle: one path of arcs closing on itself, up to eight times the sheet's usual lettering in radius (a
+  // transistor's is about two, a mounting hole's about five; a ring drawn round a whole block is no symbol).
+  const letterSizes = page.texts.map(text => text.size).sort((a, b) => a - b), lettering = letterSizes.length ? letterSizes[Math.floor(letterSizes.length / 2)] : 4;
+  const circles: Array<{ arcs: number[]; cx: number; cy: number; radius: number }> = [], circleOf = new Map<number, number>();
+  for (const indexes of bodyPaths.values()) {
+    const arcs = indexes.filter(index => body[index].curved);
+    if (arcs.length < 3 || arcs.length !== indexes.length) continue;
+    const ends = arcs.flatMap(index => [[body[index].x1, body[index].y1], [body[index].x2, body[index].y2]]);
+    const cx = ends.reduce((sum, [x]) => sum + x, 0) / ends.length, cy = ends.reduce((sum, [, y]) => sum + y, 0) / ends.length;
+    const radii = ends.map(([x, y]) => dist(x, y, cx, cy)), radius = radii.reduce((sum, r) => sum + r, 0) / radii.length;
+    if (radius < 0.8 * scale.snug || radius > 8 * lettering || radii.some(r => Math.abs(r - radius) > 0.1 * radius)) continue;
+    for (const index of arcs) circleOf.set(index, circles.length);
+    circles.push({ arcs, cx, cy, radius });
+  }
+  // Two circles are two parts however near they are drawn: two test pads stacked 0.1 pt apart read as one part of two
+  // pins, and the second pad's number was left over (the reference's E1.S sheet, 2026-12-02).
+  const apartCircles = (one: number, two: number) => circleOf.has(one) && circleOf.has(two) && circleOf.get(one) !== circleOf.get(two);
+  body.forEach((s, a) => { for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) for (const b of bodyGrid.near(x, y, joinReach)) if (b !== a && !apartCircles(a, b)) shapes.join(`b${a}`, `b${b}`); });
   for (const indexes of bodyPaths.values()) for (const index of indexes.slice(1)) shapes.join(`b${indexes[0]}`, `b${index}`);
+  // A transistor's gate is drawn apart from its channel, inside the symbol's circle and touching no other stroke: the gate
+  // with its pin read as a part of its own without a number, and the transistor as having no gate pin (both halves of the
+  // dual transistors on the user's E1.S sheets, 2026-12-02). Every stroke with an end inside a symbol's circle is a piece
+  // of that symbol.
+  for (const circle of circles) {
+    for (const index of bodyGrid.near(circle.cx, circle.cy, circle.radius + 0.3)) {
+      const s = body[index];
+      if (apartCircles(circle.arcs[0], index)) continue;
+      if (dist(s.x1, s.y1, circle.cx, circle.cy) <= circle.radius + 0.3 || dist(s.x2, s.y2, circle.cx, circle.cy) <= circle.radius + 0.3) shapes.join(`b${circle.arcs[0]}`, `b${index}`);
+    }
+  }
   const pins: Pin[] = [];
   pinColour.forEach((s, index) => {
     if (!axial(s) || length(s) < 1.5 || length(s) > PIN_MAX * reach) return;
@@ -387,6 +464,36 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     const shape = innerHits.length ? shapes.find(`b${innerHits[0]}`) : null;
     pins.push({ index, s, outer: ends[outerIndex], inner: ends[1 - outerIndex], key: `p${index}`, number: "", shape });
   });
+  // A pin ending on a symbol's circle ends on the curve, between the ends of its arcs: only the one pin of a round
+  // mounting hole drawn to an arc's end was the hole's, the other eight belonged to no part (the user's riser board,
+  // 2026-12-02).
+  // ... or on the square that holds the circle, heading into it: the hole's pins all stop on one upright line, the
+  // outer ones 1.6 pt short of the curve.
+  for (const item of pins) {
+    if (item.shape) continue;
+    const [x, y] = item.inner, dx = x - item.outer[0], dy = y - item.outer[1];
+    const circle = circles.find(({ cx, cy, radius }) => {
+      if (Math.abs(dist(x, y, cx, cy) - radius) <= TOL) return true;
+      if (Math.abs(dx) > Math.abs(dy)) return Math.abs(y - cy) <= radius && Math.abs(x - (dx > 0 ? cx - radius : cx + radius)) <= TOL;
+      return Math.abs(x - cx) <= radius && Math.abs(y - (dy > 0 ? cy - radius : cy + radius)) <= TOL;
+    });
+    if (circle) item.shape = shapes.find(`b${circle.arcs[0]}`);
+  }
+  // A negated pin (OE#, RESET#, MR#) is drawn with a small circle between the pin and the part: the pin's stroke ends on
+  // the circle, not on the body, so the pin belonged to no part and was dropped. Every such pin of the reference's E1.S
+  // sheets read as "only the other drawing has this pin" (a switch's pin 6, a reset chip's pins 1 and 3, the enables of
+  // four clock buffers; 2026-12-02). The body just past the circle is the pin's part. The circle is an outline, or a disc
+  // filled white with an outline (the reference's library, stored as a filled circle like a junction dot).
+  for (const item of pins) {
+    if (item.shape) continue;
+    const dx = item.inner[0] - item.outer[0], dy = item.inner[1] - item.outer[1], size = Math.hypot(dx, dy) || 1, ux = dx / size, uy = dy / size;
+    // (A junction dot is a filled circle too: it lies on its lines, a pin's circle on none.)
+    const onLine = (dot: { x: number; y: number; size: number }) => wireGrid.near(dot.x, dot.y, dot.size).some(index => toSegment(dot.x, dot.y, wires[index]).gap <= dot.size / 2);
+    const bubble = [...(page.rings ?? []), ...page.dots.filter(dot => !onLine(dot))].find(ring => ring.size <= 4 * reach && dist(item.inner[0] + ux * ring.size / 2, item.inner[1] + uy * ring.size / 2, ring.x, ring.y) <= TOL + 0.5 * reach);
+    if (!bubble) continue;
+    const hits = bodyGrid.near(item.inner[0] + ux * bubble.size, item.inner[1] + uy * bubble.size, TOL + 0.4 * reach);
+    if (hits.length) item.shape = shapes.find(`b${hits[0]}`);
+  }
   // A test point drawn as a small circle straight on the end of a line, its Ref Des beside it (TP30 on the user's CPU
   // module sheet, 2026-12-01): a part of one pin. A circle whose nearest word is a line name is a power symbol instead.
   const ringEnds = wires.flatMap(s => [[s.x1, s.y1], [s.x2, s.y2]] as Array<[number, number]>);
@@ -408,10 +515,14 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   // 2026-12-01: 30 of 101 parts on a page without a Ref Des, all second plates). Small shapes this close are one part;
   // separate parts sit at least a pin length apart.
   const sizes = new Map<string, Box & { pins: number }>();
-  for (const item of pins) if (item.shape) { const entry = sizes.get(item.shape) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, pins: 0 }; entry.pins++; sizes.set(item.shape, entry); }
   // A shape's size is its own strokes, not its pin's (pins and outlines share one ink on some sheets).
   const pinStrokes = new Set(pins.map(item => item.s));
-  body.forEach((s, index) => { const entry = pinStrokes.has(s) ? undefined : sizes.get(shapes.find(`b${index}`)); if (entry) { grow(entry, s.x1, s.y1); grow(entry, s.x2, s.y2); } });
+  const measure = () => {
+    sizes.clear();
+    for (const item of pins) if (item.shape) { const entry = sizes.get(item.shape) ?? { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, pins: 0 }; entry.pins++; sizes.set(item.shape, entry); }
+    body.forEach((s, index) => { const entry = pinStrokes.has(s) ? undefined : sizes.get(shapes.find(`b${index}`)); if (entry) { grow(entry, s.x1, s.y1); grow(entry, s.x2, s.y2); } });
+  };
+  measure();
   // Each plate carries one pin; two resistors side by side carry two each and stay two parts (ChatGPT review 2026-12-01).
   // The two halves of one part (a capacitor's plates, the two boxes of the user's virtual short) have their pins pointing
   // away from each other; two test points stacked 1 pt apart on the reference CPU module both point the same way and read
@@ -455,6 +566,10 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   const lettered = (word: string) => circuitTokenType(word) === "refdes";
   for (const item of pins) for (const { text, index } of numberTexts) {
     if (lettered(text.str) && (!/^[A-Z]{1,2}\d{1,2}$/.test(text.str) || (pinCount.get(item.shape ?? "") ?? 0) < 3)) continue;
+    // A number with a row letter or a row number is a connector's (four pins or more): 1A beside a fuse is its rating.
+    // Read as no number, a 28-pin connector left a fifth of the sheet's pins unnumbered, and the whole sheet was not
+    // compared by pins (E1.S, 2026-12-02).
+    if (ROW_PIN_NUMBER.test(text.str) && (pinCount.get(item.shape ?? "") ?? 0) < 4) continue;
     const cx = (text.x0 + text.x1) / 2, cy = (text.y0 + text.y1) / 2, near = toSegment(cx, cy, item.s), { t } = near;
     let gap = near.gap;
     const horizontal = Math.abs(item.s.y1 - item.s.y2) < 0.05;
@@ -506,7 +621,10 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   for (const symbol of symbols.values()) for (const item of symbol.pins) for (const [x, y] of [item.outer, item.inner]) grow(symbol, x, y);
   // A word shaped like a Ref Des at under half the size of the sheet's Ref Des is a label inside a symbol: the T1 / T2
   // terminals of a four-terminal shunt, printed at 1.4 pt among 4.1 pt numbers on the reference CPU module (2026-12-02).
-  const refShaped = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && circuitTokenType(text.str) === "refdes");
+  // The word past the point of a power triangle is the rail's name though shaped like a Ref Des (a rail called by two
+  // letters and four digits on the user's E1.S sheet read as no name at all, 2026-12-02): never a part's number.
+  const triangles = powerTriangles(page, roles.wire, reach), { names: symbolNames, round: roundSymbols } = powerSymbolNames(page, triangles, wires, wireGrid, reach, roles.body, usedTexts);
+  const refShaped = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && !symbolNames.has(text) && circuitTokenType(text.str) === "refdes");
   const refSize = refShaped.map(({ text }) => text.size).sort((a, b) => a - b)[Math.floor(refShaped.length / 2)] ?? 0;
   const refTexts = refShaped.filter(({ text }) => text.size >= refSize * 0.5);
   // Each Ref Des with the words printed under or over it (value, package, NO STUFF), up to a line's name sitting on a
@@ -657,7 +775,7 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     for (const index of pinGrid.near(cx, cy, NC_AT * reach + 1)) { const item = pins[index], gap = dist(item.outer[0], item.outer[1], cx, cy); if (gap <= best) { best = gap; nearest = item; } }
     if (nearest) noConnect.add(nearest);
   }
-  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, rings: page.rings ?? [], crosses, noConnect, refWords: printedRefs.length, scale };
+  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, rings: page.rings ?? [], grounds: groundSymbols(page, roles.wire, reach), triangles, symbolNames, roundSymbols, crosses, noConnect, refWords: printedRefs.length, scale };
 }
 
 /**
@@ -843,6 +961,14 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     const line = numbers.reduce((sum, y) => sum + y, 0) / numbers.length;
     pair.score += 0.05 * Math.abs(centre(texts[pair.ref])[1] - line);
   }
+  // A chip's number (U…, IC…) names a part of three pins or more when one is within reach: printed in large letters between
+  // a chip and the capacitor over it, 0.2 pt from the capacitor and 0.8 pt from its own chip, it named the capacitor, and
+  // the chip was left without a number (eight reset chips on the reference's E1.S sheet, 2026-12-02).
+  const chipNumber = (ref: number) => /^(U|IC)\d/.test(texts[ref].str.trim().toUpperCase());
+  for (const list of byRef.values()) {
+    if (!chipNumber(list[0].ref) || !list.some(pair => symbols.get(pair.shape)!.pins.length >= 3)) continue;
+    for (const pair of list) if (symbols.get(pair.shape)!.pins.length < 3) pair.score = pair.score * 3 + 2 * reach;
+  }
   pairs.sort((a, b) => a.score - b.score);
   const owner = new Map<number, string>(), label = new Map<string, number>();
   for (const pair of pairs) { if (label.has(pair.shape) || owner.has(pair.ref)) continue; label.set(pair.shape, pair.ref); owner.set(pair.ref, pair.shape); }
@@ -910,28 +1036,19 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
   const { wires, wireGrid, freeEnds, pins } = structure, reach = structure.scale.reach;
   const [cx, cy] = centre(text), half = (text.rotated ? text.x1 - text.x0 : text.y1 - text.y0) / 2;
   let target: string | null = null, nearest = Infinity;
-  // The name of a round power symbol: printed in line with the symbol's stem, on the side away from the line (over a
-  // symbol hanging down, to the left of one whose line leaves to the right). It names that line whatever else is near:
-  // on the reference's E1.S sheets a rail's name, left of its symbol, lay under another line's name and 20 pt from that
-  // line's end, and joined the two lines (2026-12-02).
-  for (const ring of structure.rings) {
-    if (textGap(text, ring.x, ring.y) > POWER_NAME * reach) continue;
-    const span = ring.size * 1.6 + 1.5;
-    for (const index of wireGrid.near(ring.x, ring.y, span)) {
-      const s = wires[index], first = dist(s.x1, s.y1, ring.x, ring.y) <= span, second = dist(s.x2, s.y2, ring.x, ring.y) <= span;
-      if (first === second) continue;
-      const horizontal = Math.abs(s.y1 - s.y2) < 0.05, away = horizontal ? (first ? s.x2 - s.x1 : s.x1 - s.x2) : (first ? s.y2 - s.y1 : s.y1 - s.y2);
-      if (!horizontal && Math.abs(s.x1 - s.x2) >= 0.05) continue;
-      const inLine = horizontal ? ring.y >= text.y0 - 0.6 && ring.y <= text.y1 + 0.6 && (away > 0 ? text.x1 <= ring.x + 1 : text.x0 >= ring.x - 1)
-        : ring.x >= text.x0 - 0.6 && ring.x <= text.x1 + 0.6 && (away > 0 ? text.y1 <= ring.y + 1 : text.y0 >= ring.y - 1);
-      if (inLine) return wireKey(index);
-    }
-  }
+  // The name of a power symbol (see powerSymbolNames) names the symbol's line, whatever else is near: on the reference's
+  // E1.S sheets a rail's name, left of its round symbol, lay under another line's name and 20 pt from that line's end,
+  // and joined the two lines (2026-12-02).
+  const symbolLine = structure.symbolNames.get(text);
+  if (symbolLine) return symbolLine;
   // A GND or P3V3 printed under its symbol names the line the symbol ends: a GND 4 pt above MON_CH1_P on the user's CPU
   // module sheet named that line (2026-12-01). The end of a line near it comes first.
   // The line ends a name may be printed at, nearest first (one end prints one name: see readCircuitPageNetlist). The
   // windows follow the page's ruler (pageScale); NAME_ALONG does not.
-  const endOptions = (limit: number) => freeEnds.map((end, at) => ({ at, gap: endGap(text, end, wires, 10 * reach), wire: end.wire })).filter(option => option.gap <= limit * reach).sort((a, b) => a.gap - b.gap);
+  // The end of a line on a ground symbol takes no name but a ground's: a rail's name over its round symbol sat nearer the
+  // ground symbol of the pull-down beside it than its own, and named that ground (the reference's reset sheet, 2026-12-02).
+  const grounded = /GND/i.test(text.str) ? () => false : (end: { x: number; y: number }) => structure.grounds.some(([x, y]) => dist(x, y, end.x, end.y) <= TOL);
+  const endOptions = (limit: number) => freeEnds.map((end, at) => ({ at, gap: endGap(text, end, wires, 10 * reach), wire: end.wire })).filter(option => option.gap <= limit * reach && !grounded(freeEnds[option.at])).sort((a, b) => a.gap - b.gap);
   const byEnd = (options: Array<{ at: number; gap: number; wire: number }>) => { if (how) { how.end = true; how.ends = options; } return wireKey(options[0].wire); };
   // A name is printed beside its line, never across it, and OrCAD puts it on top of the line (the line just past its
   // baseline): with two lines 5 pt apart the lower line's name touches the upper line (the user's riser sheet, SCL_R /
@@ -1009,11 +1126,161 @@ function nameColour(page: CircuitVectorPage, structure: PageStructure): string |
 }
 
 /**
+ * The triangle power symbols of a page (the user's company standard): two slanted strokes of one length meeting at a
+ * point, their other ends level with each other and joined by a third. The line comes to the middle of that third side.
+ */
+function powerTriangles(page: CircuitVectorPage, wireColour: string, reach: number): Array<{ apex: [number, number]; foot: [number, number] }> {
+  // Every measure is a share of the side's own length, so the symbol reads the same drawn at any size.
+  const strokes = page.segments.filter(segment => segment.colour !== wireColour && !segment.curved && length(segment) <= 8 * reach);
+  const slanted = strokes.filter(segment => { const size = length(segment); return size >= 1.2 && Math.abs(segment.x1 - segment.x2) > 0.1 * size && Math.abs(segment.y1 - segment.y2) > 0.1 * size; });
+  const found: Array<{ apex: [number, number]; foot: [number, number] }> = [];
+  for (const [index, one] of slanted.entries()) for (const two of slanted.slice(index + 1)) {
+    const size = length(one), near = 0.1 * size;
+    if (Math.abs(size - length(two)) > near) continue;
+    for (const [a, b] of [[[one.x1, one.y1], [one.x2, one.y2]], [[one.x2, one.y2], [one.x1, one.y1]]] as Array<[[number, number], [number, number]]>) {
+      for (const [c, d] of [[[two.x1, two.y1], [two.x2, two.y2]], [[two.x2, two.y2], [two.x1, two.y1]]] as Array<[[number, number], [number, number]]>) {
+        // a and c meet at the point; b and d are the ends of the opposite side, level with each other up-down or sideways.
+        if (dist(a[0], a[1], c[0], c[1]) > near) continue;
+        const level = Math.abs(b[1] - d[1]) <= near && Math.abs((b[0] + d[0]) / 2 - a[0]) <= near, upright = Math.abs(b[0] - d[0]) <= near && Math.abs((b[1] + d[1]) / 2 - a[1]) <= near;
+        if (!(level || upright) || dist(b[0], b[1], d[0], d[1]) < 0.3 * size) continue;
+        // Nothing else comes to the point: a diode's bar crosses it, a buffer's output leaves it.
+        const same = (s: CircuitVectorSegment, t: CircuitVectorSegment) => (dist(s.x1, s.y1, t.x1, t.y1) < 0.03 * size && dist(s.x2, s.y2, t.x2, t.y2) < 0.03 * size) || (dist(s.x1, s.y1, t.x2, t.y2) < 0.03 * size && dist(s.x2, s.y2, t.x1, t.y1) < 0.03 * size);
+        if (page.segments.some(other => !same(other, one) && !same(other, two) && toSegment(a[0], a[1], other).gap <= near)) continue;
+        // The third side is drawn: the two strokes of an off-page mark («) have none, and the name printed beside such a
+        // mark belongs to another line (E1.S, 2026-12-02: a switch's output name went to its select line).
+        const shut = strokes.some(side => (dist(side.x1, side.y1, b[0], b[1]) <= near && dist(side.x2, side.y2, d[0], d[1]) <= near) || (dist(side.x1, side.y1, d[0], d[1]) <= near && dist(side.x2, side.y2, b[0], b[1]) <= near));
+        if (shut) found.push({ apex: [a[0], a[1]], foot: [(b[0] + d[0]) / 2, (b[1] + d[1]) / 2] });
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * The name of each power symbol and the line it names. A triangle (the user's company standard) or a small circle (the
+ * reference's) stands on its line; its name is the nearest word past it, in line with it, on the side away from the line.
+ * Only that word: on the user's E1.S sheets a signal's name 8 pt over a triangle was taken with the rail's own name 3 pt
+ * over it, and two signals were joined to the rail (2026-12-02). The symbol may stand on a corner where two pieces of a
+ * rail meet (joined by a short stem in another ink), with no free end of a line under it. A circle drawn in the ink of
+ * the parts is a test pad when the word nearest it is a Ref Des; in any other ink it is a power symbol whatever its name
+ * looks like (the reference's rail called by two letters and four digits, 2026-12-02), and where every stroke is one ink
+ * the Ref Des tells.
+ */
+function powerSymbolNames(page: CircuitVectorPage, triangles: ReadonlyArray<{ apex: [number, number]; foot: [number, number] }>, wires: readonly CircuitVectorSegment[], wireGrid: SegmentGrid, reach: number, bodyColour: string | null, usedTexts: ReadonlySet<number>) {
+  const names = new Map<CircuitVectorText, string>(), round: Array<{ ring: NonNullable<CircuitVectorPage["rings"]>[number]; word: CircuitVectorText }> = [];
+  // The nearest end of a line to a point, within a reach; failing that (`through`), a line drawn through the point.
+  const lineAt = (x: number, y: number, within: number, through = 0) => {
+    let meets: { wire: number; x: number; y: number; gap: number } | null = null;
+    for (const index of wireGrid.near(x, y, within)) {
+      const s = wires[index];
+      for (const [ex, ey] of [[s.x1, s.y1], [s.x2, s.y2]]) { const gap = dist(ex, ey, x, y); if (gap <= within && (!meets || gap < meets.gap)) meets = { wire: index, x: ex, y: ey, gap }; }
+    }
+    if (!meets && through) for (const index of wireGrid.near(x, y, through)) {
+      const gap = toSegment(x, y, wires[index]).gap;
+      if (gap <= through && (!meets || gap < meets.gap)) meets = { wire: index, x, y, gap };
+    }
+    return meets;
+  };
+  // The nearest word past the tip, going the way given (from the line to the tip).
+  const wordPast = (tip: [number, number], way: [number, number]) => {
+    let best: CircuitVectorText | null = null, nearest = POWER_NAME * reach;
+    const upright = Math.abs(way[1]) >= Math.abs(way[0]);
+    for (const word of page.texts) {
+      const gap = textGap(word, tip[0], tip[1]);
+      if (gap >= nearest || !circuitNameKey(word.str.trim())) continue;
+      const past = upright ? tip[0] >= word.x0 - 0.6 * reach && tip[0] <= word.x1 + 0.6 * reach && (way[1] < 0 ? word.y1 <= tip[1] + reach : word.y0 >= tip[1] - reach)
+        : tip[1] >= word.y0 - 0.6 * reach && tip[1] <= word.y1 + 0.6 * reach && (way[0] < 0 ? word.x1 <= tip[0] + reach : word.x0 >= tip[0] - reach);
+      if (past) { best = word; nearest = gap; }
+    }
+    return best;
+  };
+  for (const triangle of triangles) {
+    const [ax, ay] = triangle.apex, [fx, fy] = triangle.foot, meets = lineAt(fx, fy, 2 * reach, 1.2 * reach);
+    if (!meets) continue;
+    const word = wordPast([ax, ay], [ax - fx, ay - fy]);
+    if (word) names.set(word, wireKey(meets.wire));
+  }
+  for (const ring of page.rings ?? []) {
+    const meets = lineAt(ring.x, ring.y, ring.size * 1.6 + 1.5);
+    if (!meets) continue;
+    // Its nearest word of any kind tells a test pad (a Ref Des) from a power symbol, where the ink does not.
+    const partInk = !bodyColour || ring.colour === bodyColour;
+    let any: CircuitVectorText | null = null, nearest = 14 * reach;
+    for (const [index, word] of page.texts.entries()) { const gap = textGap(word, ring.x, ring.y); if (gap < nearest && !usedTexts.has(index) && circuitNameKey(word.str.trim())) { any = word; nearest = gap; } }
+    if (partInk && any && circuitTokenType(any.str.trim()) === "refdes") continue;
+    const word = wordPast([ring.x, ring.y], [ring.x - meets.x, ring.y - meets.y]);
+    if (!word || (partInk && circuitTokenType(word.str.trim()) === "refdes")) continue;
+    names.set(word, wireKey(meets.wire)); round.push({ ring, word });
+  }
+  return { names, round };
+}
+
+/**
+ * Where lines meet the ground symbols of a page: three or more straight bars, each shorter than the one before, stacked
+ * on one axis (not drawn in the wire colour). The line meets the widest bar at its middle, or the far end of a short stem
+ * drawn from there (the reference draws a 2 pt stem, then bars 3.6, 2.2 and 0.8 pt wide; the user's library four bars
+ * from 7.2 pt wide straight on the line). The symbol may hang from a corner where lines meet, not only from a free end.
+ */
+function groundSymbols(page: CircuitVectorPage, wireColour: string, reach: number): Array<[number, number]> {
+  const strokes = page.segments.filter(segment => segment.colour !== wireColour && !segment.curved && length(segment) <= 12 * reach && length(segment) > 0);
+  const points: Array<[number, number]> = [];
+  for (const flat of [true, false]) {
+    // Bars lying flat are stacked up or down; bars standing are stacked left or right.
+    const bars = strokes.filter(segment => flat ? Math.abs(segment.y1 - segment.y2) < 0.05 : Math.abs(segment.x1 - segment.x2) < 0.05)
+      .map(segment => ({ mid: flat ? (segment.x1 + segment.x2) / 2 : (segment.y1 + segment.y2) / 2, at: flat ? segment.y1 : segment.x1, size: length(segment) }));
+    const stems = strokes.filter(segment => flat ? Math.abs(segment.x1 - segment.x2) < 0.05 : Math.abs(segment.y1 - segment.y2) < 0.05);
+    for (const widest of bars) {
+      // Every measure is a share of the widest bar, so the symbol reads the same drawn at any size.
+      const size = widest.size;
+      if (size < 1.5) continue;
+      for (const way of [1, -1]) {
+        let last = widest, count = 1;
+        for (;;) {
+          const next = bars.filter(bar => Math.abs(bar.mid - widest.mid) <= 0.17 * size && (bar.at - last.at) * way > 0.04 * size && (bar.at - last.at) * way < 0.6 * size && bar.size < last.size - 0.05 * size)
+            .sort((a, b) => (a.at - b.at) * way)[0];
+          if (!next) break;
+          last = next; count++;
+        }
+        if (count < 3) continue;
+        const tip: [number, number] = flat ? [widest.mid, widest.at] : [widest.at, widest.mid];
+        points.push(tip);
+        // A stem from the widest bar back towards the line.
+        for (const stem of stems) {
+          const ends: Array<[number, number]> = [[stem.x1, stem.y1], [stem.x2, stem.y2]];
+          const on = ends.findIndex(([x, y]) => dist(x, y, tip[0], tip[1]) <= 0.15 * size);
+          if (on >= 0 && length(stem) <= 1.2 * size) points.push(ends[1 - on]);
+        }
+      }
+    }
+  }
+  return points;
+}
+
+/**
+ * Names set side by side can be stored as one string of the PDF: two power symbols next to each other on the user's E1.S
+ * sheet had their names in one string ("RAIL_A RAIL_B"), which is no name at all (a name is one word), so neither rail
+ * was named and every part on them read as wired differently (2026-12-02). A string whose every word is shaped like a
+ * line name is those names, each placed by its share of the string's letters.
+ */
+function splitNameStrings(page: CircuitVectorPage): CircuitVectorPage {
+  let split = false;
+  const texts = page.texts.flatMap(text => {
+    const whole = text.str.trim(), words = whole.split(/ +/);
+    if (text.rotated || words.length < 2 || words.length > 4 || !words.every(word => circuitNameKey(word)?.type === "net")) return [text];
+    split = true;
+    const width = text.x1 - text.x0;
+    let from = 0;
+    return words.map(word => { const start = whole.indexOf(word, from); from = start + word.length; return { ...text, str: word, x0: text.x0 + width * start / whole.length, x1: text.x0 + width * (start + word.length) / whole.length }; });
+  });
+  return split ? { ...page, texts } : page;
+}
+
+/**
  * The connections of one page: every pin of a named part with the line it is on, and the names printed on each line. A
  * part drawn in sections (U5A, U5B) is one part.
  */
 export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: number, roles: CircuitInkRoles = circuitInkRoles(drawing)): CircuitPageNetlist {
-  const page = separateByOrder(drawing);
+  const page = splitNameStrings(separateByOrder(drawing));
   const empty: CircuitPageNetlist = { page: pageNumber, roles, pins: [], names: [], stats: { wires: 0, pins: 0, parts: 0, unnamedParts: 0, unnumberedPins: 0, dots: page.dots.length, segments: page.segments.length, texts: page.texts.length } };
   if (!roles.wire || !roles.pin) return empty;
   const structure = structureOf(page, { wire: roles.wire, pin: roles.pin, body: roles.body });
@@ -1063,7 +1330,9 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const candidates: Found[] = [];
   for (const [index, text] of page.texts.entries()) {
     if (usedTexts.has(index) || takenRefs.has(index) || structure.partLabels.has(index) || (text.colour === pinNameColour && nearChip(text))) continue;
-    const name = lineNameOf(text, roles);
+    // (The word past a power triangle's point is a name though shaped like a Ref Des.)
+    const railWord = structure.symbolNames.has(text) ? circuitNameKey(text.str.trim()) : null;
+    const name = lineNameOf(text, roles) ?? (railWord?.type === "refdes" ? railWord.key : null);
     if (!name || insideOutline(text, structure) || inPhrase(index)) continue;
     const how: { end: boolean; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string } = { end: false }, target = nameTarget(text, structure, how);
     // The direction printed in an off-page connector sits at its own line's end, or inside the connector's outline drawn in
@@ -1196,6 +1465,17 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
         ...(structure.noConnect.has(item) ? { noConnect: true } : {}) });
     }
   }
+  // A ground symbol printed with no word (bars of shrinking width across the end of a line) is ground all the same: the
+  // reference prints GND under each, the user's library prints nothing, so six pull-downs each on its own ground symbol
+  // read as joined in one drawing and apart in the other (E1.S, 2026-12-02). A line ending on one, with no name, is GND.
+  for (const [x, y] of structure.grounds) {
+    for (const index of structure.wireGrid.near(x, y, TOL)) {
+      const s = structure.wires[index];
+      if (dist(s.x1, s.y1, x, y) > TOL && dist(s.x2, s.y2, x, y) > TOL) continue;
+      const root = nets.find(wireKey(index)), set = named.get(root) ?? new Set<string>();
+      if (![...set].some(name => /GND/.test(name))) { set.add("GND"); named.set(root, set); }
+    }
+  }
   const names = [...named].map(([root, set]) => ({ net: idOf(root), names: [...set].sort() }));
   const roundPower = readRoundPower(page, structure, roles), crossed = readCrossedParts(page, structure), offPage = readOffPage(page, structure, roles);
   const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];
@@ -1246,6 +1526,12 @@ function readCrossedParts(page: CircuitVectorPage, structure: PageStructure) {
     for (const symbol of structure.symbols.values()) {
       const name = symbol.ref ? circuitNameKey(symbol.ref) : null;
       if (name?.type !== "refdes" || cx < symbol.x0 - 2 || cx > symbol.x1 + 2 || cy < symbol.y0 - 2 || cy > symbol.y1 + 2) continue;
+      // Over the part itself where it has pins on two sides: the mark a company prints beside a part (a cross under a
+      // round mounting hole, by its not-fitted word) lies in the corner between the hole and its pins, inside the box
+      // that holds both; a hair nearer in one drawing, it read as a part crossed out in that drawing only (2026-12-02).
+      const sides = new Set(symbol.pins.map(item => Math.abs(item.outer[0] - item.inner[0]) > Math.abs(item.outer[1] - item.inner[1]) ? (item.outer[0] < item.inner[0] ? "l" : "r") : (item.outer[1] < item.inner[1] ? "u" : "d")));
+      const body = symbol.outline;
+      if (sides.size >= 2 && symbol.pins.length >= 3 && (cx < body.x0 - 1 || cx > body.x1 + 1 || cy < body.y0 - 1 || cy > body.y1 + 1)) continue;
       const area = (symbol.x1 - symbol.x0) * (symbol.y1 - symbol.y0);
       if (!under || area < under.area) under = { ref: name.key, area };
     }
@@ -1258,21 +1544,15 @@ function readCrossedParts(page: CircuitVectorPage, structure: PageStructure) {
 /**
  * Round power symbols: a small circle on a short stem whose foot is the end of a line, with the power name printed beside
  * it (OrCAD's VCC_CIRCLE; measured on the user's own sheets 2026-12-01: circles 2.3–3 pt, the line ends 1.2 × the circle
- * away, the name 2–5 pt off). A circle whose nearest word is a Ref Des is a part (a test point), not a power symbol.
+ * away, the name 2–5 pt off, in line with the stem on the side away from the line). Which circles are power symbols is
+ * decided once, in powerSymbolNames: a test pad's circle with a line's name printed by it was boxed as a round power
+ * symbol on the user's E1.S sheets (2026-12-02).
  */
 function readRoundPower(page: CircuitVectorPage, structure: PageStructure, roles: CircuitInkRoles): CircuitPowerMark[] {
   const marks: CircuitPowerMark[] = [];
-  for (const ring of page.rings ?? []) {
-    const reach = ring.size * 1.6 + 1.5;
-    if (!structure.wires.some(s => dist(s.x1, s.y1, ring.x, ring.y) <= reach || dist(s.x2, s.y2, ring.x, ring.y) <= reach)) continue;
-    let label: CircuitVectorText | null = null, nearest = POWER_NAME * structure.scale.reach;
-    for (const [index, text] of page.texts.entries()) {
-      const gap = textGap(text, ring.x, ring.y);
-      if (gap >= nearest || structure.usedTexts.has(index) || !circuitNameKey(text.str)) continue;
-      nearest = gap; label = text;
-    }
-    const name = label && lineNameOf(label, roles);
-    if (!label || !name) continue;
+  for (const { ring, word: label } of structure.roundSymbols) {
+    const name = lineNameOf(label, roles) ?? circuitNameKey(label.str.trim())?.key;
+    if (!name) continue;
     const x0 = Math.min(ring.x - ring.size / 2, label.x0) - 2, y0 = Math.min(ring.y - ring.size / 2, label.y0) - 2;
     const x1 = Math.max(ring.x + ring.size / 2, label.x1) + 2, y1 = Math.max(ring.y + ring.size / 2, label.y1) + 2;
     marks.push({ name, textColour: label.colour,

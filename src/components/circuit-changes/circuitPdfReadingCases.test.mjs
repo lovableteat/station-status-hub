@@ -948,3 +948,253 @@ test("案例 53 圓形電源符號橫著畫（線往右出去），名字印在�
   assert.deepEqual(namesOf(read, "R41.1"), ["DEV_P3V3SB"]);
   assert.deepEqual(namesOf(read, "R42.1"), ["SENSE_DETECT9_AIN0X"]);
 });
+
+test("案例 54 兩個電源符號並排，兩個名字在 PDF 裡存成同一段字（中間一個空白）：是兩個名字，各歸各的線", () => {
+  // One string is no name (a name is one word), so neither rail was named and the pull-ups on them read as wired
+  // differently from the drawing that stores the two names apart.
+  const k = netlist(), s = sheet();
+  const first = s.resistor("R81", 560, 63.4, { refAt: [562, 72] }), second = s.resistor("R82", 620, 56.2, { refAt: [622, 50] });
+  s.wire([506.5, 42.1], [506.5, 63.4], first.left);
+  s.wire([522, 41.8], [522, 56.2], second.left);
+  s.word("RAIL_AA RAIL_BB", 497.5, 37, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 45, ROLES);
+  assert.deepEqual(namesOf(read, "R81.1"), ["RAIL_AA"]);
+  assert.deepEqual(namesOf(read, "R82.1"), ["RAIL_BB"]);
+});
+
+/** A triangle power symbol pointing up at (x, y), as the user's library draws it; returns where its line starts. */
+const triangleAt = (s, x, y) => {
+  s.line(x + 1.1, y + 2.8, x - 1.1, y + 2.8, OWN.text); s.line(x - 1.1, y + 2.8, x, y, OWN.text); s.line(x, y, x + 1.1, y + 2.8, OWN.text);
+  s.line(x, y + 2.8, x, y + 3.6, OWN.text);
+  return [x, y + 3.6];
+};
+/** A ground symbol hanging down from (x, y): `stem` long in black, then bars of the widths given, 1.1 pt apart. */
+const groundAt = (s, x, y, widths, stem = 0) => {
+  if (stem) s.line(x, y, x, y + stem, OWN.text);
+  widths.forEach((width, index) => s.line(x - width / 2, y + stem + index * 1.1, x + width / 2, y + stem + index * 1.1, OWN.text));
+};
+
+test("案例 55 反相腳（OE#）在腳和零件外框之間畫一個小圓圈：這支腳還是這顆零件的", () => {
+  // The pin's stroke ends on the circle, not on the outline, so the pin belonged to no part and every such pin was listed
+  // as missing from the drawing that draws its negated pins with a circle.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U9", 300, 100, ["1", "2"], { pitch: 14.4 });
+  const y = u["1"][1] + 7.2;                              // a third pin, negated: circle of 2.4 pt at the outline
+  s.page.rings.push({ x: 298.8, y, size: 2.4, colour: OWN.body });
+  s.line(297.6, y, 286, y, OWN.pin); s.word("6", 291, y - 0.8, OWN.text, 3.5);
+  const r = s.resistor("R51", 240, y);
+  s.wire(r.right, [286, y]);
+  const y7 = y + 14.4;                                    // the other library: a disc filled white, stored like a junction dot
+  s.page.dots.push({ x: 298.98, y: y7, size: 2.04, colour: "#ffffff" });
+  s.line(297.96, y7, 286, y7, OWN.pin); s.word("7", 291, y7 - 0.8, OWN.text, 3.5);
+  const r2 = s.resistor("R52", 240, y7);
+  s.wire(r2.right, [286, y7]);
+  const read = k.readCircuitPageNetlist(s.page, 13, ROLES);
+  assert.deepEqual(pinsOf(read, "U9"), ["1", "2", "6", "7"]);
+  assert.deepEqual(lineOf(read, "U9.6"), ["R51.2", "U9.6"]);
+  assert.deepEqual(lineOf(read, "U9.7"), ["R52.2", "U9.7"]);
+});
+
+test("案例 56 接地符號沒有印 GND：依符號的形狀認（由長到短的橫槓），掛在線尾或線的轉角都算，兩種畫法都要認得", () => {
+  // Pull-downs each on their own ground symbol read as unconnected in one drawing and joined (by one printed GND) in the
+  // other, so every one of them was listed as wired differently.
+  const k = netlist(), s = sheet();
+  const a = s.resistor("R91", 300, 100), b = s.resistor("R92", 300, 140), c = s.resistor("R93", 300, 180), d = s.resistor("R94", 380, 180);
+  s.wire(a.right, [340, 100], [340, 110]); groundAt(s, 340, 110, [7.2, 5, 2.8, 0.8]);            // the user's library: four bars on the line's end
+  s.wire(b.right, [340, 140], [340, 150]); groundAt(s, 340, 150, [3.6, 2.2, 0.8], 2);            // the reference: a 2 pt stem, then three bars
+  s.wire(c.right, [350, 180]); s.wire([350, 180], d.left); groundAt(s, 350, 180, [3.6, 2.2, 0.8], 2);   // hung where two pieces of a line meet
+  const read = k.readCircuitPageNetlist(s.page, 44, ROLES);
+  for (const pin of ["R91.2", "R92.2", "R93.2", "R94.1"]) assert.deepEqual(namesOf(read, pin), ["GND"], pin);
+  for (const pin of ["R91.1", "R92.1", "R93.1", "R94.2"]) assert.deepEqual(namesOf(read, pin), [], pin);
+});
+
+test("案例 57 廠商料號（一長串英數字、兩處以上有數字，或帶連字號）不是線名", () => {
+  // A switch's part number under it, by the end of its ground pin's line, named that line; a diode's, past its far pin,
+  // named the line there.
+  const k = netlist(), s = sheet();
+  const a = s.resistor("R96", 300, 100), b = s.resistor("R97", 300, 140), c = s.resistor("R98", 300, 180);
+  s.wire(a.right, [360, 100]); s.word("SW3ABC221RSER", 362, 101.2, OWN.text, 3.3);
+  s.wire(b.right, [360, 140]); s.word("ESD1E0B04XYZT", 362, 141.2, OWN.text, 3.3);
+  s.wire(c.right, [360, 180]); s.word("QN138DW-7-F", 362, 181.2, OWN.text, 3.3);
+  // On these sheets the names of lines are printed in black, like the part numbers.
+  const read = k.readCircuitPageNetlist(s.page, 13, { ...ROLES, name: OWN.text });
+  assert.deepEqual(plain(read.names), []);
+});
+
+test("案例 58 電源名稱印在接地的線尾旁邊：那條線是 GND，不會被叫成電源", () => {
+  const k = netlist(), s = sheet();
+  const r = s.resistor("R99", 300, 100);
+  s.wire(r.right, [340, 100], [340, 110]); groundAt(s, 340, 110, [7.2, 5, 2.8, 0.8]);
+  s.word("RAIL_P3V3X", 344, 112, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 28, ROLES);
+  assert.deepEqual(namesOf(read, "R99.2"), ["GND"]);
+});
+
+test("案例 59 三角形電源符號站在電源線的轉角（或線的中段）上，名字印在尖端正上方：只有最近的那個字是它的名字", () => {
+  // No free end under the symbol, so the rail's pull-ups had no rail name; and a signal's name 8 pt over the triangle was
+  // taken with the rail's own name 3 pt over it, joining the signal to the rail.
+  const k = netlist(), s = sheet();
+  const foot = triangleAt(s, 500, 100);
+  const one = s.resistor("R61", 486, 150), two = s.resistor("R62", 526, 170), other = s.resistor("R63", 546, 92);
+  s.wire(one.left, [480, foot[1]], foot); s.wire(foot, [520, foot[1]], two.left);       // two pieces meeting under the symbol
+  s.word("RAIL_P3V3X", 490, 99.2, OWN.text, 3.3);
+  s.wire([470, 92], other.left); s.word("SIG_ALERT_N", 490, 91.5, OWN.text, 3.3);
+  const through = triangleAt(s, 700, 100);                                              // one piece drawn through under the symbol
+  const three = s.resistor("R64", 686, 150);
+  s.wire(three.left, [680, through[1]], [720, through[1]]);
+  s.word("RAIL_P1V8X", 690, 99.2, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 22, ROLES);
+  assert.deepEqual(namesOf(read, "R61.1"), ["RAIL_P3V3X"]);
+  assert.deepEqual(lineOf(read, "R61.1"), ["R61.1", "R62.1"]);
+  assert.deepEqual(namesOf(read, "R63.1"), ["SIG_ALERT_N"]);
+  assert.deepEqual(namesOf(read, "R64.1"), ["RAIL_P1V8X"]);
+});
+
+test("案例 60 跨頁符號（«，兩筆斜線、沒有第三邊）不是三角形電源符號：旁邊的字是下面那條線的線名", () => {
+  // The name of a switch's output, printed by the mark at the end of its select line, went to the select line.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U4", 300, 100, ["9", "8"], { pitch: 3.6 }), y9 = u["9"][1], y8 = u["8"][1];
+  s.wire([236, y9], u["9"]);
+  for (const x of [235.9, 234.1]) { s.line(x, y9, x - 1.8, y9 - 1.8, OWN.text); s.line(x, y9, x - 1.8, y9 + 1.8, OWN.text); }
+  s.word("SIG_SEL_EN", 208, y9 + 1.2, OWN.name, 3.3);
+  const r = s.resistor("R71", 150, y8);
+  s.wire(r.right, u["8"]); s.word("SIG_SW_DP", 240, y8 - 0.5, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 13, ROLES);
+  assert.deepEqual(namesOf(read, "U4.8"), ["SIG_SW_DP"]);
+  assert.ok(!namesOf(read, "U4.9").includes("SIG_SW_DP"), JSON.stringify(namesOf(read, "U4.9")));
+});
+
+test("案例 61 電源名稱長得像零件編號（兩個字母加四個數字）：三角形或圓形電源符號的名字還是電源名稱；零件色的圓圈旁邊是編號的才是測試點", () => {
+  // The rail read as no name in the drawing with triangles, and the circles were taken for test pads in the other.
+  const k = netlist(), s = sheet();
+  const a = s.resistor("R65", 360, 200), b = s.resistor("R66", 460, 200), c = s.resistor("R67", 660, 200);
+  const foot = triangleAt(s, 400, 180);
+  s.wire(a.right, [400, 200], foot); s.word("AV1833", 394, 179.2, OWN.text, 3.3);
+  s.page.rings.push({ x: 500, y: 181, size: 2.04, colour: OWN.text });                  // the reference's round symbol, in black
+  s.line(500, 182, 500, 183.5, OWN.text);
+  s.wire(b.right, [500, 200], [500, 183.5]); s.word("AV1833", 494, 178.5, OWN.name, 3.3);
+  s.page.rings.push({ x: 600, y: 200, size: 3.5, colour: OWN.body });                   // a test pad, in the ink of the parts
+  s.wire([601.8, 200], c.left); s.word("TP77", 594, 197, OWN.text, 3.3); s.word("SIG_TESTPT", 575, 201.2, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 36, ROLES);
+  assert.deepEqual(namesOf(read, "R65.2"), ["AV1833"]);
+  assert.deepEqual(namesOf(read, "R66.2"), ["AV1833"]);
+  assert.deepEqual(plain((read.roundPower ?? []).map(mark => mark.name)), ["AV1833"]);
+  assert.ok(!read.pins.some(pin => pin.ref === "AV1833"), "the rail's name was taken for a part");
+});
+
+test("案例 62 電晶體的閘極在圓圈裡和通道分開畫（不相連）：閘極那支腳還是這顆電晶體的", () => {
+  // The gate with its pin read as a part of its own without a number, and the transistor as having no gate pin: both
+  // gates of every dual transistor were listed as pins only the other drawing has.
+  const k = netlist(), s = sheet(), cx = 221.35, cy = 301.45, r = 7.3;
+  const arc = [[cx + r, cy], [cx, cy - r], [cx - r, cy], [cx, cy + r], [cx + r, cy]];
+  for (let i = 1; i < arc.length; i++) s.page.segments.push({ x1: arc[i - 1][0], y1: arc[i - 1][1], x2: arc[i][0], y2: arc[i][1], colour: OWN.body, width: 0.36, path: 7000, curved: true });
+  // Source and drain leads joined by the channel; the gate's plate 1.8 pt over it, touching nothing.
+  s.line(214.2, 302.4, 219, 302.4, OWN.body); s.line(219, 302.4, 219, 297, OWN.body); s.line(216, 297, 227, 297, OWN.body);
+  s.line(224, 297, 224, 302.4, OWN.body); s.line(224, 302.4, 228.6, 302.4, OWN.body);
+  s.line(225, 295.2, 217.8, 295.2, OWN.body); s.line(217.8, 295.2, 217.8, 291.6, OWN.body);
+  s.line(214.2, 302.4, 203.4, 302.4, OWN.pin); s.line(228.6, 302.4, 239.4, 302.4, OWN.pin); s.line(217.8, 291.6, 217.8, 280.8, OWN.pin);
+  s.word("4", 209.9, 301.6, OWN.text, 3.3); s.word("3", 231.1, 301.6, OWN.text, 3.3);
+  s.page.texts.push({ str: "5", colour: OWN.text, size: 3.3, rotated: true, x0: 213.7, x1: 217.0, y0: 287.3, y1: 289.1 });
+  s.word("Q44", 202.3, 293.6, OWN.text, 3.2);
+  const gate = s.resistor("R45", 150, 270), drain = s.resistor("R46", 280, 302.4);
+  s.wire([217.8, 280.8], [217.8, 270], gate.right); s.wire([239.4, 302.4], drain.left); s.wire([203.4, 302.4], [190, 302.4]);
+  const read = k.readCircuitPageNetlist(s.page, 29, ROLES);
+  assert.deepEqual(pinsOf(read, "Q44"), ["3", "4", "5"]);
+  assert.deepEqual(lineOf(read, "Q44.5"), ["Q44.5", "R45.2"]);
+});
+
+test("案例 63 IC 的編號用大字印在 IC 和它上面的電容中間，離電容比離 IC 還近：U 開頭的編號是那顆多腳的 IC 的", () => {
+  // The capacitor took the chip's number, its own number (12 pt over it, past its value) was left over, and the chip had none.
+  const k = netlist(), s = sheet();
+  s.chip("U28", 300, 189, ["1", "2", "3", "4", "5", "6"]);
+  // Its number in large letters, 0.84 pt over the chip; a capacitor lying 0.24 pt over that number.
+  Object.assign(s.page.texts.find(text => text.str === "U28"), { size: 6.8, x0: 300, x1: 320.2, y0: 181.3, y1: 188.16 });
+  const top = 174.66, bottom = 181.06, mid = (top + bottom) / 2;
+  s.line(306, top, 306, bottom, OWN.body); s.line(308.4, top, 308.4, bottom, OWN.body);
+  s.line(306, mid, 302.4, mid, OWN.pin); s.line(308.4, mid, 312, mid, OWN.pin);
+  s.word("1", 302.6, mid - 0.8, OWN.text, 3.3); s.word("2", 310, mid - 0.8, OWN.text, 3.3);
+  s.word("C28", 306, top - 12, OWN.text, 3.2);
+  const left = s.resistor("R31", 246, mid), right = s.resistor("R32", 366, mid);
+  s.wire([302.4, mid], left.right); s.wire([312, mid], right.left);
+  const read = k.readCircuitPageNetlist(s.page, 28, ROLES);
+  assert.deepEqual(pinsOf(read, "U28"), ["1", "2", "3", "4", "5", "6"]);
+  assert.deepEqual(pinsOf(read, "C28"), ["1", "2"]);
+});
+
+test("案例 64 不上件的零件用另一種顏色畫本體（淺綠色，腳還是原來的腳色）：照樣是零件", () => {
+  // Their outlines were not outlines, so each read as a number with no part: seven resistors of one sheet, and the sheet
+  // was marked as read badly.
+  const k = netlist(), s = sheet(), green = "#80ff80";
+  const fitted = s.resistor("R71", 300, 100);
+  s.wire([260, 100], fitted.left); s.wire(fitted.right, [360, 100]);
+  for (const [ref, y] of [["R72", 140], ["R73", 180]]) {
+    const id = 8000 + y;                                  // the same resistor, its outline in light green
+    s.line(300, y - 2, 312, y - 2, green, 0.36, id); s.line(312, y - 2, 312, y + 2, green, 0.36, id); s.line(312, y + 2, 300, y + 2, green, 0.36, id); s.line(300, y + 2, 300, y - 2, green, 0.36, id);
+    s.line(300, y, 294, y, OWN.pin); s.line(312, y, 318, y, OWN.pin); s.word(ref, 300, y - 4);
+    s.wire([260, y], [294, y]); s.wire([318, y], [360, y]);
+  }
+  s.wire([260, 100], [260, 180]); s.dot(260, 140);
+  const read = k.readCircuitPageNetlist(s.page, 23, ROLES);
+  assert.deepEqual(pinsOf(read, "R72").length, 2); assert.deepEqual(pinsOf(read, "R73").length, 2);
+  assert.equal(read.stats.unnamedParts, 0);
+});
+
+test("案例 65 兩個圓形測試點上下疊著畫（圓圈只差 0.1 pt），各接一條線：是兩顆，各有自己的編號", () => {
+  // The circles' outlines met, so the two pads read as one part of two pins and the second pad's number was left over.
+  const k = netlist(), s = sheet(), r = 1.74;
+  const u = s.chip("U5", 700, 100, ["1", "2"], { pitch: 3.6 });
+  [["TP61", 111.5], ["TP62", 115.1]].forEach(([ref, cy], index) => {
+    const cx = 635.3, arc = [[cx + r, cy], [cx, cy - r], [cx - r, cy], [cx, cy + r], [cx + r, cy]];
+    for (let i = 1; i < arc.length; i++) s.page.segments.push({ x1: arc[i - 1][0], y1: arc[i - 1][1], x2: arc[i][0], y2: arc[i][1], colour: OWN.body, width: 0.36, path: 8100 + index, curved: true });
+    s.line(cx - r, cy, cx - r - 3.6, cy, OWN.pin);       // each pad's pin leaves to the left
+    s.word(ref, 637.2, cy + 1.4, OWN.text, 3.2);
+    const pin = u[String(index + 1)];
+    s.wire([cx - r - 3.6, cy], [600 - index * 6, cy], [600 - index * 6, 60 + index * 6], [680, 60 + index * 6], [680, pin[1]], pin);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 23, ROLES);
+  assert.equal(pinsOf(read, "TP61").length, 1); assert.equal(pinsOf(read, "TP62").length, 1);
+  assert.ok(lineOf(read, "U5.1").some(pin => pin.startsWith("TP61.")) && lineOf(read, "U5.2").some(pin => pin.startsWith("TP62.")), JSON.stringify([lineOf(read, "U5.1"), lineOf(read, "U5.2")]));
+});
+
+test("案例 66 連接器的腳號寫成 1A／1B（或 1_1／1_2）：是腳號；保險絲旁邊的 1A 是額定電流，不是腳號", () => {
+  // Read as no number, a 28-pin connector left a fifth of the sheet's pins unnumbered and the sheet was not compared by pins.
+  const k = netlist(), s = sheet();
+  const a = s.chip("J7", 300, 100, ["1A", "2A", "3A", "4A"]), b = s.chip("J8", 300, 200, ["1_1", "2_1", "3_1", "4_1"]);
+  const f = s.resistor("F3", 300, 300);
+  s.word("1A", 301, 299.2, OWN.text, 3.3);                // a rating printed on the part
+  s.wire([240, 300], f.left); s.wire(f.right, [360, 300]);
+  for (const ends of [a, b]) for (const end of Object.values(ends)) s.wire([240, end[1]], end);
+  const read = k.readCircuitPageNetlist(s.page, 38, ROLES);
+  assert.deepEqual(pinsOf(read, "J7"), ["1A", "2A", "3A", "4A"]);
+  assert.deepEqual(pinsOf(read, "J8"), ["1_1", "2_1", "3_1", "4_1"]);
+  assert.ok(!pinsOf(read, "F3").includes("1A"), JSON.stringify(pinsOf(read, "F3")));
+  assert.equal(read.stats.unnumberedPins, 0);
+});
+
+test("案例 67 圓形的零件（安裝孔）：腳停在包住圓的方框邊上、沒有碰到圓弧，也是它的腳；圓裡的斜線填充和一筆斜線交叉不是打叉", () => {
+  // Only the pin drawn to the end of an arc was the hole's; and the slanted lead of that pin crossing one stroke of the
+  // hatching read as the part crossed out (not fitted), in one drawing and not in the other.
+  const k = netlist(), s = sheet(), cx = 128.5, cy = 143.5, r = 17.65;
+  const arc = [[cx + r, cy], [cx, cy - r], [cx - r, cy], [cx, cy + r], [cx + r, cy]];
+  for (let i = 1; i < arc.length; i++) s.page.segments.push({ x1: arc[i - 1][0], y1: arc[i - 1][1], x2: arc[i][0], y2: arc[i][1], colour: OWN.body, width: 0.36, path: 8200, curved: true });
+  for (const dx of [-6, 0, 6]) s.line(121 + dx, 140, 135 + dx, 154, OWN.body);      // the hatching: three strokes one way
+  s.line(123, 152, 133, 142, OWN.body);                                               // a lead the other way, across the middle one
+  const rows = { left: [["2", 141.1], ["3", 146.2], ["4", 151.2]], right: [["9", 136.1], ["8", 141.1], ["7", 146.2], ["6", 151.2]] };
+  for (const [number, y] of rows.left) { s.line(cx - r, y, cx - r - 15.1, y, OWN.pin); s.word(number, cx - r - 9, y - 0.8, OWN.text, 3.3); s.wire([cx - r - 15.1, y], [80, y]); }
+  for (const [number, y] of rows.right) { s.line(cx + r, y, cx + r + 15.1, y, OWN.pin); s.word(number, cx + r + 6, y - 0.8, OWN.text, 3.3); s.wire([cx + r + 15.1, y], [176, y]); }
+  s.word("J7", 122, 123, OWN.text, 3.3);
+  const read = k.readCircuitPageNetlist(s.page, 10, ROLES);
+  assert.deepEqual(pinsOf(read, "J7"), ["2", "3", "4", "6", "7", "8", "9"]);
+  assert.deepEqual(plain(read.crossed ?? []), []);
+});
+
+test("案例 68 相鄰三支腳（間距 3.6 pt）的腳尾都打了不接的小叉：一排小叉每一個都是叉，不是填充斜線", () => {
+  // Guard for case 67: strokes running the same way beside each other are a hatching only where the stroke crossing them
+  // runs alone; three marks in a row lost all three while that rule looked at one arm only (2026-12-02).
+  const k = netlist(), s = sheet();
+  const u = s.chip("U6", 300, 100, ["19", "20", "21", "22"], { pitch: 3.6 });
+  for (const number of ["19", "20", "21"]) { const [x, y] = u[number]; s.line(x - 1.6, y - 1.6, x + 1.6, y + 1.6, "#804000"); s.line(x - 1.6, y + 1.6, x + 1.6, y - 1.6, "#804000"); }
+  s.wire([240, u["22"][1]], u["22"]);
+  const read = k.readCircuitPageNetlist(s.page, 34, ROLES);
+  assert.deepEqual(plain(read.pins.filter(pin => pin.noConnect).map(pin => pin.pin).sort()), ["19", "20", "21"]);
+});
