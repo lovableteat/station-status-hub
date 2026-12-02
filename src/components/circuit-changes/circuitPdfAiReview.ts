@@ -30,6 +30,12 @@ export interface CircuitPdfLocalInfo {
    * that changed place, lines the pins verified or a point off; owner 2026-12-02). Absent on reports before method 20.
    */
   passed?: boolean;
+  /** A sheet drawn again, compared by its content (parts, line names, values, pins) instead of by overlaying the drawings. */
+  byContent?: boolean;
+  /** A redrawn sheet on which no pins could be read: content compared, wiring not (never 兩版相同). */
+  wiringUnread?: boolean;
+  /** One drawing has the page as a picture: its words were not compared (an AI service can read it). */
+  picture?: boolean;
   /** Which 本機比對 made the report (CIRCUIT_LOCAL_METHOD); absent on reports made before blocks were grouped (2026-11-24). */
   method?: number;
 }
@@ -152,8 +158,8 @@ function parseLocalInfo(value: unknown): CircuitPdfLocalInfo | null {
   const validPaint = paint === "equal" || paint === "different" || paint === "blank" || paint === "unavailable";
   if (paint !== undefined && !validPaint) return null;
   if ("graphicsComparable" in data && typeof data.graphicsComparable !== "boolean") return null;
-  if ("passed" in data && typeof data.passed !== "boolean") return null;
-  return { ...(data.passed === true ? { passed: true } : {}), ...(validPaint ? { fullPaint: paint } : {}), ...(typeof data.graphicsComparable === "boolean" ? { graphicsComparable: data.graphicsComparable } : {}), identical: data.identical, changed, removed, added, moved, graphic, omitted, common, ...(data.redrawn === "layout" || data.redrawn === "style" ? { redrawn: data.redrawn } : {}),
+  if (["passed", "byContent", "picture", "wiringUnread"].some(key => key in data && typeof data[key] !== "boolean")) return null;
+  return { ...(data.passed === true ? { passed: true } : {}), ...(data.byContent === true ? { byContent: true } : {}), ...(data.picture === true ? { picture: true } : {}), ...(data.wiringUnread === true ? { wiringUnread: true } : {}), ...(validPaint ? { fullPaint: paint } : {}), ...(typeof data.graphicsComparable === "boolean" ? { graphicsComparable: data.graphicsComparable } : {}), identical: data.identical, changed, removed, added, moved, graphic, omitted, common, ...(data.redrawn === "layout" || data.redrawn === "style" ? { redrawn: data.redrawn } : {}),
     ...(typeof data.method === "number" ? { method: data.method } : {}) };
 }
 function parseUsage(value: unknown): CircuitPdfAiUsage | null {
@@ -194,7 +200,8 @@ export function normalizeCircuitPdfAiReviewReport(value: unknown): CircuitPdfAiR
 }
 
 /** True for a page 本機比對 found the same in both versions. */
-export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => report.source === "local" && report.local?.identical === true && (report.local.fullPaint === "equal" || (report.local.passed === true && report.local.fullPaint === "different")) && !report.local.redrawn && report.local.graphicsComparable === true && !hasOldCircuitLocalEvidence(report);
+export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => report.source === "local" && report.local?.identical === true && !hasOldCircuitLocalEvidence(report)
+  && (report.local.passed === true ? report.local.fullPaint === "different" : report.local.fullPaint === "equal" && !report.local.redrawn && report.local.graphicsComparable === true);
 /**
  * Raise it when 本機比對 lists a page differently. 2: a moved or redrawn block of a sheet is one finding; 3: plain words and
  * the title block as one line that is not an error (both 2026-11-24); 4: a redrawn sheet compares names written one way (U4401A is U4401,
@@ -243,8 +250,12 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * 線條不太一樣，你也不用再報」): no line for words that only moved, for lines the pins verified, a point off or moved with a
  * block, or for the frame a shifted sheet left behind; a page with nothing else passes (兩版相同). Lines stay listed only
  * where the pins could not compare the wiring. Same: older reports stay.
+ * 21: a sheet drawn again is compared by its content — parts, line names, values and every pin read — and passes or lists
+ * what differs; its lines, all somewhere else, are not listed (owner 2026-12-02: 「即使是整頁重畫，也不可能完全不能比」). A page
+ * one drawing has as a picture lists nothing (no 判讀有問題); an AI service, when chosen, reads it. A redrawn sheet with no
+ * pins read never says 兩版相同: its content is compared, its wiring is said to be not compared. Same: older reports stay.
  */
-export const CIRCUIT_LOCAL_METHOD = 20;
+export const CIRCUIT_LOCAL_METHOD = 21;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
@@ -264,10 +275,12 @@ const pendingPastList = (summary: CircuitLocalSummary) => (summary.additionalFin
  * method 15, is no reason to pay for an AI look; any other overflow still is).
  */
 export const circuitLocalReviewSettled = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary) =>
-  diff.graphicsComparable && summary.own === 0 && pendingPastList(summary) === 0 &&
+  // A page one drawing has as a picture is never settled here: an AI service, when one is chosen, reads it.
+  // Nor is a redrawn sheet with no pins read: its wiring is still to look at.
+  !summary.picture && !summary.wiringUnread && (diff.graphicsComparable || Boolean(diff.redrawn && diff.contentChanges)) && summary.own === 0 && pendingPastList(summary) === 0 &&
   (diff.fullPaint?.state === "equal" || (diff.fullPaint?.state === "different" && (summary.findings.length > 0 || summary.passed === true)));
 
-const localInfo = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitPdfLocalInfo => ({ identical: isCircuitPageIdentical(diff) || summary.passed === true, ...(summary.passed ? { passed: true } : {}), graphicsComparable: diff.graphicsComparable, fullPaint: diff.fullPaint?.state,
+const localInfo = (diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitPdfLocalInfo => ({ identical: isCircuitPageIdentical(diff) || summary.passed === true, ...(summary.passed ? { passed: true } : {}), ...(diff.redrawn && diff.contentChanges ? { byContent: true } : {}), ...(summary.picture ? { picture: true } : {}), ...(summary.wiringUnread ? { wiringUnread: true } : {}), graphicsComparable: diff.graphicsComparable, fullPaint: diff.fullPaint?.state,
   changed: summary.counts.changed, removed: summary.counts.removed, added: summary.counts.added, moved: summary.counts.moved, graphic: summary.counts.graphic, omitted: summary.omitted, common: summary.common,
   ...(diff.redrawn ? { redrawn: diff.redrawn } : {}), method: CIRCUIT_LOCAL_METHOD });
 
@@ -301,11 +314,14 @@ function describeLocalPage(diff: CircuitLocalPageDiff, summary: CircuitLocalSumm
   const paint = diff.fullPaint;
   if (paint && isCircuitPageIdentical(diff)) return `在 ${paint.width} × ${paint.height} 像素下，整頁可見影像逐點相同。沒有送 AI。${diff.textComparable ? "" : " 此頁缺少可核對的文字層。"}`;
   // Nothing listed: the page passes when what differs is only of kinds that are not compared; a redrawn sheet says so below.
+  if (summary.passed && summary.picture) return "這一頁有一版是圖片（字選不起來）、另一版是文字，沒有逐字比對，不列項目。選一個 AI 服務再比對這一頁，可以讓 AI 讀圖核對內容。";
+  if (summary.passed && diff.redrawn) return "重畫的圖：照零件編號、線名、數值與腳位接法比對，沒有不同（整頁重畫，線條的位置不比）。沒有送 AI。";
   if (summary.passed) return "兩版內容相同：字只是位置不同、線只是畫法不同的地方不列出。沒有送 AI。";
-  if (paint?.state === "different" && !summary.findings.length && !(diff.redrawn && summary.hidden)) return "兩版整頁影像不同，尚未定位差異，請並排核對。";
+  if (paint?.state === "different" && !summary.findings.length && !(diff.redrawn && diff.contentChanges)) return "兩版整頁影像不同，尚未定位差異，請並排核對。";
   if (diff.fullPaint?.state === "blank" || diff.fullPaint?.state === "unavailable") return `整頁影像${diff.fullPaint.state === "blank" ? "含空白頁" : "未能讀取"}，無法完整比對。已列出 ${total} 項待核對。`;
   if (diff.redrawn && diff.contentChanges) {
-    const geometry = diff.graphicsComparable ? "已對齊並檢查線條與符號。" : "兩版圖形無法可靠疊合，請核對接線與符號。";
+    const geometry = summary.wiringUnread ? "照零件編號、線名與數值比對（整頁重畫，線條的位置不比）。這一頁讀不到零件腳位，接線沒有比到：請看一次接線，或選一個 AI 服務再比對這一頁。"
+      : "照零件編號、線名、數值與腳位接法比對（整頁重畫，線條的位置不比）。";
     const body = total ? `已列出 ${total} 項待核對（${kinds.parts}）。` : diff.textComparable ? "在可讀的零件編號、網路名稱及數值中未找到差異。" : "此頁缺少可核對的文字層。";
     return `重畫的圖。${body}${geometry}`;
   }
@@ -330,7 +346,7 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
   const wired = (aside: number) => ({ category: "connectivity" as const, state: aside ? "unverifiable" as const : "no-visible-issue" as const,
     note: `兩版都照零件腳位讀得出來，每支腳接到哪裡都比過，沒有不同。${aside ? `畫法不同的 ${aside} 處只列參考，不用判定。` : ""}` });
   if (summary.passed) return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: "no-visible-issue", note: "內容相同；字只是位置不同、線只是畫法不同的地方不列出。" }));
-  if (diff.fullPaint?.state === "different" && !summary.findings.length && !(diff.redrawn && summary.hidden)) return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: "unverifiable", note: "兩版影像不同，仍需核對原圖。" }));
+  if (diff.fullPaint?.state === "different" && !summary.findings.length && !(diff.redrawn && diff.contentChanges)) return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: "unverifiable", note: "兩版影像不同，仍需核對原圖。" }));
   if (diff.fullPaint?.state === "blank" || diff.fullPaint?.state === "unavailable") return CIRCUIT_AI_CATEGORIES.map(category => ({ category, state: summary.findings.some(item => item.category === category && !isCircuitReferenceFinding(item)) ? "possible-issue" : "unverifiable", note: "整頁影像缺少可核對的內容，請查看原圖。" }));
   if (diff.redrawn && diff.contentChanges) {
     return CIRCUIT_AI_CATEGORIES.map(category => {
@@ -339,9 +355,8 @@ function localChecks(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): 
         if (visible) return { category, state: "possible-issue" as const, note: `清單有 ${visible} 處圖形待核對。${diff.graphicsComparable ? "請核對接點。" : "其餘圖形仍需人工核對。"}` };
         if (pinsRead) return wired(all.filter(finding => finding.category === category).length);
         if (pending) return { category, state: "unverifiable" as const, note: "此項的其餘候選請展開完整清單核對。" };
-        return diff.graphicsComparable
-          ? { category, state: "no-visible-issue" as const, note: "已對齊的圖形未見差異，電氣連接仍需核對。" }
-          : { category, state: "unverifiable" as const, note: "線條與符號無法可靠疊合，這一頁的接線待核對。" };
+        return summary.wiringUnread ? { category, state: "unverifiable" as const, note: "整頁重畫：零件、線名與數值照內容比過；這一頁讀不到零件腳位，接線沒有比到，請看一次接線。" }
+          : { category, state: "no-visible-issue" as const, note: "整頁重畫：零件、線名與數值照內容比過，未見差異。" };
       }
       const label = CIRCUIT_AI_CATEGORY_LABELS[category];
       if (!diff.textComparable) return { category, state: "unverifiable" as const, note: `此頁缺少可讀文字，請在圖面核對${label}。` };

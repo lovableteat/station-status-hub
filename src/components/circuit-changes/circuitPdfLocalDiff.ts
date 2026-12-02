@@ -1296,6 +1296,13 @@ export interface CircuitLocalSummary {
   hidden?: number;
   /** The two pages do not paint the same pixels, yet nothing is listed and what differs is all of a kind left out: the page passes. */
   passed?: boolean;
+  /** The drawing that has this page as a picture (far fewer words read than the other): its words were not compared. */
+  picture?: "base" | "work";
+  /**
+   * A sheet drawn again on which no pins could be read: its parts, line names and values were compared by content, its wiring
+   * was not. Such a page never says 兩版相同; an AI service, when chosen, looks at its wiring.
+   */
+  wiringUnread?: boolean;
 }
 
 const boundsOf = (boxes: readonly CircuitCropRect[]): CircuitCropRect | null => {
@@ -1622,7 +1629,7 @@ const SPARSE_MIN = 15;
  */
 export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "textComparable">): "base" | "work" | null {
   const words = diff.words;
-  if (!words || !diff.textComparable) return null;
+  if (!words) return null;
   const few = words.base <= words.work ? "base" : "work", many = few === "base" ? "work" : "base";
   return words[many] >= SPARSE_MIN && words[few] * 3 <= words[many] ? few : null;
 }
@@ -1801,22 +1808,9 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       workingEvidence: change.side === "work" ? `${change.token}（${place}）` : `比對版這一頁的可讀文字未找到 ${change.token}`,
       suggestion: partial ? `${words.suggestion}${PARTIAL_HINT}` : words.suggestion, officialBox: change.side === "base" ? box : null, workingBox: change.side === "work" ? box : null });
   }
-  for (const region of diff.regions) {
-    if (region.kind) continue;
-    const finding = { rank: region.unregistered ? 3 : 0, own: true, category: "connectivity" as const, priority: "medium" as const, certainty: region.unregistered ? "unclear" as const : "suspected" as const,
-      title: region.unregistered ? "此區圖形位置或畫法不同，請對照兩版" : region.work && region.base ? "兩版的線或符號不同" : region.work ? "比對版多了一段線或符號" : "比對版少了一段線或符號",
-      location: describeCircuitDiffPlace(region.box),
-      officialEvidence: region.unregistered ? "基準版此區無法與比對版逐筆對齊" : region.base ? "基準版框內有不同的筆畫" : "基準版對應位置未見這段筆畫",
-      workingEvidence: region.unregistered ? "比對版此區需要人工核對" : region.work ? "比對版框內有不同的筆畫" : "比對版對應位置未見這段筆畫",
-      suggestion: "放大兩邊的框，比對線段、接點和符號。",
-      officialBox: region.unregistered && !region.base ? null : region.baseBox ?? region.box,
-      workingBox: region.unregistered && !region.work ? null : region.box };
-    // The pins were compared one by one: lines drawn another way are not listed (owner 2026-12-02), and beside a part only
-    // one drawing has, that part is listed itself. One drawing's words are lines: the page is looked at once as a whole
-    // (判讀有問題), not spot by spot again.
-    if (decide) hidden++;
-    else if (!sparse) { counts.graphic++; findings.push(finding); }
-  }
+  // A sheet drawn again has every line somewhere else: it is compared by its content (parts, line names, values and, where
+  // read, every pin), never by where its lines are (owner 2026-12-02: 「即使是整頁重畫，也不可能完全不能比…你還是要能比呀」).
+  hidden += diff.regions.filter(region => !region.kind).length;
   if (others.length) {
     const sample = others.slice(0, 8).map(change => `${change.token}（只在${change.side === "base" ? "基準版" : "比對版"}）`).join("、");
     findings.push({ rank: 7, own: false, category: "label-name", priority: "low", certainty: "unclear", title: clip(`${CIRCUIT_FOR_REFERENCE}其他字不一樣 ${others.length} 個（數值、腳位名稱或備註）`, 280), location: "整頁",
@@ -1852,7 +1846,7 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   findings.sort((left, right) => left.rank - right.rank);
   const listed = divideCircuitFindings(findings.map(({ rank: _rank, own: _own, ...finding }) => finding), limit);
   return { ...listed, common: 0,
-    own: findings.filter(item => item.own).length, counts, ...(hidden ? { hidden } : {}) };
+    own: findings.filter(item => item.own).length, counts, ...(hidden ? { hidden } : {}), ...(decide || sparse ? {} : { wiringUnread: true }) };
 }
 
 /**
@@ -1862,11 +1856,14 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
  */
 export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const diff = withoutPartAttributes(read);
-  const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0);
-  const summary: CircuitLocalSummary = hidden ? { ...compared, hidden } : compared;
+  // One drawing has this page as a picture (its words cannot be read): its words are not compared and nothing is listed for
+  // it (owner 2026-12-02: 「你只需要直接用AI讀取內容不就好了…要不然就乾脆不要你也不用顯示」); an AI service, when chosen, reads it.
+  const picture = circuitSparseSide(diff);
+  const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0) + (picture ? 1 : 0);
+  const summary: CircuitLocalSummary = { ...compared, ...(hidden ? { hidden } : {}), ...(picture ? { picture } : {}) };
   // Checks of the drawing being checked that do not depend on what changed: the company power symbol, differential pairs
   // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01).
-  const standard = [...readingFinding(diff), ...sparseFinding(diff), ...powerSymbolFindings(diff), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
+  const standard = [...readingFinding(diff), ...powerSymbolFindings(diff), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
   const linked = sheetLinkFindings(diff, cross);
   if (!standard.length && !linked.length) return passedPage(diff, summary);
   // Listed first, whatever the reference draws there: the company standard applies to the drawing being checked.
@@ -1879,12 +1876,16 @@ export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: C
 /**
  * 過關 (owner 2026-12-02: 「如果他只是位置不一樣，不用顯示就當作他是過關，還有如果他只是線條不太一樣，你也不用再報」): the two pages
  * do not paint the same pixels, nothing is listed, and what differs is all of a kind that is not compared (words that only
- * changed place, lines the pins verified or a point off, construction words, specks). Only pages laid over each other in
- * place: a redrawn sheet or another sheet size keeps saying what could not be compared.
+ * changed place, lines the pins verified or a point off, construction words, specks). A sheet drawn again passes when its
+ * content is the same and its pins were compared one by one; with no pins read its wiring stays open (wiringUnread). Another
+ * sheet size keeps saying what could not be compared.
  */
 function passedPage(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitLocalSummary {
-  const explained = (summary.hidden ?? 0) > 0 || Boolean(diff.fullPaint?.nudged);
-  const inPlace = diff.graphicsComparable && !diff.redrawn && !diff.sizeChanged;
+  // A sheet drawn again never paints the same pixels: compared by content, that alone explains them.
+  const byContent = Boolean(diff.redrawn && diff.contentChanges && !summary.wiringUnread);
+  const explained = (summary.hidden ?? 0) > 0 || Boolean(diff.fullPaint?.nudged) || byContent;
+  // Laid over each other in place, or drawn again and compared by content and by pins, or one side a picture.
+  const inPlace = (diff.graphicsComparable && !diff.redrawn && !diff.sizeChanged) || byContent || Boolean(summary.picture);
   return inPlace && explained && diff.fullPaint?.state === "different" && !summary.findings.length && !summary.additionalFindings.length ? { ...summary, passed: true } : summary;
 }
 
@@ -2103,21 +2104,6 @@ function readingFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
 }
 
 /**
- * One drawing reads far fewer words on the page than the other (circuitSparseSide): said once, with how many each read,
- * instead of every word of the other drawing listed as missing (2026-12-02, owner: 「我不要那麼多大量要我自己判讀的」).
- */
-function sparseFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
-  const side = circuitSparseSide(diff);
-  if (!side) return [];
-  const name = side === "base" ? "基準版" : "比對版", other = side === "base" ? "比對版" : "基準版", words = diff.words!;
-  return [{ category: "label-name", priority: "high", certainty: "unclear", location: "整頁",
-    title: clip(`判讀有問題：${name}這一頁讀到的字比${other}少很多（${words[side]} 段，${other} ${words[side === "base" ? "work" : "base"]} 段）`, 280),
-    officialEvidence: `基準版這一頁讀到 ${words.base} 段字。`, workingEvidence: `比對版這一頁讀到 ${words.work} 段字。`,
-    suggestion: `${name}這一頁的字大多讀不到：可能是從別的軟體貼上的圖、字被轉成了線條，也可能真的刪掉了。${other}的字不再一個一個列成「只有${other}有」；請兩版對照看一次這一頁。要逐字比對，請讓那一頁的字變成可以選取的文字再比。`,
-    officialBox: null, workingBox: null }];
-}
-
-/**
  * Differential pairs (PCIe, USB, clocks; owner 2026-12-01: 「你的 PCIE 或者是 SPI 之類的，你也要能夠做基本的檢查」): a line of a
  * pair the reference draws together on this sheet needs its other half somewhere in the checked drawing.
  */
@@ -2226,14 +2212,15 @@ function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommon
     const listedBoxes = [...summary.findings, ...summary.additionalFindings].flatMap(finding => [finding.officialBox, finding.workingBox]).filter((box): box is CircuitCropRect => Boolean(box));
     const listedHere = (region: CircuitGraphicRegion) => [region.box, region.baseBox].some(box => box && listedBoxes.some(other => overlapOf(pad(box, 0.003), other) > 0));
     const fresh = sparse ? [] : residual.filter(region => !listedHere(region));
+    const pictured = sparse ? residual.length : 0;
     const shown: CircuitLocalFinding[] = fresh.map(region => ({
       category: "connectivity", priority: "medium", certainty: "unclear", title: "框內影像不同，請核對符號、線條與顏色",
       location: describeCircuitDiffPlace(region.box), officialEvidence: "此區與比對版的影像不同", workingEvidence: "此區與基準版的影像不同",
       suggestion: "放大框內筆畫，確認是否改了符號、接點或標示。", officialBox: region.baseBox ?? region.box, workingBox: region.box,
     }));
-    // Where the pins were compared one by one, paint that differs is not listed.
-    const appearance = decide ? [] : shown;
-    const hidden = (summary.hidden ?? 0) + shown.length - appearance.length;
+    // Where the pins were compared one by one, or the sheet was drawn again and compared by content, paint that differs is not listed.
+    const appearance = decide || (diff.redrawn && diff.contentChanges) ? [] : shown;
+    const hidden = (summary.hidden ?? 0) + shown.length - appearance.length + pictured;
     const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding));
     const references = summary.findings.filter(isCircuitReferenceFinding);
     // Reserve room for the first visual warning even when text changes fill the list.
@@ -2394,8 +2381,8 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
     // The pins were compared one by one: lines drawn another way are not listed (owner 2026-12-02), and beside a part only
     // one drawing has, that part is listed itself. One drawing's words are lines (a picture of the words): the page is
     // looked at once as a whole (判讀有問題), not compared again spot by spot (「你就不要給我重複比對」).
-    if (decide) hidden += members.length;
-    else if (!sparse) { counts.graphic++; findings.push(finding); }
+    if (decide || sparse) hidden += members.length;
+    else { counts.graphic++; findings.push(finding); }
   }
   if (titleChanges.length || titleRegions.length) {
     const words = (side: "before" | "after") => [...new Set(titleChanges.flatMap(change => change[side] ? [change[side]!.str] : []))];

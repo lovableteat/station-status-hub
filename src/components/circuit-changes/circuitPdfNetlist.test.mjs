@@ -376,6 +376,22 @@ test("words printed inside a part are its pin names: one reference line per part
   assert.ok(titles.some(title => title.includes("R77")), "a Ref Des outside any part is still compared");
 });
 
+test("a sheet drawn again passes when its content is the same and every pin read connects the same", () => {
+  // Owner 2026-12-02: 「即使是整頁重畫，也不可能完全不能比，對吧？…你還是要能比呀」.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts"), review = loader()("src/components/circuit-changes/circuitPdfAiReview.ts");
+  const base = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES), 5), work = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES), 7);
+  const elsewhere = { box: { x: .45, y: .25, width: .1, height: .05 }, baseBox: { x: .2, y: .25, width: .1, height: .05 }, base: false, work: true };
+  const diff = pinPage(base, work, k, { graphicsComparable: false, redrawn: "layout", contentChanges: [], regions: [elsewhere] });
+  const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
+  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), []);
+  assert.equal(summary.passed, true); assert.equal(summary.wiringUnread, undefined);
+  assert.equal(review.circuitLocalReviewSettled(diff, summary), true);
+  const stored = review.buildCircuitLocalReport({ official: { id: "official", name: "official.pdf", page: 5 }, working: { id: "working", name: "working.pdf", page: 7 }, userName: "RD", diff });
+  assert.equal(stored.local.passed, true); assert.equal(stored.local.byContent, true); assert.equal(review.isCircuitReportIdentical(stored), true);
+  assert.match(stored.summary, /重畫的圖：照零件編號、線名、數值與腳位接法比對，沒有不同/);
+  assert.ok(stored.checks.every(check => check.state === "no-visible-issue"));
+});
+
 test("where both drawings are read by their pins, a word that is no Ref Des or line name and a drawing difference are for reference only", () => {
   const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   // The redraw has a part U9 the reference does not: a drawing difference at its pins is compared by nothing, so it stays.
@@ -450,14 +466,23 @@ test("a page the pins decided is stored and read back: a check says 沒有不同
   assert.match(passed.summary, /兩版內容相同：字只是位置不同、線只是畫法不同的地方不列出/);
 });
 
-test("a drawing that reads far fewer words than the other is said once, not every word of the other listed as missing", () => {
+test("a page one drawing has as a picture lists nothing: no missing words, no lines, no 判讀有問題; an AI service reads it when chosen", () => {
   // 2026-12-02: the redraw's PWR SEQUENCE block diagram read few words, and every block name of the reference was listed.
   const local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   const removed = Array.from({ length: 12 }, (_, index) => ({ kind: "removed", before: word(index % 2 ? `U${index + 10}` : `NET_${index}`, 0.05 + index * 0.06, 0.3) }));
   const diff = { textComparable: true, graphicsComparable: true, fullPaint: { state: "different", width: 800, height: 600 }, words: { base: 40, work: 6 }, textChanges: removed,
     regions: [{ box: { x: 0.5, y: 0.5, width: 0.05, height: 0.02 }, base: false, work: true }], sizeChanged: false, pages: { base: 6, work: 6 } };
   const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
-  assert.deepEqual(plain(summary.findings.filter(finding => !local.isCircuitReferenceFinding(finding)).map(finding => finding.title)), ["判讀有問題：比對版這一頁讀到的字比基準版少很多（6 段，基準版 40 段）"]);
+  // Owner 2026-12-02: 「你只需要直接用AI讀取內容不就好了，他們只要沒有不一樣，就算過了要不然就乾脆不要你也不用顯示」.
+  assert.deepEqual(plain(summary.findings), []);
+  assert.equal(summary.picture, "work"); assert.equal(summary.passed, true);
+  const review = loader()("src/components/circuit-changes/circuitPdfAiReview.ts");
+  assert.equal(review.circuitLocalReviewSettled(diff, summary), false, "left for an AI service to read when one is chosen");
+  const stored = review.buildCircuitLocalReport({ official: { id: "official", name: "official.pdf", page: 6 }, working: { id: "working", name: "working.pdf", page: 6 }, userName: "RD", diff });
+  assert.equal(stored.local.picture, true); assert.equal(review.isCircuitReportIdentical(stored), true);
+  assert.match(stored.summary, /一版是圖片（字選不起來）、另一版是文字，沒有逐字比對，不列項目/);
+  // A page with no words at all on one side and many on the other is such a page too.
+  assert.equal(local.circuitSparseSide({ textComparable: false, words: { base: 0, work: 30 } }), "base");
   assert.ok(!summary.findings.some(finding => finding.title.startsWith("比對版少了")));
   // The page is looked at once as a whole (owner 2026-12-02: 「有的是只有圖有的是只有文字，你就不要給我重複比對」): the
   // redraw's words drawn as lines are not listed again spot by spot.

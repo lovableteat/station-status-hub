@@ -394,22 +394,39 @@ async function runRedrawn(browser,origin,width) {
     await progress.getByText('全部頁面比對已結束',{exact:true}).waitFor();
     assert.equal(await page.evaluate(()=>window.__circuitAiQA.calls.length),0,'local-only sends no pages to the provider');
     assert.deepEqual(await page.evaluate(()=>window.__circuitAiQA.saveRecords.map(row=>[row.workingPage,row.source]).sort()),[[1,'local'],[2,'local'],[3,'local'],[4,'local'],[5,'local']]);
-    for(const number of [1,2,3,4]) {
-      assert.equal(await chip(number).getAttribute('data-outcome'),'different');
-      assert.match(await chip(number).innerText(),/(必修|檢查|判斷) \d+.*（圖形未能完整比對）/);
+    // Method 21: a sheet drawn again is compared by its content (parts, line names, values); these drawings have no part
+    // pins to read, so each page says its wiring was not compared rather than 圖形無法疊合.
+    const outcomes={};
+    for(const number of [1,2,3,4,5]) outcomes[number]=[await chip(number).getAttribute('data-outcome'),(await chip(number).innerText()).replace(/\s+/g,' ')];
+    for(const number of [2,3,4]) {
+      assert.equal(outcomes[number][0],'different',JSON.stringify(outcomes));
+      assert.match(outcomes[number][1],/(必修|檢查|判斷) \d+.*（接線沒比到）/,JSON.stringify(outcomes));
     }
-    assert.equal(await chip(5).getAttribute('data-outcome'),'unverified');
-    assert.match(await chip(5).innerText(),/有地方沒辦法確認/);
-    assert.match(await progress.getByRole('status').innerText(),/有地方沒辦法確認 1/);
+    for(const number of [1,5]) {
+      assert.equal(outcomes[number][0],'unverified',JSON.stringify(outcomes));
+      assert.match(outcomes[number][1],/內容沒有差異.*接線沒比到/,JSON.stringify(outcomes));
+    }
+    assert.match(await progress.getByRole('status').innerText(),/有地方沒辦法確認 2/);
     await page.screenshot({path:path.join(evidence,`redrawn-${width}.png`)});
+    // 下載判讀資料: everything the comparison read on the page on screen, as one file for whoever traces a miss.
+    const diagnose=dialog.getByTestId('circuit-pdf-diagnostics');
+    assert.match(await diagnose.getAttribute('title'),/漏框.*交給查問題的人/);
+    const [download]=await Promise.all([page.waitForEvent('download'),press(diagnose)]);
+    assert.match(download.suggestedFilename(),/^判讀資料-基準第\d+頁-比對第\d+頁\.json$/);
+    const diagnostics=JSON.parse(fs.readFileSync(await download.path(),'utf8'));
+    assert.equal(diagnostics.kind,'circuit-page-diagnostics');
+    assert.ok(diagnostics.texts.base.length>0&&diagnostics.texts.work.length>0,'every word of both pages with its place');
+    assert.ok(Array.isArray(diagnostics.summary.findings)&&diagnostics.diff&&typeof diagnostics.method==='number');
+    await dialog.getByText(/已下載「判讀資料-/).waitFor();
+    await page.screenshot({path:path.join(evidence,`diagnostics-${width}.png`)});
 
     await press(chip(2));
     await dialog.getByRole('heading',resultHeading(2,2)).waitFor();
     const summary=await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText();
-    assert.match(summary,/重畫的圖/);assert.match(summary,/圖形無法可靠疊合/);
+    assert.match(summary,/重畫的圖/);assert.match(summary,/整頁重畫，線條的位置不比/);assert.match(summary,/讀不到零件腳位，接線沒有比到/);
     assert.match(await dialog.locator('.circuit-pdf-ai-finding summary').first().innerText(),/F1 · 本頁只在基準版讀到的零件編號：R204/);
     assert.equal(await dialog.locator('.circuit-pdf-ai-finding summary').filter({hasText:'零件編號：R204'}).count(),1);
-    assert.ok(await dialog.locator('.circuit-pdf-ai-finding summary').filter({hasText:'此區圖形位置或畫法不同'}).count()>0,'unregistered graphic regions remain boxed for review');
+    assert.equal(await dialog.locator('.circuit-pdf-ai-finding summary').filter({hasText:/圖形位置或畫法不同|線或符號/}).count(),0,'the lines of a redrawn sheet, all somewhere else by nature, are not listed');
     await page.screenshot({path:path.join(evidence,`redrawn-page2-${width}.png`)});
     await press(chip(3));
     await dialog.getByRole('heading',resultHeading(3,3)).waitFor();

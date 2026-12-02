@@ -223,38 +223,47 @@ test('a finding the model returned that cannot be kept never leaves a check clea
 });
 
 // 2026-11-24: 「600多項不同每頁都這樣子」 — a redrawn sheet is settled by names, says what it did not compare, and keeps that when stored.
-test('a redrawn sheet is reported by its parts and nets, never claims the wiring was checked, and reopens unchanged',()=>{
+test('a redrawn sheet is compared by its parts, nets and values (its lines, all elsewhere, are not), and reopens unchanged',()=>{
   const k=service();
   const diff={textComparable:true,graphicsComparable:false,sizeChanged:false,textChanges:[],regions:[],redrawn:'layout',pages:{base:2,work:3},contents:{base:['R99'],work:['NEW_NET']},
     contentChanges:[{side:'base',token:'R99',type:'refdes',count:1,item:item('R99',.5,.5)},{side:'work',token:'NEW_NET',type:'net',count:1,item:item('NEW_NET',.3,.7)},{side:'work',token:'4.7K',type:'other',count:1,item:item('4.7K',.4,.4)}]};
   const result=k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
   assert.equal(result.source,'local');assert.equal(result.local.redrawn,'layout');assert.equal(result.local.identical,false);
-  assert.match(result.summary,/重畫的圖/);assert.match(result.summary,/圖形無法可靠疊合/);
+  assert.match(result.summary,/重畫的圖/);assert.match(result.summary,/照零件編號、線名與數值比對（整頁重畫，線條的位置不比）。這一頁讀不到零件腳位，接線沒有比到/);
+  assert.equal(result.local.byContent,true);assert.equal(result.local.wiringUnread,true);
   assert.deepEqual(Object.fromEntries(result.checks.map(check=>[check.category,check.state])),{connectivity:'unverifiable','net-name':'possible-issue','label-name':'possible-issue'});
   assert.deepEqual([...result.findings.map(finding=>finding.title)],['本頁只在基準版讀到的零件編號：R99','本頁只在比對版讀到的線路名稱：NEW_NET','參考：其他字不一樣 1 個（數值、腳位名稱或備註）']);
   const reopened=k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(result)));
   assert.deepEqual(JSON.parse(JSON.stringify(reopened)),JSON.parse(JSON.stringify(result)),'the redraw mark survives a save and reopen');
   assert.equal(k.normalizeCircuitPdfAiReviewReport({...JSON.parse(JSON.stringify(result)),local:{...result.local,redrawn:'guess'}}),null);
   const style=k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff:{...diff,redrawn:'style',contentChanges:[]}});
-  assert.match(style.summary,/請核對接線與符號/);
+  assert.match(style.summary,/線條的位置不比/);
   assert.deepEqual(Object.fromEntries(style.checks.map(check=>[check.category,check.state])),{connectivity:'unverifiable','net-name':'no-visible-issue','label-name':'no-visible-issue'});
 });
 
-test('a redrawn page with matching names preserves side-specific ink evidence through storage', () => {
+test('a redrawn page with matching names lists none of its lines (all elsewhere by nature); with no pins read its wiring is said to be not compared', () => {
   const k = service();
   const baseBox = { x: .2, y: .25, width: .1, height: .05 };
   const box = { ...baseBox, x: .45 };
-  const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], redrawn: 'layout', contentChanges: [],
+  // Owner 2026-12-02: 「即使是整頁重畫，也不可能完全不能比，對吧？…你還是要能比呀」.
+  const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], redrawn: 'layout', contentChanges: [], fullPaint: { state: 'different', width: 800, height: 600 },
     regions: [{ box, baseBox, base: false, work: true }] };
   const output = k.buildCircuitLocalReport({ official: side('official',2), working: side('working',3), userName: 'RD', diff });
   const restored = k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(output)));
-  assert.equal(restored.local.identical, false);
-  assert.equal(restored.local.graphicsComparable, false);
-  assert.equal(restored.local.graphic, 1);
-  assert.equal(restored.checks.find(check => check.category === 'connectivity').state, 'possible-issue');
-  assert.deepEqual(JSON.parse(JSON.stringify(restored.findings[0].officialBox)), baseBox);
-  assert.deepEqual(JSON.parse(JSON.stringify(restored.findings[0].workingBox)), box);
-  assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0 }), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.findings)), []);
+  // The content is compared and the same; no pin was read on this page, so it never says 兩版相同 (that passes only with
+  // every pin compared: circuitPdfNetlist.test.mjs) and an AI service, when chosen, looks at its wiring.
+  assert.equal(restored.local.identical, false); assert.equal(restored.local.passed, undefined); assert.equal(restored.local.byContent, true); assert.equal(restored.local.wiringUnread, true);
+  assert.equal(restored.local.graphic, 0);
+  assert.deepEqual(Object.fromEntries(restored.checks.map(check => [check.category, check.state])), { connectivity: 'unverifiable', 'net-name': 'no-visible-issue', 'label-name': 'no-visible-issue' });
+  assert.match(restored.summary, /重畫的圖。在可讀的零件編號、網路名稱及數值中未找到差異。照零件編號、線名與數值比對（整頁重畫，線條的位置不比）。這一頁讀不到零件腳位，接線沒有比到/);
+  assert.equal(k.isCircuitReportIdentical(restored), false);
+  assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0, findings: [], additionalFindings: [], wiringUnread: true }), false, 'left for an AI service to look at the wiring');
+  assert.equal(k.circuitLocalReviewSettled(diff, { own: 0, omitted: 0, findings: [], additionalFindings: [], passed: true }), true, 'with its pins compared and nothing different, the page is settled');
+  // A part the redraw lacks is still listed, and the page is then no pass.
+  const lacking = k.buildCircuitLocalReport({ official: side('official',2), working: side('working',3), userName: 'RD', diff: { ...diff, contentChanges: [{ side: 'base', token: 'R99', type: 'refdes', count: 1, item: item('R99', .5, .5) }] } });
+  assert.equal(lacking.local.identical, false); assert.equal(lacking.local.passed, undefined);
+  assert.ok(lacking.findings.some(finding => finding.title.includes('R99')));
 });
 
 test('reference items past the list of 40 are no reason to ask an AI; anything else past it is', () => {
@@ -301,18 +310,21 @@ test('a dense redrawn sheet persists all evidence while the provider receives on
     textChanges:[],redrawn:'layout',contentChanges,regions:[{box:spot,base:true,work:true}] };
   const built = k.buildCircuitLocalReport({official:side('official',2),working:side('working',3),userName:'RD',diff});
   assert.equal(built.findings.length,40);
-  assert.equal(built.local.omitted,27);
-  assert.equal(built.additionalLocalFindings.length,27);
+  assert.equal(built.local.omitted,26);
+  assert.equal(built.additionalLocalFindings.length,26);
   assert.match(built.checks.find(check=>check.category === 'label-name').note,/65 項待核對/);
-  // A colour difference elsewhere keeps its place in the 40; at the spot already listed it is not listed twice (method 19).
-  const elsewhere = {x:.7,y:.2,width:.03,height:.02};
-  const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:elsewhere,base:true,work:true,paintOnly:true}]}});
+  // On a page compared in place whose pins could not be read, a colour difference elsewhere is listed; at the spot already
+  // listed it is not listed twice (method 19). On the redrawn sheet neither lines nor paint are listed (method 21).
+  const elsewhere = {x:.7,y:.2,width:.03,height:.02}, inPlace = {textComparable:true,graphicsComparable:true,fullPaint:diff.fullPaint,sizeChanged:false,textChanges:[],regions:diff.regions};
+  const withColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...inPlace,regions:[...inPlace.regions,{box:elsewhere,base:true,work:true,paintOnly:true}]}});
   assert.ok(withColor.findings.some(finding => finding.title.includes("影像不同")));
-  const samePlace = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
-  assert.ok(![...samePlace.findings, ...samePlace.additionalLocalFindings].some(finding => finding.title.includes("影像不同")), "the paint of a spot already listed is not listed again");
-  assert.ok(withColor.findings.some(finding => finding.category === "net-name"));
+  const samePlace = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...inPlace,regions:[...inPlace.regions,{box:spot,base:true,work:true,paintOnly:true}]}});
+  assert.ok(![...samePlace.findings, ...(samePlace.additionalLocalFindings ?? [])].some(finding => finding.title.includes("影像不同")), "the paint of a spot already listed is not listed again");
+  const redrawnColor = k.buildCircuitLocalReport({official:side("official",2),working:side("working",3),userName:"RD",diff:{...diff,regions:[...diff.regions,{box:elsewhere,base:true,work:true,paintOnly:true}]}});
+  assert.ok(![...redrawnColor.findings, ...(redrawnColor.additionalLocalFindings ?? [])].some(finding => /影像不同|線或符號/.test(finding.title)), "a redrawn sheet lists neither lines nor paint");
+  assert.ok(redrawnColor.findings.some(finding => finding.category === "net-name"), "the new line name keeps its place in the 40");
   for (const check of built.checks.filter(check => check.state === 'possible-issue')) assert.ok(built.findings.some(finding => finding.category === check.category));
-  assert.ok(built.findings.some(finding => finding.category === 'connectivity' && finding.workingBox));
+  assert.ok(![...built.findings, ...built.additionalLocalFindings].some(finding => finding.category === 'connectivity'), 'a redrawn sheet lists no lines: they are all somewhere else');
   assert.ok(k.normalizeCircuitPdfAiReviewReport(JSON.parse(JSON.stringify(built))));
   const {k: hybrid, input, sent} = adapter();
   const combined = await hybrid.runCircuitPdfAiReview({...input,local:{diff}});

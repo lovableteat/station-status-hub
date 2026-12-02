@@ -285,8 +285,8 @@ test("a redrawn sheet is labelled by its parts and nets, not by every word that 
   const frame = { side: "work", token: "REV", type: "other", count: 1, item: item("REV", 0.9, 0.95), frame: true };
   const clean = local(7, redrawn([value, frame]));
   const view = page => { const { outcome, label, method } = plain(k.describeCircuitAiPage(page)); return { outcome, label, method }; };
-  assert.deepEqual(view({ workingPage: 7, officialPage: 7, report: clean }), { outcome: "unverified", label: "有地方沒辦法確認：圖形無法疊合比對", method: "本機比對" });
+  assert.deepEqual(view({ workingPage: 7, officialPage: 7, report: clean }), { outcome: "unverified", label: "內容沒有差異（參考 2 項），接線沒比到", method: "本機比對" }, "a sheet drawn again is compared by its content; with no pins read its wiring is said to be not compared");
   // A part only the reference draws, found on no other sheet: 位號 (C1), 必須馬上修正.
   const missing = local(7, redrawn([{ side: "base", token: "R99", type: "refdes", count: 1, item: item("R99", 0.5, 0.5) }, value, frame]));
-  assert.deepEqual(view({ workingPage: 7, officialPage: 7, report: missing }), { outcome: "different", label: "必修 1（圖形未能完整比對）", method: "本機比對" });
+  assert.deepEqual(view({ workingPage: 7, officialPage: 7, report: missing }), { outcome: "different", label: "必修 1（接線沒比到）", method: "本機比對" });
 });

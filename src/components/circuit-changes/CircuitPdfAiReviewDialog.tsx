@@ -166,6 +166,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const [severityFilter, setSeverityFilter] = useState<CircuitSeverity | null>(null);
   /** 檢查規則: the rules page in place of the results, opened at a rule when one was chosen. */
   const [rules, setRules] = useState<{ open: boolean; focus?: string }>({ open: false });
+  // 下載判讀資料: everything the comparison read on the page on screen, saved as a file to hand to whoever traces a miss.
+  const [diagnosing, setDiagnosing] = useState(false);
   /** 只比對這一頁 failed on a page no list row stands for yet: its explanation (ChatGPT review 2026-12-02). */
   const [singleFailure, setSingleFailure] = useState<CircuitPdfAiBatchPage | null>(null);
   const singleFailureRef = useRef(singleFailure); singleFailureRef.current = singleFailure;
@@ -548,6 +550,19 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   }
 
   /** 下載報告: every page of the pair as it stands now, compared in this window or earlier. */
+  async function downloadDiagnostics() {
+    if (!official || !working || !validPair || diagnosing) return;
+    setDiagnosing(true); setError(""); setNotice("");
+    try {
+      const { buildCircuitPageDiagnostics } = await import("./circuitPdfDiagnostics");
+      const { name, blob } = await buildCircuitPageDiagnostics(official, working);
+      const url = URL.createObjectURL(blob), link = document.createElement("a");
+      link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      if (active.current) setNotice(`已下載「${name}」。裡面是這一頁兩版讀到的字、零件、腳位與比對結果；程式漏框或框錯時，把這個檔案交給查問題的人。`);
+    } catch (failure) { if (active.current) setError(failure instanceof Error && failure.message ? `判讀資料沒有做出來：${failure.message}` : "判讀資料沒有做出來，請再按一次。"); }
+    finally { if (active.current) setDiagnosing(false); }
+  }
   async function exportReport() {
     if (!sourceOfficial || !sourceWorking || !validSources || busy || historyOnlyReason) return;
     const captured = key, controller = new AbortController(); exportRequest.current = controller; setExporting({ done: 0, total: 0 }); setError(""); setNotice("");
@@ -632,6 +647,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       <Button title="依已確認的頁面配對逐頁核對，沿用目前版本的已儲存結果" type="button" variant="outline" disabled={cannotStartBatch || !coverage.paired} onClick={() => void analyseBatch("all")}><Files aria-hidden="true" />全部頁面比對</Button>
       <Button title={historyOnlyReason || "把目前所有頁的比對結果做成 Excel 報告：總覽、問題清單（每一項都截取兩版的那一塊；那一版沒有可框的位置時寫明；附覆檢欄位）、各頁結果、參考（也附截圖）、欄位說明、檢查規則"} type="button" variant="outline" data-circuit-tone="done" disabled={!validSources || busy || Boolean(historyOnlyReason)} aria-busy={Boolean(exporting)} onClick={() => void exportReport()}>{exporting ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? (exporting.stage === "file" ? "製作報告：寫入 Excel…" : exporting.total ? `製作報告：截圖 ${exporting.done}／${exporting.total} 頁` : "製作報告…") : "下載報告"}</Button>
       <Button title="看比對照哪些規則檢查、每種顏色代表什麼、各頁結果與失敗時怎麼處理" type="button" variant="outline" aria-pressed={rules.open} onClick={() => setRules(value => ({ open: !value.open }))}><BookOpenCheck aria-hidden="true" />檢查規則</Button>
+      <Button title="把目前這一頁兩版讀到的字、零件、腳位與比對結果存成一個檔案。程式漏框（例如上面框了、下面同樣的設計沒框）或框錯時，把這個檔案交給查問題的人；檔案裡有這一頁的零件與線名，只傳給要查的人" type="button" variant="outline" data-testid="circuit-pdf-diagnostics" disabled={!validPair || diagnosing} aria-busy={diagnosing || undefined} onClick={() => void downloadDiagnostics()}>{diagnosing ? <LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{diagnosing ? "整理判讀資料…" : "下載判讀資料"}</Button>
       {(analysing || batchRunning) && <Button title="停止比對；已完成的頁面會保留" type="button" variant="outline" onClick={() => request.current?.abort()}>{batchRunning ? stopBatchLabel : "取消比對"}</Button>}
       {previousReports.some(item => item.key === key && item.id !== savedCurrent?.id) && <label className="circuit-pdf-ai-history">歷次比對<select title="查看這一對圖紙先前儲存的比對結果、判定與備註" aria-label="歷次 AI 初審" value={historyId} disabled={busy} onChange={event => { if (dirty) { setError("請先儲存判定，再切換比對紀錄。"); return; } const id = event.target.value; setHistoryId(id); setError(""); if (id) setResult(previousReports.find(item => item.id === id && item.key === key) ?? null); }}><option value="">目前結果</option>{previousReports.filter(item => item.key === key && item.id !== savedCurrent?.id).map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString("zh-TW")} · {item.generatedBy} · {item.modelLabel}</option>)}</select></label>}
     </div>

@@ -51,7 +51,11 @@ export function describeCircuitBox(box: CircuitCropRect | null | undefined) {
 }
 
 export function hasUnverifiedCircuitGraphics(report: CircuitPdfAiReviewReport) {
-  return report.local?.fullPaint === "blank" || report.local?.fullPaint === "unavailable" || report.local?.graphicsComparable === false || Boolean(report.local?.redrawn && report.local.graphicsComparable !== true);
+  if (report.local?.fullPaint === "blank" || report.local?.fullPaint === "unavailable") return true;
+  // A sheet drawn again and compared by content, or a page that passed, was compared: nothing of its drawing is left open.
+  if (report.local?.wiringUnread) return true;
+  if (report.local?.byContent || report.local?.passed) return false;
+  return report.local?.graphicsComparable === false || Boolean(report.local?.redrawn && report.local.graphicsComparable !== true);
 }
 
 export const circuitReportMethod = (report: CircuitPdfAiReviewReport) => report.source === "local" ? "本機比對" : report.local ? "本機比對＋AI" : "只有 AI";
@@ -79,17 +83,19 @@ function describeReport(report: CircuitPdfAiReviewReport): CircuitAiPageView {
   const plain = plainView;
   const method = circuitReportMethod(report);
   if (report.local?.identical && hasOldCircuitLocalEvidence(report)) return plain("unverified", "舊版判為相同，請重新比對", method, "重新比對這一頁");
-  if (isCircuitReportIdentical(report)) return plain("identical", "兩版相同", method, "不用處理");
+  if (isCircuitReportIdentical(report)) return report.local?.picture ? plain("identical", "一版是圖片，沒有逐字比對", method, "不用處理；要核對內容請選 AI 服務再比對") : plain("identical", "兩版相同", method, "不用處理");
   const findings = allCircuitReportFindings(report);
   const counts = countCircuitSeverities(findings, report), top = topCircuitSeverity(counts);
   const poor = findings.some(finding => finding.decision !== "dismissed" && circuitFindingRule(finding) === "P2");
   const unverifiedGraphics = hasUnverifiedCircuitGraphics(report);
   if (top) {
-    const label = `${poor ? "讀不完整・" : ""}${describeCircuitSeverityCounts(counts)}${unverifiedGraphics ? "（圖形未能完整比對）" : ""}`;
+    const label = `${poor ? "讀不完整・" : ""}${describeCircuitSeverityCounts(counts)}${unverifiedGraphics ? report.local?.wiringUnread ? "（接線沒比到）" : "（圖形未能完整比對）" : ""}`;
     return { outcome: "different", label, method, counts, top, poor, action: poor && top === "judge" ? "要人工核對這一頁的接線" : ACTIONS[top] };
   }
   const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
   if (missing) return plain("unverified", `舊報告有 ${missing} 項缺少明細，請重新比對`, method, "重新比對這一頁", counts);
+  // A sheet drawn again with no pins to read: its content was compared and is the same, its wiring was not.
+  if (report.local?.wiringUnread) return plain("unverified", counts.reference ? `內容沒有差異（參考 ${counts.reference} 項），接線沒比到` : "內容沒有差異，接線沒比到", method, "要看這一頁的接線，或選 AI 服務再比對", counts);
   if (unverifiedGraphics) return plain("unverified", "有地方沒辦法確認：圖形無法疊合比對", method, "要看這一頁的線條與符號", counts);
   const redrawnLocal = report.source === "local" && report.local?.redrawn;
   // An AI that could not confirm a check is said whatever else is listed; with the comparison, a check left unconfirmed
