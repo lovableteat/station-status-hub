@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/vendor-mail-and-contacts.md`；程式參考基準：`c820f501723ed4ecbe7e0a98ad599515ae1e3033`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/vendor-mail-and-contacts.md`；程式參考基準：`d6cc1477d68a0de8f7d3b23382a3cd167335925d`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 供應商信件與聯絡簿
 
