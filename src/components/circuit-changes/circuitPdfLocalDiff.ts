@@ -1873,7 +1873,9 @@ export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: C
   // (Its title block may still differ by a date or a revision: a handful of words, not the company's whole block.)
   const titleBlock = [...summary.findings, ...summary.additionalFindings].find(finding => finding.title.includes("標題欄"));
   // A page with no title block read at all says nothing about whose sheet it is: its symbols count as before.
-  const untouched = !diff.redrawn && Boolean(titleBlock) && Number(titleBlock!.title.match(/(\d+) (?:處|個)/)?.[1] ?? 99) <= 8;
+  // And only a page with no difference of its own: two revisions of the user's own board share a title block but for the
+  // date too, and there a changed page's round symbols are the user's to fix (their riser sheets, checked the same day).
+  const untouched = !diff.redrawn && summary.own === 0 && Boolean(titleBlock) && Number(titleBlock!.title.match(/(\d+) (?:處|個)/)?.[1] ?? 99) <= 8;
   const powerSymbols = powerSymbolFindings(diff).map(finding => untouched ? { ...finding, priority: "low" as const, certainty: "unclear" as const,
     title: clip(`${CIRCUIT_FOR_REFERENCE}這一頁還是基準版的原圖（標題欄相同，還沒重畫）；重畫時${finding.title.replace(/^電源符號不是公司標準的三角形：/, "電源符號要用公司標準的三角形，不是圓形：")}`, 280) } : finding);
   const reading = readingFinding(diff);
