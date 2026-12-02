@@ -37,6 +37,8 @@ export interface CircuitLocalPageDiff {
    * content, so they are not differences; where they were and are tells which drawing differences moved with them.
    */
   movedText?: CircuitTextChange[];
+  /** Construction words (0402, X7R) and specks taken out when the page is summarised: how many, so a page left with nothing listed is known to pass. */
+  leftOut?: number;
   /** Both pages have selectable text, so the strings were matched one by one. */
   textComparable: boolean;
   /** How many words (strings) each drawing has on the page; absent on diffs made before 2026-12-02. */
@@ -1286,6 +1288,14 @@ export interface CircuitLocalSummary {
   /** Findings that are this page's own differences: only these are worth an AI explanation. */
   own: number;
   counts: { changed: number; removed: number; added: number; moved: number; graphic: number };
+  /**
+   * Differences left out because they are not compared (owner 2026-12-02: 「如果他只是位置不一樣，不用顯示就當作他是過關，還有
+   * 如果他只是線條不太一樣，你也不用再報」): words that only changed place, lines the pins verified, lines a point off, the frame
+   * a shifted sheet left behind, construction words and specks.
+   */
+  hidden?: number;
+  /** The two pages do not paint the same pixels, yet nothing is listed and what differs is all of a kind left out: the page passes. */
+  passed?: boolean;
 }
 
 const boundsOf = (boxes: readonly CircuitCropRect[]): CircuitCropRect | null => {
@@ -1624,7 +1634,6 @@ const PIN_CHECKED = "（接法照腳位比過）";
  */
 const SPARSE_PAGE = "（這一頁有一版的字讀不到）";
 const PIN_CHECKED_WORDS = "這段字不是位號，也不是任何一條線的線名（例如料號、備註）。這一頁兩版都照零件腳位讀得出來，接法已經一支一支比過，這段字不影響接法，列出來讓你知道，不用判定。";
-const PIN_CHECKED_DRAWING = "線或符號畫法不同。這一頁兩版都照零件腳位讀得出來，接法已經一支一支比過，有接錯會另外列出；這裡不影響接法，列出來讓你知道，不用判定。";
 /**
  * 以接法為準 (2026-12-02, owner: 「我不要那麼多大量要我自己判讀的…找找看有沒有什麼特別的方式」; schematics are compared as
  * netlists, not as pictures): on a page whose pins both drawings read, every pin of the parts both have is compared one by
@@ -1750,6 +1759,7 @@ function keepCircuitFindingCategories<T extends CircuitLocalFinding>(findings: r
 
 function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const counts = { changed: 0, removed: 0, added: 0, moved: 0, graphic: 0 };
+  let hidden = 0;
   const findings: Array<CircuitLocalFinding & { rank: number; own: boolean }> = [];
   const others: CircuitContentChange[] = [], frames: CircuitContentChange[] = [], aliases: CircuitContentChange[] = [], values: CircuitContentChange[] = [];
   const view = pinView(diff, cross);
@@ -1801,9 +1811,10 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       suggestion: "放大兩邊的框，比對線段、接點和符號。",
       officialBox: region.unregistered && !region.base ? null : region.baseBox ?? region.box,
       workingBox: region.unregistered && !region.work ? null : region.box };
-    // The pins decide the wiring here: for reference, nothing to judge. One drawing's words are lines: the page is looked
-    // at once as a whole (判讀有問題), not spot by spot again.
-    if (decide?.drawing(finding.officialBox, finding.workingBox)) findings.push({ ...quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING), rank: 7, own: false });
+    // The pins were compared one by one: lines drawn another way are not listed (owner 2026-12-02), and beside a part only
+    // one drawing has, that part is listed itself. One drawing's words are lines: the page is looked at once as a whole
+    // (判讀有問題), not spot by spot again.
+    if (decide) hidden++;
     else if (!sparse) { counts.graphic++; findings.push(finding); }
   }
   if (others.length) {
@@ -1841,7 +1852,7 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   findings.sort((left, right) => left.rank - right.rank);
   const listed = divideCircuitFindings(findings.map(({ rank: _rank, own: _own, ...finding }) => finding), limit);
   return { ...listed, common: 0,
-    own: findings.filter(item => item.own).length, counts };
+    own: findings.filter(item => item.own).length, counts, ...(hidden ? { hidden } : {}) };
 }
 
 /**
@@ -1851,17 +1862,30 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
  */
 export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const diff = withoutPartAttributes(read);
-  const summary = summarizeComparedPage(diff, common, limit, cross);
+  const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0);
+  const summary: CircuitLocalSummary = hidden ? { ...compared, hidden } : compared;
   // Checks of the drawing being checked that do not depend on what changed: the company power symbol, differential pairs
   // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01).
   const standard = [...readingFinding(diff), ...sparseFinding(diff), ...powerSymbolFindings(diff), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
   const linked = sheetLinkFindings(diff, cross);
-  if (!standard.length && !linked.length) return summary;
+  if (!standard.length && !linked.length) return passedPage(diff, summary);
   // Listed first, whatever the reference draws there: the company standard applies to the drawing being checked.
   const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding)), references = summary.findings.filter(isCircuitReferenceFinding);
   const listed = divideCircuitFindings([...standard, ...own, ...linked, ...references], limit, [...standard.slice(0, 1), ...linked.slice(0, 1)]);
   return { ...summary, own: summary.own + standard.length, findings: listed.findings,
     additionalFindings: [...listed.additionalFindings, ...summary.additionalFindings], omitted: summary.omitted + listed.omitted };
+}
+
+/**
+ * 過關 (owner 2026-12-02: 「如果他只是位置不一樣，不用顯示就當作他是過關，還有如果他只是線條不太一樣，你也不用再報」): the two pages
+ * do not paint the same pixels, nothing is listed, and what differs is all of a kind that is not compared (words that only
+ * changed place, lines the pins verified or a point off, construction words, specks). Only pages laid over each other in
+ * place: a redrawn sheet or another sheet size keeps saying what could not be compared.
+ */
+function passedPage(diff: CircuitLocalPageDiff, summary: CircuitLocalSummary): CircuitLocalSummary {
+  const explained = (summary.hidden ?? 0) > 0 || Boolean(diff.fullPaint?.nudged);
+  const inPlace = diff.graphicsComparable && !diff.redrawn && !diff.sizeChanged;
+  return inPlace && explained && diff.fullPaint?.state === "different" && !summary.findings.length && !summary.additionalFindings.length ? { ...summary, passed: true } : summary;
 }
 
 /**
@@ -1882,8 +1906,9 @@ function withoutPartAttributes(diff: CircuitLocalPageDiff): CircuitLocalPageDiff
   // A speck under about a point each way is the renderer's, not a drawing difference (nine such boxes, some half a point
   // across, on one page of the user's riser sheet in the cross-check with another AI, 2026-12-02).
   const regions = diff.regions.filter(region => Math.max(region.box.width, region.box.height) >= SPECK);
+  const leftOut = diff.textChanges.filter(onlyAttributes).length + (diff.regions.length - regions.length) + ((diff.contentChanges?.length ?? 0) - (contentChanges?.length ?? 0));
   return textChanges.length === diff.textChanges.length && textChanges.every((change, index) => change === diff.textChanges[index]) && contentChanges?.length === diff.contentChanges?.length && regions.length === diff.regions.length
-    ? diff : { ...diff, textChanges, regions, ...(movedText.length ? { movedText } : {}), ...(contentChanges ? { contentChanges } : {}) };
+    ? diff : { ...diff, textChanges, regions, ...(movedText.length ? { movedText } : {}), ...(contentChanges ? { contentChanges } : {}), ...(leftOut ? { leftOut } : {}) };
 }
 
 /**
@@ -2206,23 +2231,20 @@ function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommon
       location: describeCircuitDiffPlace(region.box), officialEvidence: "此區與比對版的影像不同", workingEvidence: "此區與基準版的影像不同",
       suggestion: "放大框內筆畫，確認是否改了符號、接點或標示。", officialBox: region.baseBox ?? region.box, workingBox: region.box,
     }));
-    // Where the pins decide the wiring, an image difference is for reference only.
-    const quietImage = (finding: CircuitLocalFinding) => decide?.drawing(finding.officialBox, finding.workingBox) ? quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING) : null;
-    const quietImages = shown.flatMap(finding => { const quiet = quietImage(finding); return quiet ? [quiet] : []; });
-    const appearance = shown.filter(finding => !quietImage(finding));
+    // Where the pins were compared one by one, paint that differs is not listed.
+    const appearance = decide ? [] : shown;
+    const hidden = (summary.hidden ?? 0) + shown.length - appearance.length;
     const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding));
-    const references = [...summary.findings.filter(isCircuitReferenceFinding), ...quietImages];
+    const references = summary.findings.filter(isCircuitReferenceFinding);
     // Reserve room for the first visual warning even when text changes fill the list.
     const offset = Math.min(own.length, Math.max(0, limit - 1));
     const findings = [...own.slice(0, offset), ...appearance, ...own.slice(offset), ...references];
     const listed = divideCircuitFindings(findings, limit, appearance.slice(0, 1));
-    return { ...summary, counts: { ...summary.counts, graphic: summary.counts.graphic + appearance.length },
+    return { ...summary, counts: { ...summary.counts, graphic: summary.counts.graphic + appearance.length }, ...(hidden ? { hidden } : {}),
       own: summary.own + appearance.length, findings: listed.findings,
       additionalFindings: [...listed.additionalFindings, ...summary.additionalFindings], omitted: summary.omitted + listed.omitted };
   }
-  const summary = summarizeDrawingChanges(diff, common, limit, cross);
-  const nudged = summary.findings.length ? null : nudgedPaintFinding(diff);
-  return nudged ? { ...summary, findings: [nudged], common: summary.common + 1 } : summary;
+  return summarizeDrawingChanges(diff, common, limit, cross);
 }
 
 function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitCommonChanges | null | undefined, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
@@ -2338,8 +2360,9 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   const pinWords = pinNamesFinding(pinNames);
   if (pinWords) findings.push({ ...pinWords, shared: true });
   for (const entry of extraPrints.values()) findings.push({ ...extraPrintFinding(entry), rank: 6, shared: true });
-  const moved = movedTextFinding(diff);
-  if (moved) { counts.moved += movedWords(diff).length; findings.push({ ...moved, shared: true }); }
+  // Words that only changed place, lines a point off and the frame a shifted sheet left behind are not listed at all.
+  counts.moved += movedWords(diff).length;
+  let hidden = (diff.movedText?.length ?? 0) + nudged.length + frameRegions.length;
   if (marks.length) {
     const box = boundsOf(marks.map(region => region.box));
     findings.push({ rank: 6, shared: true, category: "connectivity", priority: "low", certainty: "unclear", location: box ? describeCircuitDiffPlace(box) : "這一頁",
@@ -2347,23 +2370,10 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       officialEvidence: marks.some(region => region.base) ? "基準版這裡有彩色的框線或註記" : "基準版這裡沒有", workingEvidence: marks.some(region => region.work) ? "比對版這裡有彩色的框線或註記（例如虛線框）" : "比對版這裡沒有",
       suggestion: "不一樣的只有彩色的線（通常是有人畫上去的虛線框或標記），電路本身的線都一樣。", officialBox: box && pad(box, 0.004), workingBox: box && pad(box, 0.004) });
   }
-  if (nudged.length) {
-    const box = boundsOf(nudged.map(region => region.box));
-    findings.push({ rank: 6, shared: true, category: "connectivity", priority: "low", certainty: "unclear", location: box ? describeCircuitDiffPlace(box) : "這一頁",
-      title: clip(`${CIRCUIT_FOR_REFERENCE}${nudged.length} 處符號或線只差一點點位置，形狀一樣（不到一支腳的距離）`, 280),
-      officialEvidence: "基準版的位置", workingEvidence: "比對版同樣的符號或線，往旁邊偏了一點點",
-      suggestion: "同樣的符號或線只偏了不到 1.5 點（一支腳的距離是 7.2 點），接不到別的腳，通常是圖庫符號的位置不同。需要時放大看一眼。", officialBox: box && pad(box, 0.004), workingBox: box && pad(box, 0.004) });
-  }
-  if (frameRegions.length) {
-    findings.push({ rank: 6, shared: true, category: "connectivity", priority: "low", certainty: "unclear", location: "圖框",
-      title: clip(`${CIRCUIT_NOT_AN_ERROR}整頁內容和圖框的相對位置不一樣（圖框沒動、內容整片平移，${frameRegions.length} 處框線）`, 280),
-      officialEvidence: "基準版的圖框位置", workingEvidence: "比對版的內容整片移了一點，圖框沒有跟著移",
-      suggestion: "整頁的線路一起平移了一點，只有圖框（外框、格線字）留在原地，所以框線看起來不一樣。電路內容已經對齊比過。", officialBox: null, workingBox: null });
-  }
-  // The lines of a block whose words moved together are that block's, moved or redrawn with it: one reference line each.
+  // The lines of a block whose words moved together are that block's, moved or redrawn with it: left out with its words.
   const blocks = movedBlocks(diff.movedText ?? []), blockLines = blocks.map(() => [] as CircuitGraphicRegion[]);
   const looseRegions = grouping.regions.filter(region => { const at = blocks.findIndex(block => inBlock(block, region)); if (at < 0) return true; blockLines[at].push(region); return false; });
-  blocks.forEach((block, index) => { if (blockLines[index].length) findings.push({ ...movedBlockFinding(block, blockLines[index]), rank: 6, shared: true }); });
+  for (const blockLine of blockLines) hidden += blockLine.length;
   // Drawing differences side by side are one place to look at, said once with how many spots it has.
   const clusters: Array<{ box: CircuitCropRect; regions: CircuitGraphicRegion[] }> = [];
   for (const region of looseRegions) {
@@ -2381,10 +2391,10 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       officialEvidence: region.base ? "基準版這裡多了一些線或圖形（看框起來的地方）" : "基準版這裡沒有這些線",
       workingEvidence: region.work ? "比對版這裡多了一些線或圖形（看框起來的地方）" : "比對版這裡沒有這些線",
       suggestion: region.faint ? "兩版這裡只差一點點，可能是多了或少了一個接點，或線長了、短了一點。請放大兩版看清楚。" : "字沒變，但線、接點或符號畫得不一樣。請把兩版放大，看線是不是接到一樣的地方。", officialBox, workingBox: box };
-    // The pins decide the wiring here: for reference, nothing to judge. One drawing's words are lines (a picture of the
-    // words): the page is looked at once as a whole (判讀有問題), not compared again here spot by spot (owner 2026-12-02:
-    // 「有的是只有圖有的是只有文字，你就不要給我重複比對」).
-    if (decide?.drawing(region.base ? officialBox : null, region.work ? box : null)) findings.push({ ...quieted(finding, PIN_CHECKED, PIN_CHECKED_DRAWING), rank: 6, shared: true });
+    // The pins were compared one by one: lines drawn another way are not listed (owner 2026-12-02), and beside a part only
+    // one drawing has, that part is listed itself. One drawing's words are lines (a picture of the words): the page is
+    // looked at once as a whole (判讀有問題), not compared again spot by spot (「你就不要給我重複比對」).
+    if (decide) hidden += members.length;
     else if (!sparse) { counts.graphic++; findings.push(finding); }
   }
   if (titleChanges.length || titleRegions.length) {
@@ -2411,7 +2421,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   merged.sort((left, right) => left.rank - right.rank);
   const listed = divideCircuitFindings(merged.map(({ rank: _rank, shared: _shared, ...finding }) => finding), limit);
   return { ...listed,
-    common: merged.filter(item => item.shared).length, own: merged.filter(item => !item.shared).length, counts };
+    common: merged.filter(item => item.shared).length, own: merged.filter(item => !item.shared).length, counts, ...(hidden ? { hidden } : {}) };
 }
 
 /**
@@ -2426,20 +2436,6 @@ function pinNamesFinding(changes: readonly CircuitTextChange[]): (CircuitLocalFi
     officialEvidence: clip(changes.filter(change => change.before).map(change => collapse(change.before!.str)).join("、") || "—", 1900),
     workingEvidence: clip(changes.filter(change => change.after).map(change => collapse(change.after!.str)).join("、") || "—", 1900),
     suggestion: "這些是零件符號上印的腳位名稱或腳號（IO、GND、K、1 這類），兩版用的符號寫法不同，不影響接線；符號的線畫得不一樣會另外列出。", officialBox: null, workingBox: null };
-}
-
-/**
- * Words that only changed place: one line, not an error, with nothing boxed (owner 2026-12-02: 「文字比對你只需要比對他寫
- * 的對不對？不需要給我去比他的位置」). It also says why the two pages do not paint the same pixels.
- */
-function movedTextFinding(diff: CircuitLocalPageDiff): (CircuitLocalFinding & { rank: number }) | null {
-  const moved = movedWords(diff);
-  if (!moved.length) return null;
-  const sample = [...new Set(moved)];
-  return { rank: 8, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
-    title: `${CIRCUIT_NOT_AN_ERROR}${moved.length} 段字內容一樣，只是位置不同（文字只比內容，不比位置）`,
-    officialEvidence: "基準版這些字的內容和比對版一樣。", workingEvidence: clip(`比對版有 ${moved.length} 段字放在別的位置，內容一樣：${sample.slice(0, 20).join("、")}${sample.length > 20 ? "…" : ""}`, 1900),
-    suggestion: "文字只比寫的內容對不對，不比放在哪裡。字放的位置不同不是錯；線如果畫得不一樣，會另外列出。", officialBox: null, workingBox: null };
 }
 
 /** The strings of the checked drawing that only changed place. */
@@ -2475,32 +2471,6 @@ const inBlock = (block: { base: CircuitCropRect | null; work: CircuitCropRect | 
   if (!area) return false;
   return [region.box, region.baseBox].some(box => box && (inside(area, { x: box.x + box.width / 2, y: box.y + box.height / 2 }) || overlapOf(area, box) >= 0.25 * box.width * box.height));
 };
-/** The lines of one block whose words moved: one reference line, boxed at the block on each side (2026-11-25, as for redrawn sheets). */
-function movedBlockFinding(block: { base: CircuitCropRect | null; work: CircuitCropRect | null }, regions: readonly CircuitGraphicRegion[]): CircuitLocalFinding {
-  const officialBox = boundsOf([...(block.base ? [block.base] : []), ...regions.filter(region => region.base).map(region => region.baseBox ?? region.box)]);
-  const workingBox = boundsOf([...(block.work ? [block.work] : []), ...regions.filter(region => region.work).map(region => region.box)]);
-  return { category: "connectivity", priority: "low", certainty: "unclear", location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
-    title: `${CIRCUIT_FOR_REFERENCE}這一塊整塊搬到別的位置或重畫，線跟著不一樣（${regions.length} 處；字的內容照字比過）`,
-    officialEvidence: "基準版這一塊的線和字在框起來的地方。", workingEvidence: "比對版同一塊放在框起來的地方，線跟著搬或重畫。",
-    suggestion: "這一塊整塊換了位置，所以線在兩版不同的地方。字的內容已經照字比過（不比位置），只在一邊的字另外列出；要確認接線時，把兩版這一塊放大對照。",
-    officialBox: officialBox && pad(officialBox, 0.004), workingBox: workingBox && pad(workingBox, 0.004) };
-}
-
-/**
- * Two pages that do not paint the same pixels, with nothing to list: what differs lies on the words (compared by content)
- * or is a pixel's offset or a faint colour change of the lines (compareFullPaint `nudged`). Said once, not an error,
- * nothing boxed, so the page is not left as 「尚未定位差異」.
- */
-function nudgedPaintFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding | null {
-  const nudged = diff.fullPaint?.state === "different" ? diff.fullPaint.nudged : undefined;
-  if (!nudged) return null;
-  return { category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
-    // One wording whichever it was: which tiny spots land on a word can change from one drawing of the page to the next.
-    title: `${CIRCUIT_NOT_AN_ERROR}字的內容、線和符號都一樣，只差不到一個點的位置或很淡的顏色`,
-    officialEvidence: "基準版這一頁的內容和比對版一樣。", workingEvidence: nudged === "words" ? "比對版的字或線放的位置差一點點，內容一樣。" : "比對版的線差不到一個點，或顏色淡一點點。",
-    suggestion: "兩版整頁畫出來的點不完全一樣，但字的內容、線和符號都比過，沒有不同。", officialBox: null, workingBox: null };
-}
-
 /** A pin name or number printed on a symbol (IO, GND, K, A, 12): part of a symbol, never a word of a note. */
 const PIN_WORD = /^(IO\d*|GND|NC|VCC|VDD|VSS|K|A|G|S|D|B|C|E|IN|OUT|EN|PG|FB|SW|LX|BST|VIN|VOUT|[1-9]\d?)$/;
 /**

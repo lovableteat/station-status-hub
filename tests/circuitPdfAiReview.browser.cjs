@@ -348,18 +348,16 @@ async function runMovedBlock(browser,origin,width) {
     await press(chip(2));
     await dialog.getByRole('heading',resultHeading(2,2)).waitFor();
     const titles=(await dialog.locator('.circuit-pdf-ai-finding summary').allInnerTexts()).map(text=>text.trim());
-    assert.equal(titles.length,4,titles.join(' | '));
+    assert.equal(titles.length,2,titles.join(' | '));
     assert.ok(titles.some(title=>/^參考（不是錯誤）[\s\S]*R1 不算錯的地方[\s\S]*標題欄不一樣（公司、作者、日期等 1 處）/.test(title)),titles.join(' | '));
     // 2026-12-02: a part-like word rewritten in place is filed under 位號 (C1); with no part pins read on it (it could be a pin
     // name) it is 必須檢查 — 必須馬上修正 needs both drawings to read it as a part's (位號改了).
     assert.ok(titles.some(title=>/^必須檢查[\s\S]*C1 位號（location）[\s\S]*字改了：R910 → R920/.test(title)),titles.join(' | '));
-    // Owner 2026-12-02 (「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」): the block's words are compared by content,
-    // so the 16 that moved are one line that is not an error, and its lines one reference line boxed at the block.
-    assert.ok(titles.some(title=>/^參考（不是錯誤）[\s\S]*R1 不算錯的地方[\s\S]*16 段字內容一樣，只是位置不同（文字只比內容，不比位置）/.test(title)),titles.join(' | '));
-    assert.ok(titles.some(title=>/^參考（不是錯誤）[\s\S]*R1 不算錯的地方[\s\S]*這一塊整塊搬到別的位置或重畫，線跟著不一樣/.test(title)),titles.join(' | '));
-    assert.ok(!titles.some(title=>/搬走或重畫了|換了位置：|段字的位置不一樣/.test(title)),titles.join(' | '));
+    // Owner 2026-12-02 (「如果他只是位置不一樣，不用顯示就當作他是過關，還有如果他只是線條不太一樣，你也不用再報」): the block's 16
+    // words that only moved and the lines that moved with them are not listed at all.
+    assert.ok(!titles.some(title=>/搬走或重畫|搬到別的位置|換了位置|位置不同|段字的位置不一樣/.test(title)),titles.join(' | '));
     // The summary counts only the rename and says what is listed apart.
-    assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/這一頁有 1 個地方不一樣（字改了 1 個）。另外 3 項只是參考或不算錯/);
+    assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/這一頁有 1 個地方不一樣（字改了 1 個）。另外 1 項只是參考或不算錯/);
     await dialog.locator('.circuit-pdf-ai-annotation-box').first().waitFor();
     assert.deepEqual(await tagsApart(dialog),[]);
     await page.screenshot({path:path.join(evidence,`moved-block-${width}.png`)});
@@ -370,7 +368,7 @@ async function runMovedBlock(browser,origin,width) {
     await page.screenshot({path:path.join(evidence,`moved-block-zoom-${width}.png`)});
     await page.keyboard.press('Escape');
     assert.deepEqual(errors,[]);
-    return {width,checks:['a moved block is compared by content: its moved words one 不算錯 line, its lines one reference line','a rename beside it stays its own finding','no two tags cover each other']};
+    return {width,checks:['a moved block is compared by content: its moved words and the lines moved with them are not listed','a rename beside it stays its own finding','no two tags cover each other']};
   } finally { await context.close(); }
 }
 
@@ -474,17 +472,16 @@ async function runTerminalLabels(browser,origin,width) {
       assert.ok(item?.officialBox&&item?.workingBox,JSON.stringify(actionable.map(item=>item.title)));
       assert.equal(item.certainty,'unclear');
     }
-    // Owner 2026-12-02 (「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」): the pin number 101 that only moved is
-    // the same words, not compared by place: said once as not an error, nothing to judge.
-    assert.ok(!actionable.some(item=>/101/.test(item.title)),JSON.stringify(actionable.map(item=>item.title)));
-    assert.ok(report.findings.some(item=>/^不算錯：\d+ 段字內容一樣，只是位置不同/.test(item.title)&&item.workingEvidence.includes('101')),JSON.stringify(report.findings.map(item=>item.title)));
+    // Owner 2026-12-02 (「如果他只是位置不一樣，不用顯示就當作他是過關」): the pin number 101 that only moved is the same words,
+    // not compared by place and not listed anywhere.
+    assert.ok(!report.findings.some(item=>/101|位置不同/.test(item.title)),JSON.stringify(report.findings.map(item=>item.title)));
     assert.ok(actionable.some(item=>item.officialEvidence.includes('K12')&&item.workingEvidence.includes('K1')),JSON.stringify(actionable.map(item=>item.title)));
     const marker=dialog.getByRole('button',{name:/^比對版 F\d+：同一位置的標示互換：13 → 14$/});
     await marker.scrollIntoViewIfNeeded();
     await page.screenshot({path:path.join(evidence,`terminal-swap-${width}.png`)});
     await marker.locator('span').first().click();
     await dialog.locator('.circuit-pdf-ai-finding[open]').filter({hasText:'同一位置的標示互換：13 → 14'}).waitFor();
-    return {width,checks:['real PDF.js separate K1 plus terminal 2 stays distinct from K12','13/14 exchange flagged and boxed; 101 that only moved is not compared by place','tapping the swapped terminal opens the correct finding']};
+    return {width,checks:['real PDF.js separate K1 plus terminal 2 stays distinct from K12','13/14 exchange flagged and boxed; 101 that only moved is not listed','tapping the swapped terminal opens the correct finding']};
   } finally { await context.close(); }
 }
 

@@ -391,9 +391,12 @@ test("where both drawings are read by their pins, a word that is no Ref Des or l
   const summary = local.summarizeCircuitLocalDiff(pinPage(base, work, k, { textChanges, regions }), null, 40, null);
   const titles = summary.findings.map(finding => finding.title);
   assert.ok(titles.includes("參考：字改了：QMX4410NV-GP → QMX4410NV_REV2_B（接法照腳位比過）"), titles.join(" | "));
-  assert.ok(titles.includes("參考：這裡的線或符號不一樣（接法照腳位比過）"), titles.join(" | "));
+  // Lines drawn another way where the pins compared the wiring are not listed (owner 2026-12-02: 「如果他只是線條不太一樣，
+  // 你也不用再報」), only counted as left out.
+  assert.ok(!titles.includes("參考：這裡的線或符號不一樣（接法照腳位比過）"), titles.join(" | "));
+  assert.equal(summary.hidden, 2);
   assert.ok(titles.includes("比對版多了：R77"), "a Ref Des is still compared");
-  assert.ok(titles.includes("這裡的線或符號不一樣"), "beside a part only one drawing has, a drawing difference stays to check");
+  assert.ok(!titles.some(title => /線或符號/.test(title)), "beside a part only one drawing has, the part itself is listed, not its lines again");
   for (const title of titles.filter(title => title.endsWith("（接法照腳位比過）"))) assert.ok(local.isCircuitReferenceFinding({ title }) && local.isCircuitPinExplainedFinding({ title }));
   // The pins could not decide (the page read too poorly): everything is listed to check as before.
   const unread = local.summarizeCircuitLocalDiff({ ...pinPage(base, work, k, { textChanges, regions }), netlists: undefined, pins: undefined }, null, 40, null);
@@ -409,7 +412,7 @@ test("pin numbers that only moved are not compared by place, whether the pins we
   for (const page of [pinPage(base, work, k, { textChanges: moved }), { ...pinPage(base, work, k, { textChanges: moved }), netlists: undefined, pins: undefined }]) {
     const titles = local.summarizeCircuitLocalDiff(page, null, 40, null).findings.map(finding => finding.title);
     assert.deepEqual(plain(titles.filter(title => /腳號|數字標示|換了位置/.test(title))), [], titles.join(" | "));
-    assert.ok(titles.includes("不算錯：4 段字內容一樣，只是位置不同（文字只比內容，不比位置）"), titles.join(" | "));
+    assert.ok(!titles.some(title => /位置不同/.test(title)), titles.join(" | "));
   }
   // Two pin numbers exchanged at the same pins: what is printed at each pin changed, still listed with both places boxed.
   const swapped = [{ kind: "changed", checkPlacement: "swap", before: word("1", 0.1, 0.8), after: word("2", 0.1, 0.8) }, { kind: "changed", checkPlacement: "swap", before: word("2", 0.1, 0.82), after: word("1", 0.1, 0.82) }];
@@ -428,12 +431,23 @@ test("a page the pins decided is stored and read back: a check says 沒有不同
     regions: [{ box: { x: 0.3, y: 0.55, width: 0.03, height: 0.02 }, base: true, work: true }] }));
   assert.ok(quiet, "the record is valid");
   const connectivity = quiet.checks.find(check => check.category === "connectivity");
-  assert.equal(connectivity.state, "unverifiable");
-  assert.match(connectivity.note, /每支腳接到哪裡都比過，沒有不同。畫法不同的 1 處只列參考，不用判定/);
+  // The line drawn another way is not listed (method 20), so nothing of this kind is: 沒有不同.
+  assert.equal(connectivity.state, "no-visible-issue");
+  assert.match(connectivity.note, /每支腳接到哪裡都比過，沒有不同。$/);
+  assert.ok(!quiet.findings.some(finding => /線或符號/.test(finding.title)));
   assert.ok(quiet.findings.every(finding => local.isCircuitReferenceFinding(finding)));
   // Nothing of a kind listed at all: 沒有不同.
   const clean = store(pinPage(base, work, k, { fullPaint: { state: "equal", width: 800, height: 600 } }));
   assert.ok(clean); assert.equal(clean.checks.find(check => check.category === "connectivity").state, "no-visible-issue");
+  // Only a line drawn another way where the pins compared the wiring, and a word that moved: the page passes and reads 兩版相同.
+  const passed = store(pinPage(base, work, k, { fullPaint: { state: "different", width: 800, height: 600 }, regions: [{ box: { x: 0.3, y: 0.55, width: 0.03, height: 0.02 }, base: true, work: true }],
+    textChanges: [{ kind: "moved", before: word("NOTE_A", 0.1, 0.9), after: word("NOTE_A", 0.5, 0.9) }] }));
+  assert.ok(passed, "the record is valid");
+  assert.deepEqual(plain(passed.findings), []);
+  assert.equal(passed.local.passed, true); assert.equal(passed.local.identical, true); assert.equal(passed.local.fullPaint, "different");
+  assert.equal(review.isCircuitReportIdentical(passed), true);
+  assert.ok(passed.checks.every(check => check.state === "no-visible-issue"));
+  assert.match(passed.summary, /兩版內容相同：字只是位置不同、線只是畫法不同的地方不列出/);
 });
 
 test("a drawing that reads far fewer words than the other is said once, not every word of the other listed as missing", () => {

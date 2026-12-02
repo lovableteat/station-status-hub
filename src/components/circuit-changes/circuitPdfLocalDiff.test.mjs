@@ -97,14 +97,13 @@ test("the findings of a page say what changed and where, most telling first, wit
       { kind: "removed", before: item("TP7", 0.7, 0.7) }, { kind: "added", after: item("R99", 0.8, 0.1) }],
     regions: [{ box: { x: 0.6, y: 0.6, width: 0.1, height: 0.02 }, base: false, work: true }] };
   const summary = k.summarizeCircuitLocalDiff(diff);
-  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99", "這裡的線或符號不一樣", "不算錯：1 段字內容一樣，只是位置不同（文字只比內容，不比位置）"]);
-  // A string that only moved is the same words elsewhere: the words are compared by content (owner 2026-12-02), one line
-  // that is not an error, never counted and never boxed.
+  assert.deepEqual(plain(summary.findings.map(finding => finding.title)), ["字改了：USB_DP → USB_D_P", "比對版少了：TP7", "比對版多了：R99", "這裡的線或符號不一樣"]);
+  // A string that only moved is the same words elsewhere: not listed at all (owner 2026-12-02: 「如果他只是位置不一樣，不用
+  // 顯示就當作他是過關」); the summary only counts that it was left out.
   assert.equal(summary.own, 4);
-  assert.equal(k.isCircuitReferenceFinding(summary.findings[4]), true);
-  assert.equal(summary.findings[4].officialBox, null); assert.equal(summary.findings[4].workingBox, null);
-  assert.match(summary.findings[4].workingEvidence, /C5/);
-  assert.deepEqual(plain(summary.findings.map(finding => finding.category)), ["net-name", "label-name", "label-name", "connectivity", "label-name"]);
+  assert.equal(summary.hidden, 1);
+  assert.equal(summary.passed, undefined, "a page with real differences does not pass");
+  assert.deepEqual(plain(summary.findings.map(finding => finding.category)), ["net-name", "label-name", "label-name", "connectivity"]);
   assert.deepEqual(plain(summary.counts), { changed: 1, removed: 1, added: 1, moved: 1, graphic: 1 });
   assert.equal(summary.findings[0].location, "左上（橫 33%、直 21%）");
   assert.equal(summary.findings[1].workingBox, null);
@@ -277,7 +276,7 @@ function pageDiff(k, before, after, regions = []) {
     contents: k.diffCircuitPageContents(before, after).contents, pages: { base: 13, work: 13 } };
 }
 
-test("a block of the sheet moved elsewhere is not compared by place: a part it lost and a rename stay findings, its lines one reference line", () => {
+test("a block of the sheet moved elsewhere is not compared by place: a part it lost and a rename stay findings; moved alone, the page passes", () => {
   // Owner 2026-12-02 (「文字比對你只需要比對他寫的對不對？不需要給我去比他的位置」): the words are compared by content, so a
   // moved block is no 「這一塊整個搬走或重畫了」 line any more; its words that moved are one line that is not an error.
   const k = service();
@@ -291,22 +290,23 @@ test("a block of the sheet moved elsewhere is not compared by place: a part it l
   assert.ok(titles.includes("字改了：C1306 → C1316"), titles.join(" | "));
   assert.ok(titles.includes("比對版少了：U7"), titles.join(" | "));
   assert.equal(titles.some(title => /搬走或重畫|換了位置|畫的次數不一樣|腳號|^這裡的線/.test(title)), false, titles.join(" | "));
-  const moved = summary.findings.find(finding => /^不算錯：\d+ 段字內容一樣，只是位置不同/.test(finding.title));
-  assert.ok(moved && !moved.officialBox && !moved.workingBox, titles.join(" | "));
-  // The block's lines moved with its words: one reference line, boxed where the block is on each side.
-  const block = summary.findings.find(finding => finding.title === "參考：這一塊整塊搬到別的位置或重畫，線跟著不一樣（1 處；字的內容照字比過）");
-  assert.ok(block, titles.join(" | "));
-  assert.ok(block.officialBox.y < 0.06 && block.officialBox.y + block.officialBox.height > 0.36, JSON.stringify(block.officialBox));
-  assert.ok(block.workingBox.y < 0.06 && block.workingBox.x < 0.7, JSON.stringify(block.workingBox));
+  // The block's words that moved and the lines that moved with them are not listed (owner 2026-12-02: 「如果他只是位置不
+  // 一樣，不用顯示就當作他是過關，還有如果他只是線條不太一樣，你也不用再報」); only what really differs is.
+  assert.deepEqual(plain(titles), ["字改了：C1306 → C1316", "比對版少了：U7"]);
+  assert.ok(summary.hidden >= 15, "the 14 moved pin names and the block's lines are counted as left out");
   assert.equal(summary.own, 2, titles.join(" | "));
-  // Nothing missing: only the rename, and the words that moved said once.
+  // Nothing missing: only the rename.
   const same = movedBlockPage({ dropPart: false });
   const clean = k.summarizeCircuitLocalDiff(pageDiff(k, same.before, same.after));
-  const cleanTitles = plain(clean.findings.map(finding => finding.title));
-  assert.equal(cleanTitles[0], "字改了：C1306 → C1316");
-  assert.match(cleanTitles[1], /^不算錯：\d+ 段字內容一樣，只是位置不同（文字只比內容，不比位置）$/);
-  assert.equal(cleanTitles.length, 2, cleanTitles.join(" | "));
+  assert.deepEqual(plain(clean.findings.map(finding => finding.title)), ["字改了：C1306 → C1316"]);
   assert.equal(clean.own, 1, "only the rename counts");
+  // The block only moved, nothing else: nothing is listed and the page passes, though its pixels differ.
+  const onlyMoved = movedBlockPage({ dropPart: false });
+  const moved = k.summarizeCircuitLocalDiff({ ...pageDiff(k, onlyMoved.before, onlyMoved.after.map(entry => entry.str === "C1316" ? { ...entry, str: "C1306" } : entry), [{ box: { x: 0.68, y: 0.05, width: 0.16, height: 0.4 }, base: true, work: true }]), fullPaint: { state: "different", width: 800, height: 600 } });
+  assert.deepEqual(plain(moved.findings), []);
+  assert.equal(moved.passed, true);
+  // Pixels that differ with nothing left out to explain them never pass.
+  assert.equal(k.summarizeCircuitLocalDiff({ textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [], fullPaint: { state: "different", width: 800, height: 600 } }).passed, undefined);
 });
 
 test("edits spread over the sheet, or only a few close together, stay one finding each", () => {
