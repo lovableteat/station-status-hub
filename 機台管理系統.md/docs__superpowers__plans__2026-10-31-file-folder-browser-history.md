@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-31-file-folder-browser-history.md`；程式參考基準：`c13ff0d03b334753d0d5d12026332c4bdf447120`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-31-file-folder-browser-history.md`；程式參考基準：`29a101030d715e96acd62f7bf51a678eabf590f7`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 檔案資料夾返回紀錄修正
 
