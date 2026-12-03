@@ -242,7 +242,8 @@ test("the input page reads as a checklist: one tool row, numbered steps and a pi
   assert.match(inputs, /className="comparison-slot-pick"[^>]*onClick=\{\(\) => pickSlot\(role\.key\)\}/);
   assert.match(inputs, /input\.accept = INPUT_ROLE_ACCEPT\[role\];/);
   assert.match(inputs, /dropped\.hasDirectory \? loadFolder\(list\) : addFiles\(list\)/, "a folder replaces the version, loose files are added to it");
-  assert.match(inputs, /onChange\(addRevisionFiles\(value, list\)\)/);
+  assert.match(inputs, /changeFiles\(addRevisionFiles\(value, list\)\)/);
+  assert.match(inputs, /onChange\(latest => latest.files === sourceFiles/);
   assert.match(inputs, /版本名稱（可改）/);
   assert.match(files, /export function addRevisionFiles/);
   assert.doesNotMatch(files, /每個版本最多選取 1000 個檔案/, "unrelated files in a folder no longer block the run");

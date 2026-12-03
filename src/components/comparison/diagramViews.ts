@@ -3,6 +3,7 @@ import type { Artifact } from "./types";
 import type { DiagramKind } from "./diagramZoom";
 
 export interface DiagramViews {
+  title: string;
   compact: string;
   expanded: string;
   internalCount: number;
@@ -11,12 +12,35 @@ export interface DiagramViews {
   legend: string[];
 }
 
+/** Earlier A diagrams omitted links. Use only the saved A model and its own physical-page index. */
+export function legacyDiagramPages(index?: Artifact, tree?: Record<string, unknown>, map?: Record<string, unknown>): Map<string, number> {
+  const pages = new Map<string, number>();
+  if (!index || index.bytes.byteLength > 32 * 1024 * 1024) return pages;
+  try {
+    const physical = JSON.parse(new TextDecoder().decode(index.bytes))?.page_map;
+    if (!physical || typeof physical !== "object") return pages;
+    const add = (key: string, logical: unknown) => {
+      if (typeof logical !== "number" && typeof logical !== "string") return;
+      const page = physical[logical];
+      if (Number.isSafeInteger(page) && page > 0 && page <= 10000 && !pages.has(key)) pages.set(key, page);
+    };
+    if (Array.isArray(tree?.edges)) for (const edge of tree.edges) {
+      if (typeof edge?.conv === "string" && typeof edge.rail_out === "string") add(["conv", edge.conv, edge.rail_out].join("|"), edge.page);
+    }
+    if (map?.devices && typeof map.devices === "object") for (const [ref, device] of Object.entries(map.devices)) {
+      if (device && typeof device === "object" && "page" in device) add(ref, device.page);
+    }
+  } catch { /* An old or unreadable annotation index provides no verifiable page. */ }
+  return pages;
+}
+
 /** Keep engine diagrams as inert SVG; React provides every interactive action. */
-export function readDiagramViews(artifact?: Artifact, schematicName?: string, kind: DiagramKind = "power"): DiagramViews {
-  const views: DiagramViews = { compact: "", expanded: "", internalCount: 0, notes: [], instructions: [], legend: [] };
+export function readDiagramViews(artifact?: Artifact, schematicName?: string, kind: DiagramKind = "power", legacyPages?: Map<string, number>): DiagramViews {
+  const views: DiagramViews = { title: "", compact: "", expanded: "", internalCount: 0, notes: [], instructions: [], legend: [] };
   if (!artifact) return views;
   const document = new DOMParser().parseFromString(new TextDecoder().decode(artifact.bytes), "text/html");
   for (const node of document.querySelectorAll("script, style, template, noscript, iframe, object")) node.remove();
+  views.title = document.querySelector("body > h1")?.textContent?.trim() ?? "";
   const compact = document.querySelector<SVGSVGElement>("#v-c svg") ?? document.querySelector<SVGSVGElement>("svg");
   const expanded = kind === "power" ? document.querySelector<SVGSVGElement>("#v-e svg") : null;
   // diagram_html.page puts the reading guide first. The detailed I²C renderer
@@ -29,7 +53,8 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
     } else {
       const single = kind === "i2c" && text.match(/單板圖\s*\(沒有比對對象[^)]*\)/)?.[0];
       if (single) views.notes.push(single);
-      views.instructions.push(text);
+      const guide = single ? text.replace(single + "；", "").replace(single, "").trim() : text;
+      if (guide) views.instructions.push(guide);
     }
   }
   for (const item of document.querySelectorAll("body > div > .lg")) {
@@ -63,6 +88,19 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
         anchor.setAttribute("tabindex", "0");
         anchor.setAttribute("role", "link");
         anchor.setAttribute("aria-label", `查看線路圖第 ${page} 頁`);
+      }
+    }
+    if (schematicName && legacyPages?.size && !svg.querySelector("[data-pdf-page]")) {
+      const boxes = kind === "power" ? svg.querySelectorAll("g.box[data-key]") : kind === "i2c"
+        ? svg.querySelectorAll("g.box > text:first-of-type") : svg.querySelectorAll('rect + text[text-anchor="middle"]');
+      for (const node of boxes) {
+        const ref = kind === "power" ? node.getAttribute("data-key") : node.textContent?.trim().split(/\s+/)[0];
+        const page = ref && legacyPages.get(ref);
+        if (!page) continue;
+        node.setAttribute("data-pdf-page", String(page));
+        node.setAttribute("tabindex", "0");
+        node.setAttribute("role", "link");
+        node.setAttribute("aria-label", `查看線路圖第 ${page} 頁`);
       }
     }
     if (expanded) {

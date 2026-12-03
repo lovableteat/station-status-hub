@@ -111,7 +111,7 @@ export function missingSchematicNote(data: ControlSignalResult, hasAnnotated: bo
 }
 
 export function missingControlNote(check?: EngineCheck): string {
-  if (!check) return "這份結果是舊版引擎產生的。重新執行一次就會算出來，原本的回覆會保留。";
+  if (!check) return "這份結果沒有記錄控制訊號的計算狀態；重新執行一次可以得到";
   if (check.status === "disabled") return "規則設定把 CTRL_PULL 關掉了。請在設定中啟用這條規則，再執行檢查。";
   if (check.status === "failed") return `這次計算失敗：${check.reason}`;
   return "這次已執行 CTRL_PULL，結果中沒有控制訊號表。";
@@ -129,31 +129,58 @@ export function controlEmptyText(data: ControlSignalResult, view: ControlSignalV
   return CONTROL_EMPTY[view];
 }
 
-export function missingAddressSummary(result?: Partial<Pick<ComparisonResult, "engineNotes" | "i2cMap" | "i2cMissing">>) {
+interface MissingAddressSummary {
+  rows: MissingAddressPart[];
+  count: number | null;
+  message: string;
+  missingBusOrder?: boolean;
+}
+export function missingAddressSummary(result?: Partial<Pick<ComparisonResult, "engineNotes" | "i2cMap" | "i2cMissing">>): MissingAddressSummary {
   const unavailable = (message: string) => ({ rows: [] as MissingAddressPart[], count: null, message });
   if (!result) return unavailable("請先執行比對或單板檢查，這裡會列出缺位址表的料。");
   const check = result.engineNotes?.i2c;
   if (check?.status === "disabled") return unavailable("規則設定把 I²C 檢查關掉了。");
   if (check?.status === "failed") return unavailable(`I²C 這次計算失敗：${check.reason}`);
-  const rows = missingAddressParts(result.i2cMap, result.i2cMissing);
   const buses = result.i2cMap?.buses;
+  const details = result.i2cMissing === undefined ? legacyMissingParts(result.i2cMap) : { rows: result.i2cMissing, incomplete: false };
+  const { rows, incomplete } = details;
+  const count = new Set(rows.map(row => row.refdes)).size;
+  const insufficient = "這份舊結果的裝置資料不足，無法確認每顆料的位址表。";
+  if (result.i2cMissing === undefined && !Array.isArray(buses)) {
+    if (!result.i2cMap?.devices) return unavailable("這份結果沒有保存 I²C bus 的計算紀錄。");
+    return { rows, count: count || null, missingBusOrder: true,
+      message: "這份舊結果沒有保存 bus 順序。這裡依已保存的裝置列出。" + (incomplete ? insufficient : "") };
+  }
+  if (incomplete) return { rows, count: count || null, message: insufficient };
   if (!rows.length && !Array.isArray(buses)) return unavailable("這份結果沒有保存 I²C bus 的計算紀錄。");
-  const message = Array.isArray(buses) && buses.length ? "這份結果的 I²C 裝置都查得到位址表。" : "這次檢查沒有找到 I²C bus。";
-  return { rows, count: new Set(rows.map(row => row.refdes)).size, message: rows.length ? "" : message };
+  return { rows, count, message: rows.length ? "" : Array.isArray(buses) && buses.length
+    ? "依這次檢查的缺料規則，沒有列出缺位址表的料。" : "這次檢查沒有找到 I²C bus。" };
 }
 
-/** Parts on an I²C bus the address library cannot decode yet (the desktop 位址庫 page, section 1). */
-export function missingAddressParts(i2cMap: Record<string, unknown> | undefined, projected?: MissingAddressPart[]): MissingAddressPart[] {
-  if (projected !== undefined) return projected;
-  const devices = i2cMap?.devices;
-  if (!devices || typeof devices !== "object" || Array.isArray(devices)) return [];
-  const rows = [];
-  for (const [refdes, value] of Object.entries(devices as Record<string, unknown>)) {
-    if (!value || typeof value !== "object") continue;
-    const device = value as Record<string, unknown>;
-    const reason = cell(device.addr_note);
-    if (reason !== "庫裡還沒有位址表" && reason !== "料號不在 I2C 庫") continue;
-    rows.push({ bus: "", refdes, symbol: cell(device.symbol), bom: cell(device.bom), states: Array.isArray(device.pin_states) ? device.pin_states.map(cell).join(" ") : cell(device.states), note: reason });
+function legacyMissingParts(map?: Record<string, unknown>) {
+  const rows: MissingAddressPart[] = [];
+  const devices = map?.devices && typeof map.devices === "object" && !Array.isArray(map.devices)
+    ? map.devices as Record<string, Record<string, unknown> | undefined> : {};
+  let incomplete = false;
+  function inspect(bus: string, refdes: string) {
+    const device = devices[refdes];
+    if (!device || typeof device.addr_note !== "string") { incomplete = true; return; }
+    const reason = device.addr_note;
+    if (reason !== "庫裡還沒有位址表" && reason !== "料號不在 I2C 庫") return;
+    rows.push({ bus, refdes, symbol: cell(device.symbol), bom: cell(device.bom),
+      states: Array.isArray(device.pin_states) ? device.pin_states.map(cell).join(" ") : cell(device.states), note: reason });
   }
-  return rows.sort((a, b) => a.refdes.localeCompare(b.refdes, "en", { numeric: true }));
+  if (Array.isArray(map?.buses)) {
+    for (const bus of map.buses) {
+      if (!Array.isArray(bus?.devices) || !bus.devices.length) { incomplete = true; continue; }
+      for (const ref of bus.devices) inspect(cell(bus.bid), ref);
+    }
+  } else {
+    for (const ref of Object.keys(devices).sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) inspect("", ref);
+  }
+  return { rows, incomplete };
+}
+
+export function missingAddressParts(i2cMap: Record<string, unknown> | undefined, projected?: MissingAddressPart[]): MissingAddressPart[] {
+  return projected ?? legacyMissingParts(i2cMap).rows;
 }

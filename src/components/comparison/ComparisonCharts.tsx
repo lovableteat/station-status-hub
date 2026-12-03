@@ -11,6 +11,8 @@ interface ChartProps {
   drawioArtifact?: Artifact;
   pdfUrl?: string;
   schematicName?: string;
+  legacyPages?: Map<string, number>;
+  bomBanner?: string;
   canEdit?: boolean;
   onEdit?: (kind: "power" | "i2c") => void;
 }
@@ -23,8 +25,8 @@ function originalSize(svg: SVGSVGElement) {
   return { width: pixels("width") || viewBox?.width || 300, height: pixels("height") || viewBox?.height || 150 };
 }
 
-function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
-  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind), [artifact, schematicName, kind]);
+function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, legacyPages, bomBanner, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
+  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind, legacyPages), [artifact, schematicName, kind, legacyPages]);
   const [expanded, setExpanded] = useState<Artifact>();
   const internal = Boolean(views.expanded && expanded === artifact);
   const rendered = internal ? views.expanded : views.compact;
@@ -49,7 +51,7 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, c
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey) return;
       event.preventDefault();
-      if (event.deltaY !== 0) setZoom(value => stepZoom(value, event.deltaY < 0, 1.1));
+      if (event.deltaY || event.deltaX) setZoom(value => stepZoom(value, event.deltaY < 0, 1.1));
     };
     container.addEventListener("wheel", wheel, { passive: false });
     return () => container.removeEventListener("wheel", wheel);
@@ -66,6 +68,10 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, c
     box?.scrollIntoView({ block: "center", inline: "center" });
     box?.setAttribute("tabindex", "-1");
     box?.focus({ preventScroll: true });
+    if (!box) return;
+    box.setAttribute("data-diagram-located", "");
+    const timer = window.setTimeout(() => box.removeAttribute("data-diagram-located"), 1600);
+    return () => { window.clearTimeout(timer); box.removeAttribute("data-diagram-located"); };
   }, [internal, focusTarget, rendered, artifact]);
   const activateNode = (target: Element) => {
     const key = target.closest?.("[data-diagram-internal]")?.getAttribute("data-key");
@@ -80,12 +86,20 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, c
     return true;
   };
   const heading = headings[kind];
+  const notes = [...new Set([...views.notes, ...(kind === "power" && bomBanner ? [bomBanner] : [])])];
   return <section className="comparison-section comparison-diagram" aria-label={heading}>
     <div className="comparison-section-heading"><div>
       <h2>{heading}</h2>
+      {views.title && <p className="comparison-diagram-subtitle">{views.title}</p>}
       {kind === "power" && <p>這張圖依照接腳與電阻網路推導電源上下游。A／B 比對的 B 版圖也在 Excel 追蹤表的「Power tree 圖」分頁。重新執行檢查就能看到新圖。</p>}
       {kind === "i2c" && <p>I²C 檢查目前是測試狀態，規則全部 INFO。A／B 比對的 B 版資料也在 Excel 追蹤表的「I2C map」分頁，內含逐列對照。</p>}
     </div></div>
+    {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
+      <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
+      {views.instructions.map((line, i) => <p key={i}>{line}</p>)}
+      {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+    </details>}
+    {notes.map(note => <p key={note} className="comparison-notice">{note}</p>)}
     {artifact && <div className="comparison-diagram-tools" role="group" aria-label={`${heading} 圖表工具`}>
       {rendered && <>
         <Button variant="outline" size="icon" title="將這張圖縮小為目前的 1／1.25 倍。" aria-label="縮小圖表" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(value => stepZoom(value, false))}><ZoomOut /></Button>
@@ -98,11 +112,10 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, c
       <Button variant="outline" title={`下載${heading} 的原始 HTML 檔案。`} onClick={() => downloadLocal(artifact.bytes, artifact.name, artifact.mime)}><Download />下載 HTML</Button>
       {drawioArtifact && <Button variant="outline" title={`下載${heading} 可編輯的 DRAWIO 檔案。`} onClick={() => downloadLocal(drawioArtifact.bytes, drawioArtifact.name, drawioArtifact.mime)}><Download />下載 DRAWIO</Button>}
       {rendered && <>
-        <Button variant="outline" disabled={!canEdit || !onEdit} title="在圖表編輯器開啟這一版的圖稿。" onClick={() => { if (canEdit) onEdit?.(kind === "power" ? "power" : "i2c"); }}><PencilLine />編輯此圖</Button>
+        {kind !== "i2c" && <Button variant="outline" disabled={!canEdit || !onEdit} title="在圖表編輯器開啟這一版的圖稿。" onClick={() => { if (canEdit) onEdit?.(kind === "power" ? "power" : "i2c"); }}><PencilLine />編輯此圖</Button>}
         {pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title="在新分頁開啟這一版的標註線路圖。"><ExternalLink />開啟標註線路圖</a></Button>}
       </>}
     </div>}
-    {views.notes.map((note, i) => <p key={i} className="comparison-notice">{note}</p>)}
     {rendered ? <>
       <div ref={scroll} className="comparison-diagram-scroll" onClick={event => { if (activateNode(event.target as Element)) event.preventDefault(); }}
         onKeyDown={event => { if ((event.key === "Enter" || event.key === " ") && activateNode(event.target as Element)) event.preventDefault(); }}>
@@ -110,11 +123,7 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, c
       </div>
       <p className="comparison-help">圖表可以水平捲動。在圖面按住 Ctrl 並滾動滾輪即可縮放。有頁碼連結的節點可以開啟對應的線路圖。</p>
     </> : <div className="comparison-chart-empty"><p>{artifact ? "這份結果沒有可顯示的方框圖，可以下載原始 HTML 查看內容。" : kind === "power" ? "尚未產生 Power Tree。請先執行比對或單板檢查。" : "這次沒有 I²C 詳細圖。請查看解析提示，並確認 SDA／SCL 接腳名稱與規則設定。"}</p></div>}
-    {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
-      <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
-      {views.instructions.map((line, i) => <p key={i}>{line}</p>)}
-      {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{line}</li>)}</ul>}
-    </details>}
+
   </section>;
 }
 

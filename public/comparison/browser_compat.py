@@ -39,18 +39,24 @@ def _compat_tracking_rows(original):
 def _compat_pdf_normalizer(original, pdf_module):
     def normalize_pdf(pdf_path):
         from pypdf import PdfReader, PdfWriter, Transformation
+        from pypdf.errors import PdfReadError
         from pypdf.generic import NameObject, RectangleObject
 
-        source = PdfReader(str(pdf_path))
         units = []
-        for index, page in enumerate(source.pages):
-            try:
-                unit = float(page.get('/UserUnit', 1))
-            except (TypeError, ValueError, OverflowError) as error:
-                raise ValueError(f'PDF 第 {index + 1} 頁 UserUnit 必須是有限正數') from error
-            if not math.isfinite(unit) or unit <= 0:
-                raise ValueError(f'PDF 第 {index + 1} 頁 UserUnit 必須是有限正數')
-            units.append(unit)
+        try:
+            source = PdfReader(str(pdf_path))
+            for index, page in enumerate(source.pages):
+                try:
+                    unit = float(page.get('/UserUnit', 1))
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise ValueError(f'PDF 第 {index + 1} 頁 UserUnit 必須是有限正數') from error
+                if not math.isfinite(unit) or unit <= 0:
+                    raise ValueError(f'PDF 第 {index + 1} 頁 UserUnit 必須是有限正數')
+                units.append(unit)
+        except PdfReadError as error:
+            if 'exceeds maximum allowed length' in str(error):
+                raise ValueError('頁面資料超過 PDF 讀取上限，請檢查尺寸與縮放比例（UserUnit）') from error
+            raise
         buffer, notes = original(pdf_path)
         if all(unit == 1 for unit in units):
             return buffer, notes
@@ -100,6 +106,30 @@ def apply_browser_compat():
         tracking.expand_rows = _compat_tracking_rows(tracking.expand_rows)
     if not getattr(pdf_annotate.normalize_pdf, '_autocheck_browser_compat', False):
         pdf_annotate.normalize_pdf = _compat_pdf_normalizer(pdf_annotate.normalize_pdf, pdf_annotate)
+    if not getattr(pdf_annotate.annotate_pdf, '_autocheck_browser_compat', False):
+        write_annotation = pdf_annotate.annotate_pdf
+
+        def annotate_pdf(schematic_pdf, rows, sch_pages, out_pdf, *args, **kwargs):
+            try:
+                return write_annotation(schematic_pdf, rows, sch_pages, out_pdf, *args, **kwargs)
+            except Exception as error:
+                # A failed verification may leave a complete-looking PDF or index on disk.
+                out_pdf.unlink(missing_ok=True)
+                out_pdf.with_suffix('.annotations.json').unlink(missing_ok=True)
+                if 'UserUnit' in str(error):
+                    reason = '頁面尺寸或縮放比例（UserUnit）無法讀取'
+                elif 'encrypt' in str(error).lower() or 'decrypt' in str(error).lower():
+                    reason = '檔案受密碼保護'
+                elif isinstance(error, OSError):
+                    reason = '無法讀寫圖面檔案'
+                else:
+                    reason = '圖面內容不完整或頁面格式無法讀取'
+                side = kwargs.get('side', 'B')
+                message = f'{side} 版電路圖 PDF（{schematic_pdf.name}）無法標註：{reason}。其他報表照常產生；請重新匯出 PDF 再比對'
+                raise ValueError(message) from error
+
+        annotate_pdf._autocheck_browser_compat = True
+        pdf_annotate.annotate_pdf = annotate_pdf
     if not getattr(pipeline.ctrl_pull_out, '_autocheck_browser_compat', False):
         original = pipeline.ctrl_pull_out
 

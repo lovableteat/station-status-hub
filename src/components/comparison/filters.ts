@@ -9,6 +9,7 @@ export type ComparisonFilters = Record<FilterKey, string> & { tab: ComparisonTab
 export const statusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增問題", EXISTING: "既有問題", CHANGE: "改版差異", none: "舊網址的狀態條件沒有交集" });
 export const severityOptions = ["ERROR", "WARN", "INFO"];
 const statusOptions = ["NEW", "EXISTING", "CHANGE"];
+const reviewSearch = "compareReviewSearch";
 const legacyRevision = "compareRevisionStatus";
 const replyOnly = ["key", "group", "owner", "disposition"] as const;
 const isFillState = (value: string | null) => value === "unfilled" || value === "filled";
@@ -53,30 +54,45 @@ export function readComparisonFilters(search: string): ComparisonFilters {
   else if (oldStatus === "unfilled" && disposition !== "unfilled" || oldStatus === "filled" && disposition === "unfilled") disposition = "none";
   return {
     tab, status,
-    query: params.get(filterKeys.query) ?? "", key: params.get(filterKeys.key) ?? "", group: params.get(filterKeys.group) ?? "",
+    query: (tab === "review" ? params.get(reviewSearch) : null) ?? params.get(filterKeys.query) ?? "", key: params.get(filterKeys.key) ?? "", group: params.get(filterKeys.group) ?? "",
     owner: params.get(filterKeys.owner) || "all", rule: params.get(filterKeys.rule) || "all",
     category: params.get(filterKeys.category) || "all", page: params.get(filterKeys.page) || "all",
-    severity: params.has(filterKeys.severity) ? multi(params.get(filterKeys.severity), severityOptions) : "ERROR,WARN",
+    severity: params.has(filterKeys.severity) ? multi(params.get(filterKeys.severity), severityOptions) : tab === "review" && (params.get(filterKeys.key) || params.get(filterKeys.group)) ? "all" : "ERROR,WARN",
     disposition,
   };
+}
+
+// A shared review URL written before the searches were separated used compareSearch.
+function migrateReviewSearch(params: URLSearchParams, tab: ComparisonTab) {
+  if (tab === "review" && !params.has(reviewSearch) && params.has(filterKeys.query)) {
+    params.set(reviewSearch, params.get(filterKeys.query)!);
+    params.delete(filterKeys.query);
+  }
 }
 
 export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: string) {
   // Migrate both legacy controls together before editing either one or changing tabs.
   const params = url.searchParams;
   const current = readComparisonFilters(url.search);
+  migrateReviewSearch(params, current.tab);
   if (isFillState(params.get(filterKeys.status)) || params.has(legacyRevision)) {
     params.set(filterKeys.status, current.status);
     if (current.disposition !== "all") params.set(filterKeys.disposition, current.disposition);
     params.delete(legacyRevision);
   }
   if (key === "tab") {
+    if (value === "review" && params.has(filterKeys.query) && !params.has(reviewSearch)) params.set(reviewSearch, "");
     if (value === "compare") {
       params.delete("comparisonTab");
       for (const field of replyOnly) params.delete(filterKeys[field]);
     } else params.set("comparisonTab", value);
   } else {
     if (current.tab === "review") params.set("comparisonTab", "review");
+    if (key === "query" && current.tab === "review") {
+      if (value || params.has(filterKeys.query)) params.set(reviewSearch, value);
+      else params.delete(reviewSearch);
+      return;
+    }
     if (value && (value !== "all" || ["status", "severity", "query", "key", "group"].includes(key))) params.set(filterKeys[key], value);
     else params.delete(filterKeys[key]);
   }
@@ -84,7 +100,14 @@ export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: s
 
 export function clearComparisonFilters(url: URL) {
   const { tab } = readComparisonFilters(url.search);
-  for (const param of Object.values(filterKeys)) url.searchParams.delete(param);
+  migrateReviewSearch(url.searchParams, tab);
+  for (const param of Object.values(filterKeys)) {
+    if (param !== filterKeys.query || tab !== "review") url.searchParams.delete(param);
+  }
+  if (tab === "review") {
+    if (url.searchParams.has(filterKeys.query)) url.searchParams.set(reviewSearch, "");
+    else url.searchParams.delete(reviewSearch);
+  }
   url.searchParams.delete(legacyRevision);
   if (tab === "review") url.searchParams.set("comparisonTab", "review");
   url.searchParams.set(filterKeys.status, "all");

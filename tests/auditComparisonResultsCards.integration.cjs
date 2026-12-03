@@ -30,7 +30,7 @@ const button = (node, label) => node.find(n => n.type === 'stub' && typeof n.pro
 const click = node => act(async () => node.props.onClick());
 const dispose = root => act(async () => root.unmount());
 
-test('phone cards show one finding, eight refs, category and page, then review only the exact group', async () => {
+test('phone cards show one finding, eight refs, category and page, then review the exact group and its parent', async () => {
   const { root, window } = await mount(true);
   try {
     const list = cards(root);
@@ -51,7 +51,7 @@ test('phone cards show one finding, eight refs, category and page, then review o
     assert.equal(window.location.searchParams.get('compareGroup'), 'F-1');
     assert.equal(window.location.searchParams.get('comparisonTab'), 'review');
     assert.equal(text(button(root.root, '發現：F-1')), '發現：F-1');
-    assert.deepEqual(cards(root).map(n => text(n.findByProps({ className: 'mobile-record-card__title' }))), ['請核對測試板的接腳 root', '請核對測試板的接腳 pin-two', '請核對測試板的接腳 cross']);
+    assert.deepEqual(cards(root).map(n => text(n.findByProps({ className: 'mobile-record-card__title' }))), ['兩條測試線相連 outside', '請核對測試板的接腳 root', '請核對測試板的接腳 pin-two', '請核對測試板的接腳 cross']);
     const reopened = await mount(true, '&' + window.location.searchParams.toString());
     try {
       assert.deepEqual(cards(reopened.root).map(text), cards(root).map(text));

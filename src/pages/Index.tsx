@@ -173,6 +173,7 @@ const MODULE_QUERY_KEYS = [
   "bomLocateBack",
   "comparisonTab",
   "compareSearch",
+  "compareReviewSearch",
   "compareKey",
   "compareGroup",
   "compareRun",

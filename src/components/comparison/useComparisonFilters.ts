@@ -25,8 +25,10 @@ export function useComparisonFilters() {
   };
   const openReview = (kind: "group" | "key", value: string, run: string) => {
     const url = new URL(window.location.href);
+    writeComparisonFilter(url, "tab", "review");
     clearComparisonFilters(url);
-    url.searchParams.set("comparisonTab", "review");
+    url.searchParams.delete(filterKeys.severity);
+    url.searchParams.delete(filterKeys.status);
     url.searchParams.set("compareRun", runToken(run));
     url.searchParams.set(filterKeys[kind], value);
     commit(url, true);

@@ -175,13 +175,15 @@ test("chart toolbar sends its own chart kind and disables editing when not autho
     "./diagramViews": { readDiagramViews: () => ({ compact: "<svg></svg>", expanded: "", instructions: [], legend: [], notes: [] }) },
     "./diagramZoom": diagramZoom,
   });
-  const render = props => {
-    const tree = harness.render({ artifact: { name: "paper.html" }, ...props });
-    const panel = children(tree).find(node => typeof node.type === "function");
+  const render = (props, panelKind = props.kind) => {
+    const tree = harness.render({ artifact: { name: "paper.html" }, blockArtifact: { name: "simple.html" }, ...props });
+    const panel = children(tree).find(node => typeof node.type === "function" && node.props.kind === panelKind);
     return panel.type(panel.props);
   };
+  const detail = render({ kind: "i2c", canEdit: true });
+  assert.equal(children(detail).some(node => node.type === "Button" && text(node) === "編輯此圖"), false);
   for (const kind of ["power", "i2c"]) {
-    const tree = render({ kind, canEdit: true, onEdit: value => edits.push(value) });
+    const tree = render({ kind, canEdit: true, onEdit: value => edits.push(value) }, kind === "i2c" ? "i2c-block" : kind);
     const edit = children(tree).find(node => node.type === "Button" && text(node) === "編輯此圖");
     assert.equal(edit.props.disabled, false);
     edit.props.onClick();
@@ -195,7 +197,7 @@ test("chart toolbar sends its own chart kind and disables editing when not autho
 });
 
 test("graph-initiated single runs return to their own page, open that board's control rows and preserve compare-only files", async () => {
-  const board = paths => ({ selected: {}, files: ["pstchip.dat", "pstxnet.dat", "pstxprt.dat"].map(name => {
+  const board = paths => ({ classification: { selected: Object.fromEntries(["pstchip", "pstxnet", "pstxprt"].map(role => [role, (paths ? paths + "/Netlist/" : "") + role + ".dat"])), reasons: {}, bomParents: [] }, selected: {}, files: ["pstchip.dat", "pstxnet.dat", "pstxprt.dat"].map(name => {
     const file = new File(["paper"], name);
     if (paths) Object.defineProperty(file, "webkitRelativePath", { value: paths + "/Netlist/" + name });
     return file;

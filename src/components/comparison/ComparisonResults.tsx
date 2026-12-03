@@ -45,6 +45,7 @@ interface ResultsProps {
   filters: ComparisonFilters;
   update: (key: FilterKey, value: string) => void;
   clear: () => void;
+  onReviewKey: (key: string) => void;
   onReviewGroup: (id: string) => void;
   onSaveReplies: (patches: ReplyPatches) => Promise<number>;
   onRemember: (key: string) => Promise<void>;
@@ -56,7 +57,7 @@ interface ResultsProps {
   previousRun?: boolean;
 }
 
-export function ComparisonResults({ session, filters, update, clear, onReviewGroup, canEdit, pdfUrl, pdfUrlA, busy, review = false, previousRun, onSaveReplies, onRemember }: ResultsProps) {
+export function ComparisonResults({ session, filters, update, clear, onReviewGroup, onReviewKey, canEdit, pdfUrl, pdfUrlA, busy, review = false, previousRun, onSaveReplies, onRemember }: ResultsProps) {
   const compact = useIsCompactLayout();
   const { ruleNames, rows: tracking } = session.result;
   const ruleName = (code: string) => displayRuleName(code, ruleNames);
@@ -74,11 +75,10 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const findings = useMemo(() => readFindings(session.result.findings), [session.result.findings]);
   const source = review ? tracking : findings;
   const group = filters.group;
-  const scope = useMemo(() => group ? tracking.filter(row => row.gid === group) : tracking, [tracking, group]);
-  const matches = useMemo(() => review ? filterTrackingRows(scope, session.replies, filters, ruleNames) : [], [review, scope, session.replies, filters, ruleNames]);
+  const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters, ruleNames) : [], [review, tracking, session.replies, filters, ruleNames]);
   useEffect(() => { if (filters.key) setReviewKey(filters.key); }, [filters.key]);
   const wanted = reviewKey;
-  const rows = useMemo(() => rootCauseView(scope, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [scope, matches, fold, locationsB, reviewMode, filters.key, wanted]);
+  const rows = useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]);
   const visible = useMemo(() => review ? rows : filterFindings(findings, filters, ruleNames), [review, rows, findings, filters, ruleNames]);
   useEffect(() => { setPage(0); }, [filters, session.id]);
   useEffect(() => { setFold(!group); }, [group]);
@@ -129,7 +129,7 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
 
   return <section className="comparison-results" aria-label={review ? "審查追蹤" : "檢查結果"}>
     <div className="comparison-section-heading"><div><h2>{review ? "審查追蹤" : "檢查結果"}</h2><p>{session.projectName} · {session.result.meta.a.label} → {session.result.meta.b.label} · {session.result.meta.generated}</p>
-      {review && previousRun && <p className="comparison-notice">這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。重新比對會保留已填的處置與回覆。</p>}</div>
+      {review && previousRun && <p className="comparison-notice">這是 {checkTimeLabel(session.result.meta.generated)} 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果，請重新比對。重新比對會保留已填的處置與回覆。</p>}</div>
       <Badge variant="secondary">{visible.length} / {source.length} 筆</Badge>
       {compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" title={`以${title}顯示結果。`} variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}
     </div>
@@ -146,7 +146,7 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
     </div>
     {!!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>}
     {(review || visitedReview) && <>
-      <div ref={reviewAnchor} className="comparison-review-anchor" hidden={!review || reviewMode !== "side"}><ComparisonSideBySide session={session} rows={rows} scope={scope} matches={matches} selectedKey={wanted} resumeKey={resumableKey(matches, session.lastReviewKey)} onSelect={setReviewKey} locationsA={locationsA} locationsB={locationsB} urls={{ a: pdfUrlA, b: pdfUrl }} canEdit={canEdit} busy={busy} onSave={onSaveReplies} onRemember={onRemember} /></div>
+      <div ref={reviewAnchor} className="comparison-review-anchor" hidden={!review || reviewMode !== "side"}><ComparisonSideBySide session={session} rows={rows} onReviewKey={onReviewKey} selectedKey={wanted} resumeKey={resumableKey(matches, session.lastReviewKey) || resumableKey(rows, session.lastReviewKey)} onSelect={setReviewKey} locationsA={locationsA} locationsB={locationsB} urls={{ a: pdfUrlA, b: pdfUrl }} canEdit={canEdit} busy={busy} onSave={onSaveReplies} onRemember={onRemember} /></div>
       <div hidden={!review || reviewMode !== "batch"}><ComparisonBatchReview session={session} rows={rows} canEdit={canEdit} busy={busy} onSave={onSaveReplies} onOpen={openInReview} /></div>
     </>}
     <div hidden={review && reviewMode === "batch"}>

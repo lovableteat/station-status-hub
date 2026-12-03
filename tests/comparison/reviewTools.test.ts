@@ -22,6 +22,25 @@ test("root-cause folding includes filtered-out parents but keeps explicitly boxe
   assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), true, new Map()).map(item => item.key), ["parent"]);
 });
 
+test("annotation evidence distinguishes the exact net, fallback parts, an unboxed page, an unlocated row and missing evidence", async () => {
+  const { describePdfAnnotation } = await import("../../src/components/comparison/reviewTools.ts");
+  const cases = [
+    [{ found: ["SYN_EN"], boxed: true, pdf_page: 2 }, /net 名已框.*SYN_EN/],
+    [{ found: ["J1", "U2", "J1"], boxed: true, pdf_page: 2 }, /相關零件.*J1、U2/],
+    [{ found: ["SYN_EN"], boxed: false, pdf_page: 2 }, /只定位到這一頁，圖上沒有框/],
+    [{ found: [], boxed: false, pdf_page: null }, /未定位到 PDF 頁面/],
+    [{ found: ["SYN_EN"], pdf_page: 2 }, /標框狀態未知/],
+    [{ boxed: true, pdf_page: 2 }, /標框狀態未知/],
+  ] as const;
+  for (const [record, expected] of cases) {
+    const artifact = { key: "annotations", name: "marks.json", mime: "application/json",
+      bytes: new TextEncoder().encode(JSON.stringify({ rows: { test: record } })).buffer };
+    const note = describePdfAnnotation(readPdfLocations([artifact], "b").get("test"), ["SYN_EN"]);
+    assert.match(note, expected);
+    if (!record.boxed || !("found" in record)) assert.doesNotMatch(note, /net 名已框/);
+  }
+});
+
 test("PDF targeting uses physical annotation pages and the native 300 percent centred jump formula", () => {
   const artifacts = [{ key: "annotations", name: "B.annotations.json", mime: "application/json", bytes: new TextEncoder().encode(JSON.stringify({ rows: { parent: { pdf_page: 4, centre_top: [600, 450], boxed: true }, child: { pdf_page: null, boxed: false }, broken: { pdf_page: -1, centre_top: ["bad", null] } } })).buffer }];
   const locations = readPdfLocations(artifacts, "b");

@@ -103,6 +103,7 @@ test("power diagrams toggle the expanded SVG and internal-net links expand and l
     assert.equal(toggle.getAttribute("aria-pressed"), "true");
     assert.deepEqual(h.scrolled, ['converter"[x]']);
     assert.deepEqual(h.focused, ['converter"[x]']);
+    assert.equal(h.el.querySelector("g[data-diagram-located]").getAttribute("data-key"), 'converter"[x]');
     assert.deepEqual(h.opened, []);
     h.click(toggle);
     assert.equal(h.html(), "compact-svg");
@@ -117,11 +118,13 @@ test("I2C keeps the detail above the block, scopes downloads and editing, and ha
   const ids = () => [...h.el.querySelectorAll("svg")].map(node => node.getAttribute("data-view"));
   assert.deepEqual(ids(), ["detailed-svg", "simple-svg"]);
   assert.deepEqual(regions().map(r => r.getAttribute("aria-label")), ["I²C Map", "I²C map 陽春版"]);
-  for (const region of regions()) { h.click(h.button("下載 HTML", region)); h.click(h.button("編輯此圖", region)); }
+  for (const region of regions()) h.click(h.button("下載 HTML", region));
+  assert.equal(h.button("編輯此圖", regions()[0]), undefined);
+  h.click(h.button("編輯此圖", regions()[1]));
   assert.equal(h.button("下載 DRAWIO", regions()[0]), undefined);
   h.click(h.button("下載 DRAWIO", regions()[1]));
   assert.deepEqual(h.downloaded.map(args => args[1]), ["detail.html", "block.html", "simple.drawio"]);
-  assert.deepEqual(h.edits, ["i2c", "i2c"]);
+  assert.deepEqual(h.edits, ["i2c"]);
   h.props.artifact = artifact("detail.html", "new-detailed-svg"); h.render();
   assert.deepEqual(ids(), ["new-detailed-svg", "simple-svg"]);
   h.props.blockArtifact = undefined; h.render();
@@ -308,8 +311,8 @@ test("three diagrams remember distinct zooms after reload and cancel only Ctrl-w
   h.props.kind = "i2c"; h.props.artifact = artifact("detail.html", "detail"); h.props.blockArtifact = artifact("block.html", "block"); h.render();
   const [detail, block] = h.el.querySelectorAll("section");
   h.click(h.button("縮小圖表", detail));
-  const wheel = (target, ctrlKey, deltaY) => {
-    const event = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey, deltaY });
+  const wheel = (target, ctrlKey, deltaY, deltaX = 0) => {
+    const event = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey, deltaY, deltaX });
     flushSync(() => target.dispatchEvent(event));
     return event.defaultPrevented;
   };
@@ -320,6 +323,9 @@ test("three diagrams remember distinct zooms after reload and cancel only Ctrl-w
   assert.deepEqual(percentages(), ["80%", "110%"]);
   assert.equal(wheel(block.querySelector("svg"), true, 1), true);
   assert.deepEqual(percentages(), ["80%", "100%"]);
+  assert.equal(wheel(block.querySelector("svg"), true, 0, 80), true);
+  assert.deepEqual(percentages(), ["80%", "91%"]);
+  h.click(h.button("100%", block));
   wheel(block.querySelector("svg"), true, -1);
   h.reload();
   assert.deepEqual(percentages(), ["80%", "110%"]);
@@ -370,15 +376,22 @@ test("real engine reports retain every legend and paragraph in its own panel, wi
       const guide = panel.querySelector("details"), drawing = panel.querySelector(".comparison-diagram-scroll"), tools = panel.querySelector('[role="group"]');
       assert.equal(guide.open, true);
       assert.equal(guide.querySelector("summary").textContent, "圖例與讀圖說明");
-      assert.ok(drawing.compareDocumentPosition(guide) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+      assert.equal(panel.querySelector("h2").textContent, panel.getAttribute("aria-label"));
+      assert.equal(panel.querySelector(".comparison-diagram-subtitle").textContent, source.querySelector("h1").textContent);
+      assert.ok(guide.compareDocumentPosition(tools) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+      assert.ok(tools.compareDocumentPosition(drawing) & window.Node.DOCUMENT_POSITION_FOLLOWING);
       assert.deepEqual([...guide.querySelectorAll("li")].map(n => n.textContent), [...source.querySelectorAll(".lg")].map(n => n.textContent));
       for (const [index, p] of [...source.querySelectorAll("body > p")].entries()) {
         const expected = p.textContent.trim();
         if (p.matches(".warn") || declared && index === 1) {
           const note = [...panel.querySelectorAll(".comparison-notice")].find(n => n.textContent === expected);
           assert.ok(note, expected);
-          assert.ok(tools.compareDocumentPosition(note) & window.Node.DOCUMENT_POSITION_FOLLOWING);
-          assert.ok(note.compareDocumentPosition(drawing) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+          assert.ok(guide.compareDocumentPosition(note) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+          assert.ok(note.compareDocumentPosition(tools) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+        } else if (declared && expected.includes("單板圖")) {
+          const single = "單板圖 (沒有比對對象，不標新增 / 變更)";
+          assert.equal(panel.textContent.split(single).length - 1, 1);
+          assert.ok([...guide.querySelectorAll("p")].some(n => n.textContent === expected.replace(single + "；", "")));
         } else assert.ok([...guide.querySelectorAll("p")].some(n => n.textContent === expected), expected);
       }
     };
@@ -400,5 +413,40 @@ test("real engine reports retain every legend and paragraph in its own panel, wi
     const conditions = [...detail.querySelectorAll(".comparison-notice")].map(n => n.textContent).join(" ");
     assert.match(conditions, name === "compare" ? /paper-declared.csv，2 列不符/ : /單板圖.*沒有比對對象.*只顯示 netlist 推出的 map/);
     h.close();
+  }
+});
+
+test("the three chart files link U1 to its physical page in each revision's annotated PDF", { skip: !process.env.AUTOCHECK_PYTHON }, () => {
+  for (const available of ["ab", "a", "b", ""]) {
+    const { artifacts, pages, power, i2c } = engineReports(available);
+    const files = new Map(artifacts.map(file => [file.key, file]));
+    for (const side of ["a", "b"]) {
+      const suffix = side === "a" ? "_a" : "";
+      const pdf = files.get("schematic" + suffix);
+      assert.equal(Boolean(pdf), available.includes(side));
+      for (const chart of ["ptree_html", "i2c_html", "i2c_block_html"]) {
+        const html = Buffer.from(files.get(chart + suffix).base64, "base64").toString("utf8");
+        const doc = new window.DOMParser().parseFromString(html, "text/html");
+        const nodes = [...doc.querySelectorAll("#v-c svg a")].filter(anchor => /\bU1\b/.test(anchor.textContent));
+        if (pdf) {
+          assert.equal(nodes.length, 1, side + " " + chart);
+          assert.equal(nodes[0].getAttribute("href"), pdf.name + "#page=" + pages[side]);
+          if (side === "a" && available === "ab") {
+            const index = files.get("annotations_a");
+            const legacy = views.exports.legacyDiagramPages({ bytes: Buffer.from(index.base64, "base64") }, power, i2c);
+            for (const anchor of doc.querySelectorAll("svg a")) anchor.replaceWith(...anchor.childNodes);
+            const saved = fromHtml("legacy.html", doc.documentElement.outerHTML);
+            const original = Buffer.from(saved.bytes).toString("base64");
+            const kind = { ptree_html: "power", i2c_html: "i2c", i2c_block_html: "i2c-block" }[chart];
+            const shown = views.exports.readDiagramViews(saved, pdf.name, kind, legacy);
+            const previous = new window.DOMParser().parseFromString(shown.compact, "text/html");
+            const restored = [...previous.querySelectorAll("[data-pdf-page]")].filter(node => /\bU1\b/.test(node.textContent));
+            assert.equal(restored.length, 1, "saved A " + kind);
+            assert.equal(restored[0].getAttribute("data-pdf-page"), String(pages.a));
+            assert.equal(Buffer.from(saved.bytes).toString("base64"), original);
+          }
+        } else assert.equal(doc.querySelectorAll("svg a").length, 0);
+      }
+    }
   }
 });

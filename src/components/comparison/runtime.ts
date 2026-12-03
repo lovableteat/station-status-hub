@@ -103,7 +103,13 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     for (const key of ["config", "railMap", "railDomain", "i2cDeclared", "library"]) {
       if (options[key] == null) continue;
       if (typeof options[key] === "string") {
-        const size = new TextEncoder().encode(options[key] as string).length;
+        const text = options[key] as string;
+        const size = text.length > TEXT_LIMIT ? text.length : new TextEncoder().encode(text).length;
+        if (key === "library" && size > TEXT_LIMIT) {
+          delete out.library;
+          out.libraryTooLarge = true;
+          continue;
+        }
         if (!["config", "library"].includes(key) || size > TEXT_LIMIT) throw new Error(`${key} 格式或大小無效`);
         account(size, false);
       } else out[key] = files([options[key]])[0];

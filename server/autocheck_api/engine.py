@@ -115,7 +115,11 @@ def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) ->
             if options.get(key) is None:
                 continue
             if isinstance(options[key], str):
-                out[key] = inputs.text(options[key], key)
+                if key == "library" and len(options[key].encode("utf-8")) > TEXT_LIMIT:
+                    out.pop(key)
+                    out["libraryTooLarge"] = True
+                else:
+                    out[key] = inputs.text(options[key], key)
             else:
                 (path, data), = inputs.files([options[key]])
                 out[key] = {"file": _write(root, f"options/{key}", path, data)}

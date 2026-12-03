@@ -1,6 +1,8 @@
 """Tiny invented power tree and the repository's paper I²C board. Print engine HTML for UI tests."""
 import json
 import sys
+import base64
+import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -62,5 +64,53 @@ def reports():
     return out
 
 
+def revision_reports(pdf_sides):
+    """Build real chart and PDF artifacts for a synthetic I²C converter on both revisions."""
+    sys.path.insert(0, str(ENGINE))
+    from autocheck.fakeschem import make_fake_schematic
+    from pypdf import PdfReader
+    for adapter in ("browser_compat.py", "power_tree_compat.py"):
+        runpy.run_path(str(ENGINE.parent / adapter))
+    bridge = runpy.run_path(str(ENGINE.parent / "browser_bridge.py"))
+    with TemporaryDirectory() as temp:
+        work = Path(temp)
+        payload = {"aLabel": "A1", "bLabel": "B1", "options": {}}
+        for side in ("a", "b"):
+            folder = work / side
+            folder.mkdir()
+            for source in (FIXTURES / side.upper()).iterdir():
+                if source.suffix not in (".csv", ".dat"):
+                    continue
+                text = source.read_text(encoding="utf-8").replace("TMP451", "PAPER_PMIC")
+                if source.name == "pstchip.dat":
+                    text = text.replace("  'SCL':", "  'VIN':\n    PIN_NUMBER='(5)';\n  'VOUT':\n    PIN_NUMBER='(6)';\n  'SCL':")
+                if source.name == "pstxnet.dat":
+                    text += "\nNET_NAME\n'P5V'\nNODE_NAME U1 5\n\n 'VIN':;\nNET_NAME\n'P1V8'\nNODE_NAME U1 6\n\n 'VOUT':;\n"
+                (folder / source.name).write_text(text, encoding="utf-8")
+            (folder / "test.dsn").write_bytes((FIXTURES / "control-page.dsn").read_bytes())
+            if side in pdf_sides:
+                order = [2, 1] if side == "a" else [1, 2]
+                make_fake_schematic(folder / "schematic.pdf", {1: "POWER", 2: "COVER"},
+                                    {1: [("U1", f"PAPER_PMIC_{side.upper()}"), ("C1", "1uF")]}, page_order=order)
+            payload[side] = [str(path) for path in folder.iterdir()]
+        result = bridge["_run"](payload, work, lambda _: None)
+        artifacts = []
+        pages = {}
+        for item in result["artifacts"]:
+            key = item["key"]
+            if key.startswith(("ptree_html", "i2c_html", "i2c_block_html", "schematic", "annotations")):
+                file = Path(item["path"])
+                artifacts.append(dict(key=key, name=item["name"], mime=item["mime"],
+                                      base64=base64.b64encode(file.read_bytes()).decode("ascii")))
+                if key.startswith("schematic"):
+                    side = "a" if key == "schematic_a" else "b"
+                    page, = [i for i, leaf in enumerate(PdfReader(file).pages, 1)
+                             if f"PAPER_PMIC_{side.upper()}" in leaf.extract_text()]
+                    pages[side] = page
+        if set(pdf_sides) == {"a", "b"}:
+            assert pages["a"] != pages["b"], pages
+        return dict(artifacts=artifacts, pages=pages, power=bridge["_plain"](result["powerTreeA"]), i2c=bridge["_plain"](result["i2cMapA"]))
+
+
 if __name__ == "__main__":
-    print(json.dumps(reports()))
+    print(json.dumps(revision_reports(sys.argv[1]) if len(sys.argv) > 1 else reports()))

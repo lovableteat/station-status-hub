@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ComparisonPdfViewer } from "./ComparisonPdfViewer";
 import { ArrowRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ExternalLink, Save, SlidersHorizontal } from "lucide-react";
-import { DISPOSITIONS, EMPTY_REPLY, pdfTarget, savedCellsMessage, type PdfLocation, type ReplyPatch, type ReplyPatches } from "./reviewTools";
+import { DISPOSITIONS, EMPTY_REPLY, describePdfAnnotation, pdfTarget, savedCellsMessage, type PdfLocation, type ReplyPatch, type ReplyPatches } from "./reviewTools";
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
 
 export function ReviewReplyFields({ value, onChange, disabled, prefix }: { value: ReviewReply; onChange: (field: keyof ReplyPatch, value: string) => void; disabled: boolean; prefix: string }) {
@@ -34,8 +34,8 @@ function PdfFrame({ row, url, label, location, zoom, height, side, artifact }: {
   </section>;
 }
 
-export function ComparisonSideBySide({ session, rows, matches, scope, resumeKey, selectedKey, onSelect, locationsA, locationsB, urls, canEdit, busy, onSave, onRemember }: {
-  session: ComparisonSession; rows: TrackRow[]; matches: TrackRow[]; scope: TrackRow[]; resumeKey: string; selectedKey: string; onSelect: (key: string) => void;
+export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, selectedKey, onSelect, locationsA, locationsB, urls, canEdit, busy, onSave, onRemember }: {
+  session: ComparisonSession; rows: TrackRow[]; onReviewKey: (key: string) => void; resumeKey: string; selectedKey: string; onSelect: (key: string) => void;
   locationsA: Map<string, PdfLocation>; locationsB: Map<string, PdfLocation>; urls: { a?: string; b?: string };
   canEdit: boolean; busy: boolean; onSave: (patches: ReplyPatches) => Promise<number>; onRemember: (key: string) => Promise<void>;
 }) {
@@ -67,12 +67,11 @@ export function ComparisonSideBySide({ session, rows, matches, scope, resumeKey,
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { setSaving(false); }
   };
-  const matchedKeys = useMemo(() => new Set(matches.map(item => item.key)), [matches]);
   const children = useMemo(() => {
     if (!row?.children?.length) return [];
     const keys = new Set(row.children);
-    return scope.filter(item => keys.has(item.key));
-  }, [scope, row]);
+    return session.result.rows.filter(item => keys.has(item.key));
+  }, [session.result.rows, row]);
   if (!row) return <p className="comparison-empty-result">目前篩選條件沒有符合的比對結果</p>;
   return <div className="comparison-review-side" data-has-pdf={showPdf}>
     <div className="comparison-review-navigation">
@@ -88,7 +87,7 @@ export function ComparisonSideBySide({ session, rows, matches, scope, resumeKey,
         <Button size="sm" variant="ghost" disabled={!row.refdes.length || saving} onClick={() => { for (let offset = 1; offset < rows.length; offset++) { const next = rows[(index + offset) % rows.length]; if (next.refdes.join(",") === row.refdes.join(",")) { jump(next.key); return; } } setMessage("目前篩選結果沒有下一個相同 RefDes。"); }}>下一個同 RefDes</Button>
         <Button size="sm" variant="ghost" title="回到目前篩選範圍內上次審查的項目。" disabled={!resumeKey || saving} onClick={() => jump(resumeKey)}>回上次審到</Button>
         <details className="comparison-review-settings">
-          <summary><SlidersHorizontal />圖面設定</summary>
+          <summary title="調整線路圖的顯示、倍率與高度。"><SlidersHorizontal />圖面設定</summary>
           <div className="comparison-review-view-options">
             <label>定位縮放<select value={zoom} onChange={event => setZoom(Number(event.target.value))}><option value={0}>符合視窗</option>{[150, 200, 300, 400].map(value => <option key={value} value={value}>{value}%</option>)}</select></label>
             <label>線路圖高度<select value={height} onChange={event => setHeight(Number(event.target.value))}><option value={0}>配合螢幕</option><option value={460}>筆電 · 460 px</option><option value={740}>桌機 · 740 px</option><option value={1090}>大螢幕 · 1090 px</option></select></label>
@@ -100,8 +99,8 @@ export function ComparisonSideBySide({ session, rows, matches, scope, resumeKey,
     <div className="comparison-review-bench">
       {showPdf && <div className="comparison-pdf-grid" data-mobile-side={mobileSide}>
         <div className="comparison-pdf-mobile-sides" role="group" aria-label="切換線路圖">
-          <Button size="sm" variant={mobileSide === "a" ? "secondary" : "ghost"} aria-pressed={mobileSide === "a"} onClick={() => setMobileSide("a")}>A · {session.result.meta.a.label}</Button>
-          <Button size="sm" variant={mobileSide === "b" ? "secondary" : "ghost"} aria-pressed={mobileSide === "b"} onClick={() => setMobileSide("b")}>B · {session.result.meta.b.label}</Button>
+          <Button size="sm" variant={mobileSide === "a" ? "secondary" : "ghost"} title="切換到 A 版標註線路圖。" aria-pressed={mobileSide === "a"} onClick={() => setMobileSide("a")}>A · {session.result.meta.a.label}</Button>
+          <Button size="sm" variant={mobileSide === "b" ? "secondary" : "ghost"} title="切換到 B 版標註線路圖。" aria-pressed={mobileSide === "b"} onClick={() => setMobileSide("b")}>B · {session.result.meta.b.label}</Button>
         </div>
         <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} />
         <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} />
@@ -110,12 +109,12 @@ export function ComparisonSideBySide({ session, rows, matches, scope, resumeKey,
         <section className="comparison-review-current" aria-label="目前審查項目">
           <h3>{row.title}</h3>
           <p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
-            {locationsB.get(row.key)?.boxed === false && " · 這列沒有框，只定位到頁"}</p>
+            {(["a", "b"] as const).map(side => <span key={side}> · {side.toUpperCase()} 版：{describePdfAnnotation((side === "a" ? locationsA : locationsB).get(row.key), row.nets)}</span>)}</p>
           <details open className="comparison-review-evidence" key={`evidence:${row.key}`}><summary title="展開或收合這筆差異的細節、Net 與 Pin。">差異詳情</summary><p>{row.detail || "這筆沒有其他細節。"}</p>{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>
           {row.parent && rows.some(item => item.key === row.parent) && <Button size="sm" variant="link" disabled={saving} title="前往這筆子項的同根因父項。" onClick={() => jump(row.parent!)}>查看根因 #{numbers.get(row.parent)}</Button>}
-          {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看各子項的處置，並跳至範圍內的子項。">同根因子項 · {children.length} 筆</summary>
+          {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看同根因全部子項的處置，點選項次可前往該筆。">同根因子項 · {children.length} 筆</summary>
             <div className="comparison-batch-scroll"><table><thead><tr>{["項次", "嚴重度", "規則", "RefDes", "Net", "處置", "說明", "操作"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
-              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || "未填"}</td><td>{child.title}</td><td><Button size="sm" variant="outline" title="在目前範圍中檢視這筆子項。" disabled={saving || !matchedKeys.has(child.key)} onClick={() => jump(child.key)}>看 #{numbers.get(child.key)}</Button></td></tr>)}
+              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || "未填"}</td><td>{child.title}</td><td><Button size="sm" variant="outline" title="依追蹤 Key 開啟這筆同根因子項。" disabled={saving} onClick={() => { onReviewKey(child.key); jump(child.key); }}>看 #{numbers.get(child.key)}</Button></td></tr>)}
             </tbody></table></div></details>}
         </section>
         <section className="comparison-review-compose"><h3>審查回覆</h3><ReviewReplyFields prefix="side-reply" value={draft} disabled={!canEdit || saving || busy} onChange={(field, value) => { setMessage(""); setDrafts(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); }} />

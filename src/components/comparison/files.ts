@@ -1,4 +1,5 @@
 import type { InputFile, InputRole, RevisionInventory } from "./types.ts";
+import type { EngineRuntime } from "./runtime.ts";
 
 export const NETLIST_ROLES: InputRole[] = ["pstxnet", "pstxprt", "pstchip"];
 export const INPUT_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "dsn", "pdf", "i2c_declared"];
@@ -26,6 +27,8 @@ export interface RevisionSelection {
   selected: RolePaths;
   manual?: Partial<Record<InputRole, boolean>>;
   classification?: Classification;
+  classifying?: boolean;
+  classificationError?: string;
 }
 const MiB = 1024 * 1024;
 // Validation messages surface next to the run button, so name each role the way
@@ -76,7 +79,7 @@ export function chosenFile(inventory: RevisionInventory, role: InputRole, select
   return role === "i2c_declared" || candidates.length === 1 ? candidates[0] : undefined;
 }
 
-export function validateRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES): string[] {
+export function validateRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES, awaitingClassification = false): string[] {
   const fresh = inspectRevision(inventory.files);
   const errors: string[] = [];
   // Only files that can fill a slot are checked. Everything else in a picked folder
@@ -97,12 +100,13 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
     if (selection === "" && !required.includes(role)) continue;
     if (selection && !candidates.some(file => filePath(file) === selection)) errors.push(`${roleName(role)}：選的檔案不存在`);
     if (!candidates.length && required.includes(role)) errors.push(`缺少 ${roleName(role)}`);
-    if (required.includes(role) && candidates.length > 1 && !selection) errors.push(`${roleName(role)} 有好幾份，從下拉選單挑一份`);
+    if (!awaitingClassification && required.includes(role) && candidates.length > 1 && !selection) errors.push(`${roleName(role)} 有好幾份，從下拉選單挑一份`);
     if (selection === "" && required.includes(role)) errors.push(`${roleName(role)} 一定要選一份`);
     const file = chosenFile(fresh, role, selected);
     if (file && chosen.has(filePath(file))) errors.push(`不同輸入角色使用重複的檔案路徑：${filePath(file)}`);
     if (!file) continue;
     chosen.add(filePath(file));
+    if (required.includes(role) && file.size === 0) errors.push(`${filePath(file)} 是空檔，請重新匯出此份 Netlist。`);
     // The size limits bound what is actually read into the engine.
     if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * MiB) errors.push(`${filePath(file)}：單一檔案不可超過 64 MiB`);
     else chosenBytes += file.size;
@@ -184,6 +188,14 @@ export async function readRevision(inventory: RevisionInventory, selected: Parti
   return result;
 }
 
+/** Check the selected schematic before handing its bytes to either processing location. */
+export function checkSchematicPdf(files: InputFile[], side: string): void {
+  const pdf = files.find(file => /\.pdf$/i.test(file.path));
+  if (pdf && new TextDecoder().decode(pdf.bytes.slice(0, 5)) !== "%PDF-") {
+    throw new Error(`${side}：${pdf.path} 的檔頭不是有效的 PDF。請從 OrCAD 重新匯出 PDF，或改選另一份電路圖。`);
+  }
+}
+
 export function revisionChoices(value: RevisionSelection): RolePaths {
   if (!value.classification) return value.selected;
   const choices = { ...value.selected };
@@ -215,7 +227,10 @@ export function revisionHints(value: RevisionSelection, inventory = inspectRevis
   const pick = why.includes("請確認") ? "這個資料夾底下有不只一組 netlist，目前取零件數最多的那組：" + why + "。要比另一組就把路徑填到那一版的資料夾。" : "";
   let bom = "";
   if (value.files.length && !selected("bom")) {
-    if (parent && value.classification?.bomParents.includes(parent)) bom = `這個資料夾沒有 BOM。上一層 ${parent} 有完整的 netlist + BOM，是不是要填上一層？ 沒有 BOM 時 DNP 判斷會失效，所有零件都被當成有上件。`;
+    if (value.manual?.bom && choices.bom === "") bom = selected("dsn")
+      ? "這一版已選擇不使用 BOM。DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。"
+      : "這一版已選擇不使用 BOM。所有零件都會視為有上件，BOM 相關檢查會略過。";
+    else if (parent && value.classification?.bomParents.includes(parent)) bom = `這個資料夾沒有 BOM。上一層 ${parent} 有完整的 netlist + BOM，是不是要填上一層？ 沒有 BOM 時 DNP 判斷會失效，所有零件都被當成有上件。`;
     else if (selected("dsn")) bom = "沒有找到 BOM：DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。";
     else bom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
   }
@@ -263,6 +278,21 @@ export async function readClassificationFiles(files: File[]) {
   return result;
 }
 
+export async function classifyRevision(runtime: EngineRuntime, files: File[]): Promise<Classification> {
+  const generation = runtime.generation;
+  const candidates = await readClassificationFiles(files);
+  if (runtime.generation !== generation) throw new Error("已取消選檔。");
+  const report = await runtime.request<Classification>("classify", { files: candidates });
+  if (runtime.generation !== generation) throw new Error("已取消選檔。");
+  const { roles } = inspectRevision(files);
+  if (!report?.selected || !report.reasons || !Array.isArray(report.bomParents)
+    || Object.values(report.reasons).some(reason => typeof reason !== "string")
+    || INPUT_ROLES.some(role => report.selected[role] !== undefined && !roles[role].some(file => filePath(file) === report.selected[role]))) {
+    throw new Error("引擎傳回的選檔資料與這一版的候選檔不符。");
+  }
+  return report;
+}
+
 export function fileModifiedMinute(file: File): string {
   const d = new Date(file.lastModified);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -285,8 +315,10 @@ export function comparisonNames(mode: "compare" | "single", labelA: string, labe
   const suggested = single ? b : `${a} → ${b}`;
   const name = project.trim() || suggested;
   let error = "";
-  if ([a, b].some(label => label.length > 80 || Array.from(label).some(char => "/\\[]:*?".includes(char) || char.charCodeAt(0) < 32))) error = "版本名稱最多 80 字，請移除斜線、方括號、冒號、星號、問號或控制字元。";
-  else if (!single && a === b) error = "A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果。";
+  const entered = single ? [board] : [labelA, labelB];
+  if ([...entered, a, b].some(label => label.trim().length > 80 || /[<>:"/\\|?*[\]]/.test(label) || Array.from(label).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) error = "版本名稱最多 80 字，請移除 Windows 檔名禁用字元、方括號或控制字元。";
+  else if (entered.some(label => /[^ ]/.test(label) && /\s$/.test(label)) || [a, b].some(label => /[.\s]$/.test(label))) error = "版本名稱結尾不能有空白或句點，請修改後再執行。";
+  else if (!single && a.toUpperCase() === b.toUpperCase()) error = "A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果，英文大小寫視為相同。";
   else if (name !== suggested && name.length > 120) error = "自訂比對名稱最多可填 120 字。";
   return { a, b, name, suggested, error };
 }

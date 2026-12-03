@@ -49,7 +49,10 @@ test("BOM and multiple-netlist messages match the desktop wording and stay insid
   assert.equal(inputs.revisionHints(board).bom, ni);
   const accepted = { ...board, classification: { ...report, selected: { ...report.selected, bom: kit[6] }, bomParents: ["Kit"] } };
   assert.equal(inputs.revisionHints(accepted).bom, "");
-  assert.equal(inputs.revisionHints(inputs.selectRevisionRole(accepted, "bom", "")).bom, parent);
+  assert.equal(inputs.revisionHints({ ...board, classification: { ...report, bomParents: ["Kit"] } }).bom, parent);
+  const declined = inputs.selectRevisionRole(accepted, "bom", "");
+  assert.equal(inputs.revisionHints(declined).bom, "這一版已選擇不使用 BOM。DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。");
+  assert.equal(inputs.revisionHints(inputs.selectRevisionRole(declined, "dsn", "")).bom, "這一版已選擇不使用 BOM。所有零件都會視為有上件，BOM 相關檢查會略過。");
   assert.equal(inputs.revisionHints(inputs.selectRevisionRole(board, "dsn", "")).bom, noBom);
   assert.equal(inputs.revisionHints({ files: paths("Kit").map(p => fake(p)), selected: {} }).bom, noBom);
   assert.equal(inputs.revisionHints({ files: [], selected: {} }).bom, "");

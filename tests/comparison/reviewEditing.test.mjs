@@ -21,7 +21,7 @@ test("review resumes the folded child, shows details, saves just its edited cell
   let session = findingSession(), root;
   const calls = [];
   const render = (criteria = filters, previousRun = true) => React.createElement(ComparisonResults, { session, filters: criteria, previousRun,
-    canEdit: true, busy: false, review: true, update() {}, clear() {}, onRemember: async () => {}, onSaveReplies: async patch => {
+    canEdit: true, busy: false, review: true, onReviewKey: key => assert.equal(key, "pin-two"), update() {}, clear() {}, onRemember: async () => {}, onSaveReplies: async patch => {
       calls.push(structuredClone(patch));
       const before = session.history.length;
       session = applyReplyPatches(session, patch, new Date("2026-12-03T06:05:09Z"));
@@ -36,7 +36,7 @@ test("review resumes the folded child, shows details, saves just its edited cell
       ["搜尋比對結果", "狀態", "負責人", "嚴重度", "類別", "檢查規則", "線路圖頁碼", "處置篩選"]);
     const disp = bar.find(n => n.type?.name === "FilterSelect" && n.props.label === "處置篩選");
     assert.deepEqual(Array.from(disp.props.options, o => o.label), ["全部處置", "未填", "已填", "修改", "刻意設計", "誤報", "待討論", "N/A"]);
-    assert.match(text(root.root.findByProps({ className: "comparison-review-info" })), /#3 · 目前範圍 3 筆 · WARN · 接腳孤立 · U1 · 頁 A - · 頁 B 3 · 新增問題 · pin-two · 這列沒有框，只定位到頁/);
+    assert.match(text(root.root.findByProps({ className: "comparison-review-info" })), /#3 · 目前範圍 3 筆 · WARN · 接腳孤立 · U1 · 頁 A - · 頁 B 3 · 新增問題 · pin-two · A 版：未定位到 PDF 頁面。 · B 版：只定位到這一頁，圖上沒有框。/);
     assert.equal(root.root.findByProps({ className: "comparison-review-evidence" }).props.open, true);
     assert.match(text(root.root), /這是 2026-12-01 13:45 的結果/);
     const history = () => root.root.findByProps({ className: "comparison-history" });

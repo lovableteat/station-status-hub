@@ -15,6 +15,80 @@ function loadPage(compact) {
 }
 const byText = (root, label) => root.root.find(node => node.type === "stub" && node.children.includes(label));
 const description = root => JSON.stringify(root.toJSON());
+const text = node => typeof node === "string" ? node : node.children.map(text).join("");
+
+const annotationCases = [
+  { net: "SYN_EN_N", sidecar: { pdf_page: 2, boxed: true, found: ["J1"] }, expected: /相關零件.*J1/ },
+  { net: "SYN_EN", sidecar: { pdf_page: 2, boxed: true, found: ["SYN_EN"] }, expected: /net 名已框/ },
+  { net: "SYN_RST", sidecar: { pdf_page: 3, boxed: false, found: ["SYN_RST"] }, expected: /只定位到這一頁，圖上沒有框/ },
+  { net: "SYN_PG", sidecar: { pdf_page: null, boxed: false }, expected: /未定位到 PDF 頁面/ },
+  { net: "SYN_INT", sidecar: { pdf_page: 3, found: ["SYN_INT"] }, expected: /標框狀態未知/ },
+];
+
+function annotationSession() {
+  const session = reviewSession();
+  const warning = session.result.ctrlPull.tables.warn[0], track = session.result.rows[0];
+  const key = net => "CTRL_PULL_NONE|" + net;
+  session.result.ctrlPull.tables.warn = annotationCases.map(({ net }) => ({ ...warning, Net: net, _key: key(net) }));
+  session.result.rows = annotationCases.map(({ net }) => ({ ...track, nets: [net], title: net, key: key(net) }));
+  session.result.artifacts[1].bytes = new TextEncoder().encode(JSON.stringify({
+    rows: Object.fromEntries(annotationCases.map(({ net, sidecar }) => [key(net), sidecar])),
+  })).buffer;
+  return session;
+}
+
+for (const compact of [false, true]) {
+  test((compact ? "mobile" : "desktop") + " control rows distinguish all five annotation outcomes from the actual sidecar", async () => {
+    const { ComparisonControlSignals } = loadPage(compact);
+    let root;
+    try {
+      await act(async () => { root = create(React.createElement(ComparisonControlSignals, {
+        session: annotationSession(), pdfUrl: "blob:diagram", canEdit: true,
+      })); });
+      const review = net => root.root.find(n => n.type === "stub" && n.props["aria-label"] === "審查 " + net);
+      for (const { net, sidecar, expected } of annotationCases) {
+        const actions = review(net).parent.parent;
+        const links = actions.findAll(n => n.type === "a" && n.props["aria-label"] === "看圖 " + net);
+        assert.equal(links.length, sidecar.pdf_page ? 1 : 0, net);
+        if (sidecar.pdf_page) {
+          assert.equal(links[0].props.href, "blob:diagram#page=" + sidecar.pdf_page);
+          assert.match(links[0].props.title, expected, net);
+        }
+        assert.match(text(actions), expected, net);
+      }
+    } finally { await act(async () => root?.unmount()); }
+  });
+}
+
+test("side-by-side review describes the same five annotation outcomes as the control table", async () => {
+  const { ComparisonResults } = loader({ globals: { TextDecoder }, mocks: {
+    "@/hooks/use-mobile": { useIsCompactLayout: () => false }, "@/components/layout/mobile": { MobileRecordCard: harness.child },
+  } })("src/components/comparison/ComparisonResults.tsx");
+  const session = annotationSession();
+  let root;
+  try {
+    for (const { net, expected } of annotationCases) {
+      const key = "CTRL_PULL_NONE|" + net;
+      const element = React.createElement(ComparisonResults, {
+        session, filters: readComparisonFilters("?compareKey=" + encodeURIComponent(key)), review: true,
+        update() {}, clear() {}, canEdit: false, busy: false,
+      });
+      await act(async () => { if (root) root.update(element); else root = create(element); });
+      assert.match(text(root.root.findByProps({ className: "comparison-review-info" })), expected, net);
+    }
+  } finally { await act(async () => root?.unmount()); }
+});
+
+test("the initial waiting tab marks an older comparison's GPIO total as partial", async () => {
+  const { ComparisonControlSignals } = loadPage(false);
+  const session = reviewSession();
+  delete session.result.ctrlPull.gpioComplete;
+  let root;
+  try {
+    await act(async () => { root = create(React.createElement(ComparisonControlSignals, { session })); });
+    assert.match(text(root.root.findByProps({ "aria-label": "控制訊號統計" })), /GPIO.*部分/);
+  } finally { await act(async () => root?.unmount()); }
+});
 
 test("the first-run and saved control pages start single-board input, and PDF download receives the saved artifact", async () => {
   const { ControlSignalsStart, ComparisonControlSignals } = loadPage(false);

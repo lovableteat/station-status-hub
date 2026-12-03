@@ -70,6 +70,8 @@ export interface MissingAddressPart {
 }
 
 export interface ComparisonResult {
+  /** The engine or a comparison with the preceding run found an incomplete output. */
+  partial?: boolean;
   engineNotes?: { ctrlPull: EngineCheck; i2c: EngineCheck };
   i2cMissing?: MissingAddressPart[];
   /** A single board produces diagrams and the control-signal review; older snapshots are comparisons. */

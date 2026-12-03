@@ -276,8 +276,16 @@
 .comparison-library details.comparison-section > textarea { margin-top: 14px; }
 .comparison-diagram-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; font-size: 12px; }
 .comparison-diagram-tools > span { min-width: 40px; text-align: center; color: hsl(var(--muted-foreground)); }
-.comparison-diagram-scroll { max-height: 700px; min-height: 240px; overflow: auto; padding: 4px; border: 1px solid hsl(var(--border)); border-radius: 12px; background: #fff; }
+.comparison-diagram-scroll { min-height: 240px; overflow-x: auto; padding: 4px; border: 1px solid hsl(var(--border)); border-radius: 12px; background: #fff; }
 .comparison-svg { width: max-content; }
+.comparison-svg .box:hover rect, .comparison-svg rect[stroke]:hover { stroke-width: 2.5px; }
+.comparison-svg g[data-diagram-located] rect { stroke-width: 3px; stroke: hsl(var(--primary)); }
+@media (prefers-reduced-motion: no-preference) {
+  .comparison-svg .box rect { transition: stroke-width 120ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .comparison-svg rect { transition: none !important; }
+}
 .comparison-svg > svg { display: block; max-width: none; }
 .comparison-svg :is([data-pdf-page], [data-diagram-internal]) { cursor: pointer; }
 .comparison-diagram .comparison-report-hints ul { list-style: disc; padding-inline-start: 1.5em; }
@@ -490,13 +498,14 @@
   .comparison-page-header header h1 { font-size: 18px; }
   .comparison-page-header header > div:first-child > div:first-child { width: 32px; height: 32px; }
   .comparison-page-header [data-maintenance-page-actions] { width: auto; margin: 0; flex-wrap: nowrap; }
-  .comparison-page-header [data-maintenance-page-actions] button { flex: none; font-size: 12px; }
+  .comparison-page-header [data-maintenance-page-actions] button { flex: none; min-width: 44px; min-height: 44px; font-size: 12px; }
   .comparison-page-header [data-maintenance-page-actions] button:last-child { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); border-color: transparent; }
   .comparison-workspace-nav { gap: 0; border-bottom: 1px solid hsl(var(--border)); }
   .comparison-workspace-nav nav { width: 100%; scrollbar-width: none; }
   .comparison-workspace-nav nav::-webkit-scrollbar { display: none; }
   .comparison-workspace-nav nav button { padding-inline: 12px; font-size: 12px; }
   .comparison-workspace-nav > .inline-flex { display: none; }
+  .comparison-mobile-tools .comparison-engine-badge { margin-bottom: 8px; }
   .comparison-mobile-tools > div { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
   .comparison-mobile-tools button { min-height: 44px; justify-content: flex-start; padding: 8px; font-size: 13px; gap: 8px; box-shadow: none; }
   .comparison-mobile-tools button svg { width: 16px; height: 16px; }
@@ -612,7 +621,10 @@
 @media (max-width: 767px) {
   .comparison-pdf-grid { grid-template-columns: minmax(0,1fr); }
   .comparison-pdf-mobile-sides { display: flex; gap: 4px; padding: 3px; border: 1px solid hsl(var(--border)); border-radius: 6px; }
-  .comparison-pdf-mobile-sides button { flex: 1; }
+  .comparison-pdf-mobile-sides button { flex: 1; min-height: 44px; }
+  .comparison-review-settings > summary, .comparison-review-children button { min-height: 44px; }
+  .comparison-review-settings[open] { flex-basis: 100%; }
+  .comparison-review-settings > .comparison-review-view-options { position: static; width: 100%; box-shadow: none; }
   .comparison-pdf-grid[data-mobile-side=a] .comparison-pdf-pane[data-side=b],
   .comparison-pdf-grid[data-mobile-side=b] .comparison-pdf-pane[data-side=a] { display: none; }
   .comparison-review-stepper { flex-basis: 100%; }

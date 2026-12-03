@@ -15,6 +15,7 @@ export interface DatasheetDraft {
 export interface DraftWork {
   name: string;
   customName?: boolean;
+  parametersChanged?: boolean;
   mpn: string;
   draft: DatasheetDraft | null;
   candidate: string;

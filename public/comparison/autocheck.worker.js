@@ -52,7 +52,13 @@ function validateRequest(type, payload) {
     for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'library']) {
       if (options[key] == null) continue;
       if (typeof options[key] === 'string') {
-        const size = new TextEncoder().encode(options[key]).length;
+        const text = options[key];
+        const size = text.length > 2 * 1024 * 1024 ? text.length : new TextEncoder().encode(text).length;
+        if (key === 'library' && size > 2 * 1024 * 1024) {
+          delete out.library;
+          out.libraryTooLarge = true;
+          continue;
+        }
         if (!['config', 'library'].includes(key) || size > 2 * 1024 * 1024) {
           throw new Error(`${key} 格式或大小無效`);
         }

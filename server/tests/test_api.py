@@ -683,7 +683,7 @@ def test_output_path_chosen_by_writer_and_failed_b_with_a_still_available(client
     assert json.loads(artifact_bytes(run, "annotations"))["rows"][waiting["_key"]]["pdf_page"] == waiting["頁"]
 
     monkeypatch.setattr(cli, "_writable", original)
-    invalid = [(part, (name, b"unreadable test PDF" if name.endswith(".pdf") else data, mime))
+    invalid = [(part, (name, b"%PDF-1.7\ntruncated" if name.endswith(".pdf") else data, mime))
                for part, (name, data, mime) in b[1]]
     run = checked_job(client, "run", a, (b[0], invalid))
     keys = {item["key"] for item in run["artifacts"]}
@@ -712,7 +712,8 @@ def test_datasheet_matches_desktop_draft(client, tmp_path, monkeypatch, kind, no
     draft = response.json()
     from autocheck.i2c_lib import draft_from_pdf, page_text
     desktop = draft_from_pdf(path, name=path.stem, mpn="")
-    assert draft["entry"] == desktop["entry"] and draft["notes"] == desktop["notes"]
+    assert draft["entry"] == dict(desktop["entry"], src="sheets/" + desktop["entry"]["src"])
+    assert draft["notes"] == desktop["notes"]
     assert len(draft["notes"]) == len(notes) and all(any(part in note for note in draft["notes"]) for part in notes)
     assert draft["pages"] == pages and draft["pageTexts"] == [{"page": p, "text": page_text(path, p)} for p in pages[:4]]
     assert re.search(draft["entry"]["mpn"], "ZZ9000GQV")
@@ -756,6 +757,40 @@ def test_library_preview_never_writes_and_signature_has_receipt(client, tmp_path
     assert receipt == {key: saved[key] for key in ("name", "signed_by", "signed_date")}
     assert receipt["name"] == "ZZ9000" and receipt["signed_by"] == "研發組"
     assert datetime.date.fromisoformat(receipt["signed_date"])
+
+
+def test_library_signatures_keep_other_records_and_identify_same_named_pdf_sources(client, monkeypatch):
+    import yaml
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    from library_datasheets import datasheet_pdf
+    base = {"name": "SYN1000", "mpn": "SYN1000", "fixed": "0x4C", "src": "SYN1000.pdf p.1"}
+    saved_yaml = yaml.safe_dump({"devices": [base]})
+    signatures = {}
+    sources = {}
+    sheets = [("group-a/SYN1001.pdf", "SYN1001-A"), ("group-b/SYN1001.pdf", "SYN1001-B")]
+    for path, name in sheets:
+        payload = {"file": {"path": path, "part": "d"}, "name": name, "mpn": "SYN1001"}
+        draft = post(client, "datasheet", payload, [("d", ("SYN1001.pdf", datasheet_pdf("eight"), "application/pdf"))]).json()
+        reviewed = yaml.safe_load(draft["entry_yaml"])
+        assert reviewed["addr_pins"] == ["PIN0"]
+        reviewed["addr_pins"] = ["A0"]
+        result = post(client, "library", {"yaml": saved_yaml, "entryYaml": yaml.safe_dump(reviewed), "signedBy": "test-review"}).json()
+        assert result["errors"] == []
+        signatures[name] = result.get("replacedRuleVersion")
+        sources[name] = path + " p.1"
+        saved_yaml = result["yaml"]
+    entries = yaml.safe_load(saved_yaml)["devices"]
+    assert entries[0] == base
+    assert {item["name"]: item["src"] for item in entries[1:]} == sources
+    replacement = dict(entries[-1], mpn="^SYN1001-B$")
+    signed = post(client, "library", {"yaml": saved_yaml, "entryYaml": yaml.safe_dump(replacement), "signedBy": "test-review"}).json()
+    assert signed["errors"] == []
+    assert signed["replacedRuleVersion"] != signatures[replacement["name"]]
+    reopened = post(client, "library", {"yaml": signed["yaml"]}).json()
+    a, b, third = yaml.safe_load(reopened["yaml"])["devices"]
+    assert (a, b) == tuple(entries[:2])
+    assert third["mpn"] == replacement["mpn"] and third["src"] == sources[replacement["name"]]
+    assert [row["name"] for row in reopened["entries"] if row["name"] == replacement["name"]] == [replacement["name"]]
 
 
 def test_library_five_address_formats_and_lookup_priority(client, monkeypatch, tmp_path):
@@ -807,5 +842,180 @@ def test_library_skips_only_bad_rows_during_analysis(client, kind):
     for index, rule in enumerate(bad, 2):
         assert not any(row["name"] == rule["name"] for row in result["library"])
         assert any(f"第 {index} 筆（{rule['name']}）已略過" in warning for warning in result["warnings"])
-    for invalid in ("devices: [", "devices: " + "[" * 66 + "]" * 66, "devices: &loop [*loop]", "devices: !!python/name:example ''", "x" * (2 * 1024**2 + 1)):
-        assert run_library(invalid).status_code == 400
+    for invalid, reason in [("devices: [", "YAML 格式"), ("devices: " + "[" * 66 + "]" * 66, "過深"),
+                            ("devices: &loop [*loop]", "循環"), ("devices: !!python/name:example ''", "YAML 格式"),
+                            ("devices: plain", "devices 清單"), ("x" * (2 * 1024**2 + 1), "2 MiB")]:
+        strict = post(client, "library", {"yaml": invalid})
+        if len(invalid.encode()) > 2 * 1024**2:
+            assert strict.status_code == 400
+        else:
+            assert strict.status_code == 200 and strict.json()["errors"] and strict.json()["yaml"] == invalid
+        response = run_library(invalid)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["library"] and all(row["origin"] == "內建" for row in result["library"])
+        assert result["i2cMap"]["buses"] and result["ctrlPull"]["coverage"]["hit_nodes"] > 0
+        assert artifact_bytes(result, "xlsx" if kind == "run" else "ctrl_pull").startswith(b"PK")
+        assert any("略過" in warning and "內建" in warning and reason in warning for warning in result["warnings"])
+
+
+def _replace_upload(side, name, replace):
+    refs, files = side
+    return refs, [(part, (path, replace(data) if Path(path).name == name else data, mime))
+                  for part, (path, data, mime) in files]
+
+
+@pytest.mark.parametrize("name", ["pstxnet.dat", "pstxprt.dat", "pstchip.dat"])
+@pytest.mark.parametrize("content", [b"", b"file header without any records\n"])
+def test_required_netlists_reject_an_empty_file_or_an_empty_parse_on_either_side(client, name, content):
+    for side in ("A", "B"):
+        a, b = revision("Old", "A"), revision("New", "B")
+        if side == "A":
+            a = _replace_upload(a, name, lambda _: content)
+        else:
+            b = _replace_upload(b, name, lambda _: content)
+        response = post(client, "run", {"a": a[0], "b": b[0], "aLabel": "EVT", "bLabel": "DVT"}, a[1] + b[1])
+        assert response.status_code == 400
+        message = response.json()["error"]
+        assert f"{side} 版" in message and name in message
+        assert ("零" in message if content else "空" in message)
+        if side == "B":
+            response = post(client, "single", {"b": b[0]}, b[1])
+            assert response.status_code == 400 and name in response.json()["error"]
+
+
+@pytest.mark.parametrize(("a_label", "b_label"), [
+    ("EVT", "evt"), ("EVT<1", "DVT"), ("EVT", "DVT|2"), ("EVT", 'DVT"2'), ("EVT>1", "DVT"),
+    ("EVT ", "DVT"), ("EVT", "DVT."), ("EVT\t", "DVT"),
+])
+def test_report_labels_validate_before_normalizing(client, a_label, b_label):
+    a, b = revision("Old", "A"), revision("New", "B")
+    response = post(client, "run", {"a": a[0], "b": b[0], "aLabel": a_label, "bLabel": b_label}, a[1] + b[1])
+    assert response.status_code == 400 and "版" in response.json()["error"]
+
+
+@pytest.mark.parametrize("side", ["A", "B", "single"])
+def test_fake_pdf_blocks_and_extreme_pdf_returns_other_reports(client, side):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import FloatObject, NameObject
+
+    def scaled(data, unit):
+        writer = PdfWriter()
+        writer.append(PdfReader(io.BytesIO(data)))
+        writer.pages[0][NameObject("/UserUnit")] = FloatObject(unit)
+        output = io.BytesIO()
+        writer.write(output)
+        return output.getvalue()
+
+    def send(replace):
+        a, b = control_kit("Paper"), control_kit("Cloth")
+        if side == "A":
+            a = _replace_upload(a, "schematic.pdf", replace)
+        else:
+            b = _replace_upload(b, "schematic.pdf", replace)
+        kind = "single" if side == "single" else "run"
+        return post(client, kind, {"a": a[0], "b": b[0], "aLabel": "EVT", "bLabel": "DVT"}, a[1] + b[1])
+
+    named = ("A" if side == "A" else "B") + " 版電路圖 PDF（schematic.pdf）"
+    invalid = send(lambda _: b"this file contains ordinary text")
+    assert invalid.status_code == 400 and named in invalid.json()["error"] and "重新匯出 PDF" in invalid.json()["error"]
+    normal = send(lambda data: scaled(data, 2))
+    assert normal.status_code == 200 and not normal.json().get("partial")
+    failed_key = "schematic_a" if side == "A" else "schematic"
+    assert artifact_bytes(normal.json(), failed_key).startswith(b"%PDF-")
+    extreme = send(lambda data: scaled(data, 1e308))
+    assert extreme.status_code == 200
+    result = extreme.json()
+    assert result["partial"] is True
+    errors = [msg for msg in result["warnings"] if "無法標註" in msg]
+    assert len(errors) == 1 and errors[0].startswith(named + "無法標註：")
+    assert "UserUnit" in errors[0] and errors[0].endswith("。其他報表照常產生；請重新匯出 PDF 再比對")
+    assert "Error" not in errors[0] and "length" not in errors[0]
+    keys = {item["key"] for item in result["artifacts"]}
+    assert failed_key not in keys and ("annotations_a" if side == "A" else "annotations") not in keys
+    assert {"ctrl_pull", "circuit_b"} <= keys if side == "single" else {"xlsx", "pdf", "json", "circuit_a", "circuit_b"} <= keys
+    if side != "single":
+        assert ("schematic" if side == "A" else "schematic_a") in keys
+
+
+def test_native_reports_keep_selected_relative_paths_and_a_stable_settings_fingerprint(client, monkeypatch):
+    from autocheck_api import engine
+    work_roots = []
+    materialize = engine.materialize
+    def record_root(kind, payload, parts, root):
+        work_roots.append(root)
+        return materialize(kind, payload, parts, root)
+    monkeypatch.setattr(engine, "materialize", record_root)
+    a, b = control_kit("KitA/rev", with_diagrams=True), control_kit("KitB/rev", with_diagrams=True)
+    declared = {"path": "tables/input/i2c_map_declared.csv", "part": "declaration"}
+    files = a[1] + b[1] + [("declaration", ("declaration.csv", b"kind,refdes,net\n", "text/csv"))]
+    def execute(**options):
+        response = post(client, "run", {"a": a[0], "b": b[0], "options": {"i2cDeclared": declared, **options}}, files)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        book = load_workbook(io.BytesIO(artifact_bytes(result, "xlsx")))
+        assert result["meta"]["config_hash"] in book["版本資訊"]["B3"].value
+        return result, book
+
+    result, book = execute()
+    repeated, next_book = execute()
+    assert book["版本資訊"]["B3"].value == next_book["版本資訊"]["B3"].value
+    assert result["meta"]["config_hash"] == repeated["meta"]["config_hash"]
+    for options in ({"config": "i2c: {enabled: false}"}, {"library": "devices: [{name: TEST123, mpn: TEST123, fixed: 72, src: TEST123.pdf}]"}):
+        changed, _ = execute(**options)
+        assert changed["meta"]["config_hash"] != result["meta"]["config_hash"]
+    for side, refs in (("a", a[0]), ("b", b[0])):
+        selected = {entry["path"] for entry in refs}
+        assert all(source["path"] in selected for source in result["meta"][side]["sources"])
+    assert result["i2cMap"]["declared_file"] == declared["path"]
+    assert any(f["rule"] == "I2C_LIB_MISSING" and "datasheet" in f["detail"] for f in result["findings"])
+    import re
+    assert len(set(work_roots)) >= 4
+    paths = [variant for root in work_roots for variant in (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))]
+    pattern = re.compile(r"autocheck-[a-z0-9_]+[/\\]|/work/request-\d+[/\\]|(?<![a-zA-Z])[a-zA-Z]:[/\\]|" + "|".join(map(re.escape, paths)))
+    assert not pattern.search(json.dumps({k: v for k, v in result.items() if k != "artifacts"}, ensure_ascii=False))
+    kinds = set()
+    for artifact in result["artifacts"]:
+        suffix = Path(artifact["name"]).suffix.lower()
+        kinds.add(suffix)
+        if suffix == ".xlsx":
+            artifact_book = load_workbook(io.BytesIO(base64.b64decode(artifact["bytes"])))
+            for sheet in artifact_book:
+                assert all(not pattern.search(str(cell.value)) for row in sheet for cell in row), sheet.title
+        elif suffix in (".csv", ".json", ".txt", ".html", ".drawio"):
+            assert not pattern.search(base64.b64decode(artifact["bytes"]).decode("utf-8-sig")), artifact["name"]
+    assert {".csv", ".json", ".txt", ".html", ".drawio", ".xlsx"} <= kinds
+
+
+def test_original_and_reply_workbooks_retain_every_writer_formula_and_literal_net(client, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck.report import xlsx_tracker
+    writer = xlsx_tracker.write_tracker
+    expected = {}
+    def capture(result, rows, path, **kwargs):
+        writer(result, rows, path, **kwargs)
+        book = load_workbook(path)
+        if not expected:
+            expected.update({(sheet.title, cell.coordinate): cell.value for sheet in book for row in sheet for cell in row
+                             if cell.data_type == "f"})
+    monkeypatch.setattr(xlsx_tracker, "write_tracker", capture)
+    a = revision("Old", "A")
+    def renamed(net):
+        return _replace_upload(revision("New", "B"), "pstxnet.dat", lambda data: data.replace(b"'P12V'", net))
+    # Capture writer-authored formulas before a net starting with "=" also appears in findings prose.
+    checked_job(client, "run", a, renamed(b"'!1+1'"))
+    b = renamed(b"'=1+1'")
+    result = checked_job(client, "run", a, b)
+    assert all(("統計", "F" + str(row)) in expected for row in range(3, 12))
+    original = artifact_bytes(result, "xlsx")
+    reply = post(client, "tracker", {"template": {"part": "book"}, "rows": result["rows"],
+                                     "replies": {result["rows"][0]["key"]: {"note": "合成回覆"}}},
+                 [("book", ("tracker.xlsx", original))])
+    assert reply.status_code == 200, reply.text
+    for data in (original, base64.b64decode(reply.json()["bytes"])):
+        book = load_workbook(io.BytesIO(data))
+        actual = {(sheet.title, cell.coordinate): cell.value for sheet in book for row in sheet for cell in row if cell.data_type == "f"}
+        assert actual == expected
+        literal = [cell for sheet in book for row in sheet for cell in row if str(cell.value).startswith("=1+1")]
+        assert any(cell.value == "=1+1" for cell in literal)
+        assert literal and all(cell.data_type == "s" for cell in literal)

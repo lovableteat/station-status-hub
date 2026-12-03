@@ -1,6 +1,7 @@
 """Browser/server adapter for the user's AutoCheck.7z (2026-12-02)."""
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -64,9 +65,14 @@ def _plain(value):
 
 
 def _label(value, default):
-    value = str(value or '').strip() or default
-    if len(value) > 80 or any(c in value for c in '/\\[]:*?\x00') or any(ord(c) < 32 for c in value):
-        raise ValueError('版次名稱不可包含 / \\ [ ] : * ? 或控制字元，且不得超過 80 字')
+    raw = str(value or '')
+    if not raw.strip(' '):
+        return default
+    if (raw.endswith('.') or raw[-1].isspace()) or re.search(r'[/\\\[\]:*?"<>|\x00-\x1f\x7f]', raw):
+        raise ValueError('版次名稱含檔名禁用字元，或以句點、空格結尾。請修改版次名稱')
+    value = raw.strip()
+    if len(value) > 80:
+        raise ValueError('版次名稱不得超過 80 字')
     return value
 
 
@@ -136,6 +142,7 @@ def _library(payload, root, *, for_comparison=False):
     errors, warnings = [], []
     preview = payload.get('validateOnly') is True
     receipt = None
+    previous_version = None
     try:
         doc = _yaml_doc(text)
         items = doc.get('devices')
@@ -157,6 +164,9 @@ def _library(payload, root, *, for_comparison=False):
             warnings.extend(f'{label}：{value}' for value in warn)
         candidate = _yaml_doc(payload['entryYaml']) if payload.get('entryYaml') is not None else payload.get('entry')
         if candidate is not None:
+            if isinstance(candidate, dict):
+                previous = [item for item in valid if item.get('name') == candidate.get('name')]
+                previous_version = hashlib.sha256(yaml.safe_dump(previous, sort_keys=True).encode()).hexdigest()
             err, warn = _check_entry(candidate, valid)
             errors.extend(err)
             warnings.extend(warn)
@@ -179,7 +189,7 @@ def _library(payload, root, *, for_comparison=False):
     entries = [dict(item.raw, origin=item.origin, verified=item.verified, addressText=_address_text(item))
                for item in i2c.load_library(cfg)]
     warnings.extend(i2c.LIB_WARNINGS)
-    return {'entries': entries, 'yaml': text, 'errors': errors, 'warnings': warnings, 'signed': receipt}
+    return {'entries': entries, 'yaml': text, 'errors': errors, 'warnings': warnings, 'signed': receipt, 'replacedRuleVersion': previous_version}
 
 
 _ROLE_SUFFIX = {'.xls': 'bom', '.xlsx': 'bom', '.htm': 'bom', '.html': 'bom', '.csv': 'bom', '.bom': 'bom', '.txt': 'bom', '.dsn': 'dsn', '.pdf': 'pdf'}
@@ -226,7 +236,7 @@ def _classify(root):
             'reasons': why, 'bomParents': bom_parents}
 
 
-def _classified(paths, label):
+def _classified(paths, side):
     seen = {}
     for value in paths:
         path = Path(value)
@@ -234,12 +244,27 @@ def _classified(paths, label):
         if role is None:
             continue
         if role in seen:
-            raise ValueError(f'{label} 有多個 {role} 候選，請先選擇要使用的檔案')
+            raise ValueError(f'{side} 版有多個 {role} 候選，請先選擇要使用的檔案')
         seen[role] = path
     missing = [name for name in ('pstxnet', 'pstxprt', 'pstchip') if name not in seen]
     if missing:
-        raise ValueError(f'{label} 缺少必要 netlist：{", ".join(missing)}')
+        raise ValueError(f'{side} 版缺少必要 netlist：{", ".join(missing)}')
+    for role in ('pstxnet', 'pstxprt', 'pstchip'):
+        path = seen[role]
+        if not path.stat().st_size:
+            raise ValueError(f'{side} 版必要 netlist（{path.name}）是空檔，請重新匯出後比對')
+    pdf = seen.get('pdf')
+    if pdf:
+        with pdf.open('rb') as stream:
+            if stream.read(5) != b'%PDF-':
+                raise ValueError(f'{side} 版電路圖 PDF（{pdf.name}）檔頭無效，請從 OrCAD 重新匯出 PDF，或改選另一份。')
     return seen
+
+
+def _check_parsed_netlist(design, files, side):
+    for role, records in (('pstxprt', design.parts), ('pstxnet', design.nets), ('pstchip', design.primitives)):
+        if not records:
+            raise ValueError(f'{side} 版必要 netlist（{files[role].name}）解析為零筆，請確認檔案後重新匯出')
 
 
 def _artifact(path, key=None):
@@ -278,6 +303,20 @@ def _drawio_outputs(result, out, paths):
             target.unlink(missing_ok=True)
             result.warnings.append(f'A 版可編輯圖稿未產生（{kind}，{type(error).__name__}: {error}）')
 
+    a_pdf = paths.get('schematic_a')
+    page_map = {}
+    if a_pdf and a_pdf.is_file():
+        index = a_pdf.with_suffix('.annotations.json')
+        if index.is_file():
+            page_map = json.loads(index.read_text(encoding='utf-8')).get('page_map', {})
+
+    def page_url(page):
+        number = page_map.get(str(page))
+        if number and a_pdf:
+            name = a_pdf.name.replace('%', '%25').replace('#', '%23')
+            return f'{name}#page={number}'
+        return None
+
     power_a = getattr(result, 'power_tree_a', None) or {}
     if power_a.get('edges') is not None:
         def power():
@@ -294,7 +333,7 @@ def _drawio_outputs(result, out, paths):
             boxes = layout(power_a, None, '', result.a.label, show_internal=False)
             boxes_all = layout(power_a, None, '', result.a.label, show_internal=True)
             return render_html(boxes, f'Power tree 單板 {result.a.label}　產生 {result.generated}',
-                               a_label='', b_label=result.a.label, diff=False, boxes_all=boxes_all,
+                               pdf_url=page_url, a_label='', b_label=result.a.label, diff=False, boxes_all=boxes_all,
                                banner=(power_a.get('bom_check') or {}).get('banner', ''))
         write_a('ptree_html_a', f'power_tree_{result.a.label}_A.html', power_html)
     i2c_a = getattr(result, 'i2c_map_a', None) or {}
@@ -308,11 +347,11 @@ def _drawio_outputs(result, out, paths):
             declared = (getattr(result, 'i2c_map', None) or {}).get('declared_file')
             note = '這張 A 版圖只顯示 netlist 推導的結果。' + (
                 '宣告檔的逐列對照請看 B 版。' if declared else '這次沒有使用 I²C 宣告對照檔。')
-            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', a_label='',
+            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', pdf_url=page_url, a_label='',
                                declared_note=note)
         def i2c_block_html():
             from autocheck.report.i2c_block_diagram import render_html
-            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}')
+            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', pdf_url=page_url)
         write_a('i2c_html_a', f'i2c_map_{result.a.label}_A.html', i2c_html)
         write_a('i2c_block_html_a', f'i2c_block_{result.a.label}_A.html', i2c_block_html)
 
@@ -320,6 +359,7 @@ def _drawio_outputs(result, out, paths):
 def _safe_workbook(workbook):
     from openpyxl.cell.cell import Cell
     from openpyxl.formula import Tokenizer
+    from openpyxl.formula.tokenizer import Token
     from openpyxl.utils import get_column_letter
     from autocheck.report.xlsx_tracker import BASE_URL_CELL
     columns = {cell.value: cell.column for cell in workbook['追蹤表'][1]}
@@ -342,10 +382,10 @@ def _safe_workbook(workbook):
                 if sheet.title == '統計' and 2 <= cell.column <= 6:
                     try:
                         tokens = Tokenizer(cell.value).items
-                        trusted = bool(tokens) and all(
-                            (t.type == 'FUNC' and (t.subtype == 'CLOSE' or t.value in ('COUNTIF(', 'COUNTIFS(', 'COUNTBLANK(', 'COUNTA(', 'SUM(')))
-                            or (t.type == 'OPERAND' and (t.subtype in ('TEXT', 'NUMBER') or (t.subtype == 'RANGE' and re.fullmatch(r'(?:追蹤表!)?\$?[A-Z]{1,2}\$?[1-9]\d*(?::\$?[A-Z]{1,2}\$?[1-9]\d*)?', t.value))))
-                            or (t.type == 'SEP' and t.subtype == 'ARG') or (t.type == 'OP_IN' and t.value == '+')
+                        trusted = bool(tokens) and tokens[0].type == Token.FUNC and tokens[-1].subtype == Token.CLOSE and all(
+                            (t.type == Token.FUNC and (t.subtype == Token.CLOSE or t.value in ('COUNTIF(', 'COUNTIFS(', 'COUNTBLANK(', 'COUNTA(', 'SUM(')))
+                            or (t.type == Token.OPERAND and (t.subtype in (Token.TEXT, Token.NUMBER) or (t.subtype == Token.RANGE and re.fullmatch(r'(?:追蹤表!)?\$?[A-Z]{1,2}\$?[1-9]\d*(?::\$?[A-Z]{1,2}\$?[1-9]\d*)?', t.value))))
+                            or (t.type == Token.SEP and t.subtype == Token.ARG) or (t.type == Token.OP_IN and t.value == '+')
                             for t in tokens)
                     except Exception:
                         pass
@@ -464,9 +504,17 @@ def _ctrl_pull(result, label, schematic, single):
 def _prepare_context(payload, root):
     options = payload.get('options') or {}
     custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
-    library = _library({'yaml': _option_text(options.get('library'))}, root, for_comparison=True)
-    if library['errors']:
-        raise ValueError('使用者位址庫：' + '；'.join(library['errors']))
+    try:
+        source = options.get('library')
+        if options.get('libraryTooLarge') or (isinstance(source, dict) and Path(source['file']).stat().st_size > 2 * 1024 * 1024):
+            raise ValueError('位址庫超過 2 MiB')
+        library = _library({'yaml': _option_text(source)}, root, for_comparison=True)
+        if library['errors']:
+            raise ValueError('；'.join(library['errors']))
+    except (ValueError, UnicodeError) as error:
+        reason = '位址庫不是有效的 UTF-8 文字' if isinstance(error, UnicodeError) else str(error)
+        library = _library({}, root, for_comparison=True)
+        library['warnings'].append(f'已略過整份使用者位址庫，改用內建規則：{reason}')
     custom.setdefault('i2c', {})
     if not isinstance(custom['i2c'], dict):
         raise ValueError('i2c 設定必須是欄位對照')
@@ -483,15 +531,86 @@ def _prepare_context(payload, root):
     return options, config, library
 
 
+def _report_context(result, root, payload, library):
+    """Set report provenance while retaining the physical file handles the renderers still need."""
+    cfg = {key: value for key, value in result.cfg.items() if key not in ('_hash', 'publish')}
+    cfg['i2c'] = {key: value for key, value in cfg['i2c'].items() if key not in ('library', 'user_library', 'datasheets_dir')}
+    cfg['power_tree'] = {key: value for key, value in cfg['power_tree'].items() if key != 'library'}
+    cfg['i2c_devices'] = library['entries']
+    cfg['power_parts'] = yaml.safe_load((DEFAULT.parent / 'power_parts.yaml').read_text(encoding='utf-8'))
+    result.cfg['_hash'] = hashlib.sha256(yaml.safe_dump(cfg, sort_keys=True).encode()).hexdigest()[:10]
+
+    # The engine includes paths inside prose as well as structured fields. Translate before
+    # the PDF, CSV, workbook and diagrams render and escape these strings in their own formats.
+    replacements = {}
+    def add(path, relative):
+        for value in {str(path), path.as_posix(), str(path).replace('\\', '\\\\')}:
+            replacements[value] = relative
+
+    def filename(path, base):
+        # Server and worker stage under base. Direct callers can supply an existing source file.
+        return path.relative_to(base).as_posix() if path.is_relative_to(base) else path.name
+
+    add(root, '.')
+    add(root / 'datasheets', 'datasheets')
+    for side in ('a', 'b'):
+        folder = root / side
+        add(folder, '.')
+        for value in payload.get(side, []):
+            path = Path(value)
+            add(path, filename(path, folder))
+    for key, value in (payload.get('options') or {}).items():
+        if isinstance(value, dict) and 'file' in value:
+            path = Path(value['file'])
+            add(path, filename(path, root / 'options' / key))
+    for value in (payload.get('options') or {}).get('datasheets', []):
+        path = Path(value)
+        add(path, filename(path, root / 'datasheets'))
+    if hasattr(result, 'folders'):
+        for side, design in (('a', result.a), ('b', result.b)):
+            folder = Path(result.folders[design.label])
+            add(folder, filename(folder, root / side))
+    paths = re.compile('|'.join(map(re.escape, sorted(replacements, key=len, reverse=True))))
+    def readable(value):
+        return paths.sub(lambda match: replacements[match.group()], value) if isinstance(value, str) else value
+
+    designs = (result.a, result.b) if hasattr(result, 'a') else (result.design,)
+    for design in designs:
+        for source in design.sources:
+            source.path = readable(source.path)
+    if hasattr(result, 'folders'):
+        result.folders = {label: readable(value) for label, value in result.folders.items()}
+    for mapping in (result.i2c_map, getattr(result, 'i2c_map_a', {})):
+        if 'declared_file' in mapping:
+            mapping['declared_file'] = readable(mapping['declared_file'])
+    for finding in result.findings:
+        finding.detail = readable(finding.detail)
+    result.warnings[:] = [readable(message) for message in result.warnings]
+    return readable
+
+
+def _annotation_warnings(warnings, readable):
+    partial = False
+    for index, warning in enumerate(warnings):
+        if warning.startswith('annotate') and 'schematic not annotated (ValueError: ' in warning:
+            warning = warning.split('schematic not annotated (ValueError: ', 1)[1].removesuffix(')')
+            partial = True
+        warnings[index] = readable(warning)
+    return partial
+
+
 def _single(payload, root, progress):
     label = _label(payload.get('bLabel'), 'BOARD')
-    files = _classified(payload['b'], label)
+    files = _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
     result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
+    _check_parsed_netlist(result.design, files, 'B')
     result.warnings.extend(library['warnings'])
+    readable = _report_context(result, root, payload, library)
     paths = write_single(result, root / 'out', publish=False)
+    partial = _annotation_warnings(result.warnings, readable)
     # 2026-12-02 engine: ctrl_pull_<label>.xlsx (key ctrl_pull) and, when the folder has a schematic PDF and a signal
     # leaves the board without a built pull, ctrl_pull_<label>_schematic.pdf (key schematic) with its sidecar.
     aliases = {'ptree_drawio': 'power_drawio_b', 'i2c_block_drawio': 'i2c_drawio_b', 'circuit': 'circuit_b'}
@@ -504,7 +623,7 @@ def _single(payload, root, progress):
             paths['annotations'] = sidecar
     design = {'label': label, 'sources': [vars(source) for source in result.design.sources]}
     ctrl = _ctrl_pull(result, label, schematic, True)
-    return {'mode': 'single', 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
+    return {'mode': 'single', 'partial': partial, 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
             'rules_version': result.cfg.get('rules_version'), 'config_hash': result.cfg.get('_hash'),
             'a': design, 'b': design, 'warnings': result.warnings},
             'findings': [], 'rows': [], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
@@ -518,15 +637,18 @@ def _single(payload, root, progress):
 
 def _run(payload, root, progress):
     a_label, b_label = _label(payload.get('aLabel'), 'A'), _label(payload.get('bLabel'), 'B')
-    if a_label == b_label:
-        raise ValueError('A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果。')
-    a, b = _classified(payload['a'], a_label), _classified(payload['b'], b_label)
+    if a_label.upper() == b_label.upper():
+        raise ValueError('A、B 版本名稱必須不同，英文大小寫視為相同，請為兩版使用不同名稱。')
+    a, b = _classified(payload['a'], 'A'), _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析 A/B netlist、BOM、DSN 並執行原始檢查')
     result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
                  option('i2cDeclared'), root / 'datasheets')
+    _check_parsed_netlist(result.a, a, 'A')
+    _check_parsed_netlist(result.b, b, 'B')
     result.warnings.extend(library['warnings'])
+    readable = _report_context(result, root, payload, library)
     rows = expand_rows(result.findings, result.cap_rows, result.b)
     # 2026-10-27 B-full: consequence rows of a NET_SHORTED / CAP_ONLY_NET root cause point at their parent, exactly as
     # cli.write_outputs links the rows it writes to Excel, so the website rows and the workbook agree.
@@ -541,13 +663,13 @@ def _run(payload, root, progress):
         paths = write_outputs(result, out, schematic_pdf=None, base_url='/__autocheck_local__', publish=False)
     except Exception as error:
         partial = True
-        result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
         trace = error.__traceback__
         annotation_failed = False
         while trace:
             annotation_failed |= trace.tb_frame.f_code.co_name == 'annotate_pdf'
             trace = trace.tb_next
         if annotation_failed:
+            result.warnings.append(str(error))
             failed_schematic = expected_b
             pdf = result.files['b'].pop('pdf', None)
             try:
@@ -556,7 +678,10 @@ def _run(payload, root, progress):
                 result.warnings.append(f'其餘報表輸出失敗（{type(fallback_error).__name__}: {fallback_error}）')
             finally:
                 result.files['b']['pdf'] = pdf
+        else:
+            result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
     _drawio_outputs(result, out, paths)
+    partial = _annotation_warnings(result.warnings, readable) or partial
     schematic = paths.get('schematic')
     if schematic is None and partial and b.get('pdf'):
         schematic = expected_b
@@ -609,7 +734,7 @@ def _run(payload, root, progress):
         used.add(unique)
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
-    return {**_check_details(result, b_label, False), 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+    return {**_check_details(result, b_label, False), 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
             'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
@@ -672,6 +797,11 @@ def autocheck_dispatch(request_json, progress):
     elif kind == 'datasheet':
         progress('從原始 PDF 文字／表格擷取候選位址規則')
         result = draft_from_pdf(payload['file'], str(payload.get('name') or ''), str(payload.get('mpn') or ''))
+        selected = Path(payload['file'])
+        relative = selected.relative_to(root / 'datasheets').as_posix()
+        src = result['entry'].get('src', '')
+        if src.startswith(selected.name):
+            result['entry']['src'] = relative + src[len(selected.name):]
         result['entry_yaml'] = entry_yaml(result['entry'])
         result['errors'], result['warnings'] = validate_entry(result['entry'])
         result['pageTexts'] = [{'page': page, 'text': page_text(payload['file'], page)} for page in result['pages'][:4]]

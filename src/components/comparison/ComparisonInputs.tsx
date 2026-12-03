@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { singleBoardFolder, addRevisionFiles, chosenFile, filePath, fileMetadata, formatBytes, inspectRevision, readClassificationFiles, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, REQUIRED_ROLES, type Classification, type RevisionSelection } from "./files";
+import { singleBoardFolder, addRevisionFiles, chosenFile, classifyRevision, filePath, fileMetadata, formatBytes, inspectRevision, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, REQUIRED_ROLES, type RevisionSelection } from "./files";
 import type { EngineRuntime } from "./runtime";
 import type { EngineMode } from "./engineSettings";
 import type { InputRole } from "./types";
@@ -28,40 +28,30 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
   }, [value.files]);
   const sourceFiles = value.files;
   const requestId = useRef(0);
-  const [classStatus, setClassStatus] = useState("");
   const picking = "正在依桌面版規則選檔…";
+  const classStatus = value.classifying ? picking : value.classificationError;
   const needsBrowserPick = engineMode === "browser" && !value.classification;
   const classify = useCallback(async () => {
     const id = requestId.current + 1;
     requestId.current = id;
     const generation = runtime.generation;
-    const current = () => requestId.current === id && runtime.generation === generation;
-    setClassStatus(picking);
+    const current = () => requestId.current === id;
+    onChange(latest => latest.files === sourceFiles ? { ...latest, classifying: true, classificationError: undefined } : latest);
     try {
-      const candidates = await readClassificationFiles(sourceFiles);
-      if (!current()) return;
-      const report = await runtime.request<Classification>("classify", { files: candidates });
-      if (!current()) return;
-      if (!report?.selected || !report.reasons || !Array.isArray(report.bomParents)
-        || Object.values(report.reasons).some(reason => typeof reason !== "string")
-        || INPUT_ROLES.some(role => report.selected[role] !== undefined && !inventory.data?.roles[role].some(file => filePath(file) === report.selected[role]))) {
-        throw new Error("引擎傳回的選檔資料與這一版的候選檔不符。");
-      }
-      onChange(latest => latest.files === sourceFiles ? { ...latest, classification: report } : latest);
-      setClassStatus("");
+      const report = await classifyRevision(runtime, sourceFiles);
+      if (current() && runtime.generation === generation) onChange(latest => latest.files === sourceFiles ? { ...latest, classification: report, classifying: false } : latest);
     } catch (error) {
       if (!current()) return;
-      onChange(latest => latest.files === sourceFiles && latest.classification ? { ...latest, classification: undefined } : latest);
       const reason = (error instanceof Error ? error.message : String(error)).trim().split(/\r?\n/).filter(Boolean).at(-1);
-      setClassStatus(`已改用檔名選檔，可以繼續操作。原因：${reason || "引擎無法選檔。"}`);
+      onChange(latest => latest.files === sourceFiles ? { ...latest, classification: undefined, classifying: false, classificationError: `自動選檔失敗，請重新選檔。原因：${reason || "引擎無法選檔。"}` } : latest);
     }
-  }, [sourceFiles, runtime, onChange, inventory.data]);
+  }, [sourceFiles, runtime, onChange]);
   useEffect(() => {
-    setClassStatus("");
     if (canClassify && sourceFiles.length && needsBrowserPick) void classify();
+    else onChange(latest => latest.files === sourceFiles && latest.classifying ? { ...latest, classifying: false } : latest);
     // Switching sides, accounts or runtimes invalidates both a pending file read and its reply.
     return () => { requestId.current += 1; };
-  }, [classify, canClassify, needsBrowserPick, sourceFiles]);
+  }, [classify, canClassify, needsBrowserPick, onChange, sourceFiles]);
   const choices = revisionChoices(value);
   const hints = inventory.data && revisionHints(value, inventory.data);
   const rows = roles.map(role => {
@@ -78,19 +68,22 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
   const readyCount = rows.filter(row => row.role.required && row.chosen).length;
   const [dragging, setDragging] = useState(false);
   const [problem, setProblem] = useState("");
+  // A delayed folder drop may finish after another source or result has already been selected.
+  const changeFiles = (next: RevisionInput) => onChange(latest => latest.files === sourceFiles
+    ? { ...next, classifying: engineMode === "browser" && next.files.length > 0 } : latest);
   // A folder is one whole version, so it replaces what was there. A folder with nothing usable is refused instead of wiping the panel.
   const loadFolder = (list: File[]) => {
     if (!list.length) return;
     if (inspectRevision(list).ignored === list.length) { setProblem(`這個資料夾的 ${list.length} 份檔案裡沒有可用的工程檔，請確認選的是${board}資料夾。`); return; }
     setProblem("");
-    onChange({ files: list, selected: {} });
+    changeFiles({ files: list, selected: {} });
   };
   // Loose files are added to the version, so sources kept in different folders can be picked one after another.
   const addFiles = (list: File[]) => {
     if (!list.length) return;
     if (inspectRevision(list).ignored === list.length) { setProblem(`${list.length === 1 ? `「${list[0].name}」` : `這 ${list.length} 份檔案`}不是比對會用到的類型。可以放 Netlist .dat、BOM 用料表、電路圖 PDF、DSN 或 I²C 圖對照 CSV。`); return; }
     setProblem("");
-    onChange(addRevisionFiles(value, list));
+    changeFiles(addRevisionFiles(value, list));
   };
   const pickSlot = (role: InputRole) => {
     const input = slot.current;
@@ -107,7 +100,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
     const mismatch = roleMismatch(role, file);
     if (mismatch) { setProblem(mismatch); return; }
     setProblem("");
-    onChange(addRevisionFiles(value, [file], role));
+    changeFiles(addRevisionFiles(value, [file], role));
   };
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
     if (disabled || !isFileDrag(event.dataTransfer)) return;
@@ -139,8 +132,8 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
       <div className="comparison-dropzone-text"><strong>把{board}資料夾拖到這裡</strong><span className="comparison-drop-hint">檔案會自動對到下面各格；拖曳不會跳確認視窗</span></div>
       <div className="comparison-file-actions"><Button variant="outline" className="comparison-folder-action" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇資料夾</Button><Button variant="ghost" disabled={disabled} title="一次加入一份或多份檔案，原本選好的會保留" onClick={() => files.current?.click()}><FilePlus2 />加入檔案</Button>{value.files.length > 0 && <Button variant="ghost" disabled={disabled} aria-label={`清除 ${side} 版已選的檔案`} onClick={() => { setProblem(""); onChange({ files: [], selected: {} }); }}><X />清除</Button>}</div>
     </div>
-    {engineMode === "server" && value.files.length > 0 && <Button type="button" variant="outline" size="sm" disabled={disabled || classStatus === picking} title="會把這一邊的候選檔送到設定的伺服器，依桌面版規則選出每個角色的來源。" onClick={() => void classify()}>依桌面版規則自動選檔</Button>}
-    {classStatus && <p className="comparison-input-footnote truncate" role="status" title={classStatus}>{classStatus}</p>}
+    {(engineMode === "server" || value.classificationError) && value.files.length > 0 && <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={disabled || value.classifying} title={engineMode === "server" ? "把這一邊的候選檔送到設定的伺服器選檔。開始檢查也會自動選檔，保留手動指定的來源。" : "重新依桌面版規則選出每個角色的來源。"} onClick={() => void classify()}>依桌面版規則自動選檔</Button>}
+    {classStatus && <p className="comparison-input-footnote" role="status" title={classStatus}>{classStatus}</p>}
     {problem && <p className="comparison-alert comparison-input-problem" role="alert"><AlertCircle /><span>{problem}</span><Button variant="ghost" size="icon" aria-label="關閉這則提示" onClick={() => setProblem("")}><X /></Button></p>}
     <input ref={folder} {...directoryProps} type="file" multiple className="sr-only" aria-label={`選取 ${side} 版資料夾`} onChange={event => { loadFolder(Array.from(event.target.files ?? [])); event.target.value = ""; }} disabled={disabled} />
     <input ref={files} type="file" multiple className="sr-only" aria-label={`選取 ${side} 版檔案`} accept=".dat,.xls,.xlsx,.csv,.htm,.html,.bom,.txt,.dsn,.pdf" onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} disabled={disabled} />
@@ -155,7 +148,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
         </div>
         <div className="comparison-slot-actions">
           <Button type="button" size="sm" variant={chosen ? "ghost" : "outline"} className="comparison-slot-pick" disabled={disabled} title={`選擇要作為${role.label}的檔案。`} aria-label={`${chosen ? "更換" : "選擇"} ${side} 版${role.label}`} onClick={() => pickSlot(role.key)}>{chosen ? "更換" : candidates.length > 1 ? "另選檔案" : "選擇檔案"}</Button>
-          {chosen && !role.required && <Button type="button" size="icon" variant="ghost" className="comparison-slot-remove" disabled={disabled} aria-label={`移除 ${side} 版${role.label}`} title="從這一版的候選檔案移除這份檔案。" onClick={() => onChange(removeRevisionFile(value, filePath(chosen)))}><X /></Button>}
+          {chosen && !role.required && <Button type="button" size="icon" variant="ghost" className="comparison-slot-remove" disabled={disabled} aria-label={`移除 ${side} 版${role.label}`} title="從這一版的候選檔案移除這份檔案。" onClick={() => changeFiles(removeRevisionFile(value, filePath(chosen)))}><X /></Button>}
         </div>
       </div>;
     })}</div>}

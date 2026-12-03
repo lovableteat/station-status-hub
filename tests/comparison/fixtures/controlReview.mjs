@@ -50,7 +50,7 @@ export function reviewSession(single = false) {
         { key: "schematic", name: "TEST_schematic_B1.pdf", mime: "application/pdf", bytes },
         { key: "annotations", name: "TEST_schematic_B1.annotations.json", mime: "application/json",
           bytes: new TextEncoder().encode(JSON.stringify({ rows: {
-            [shortKey]: { n: 1, pdf_page: 2, boxed: true }, [longKey]: { n: 2, pdf_page: 3, boxed: false },
+            [shortKey]: { n: 1, pdf_page: 2, boxed: true, found: ["CARD_RST"] }, [longKey]: { n: 2, pdf_page: 3, boxed: false },
           } })).buffer },
       ],
     },

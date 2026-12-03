@@ -4,7 +4,24 @@ export const DISPOSITIONS = ["修改", "刻意設計", "誤報", "待討論", "N
 export const EMPTY_REPLY: ReviewReply = { disp: "", owner: "", target_rev: "", note: "", filled: "" };
 export type ReplyPatch = Partial<Pick<ReviewReply, "disp" | "owner" | "target_rev" | "note">>;
 export type ReplyPatches = Record<string, ReplyPatch>;
-export interface PdfLocation { page: number | null; centre: [number, number] | null; boxed: boolean | null; }
+export interface PdfLocation {
+  page: number | null | undefined;
+  centre: [number, number] | null;
+  boxed: boolean | null;
+  found?: string[];
+}
+
+export function describePdfAnnotation(location: PdfLocation | undefined, nets: string[]): string {
+  if (location?.page === null) return "未定位到 PDF 頁面。";
+  if (location?.page && location.boxed === false) return "只定位到這一頁，圖上沒有框。";
+  if (!location?.page || location.boxed !== true || !location.found?.length) {
+    return "這份結果沒有記錄完整的框選資訊，標框狀態未知。";
+  }
+  const labels = [...new Set(location.found)];
+  const foundNets = labels.filter(label => nets.includes(label));
+  if (foundNets.length) return `net 名已框起來（${foundNets.join("、")}）。`;
+  return `${nets.length ? "圖上找不到這列的 net 名，" : ""}已框選相關零件 ${labels.join("、")}。`;
+}
 
 /** Use the engine's annotated-PDF sidecars, whose physical pages include the index. */
 export function readPdfLocations(artifacts: Artifact[], side: "a" | "b"): Map<string, PdfLocation> {
@@ -18,9 +35,10 @@ export function readPdfLocations(artifacts: Artifact[], side: "a" | "b"): Map<st
       const row = item as Record<string, unknown>;
       const centre = row.centre_top;
       output.set(key, {
-        page: Number.isSafeInteger(row.pdf_page) && Number(row.pdf_page) > 0 && Number(row.pdf_page) <= 100000 ? Number(row.pdf_page) : null,
+        page: row.pdf_page === null ? null : Number.isSafeInteger(row.pdf_page) && Number(row.pdf_page) > 0 && Number(row.pdf_page) <= 100000 ? Number(row.pdf_page) : undefined,
         centre: Array.isArray(centre) && centre.length === 2 && centre.every(value => typeof value === "number" && Number.isFinite(value) && value >= 0) ? centre as [number, number] : null,
         boxed: typeof row.boxed === "boolean" ? row.boxed : null,
+        found: Array.isArray(row.found) ? row.found.filter((label): label is string => typeof label === "string" && label.length > 0) : undefined,
       });
     }
   } catch { /* Old backups may not have a usable sidecar; leave locations explicitly unknown. */ }

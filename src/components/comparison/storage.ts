@@ -101,7 +101,8 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial"]), "比對結果結構");
+  require(result.partial === undefined || typeof result.partial === "boolean", "部分結果標記");
   require(result.hasSchematicPdfB === undefined || typeof result.hasSchematicPdfB === "boolean", "B 版線路圖來源");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
   require(result.ctrlPull === undefined || controlSignals(result.ctrlPull, result.mode === "single"), "控制訊號 PU／PD 資料");
@@ -226,7 +227,11 @@ export async function saveSession(accountId: string, session: ComparisonSession,
         try {
           const latest = read.result ? storedSession(read.result, accountId) : initial;
           saved = edit(latest);
-          if (saved !== latest || !read.result) store.put({ accountId, ...parseSessionSnapshot(saved) });
+          if (saved !== latest || !read.result) {
+            const value = { accountId, ...parseSessionSnapshot(saved) };
+            if (saved.id === initial.id) store.put(value);
+            else store.add(value);
+          }
         } catch (error) { transaction.abort(); reject(error); }
       };
     });
@@ -271,16 +276,25 @@ export async function listSessions(accountId: string): Promise<ComparisonSession
   } finally { db.close(); }
 }
 
-export async function saveLibrary(accountId: string, yaml: string): Promise<void> {
+export type LibraryWrite = { saved: true } | { saved: false; currentYaml: string };
+
+export async function saveLibrary(accountId: string, yaml: string, expected?: string): Promise<LibraryWrite> {
   account(accountId);
   if (!text(yaml, false, 2 * 1024 * 1024) || new TextEncoder().encode(yaml).byteLength > 2 * 1024 * 1024) throw new Error("位址庫 YAML 必須是小於或等於 2 MiB 的文字");
   const db = await openDatabase();
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<LibraryWrite>((resolve, reject) => {
       const transaction = db.transaction(PREFERENCES, "readwrite");
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = transaction.onabort = () => reject(new Error(`本機位址庫儲存失敗，原有資料已保留：${transaction.error?.message || "瀏覽器拒絕寫入"}`));
-      transaction.objectStore(PREFERENCES).put({ accountId, yaml });
+      const store = transaction.objectStore(PREFERENCES);
+      let outcome: LibraryWrite = { saved: true };
+      transaction.oncomplete = () => resolve(outcome);
+      transaction.onerror = transaction.onabort = () => reject(new Error(transaction.error?.message || "瀏覽器拒絕寫入"));
+      const read = store.get(accountId);
+      read.onsuccess = () => {
+        const current = read.result?.yaml || "devices: []\n";
+        if (expected !== undefined && expected !== current) outcome = { saved: false, currentYaml: current };
+        else store.put({ accountId, yaml });
+      };
     });
   } catch (error) {
     throw new Error(`本機位址庫儲存失敗，請另存 YAML：${error instanceof Error ? error.message : String(error)}`);
@@ -298,7 +312,7 @@ export async function readLibrary(accountId: string): Promise<string> {
       request.onsuccess = () => {
         const stored = request.result;
         if (stored === undefined) return;
-        if (!record(stored) || !keys(stored, ["accountId", "yaml"]) || stored.accountId !== accountId || !text(stored.yaml, false, 2 * 1024 * 1024) || new TextEncoder().encode(stored.yaml).byteLength > 2 * 1024 * 1024) {
+        if (!record(stored) || !keys(stored, ["accountId", "yaml"]) || stored.accountId !== accountId || typeof stored.yaml !== "string") {
           reject(new Error("本機位址庫儲存資料無效，原有資料已保留")); return;
         }
         yaml = stored.yaml;

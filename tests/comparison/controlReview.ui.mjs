@@ -59,6 +59,58 @@ async function importSession(page, session) {
   await page.waitForFunction(() => !document.querySelector(".comparison-progress"));
 }
 
+test("phone title and open review settings at 390 × 844", { timeout: 60000 }, async t => {
+  const files = await buildFixture();
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+    await context.route("**/*", route => {
+      const url = new URL(route.request().url());
+      const asset = url.origin === origin && files.get(url.pathname);
+      return asset ? route.fulfill(asset) : route.abort();
+    });
+    const page = await context.newPage();
+    await page.goto(origin + "/?workspace=comparison&module=comparison");
+    await t.test("the whole heading fits and the engine version opens under tools", async () => {
+      const heading = page.getByRole("heading", { name: "AutoCheck", exact: true });
+      const { visible, textWidth } = await heading.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return { visible: element.clientWidth, textWidth: range.getBoundingClientRect().width };
+      });
+      assert.ok(visible >= Math.floor(textWidth), `title has ${visible}px for ${textWidth.toFixed(1)}px of text`);
+      assert.equal(await page.locator(".comparison-page-header .comparison-engine-badge").count(), 0);
+      const tools = page.getByRole("button", { name: "AutoCheck 工具", exact: true });
+      assert.ok((await tools.boundingBox()).height >= 44);
+      await tools.click();
+      await page.getByRole("dialog").getByText(/^引擎 .+ · /).waitFor();
+      await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+      await heading.waitFor();
+    });
+    await t.test("both PDF sides can be tapped while settings are open", async () => {
+      await importSession(page, findingSession());
+      await page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: "審查追蹤" }).click();
+      const sides = page.getByRole("group", { name: "切換線路圖" });
+      const a = sides.getByRole("button", { name: "A · A1" }), b = sides.getByRole("button", { name: "B · B1" });
+      await a.click();
+      const settings = page.locator(".comparison-review-settings");
+      await settings.locator("summary").click();
+      await settings.getByLabel("定位縮放").waitFor();
+      assert.equal(await settings.getAttribute("open"), "");
+      await b.scrollIntoViewIfNeeded();
+      const hit = await b.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      assert.ok(hit, "the expanded settings intercept the B button");
+      await b.tap();
+      assert.equal(await b.getAttribute("aria-pressed"), "true");
+      await a.tap();
+      assert.equal(await a.getAttribute("aria-pressed"), "true");
+    });
+  } finally { await browser.close(); }
+});
+
 test("offline workspace review and single-board controls on desktop and phone", { timeout: 150000 }, async t => {
   const files = await buildFixture();
   const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-control-ui-"));
@@ -175,7 +227,7 @@ test("offline workspace review and single-board controls on desktop and phone", 
         delete old.result.ctrlPull;
         delete old.result.i2cMissing;
         await importSession(page, old);
-        await page.getByText(/這份結果是舊版引擎產生的。重新執行一次就會算出來/).waitFor();
+        await page.getByText("這份結果沒有記錄控制訊號的計算狀態；重新執行一次可以得到", { exact: true }).waitFor();
         await page.getByRole("button", { name: "回比對檢查重新比對" }).click();
         assert.equal(await page.getByRole("button", { name: "A／B 版本比對", exact: true }).getAttribute("aria-pressed"), "true");
         assert.equal(await page.locator(".comparison-source-settings").getAttribute("open"), "");
@@ -192,6 +244,13 @@ test("offline workspace review and single-board controls on desktop and phone", 
 test("offline chart tools, downloads, edit links and single-board return on desktop and phone", { timeout: 180000 }, async t => {
   const assets = await buildFixture();
   const reports = engineReports().compare;
+  const revisions = engineReports("ab");
+  const mapped = reviewSession();
+  mapped.projectName = "Revision charts";
+  mapped.id = JSON.stringify([mapped.projectName, mapped.result.meta.a.label, mapped.result.meta.b.label]);
+  mapped.result.artifacts = revisions.artifacts.map(({ base64, ...file }) => ({
+    ...file, bytes: Uint8Array.from(Buffer.from(base64, "base64")).buffer,
+  }));
   const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-diagrams-"));
   const folder = path.join(evidence, "PaperBoard");
   await mkdir(folder);
@@ -241,6 +300,33 @@ test("offline chart tools, downloads, edit links and single-board return on desk
         }, singleResult);
         const nav = label => page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
         await page.goto(origin + "/?workspace=comparison&module=comparison&comparisonTab=power");
+        await importSession(page, mapped);
+        for (const side of ["b", "a"]) {
+          const version = side.toUpperCase() + "1";
+          const schematic = revisions.artifacts.find(f => f.key === (side === "a" ? "schematic_a" : "schematic"));
+          for (const [tab, heading] of [["Power Tree", "Power Tree"], ["I²C Map", "I²C Map"], ["I²C Map", "I²C map 陽春版"]]) {
+            await nav(tab);
+            await page.locator(".comparison-chart-source").getByRole("button", { name: side.toUpperCase() + " · " + version }).click();
+            const region = page.getByRole("region", { name: heading, exact: true });
+            const direct = region.getByRole("link", { name: "開啟標註線路圖" });
+            assert.equal(await direct.count(), 1, version + " " + heading + " annotated PDF button");
+            const url = await direct.getAttribute("href");
+            assert.equal(await page.evaluate(async address => {
+              const bytes = new Uint8Array(await (await fetch(address)).arrayBuffer());
+              return btoa(Array.from(bytes, x => String.fromCharCode(x)).join(""));
+            }, url), schematic.base64);
+            const open = async (target, destination) => {
+              const pending = context.waitForEvent("page");
+              if (phone) await target.tap(); else await target.click();
+              const opened = await pending;
+              try { await opened.waitForURL(destination, { waitUntil: "commit" }); } finally { await opened.close(); }
+            };
+            await open(direct, url);
+            const ref = region.locator("svg [data-pdf-page]").filter({ hasText: /\bU1\b/ }).first();
+            assert.equal(await ref.getAttribute("data-pdf-page"), String(revisions.pages[side]));
+            await open(ref.locator("text,tspan").filter({ hasText: /^U1(?:\s|$)/ }).first(), url + "#page=" + revisions.pages[side]);
+          }
+        }
         await importSession(page, stored);
         assert.equal(await page.title(), "AutoCheck");
         const download = async (button, filename, contents) => {
@@ -259,7 +345,7 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           const region = page.getByRole("region", { name: heading, exact: true });
           const btn = name => region.getByRole("button", { name, exact: true });
           const pct = region.locator('[aria-label="目前倍率"]');
-          await region.getByRole("heading", { name: heading, exact: true }).waitFor();
+          await region.locator(".comparison-diagram-subtitle").filter({ hasText: /紙板乙.*產生 test/ }).waitFor();
           assert.equal(await pct.textContent(), "100%");
           if (phone) {
             const heights = await region.locator(".comparison-diagram-tools :is(button,a), summary").evaluateAll(nodes => nodes.map(n => [n.title, n.getBoundingClientRect().height]));
@@ -287,9 +373,19 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           await scroll.hover({ position: { x: 45, y: 70 } });
           await page.keyboard.down("Control"); await page.mouse.wheel(0, -80); await page.keyboard.up("Control");
           await region.getByText("110%", { exact: true }).waitFor();
+          await page.keyboard.down("Control"); await page.mouse.wheel(80, 0); await page.keyboard.up("Control");
+          await region.getByText("100%", { exact: true }).first().waitFor();
+          await page.waitForFunction(n => n.textContent === "100%", await pct.elementHandle());
+          await page.keyboard.down("Control"); await page.mouse.wheel(0, -80); await page.keyboard.up("Control");
+          await region.getByText("110%", { exact: true }).waitFor();
           await page.reload();
           await region.getByText("110%", { exact: true }).waitFor();
           const guide = region.locator("details");
+          assert.ok(await region.evaluate(n => {
+            const elements = [n.querySelector("h2"), n.querySelector(".comparison-diagram-subtitle"), n.querySelector("details"), ...n.querySelectorAll(".comparison-notice"),
+              n.querySelector(".comparison-diagram-tools"), n.querySelector(".comparison-diagram-scroll")];
+            return elements.every((el, i) => !i || (elements[i - 1].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+          }));
           assert.equal(await guide.evaluate(n => n.open), true);
           await guide.locator("summary").click();
           assert.equal(await guide.evaluate(n => n.open), false);
@@ -300,9 +396,20 @@ test("offline chart tools, downloads, edit links and single-board return on desk
             await inside.click();
             await scroll.getByText("BIAS2", { exact: true }).waitFor();
             await inside.click();
+            if (!phone) {
+              const frame = scroll.locator("g.box rect").first();
+              await frame.hover();
+              assert.equal(await frame.evaluate(n => getComputedStyle(n).strokeWidth), "2.5px");
+            }
             await scroll.locator(".intl").first().click();
             assert.equal(await inside.getAttribute("aria-pressed"), "true");
             assert.ok(await scroll.evaluate(n => n.contains(document.activeElement)));
+            const located = scroll.locator("g[data-diagram-located]");
+            const outline = located.locator("rect").first();
+            assert.equal(await outline.evaluate(n => getComputedStyle(n).strokeWidth), "3px");
+            assert.equal(await outline.evaluate(n => n.getAnimations().length), 0);
+            assert.equal(await outline.evaluate(n => getComputedStyle(n).transitionDuration), "0s");
+            await located.waitFor({ state: "detached", timeout: 3500 });
             await inside.click();
           }
           await download(btn("下載 HTML"), svgHtml + ".html", reports[html]);
@@ -312,15 +419,16 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           await region.getByRole("link", { name: "開啟標註線路圖" }).click();
           await (await popup).close();
           await btn("符合寬度").click();
-          const panelHeading = region.getByRole("heading", { name: heading, exact: true });
+          const panelHeading = region.locator(".comparison-diagram-subtitle").filter({ hasText: /紙板乙.*產生 test/ });
           if (phone) await panelHeading.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
           else await panelHeading.scrollIntoViewIfNeeded();
           await page.screenshot({ path: path.join(evidence, width + "-" + svgHtml + ".png") });
-          await btn("編輯此圖").click();
-          await page.locator('iframe[title="draw.io 完整圖形編輯器"]').waitFor();
-          assert.equal(new URL(page.url()).searchParams.get("comparisonTab"), "diagram");
-          await nav(tab);
-          await region.getByRole("heading", { name: heading, exact: true }).waitFor();
+          if (drawio) {
+            await btn("編輯此圖").click();
+            await page.locator('iframe[title="draw.io 完整圖形編輯器"]').waitFor();
+            assert.equal(new URL(page.url()).searchParams.get("comparisonTab"), "diagram");
+            await nav(tab); await panelHeading.waitFor();
+          } else assert.equal(await btn("編輯此圖").count(), 0);
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         }
         for (const tab of ["I²C Map", "Power Tree"]) {
@@ -366,7 +474,9 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
     await mkdir(path.join(folder, sub), { recursive: true });
     for (const role of netlists) await writeFile(path.join(folder, sub, role + ".dat"), sub + "-" + role);
   }
-  for (const file of ["sch.pdf", "plain.pdf", "i2c_map_declared_z.csv", "i2c_map_declared_a.csv"]) await writeFile(path.join(folder, file), file);
+  const schematicBytes = Buffer.from(reviewSession().result.artifacts[0].bytes);
+  for (const file of ["sch.pdf", "plain.pdf"]) await writeFile(path.join(folder, file), schematicBytes);
+  for (const file of ["i2c_map_declared_z.csv", "i2c_map_declared_a.csv"]) await writeFile(path.join(folder, file), file);
   const why = "6 顆零件；另有 Paper/Spare (3 顆)，請確認要的是哪一組";
   const report = { selected: { ...Object.fromEntries(netlists.map(r => [r, "Paper/Main/" + r + ".dat"])), pdf: "Paper/sch.pdf", i2c_declared: "Paper/i2c_map_declared_a.csv" },
     reasons: { ...Object.fromEntries(netlists.map(r => [r, why])), pdf: "2 個 PDF，排除圖面/疊構後取檔名含 sch、離 netlist 最近的" }, bomParents: [] };
@@ -418,7 +528,9 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
           };
         }, { report, result });
         await page.goto(origin + "/?workspace=comparison");
+        if (phone) await page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
         await page.getByText("引擎 0.2.0 · 2026-12-02", { exact: true }).waitFor();
+        if (phone) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
         assert.equal(manifests, 1);
         assert.equal(await page.evaluate(() => window.jobs.length), 0);
         const panel = s => page.locator('.comparison-input-panel[data-side="' + s + '"]');
@@ -512,7 +624,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         assert.equal(await page.locator("#side-reply-note").inputValue(), "重新比對前留下的處置說明");
         const reopened = await context.newPage();
         await reopened.goto(page.url());
-        await reopened.getByText(/這是 .* 的結果。要看最新的結果/).waitFor();
+        await reopened.getByText(/這是 .* 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果/).waitFor();
         assert.equal(await reopened.getByRole("combobox", { name: "審查項目" }).inputValue(), remembered);
         assert.equal(await reopened.locator("#side-reply-note").inputValue(), "重新比對前留下的處置說明");
         await reopened.locator(".comparison-history summary").click();
@@ -531,7 +643,9 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         await jobCount(5);
         await finish(3);
         await finish(4, false);
-        await panel("A").getByText(/已改用檔名選檔.*假板選檔測試中斷/).waitFor();
+        await panel("A").getByText(/自動選檔失敗.*假板選檔測試中斷/).waitFor();
+        assert.ok(await run.isDisabled());
+        assert.ok(await panel("A").getByRole("button", { name: "依桌面版規則自動選檔" }).isEnabled());
         assert.match(await row("A", "i2c_declared").innerText(), /i2c_map_declared_only.csv/);
         assert.doesNotMatch(await panel("A").innerText(), /份用不到|請確認要的是哪一組/);
         await row("A", "i2c_declared").getByRole("button", { name: /移除/ }).click();
@@ -679,7 +793,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await groupButton.click();
         const verify = async () => {
           await picker.waitFor();
-          assert.deepEqual(await picker.locator("option").evaluateAll(items => items.map(i => i.value)), ["root", "pin-two", "cross"]);
+          assert.deepEqual(await picker.locator("option").evaluateAll(items => items.map(i => i.value)), ["outside", "root", "pin-two", "cross"]);
           assert.equal(await picker.inputValue(), "pin-two");
           // The link carries a code of the saved result, never its name or version labels.
           assert.equal(new URL(page.url()).searchParams.get("compareRun"), runToken(paper.id));
@@ -704,7 +818,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         if (phone) await button("A · A1").click();
         await sideA.getByText("這一側尚未定位到任何頁面。", { exact: true }).waitFor();
         assert.equal(await sideA.locator("canvas").count(), 0);
-        assert.match(await page.locator(".comparison-review-info").innerText(), /#3 · 目前範圍 3 筆 · WARN · 接腳孤立 · U1 · 頁 A - · 頁 B 3 · 新增問題 · pin-two · 這列沒有框，只定位到頁/);
+        assert.match(await page.locator(".comparison-review-info").innerText(), /#3 · 目前範圍 4 筆 · WARN · 接腳孤立 · U1 · 頁 A - · 頁 B 3 · 新增問題 · pin-two · A 版：未定位到 PDF 頁面。 · B 版：只定位到這一頁，圖上沒有框。/);
         await button("查看根因 #2").click();
         await sideA.getByRole("img", { name: /第 2 頁（已顯示）/ }).waitFor();
         const kids = page.locator(".comparison-review-children");
@@ -764,7 +878,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await history.getByRole("cell", { name: "設計組", exact: true }).waitFor();
         assert.equal(await batch.getByLabel("#2 備註").inputValue(), "保留原備註");
         assert.equal(await batch.getByLabel("#3 備註").inputValue(), "子項回覆");
-        await batch.locator("tbody tr").nth(1).getByRole("button", { name: "看圖" }).click();
+        await batch.getByLabel("#3 備註", { exact: true }).locator("xpath=ancestor::tr").getByRole("button", { name: "看圖" }).click();
         assert.equal(await picker.inputValue(), "pin-two");
         await chips.getByRole("button", { name: "清除發現條件" }).click();
         assert.equal(new URL(page.url()).searchParams.has("compareGroup"), false);
@@ -969,8 +1083,20 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await checkFiles();
         await page.getByRole("button", { name: "前往位址庫", exact: true }).click();
         const panel = page.locator(".comparison-library-candidates");
-        const open = async () => { await panel.locator(":scope > summary").click(); await panel.getByRole("button", { name: "批次產生候選規則" }).waitFor(); };
+        const open = async () => {
+          await panel.waitFor();
+          assert.equal(await panel.getAttribute("open"), "");
+          await panel.getByRole("button", { name: "批次產生候選規則" }).waitFor();
+        };
         await open();
+        const panelTitle = panel.locator(":scope > summary");
+        await panelTitle.click();
+        assert.equal(await panel.getAttribute("open"), null);
+        await panelTitle.click();
+        await open();
+        assert.deepEqual(await page.locator(".comparison-library > :is(section, details)").evaluateAll(
+          elements => elements.map(element => element.querySelector("h2,summary")?.textContent)),
+        ["目前這份結果缺位址表的料", "整批匯入 Datasheet，建立位址規則", "I²C 位址庫", "使用者位址庫 YAML／匯入匯出"]);
         await panel.locator(".comparison-datasheets-selected > summary").click();
         await checkFiles();
         assert.ok((await panel.innerText()).includes(processing));
@@ -985,6 +1111,16 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await panel.getByRole("button", { name: "產生這份候選規則" }).click();
         await panel.getByText(/抓不到位址腳名/).first().waitFor();
         assert.ok((await page.getByLabel("候選規則 YAML").inputValue()).includes("^TMP9999$"));
+        const activeYaml = page.getByLabel("候選規則 YAML");
+        const handEdited = (await activeYaml.inputValue()) + "\n# manual correction";
+        await activeYaml.fill(handEdited);
+        await name.fill("SYN-variant");
+        await mpn.fill("^TMP9999X$");
+        await panel.getByText("名稱或料號規則已改，按『產生這份候選規則』才會重新產生；現在的候選內容不會自動更新", { exact: true }).waitFor();
+        assert.equal(await activeYaml.inputValue(), handEdited);
+        await panel.getByRole("button", { name: "產生這份候選規則" }).click();
+        await page.waitForFunction(() => document.querySelector("#compare-entry-yaml")?.value.includes("name: SYN-variant"));
+        assert.ok((await activeYaml.inputValue()).includes("^TMP9999X$"));
         await panel.getByRole("button", { name: "批次產生候選規則" }).click();
         await panel.getByText(/抓不到位址腳名/).first().waitFor();
         assert.ok((await panel.innerText()).includes("可能是 8-bit"));
@@ -1014,6 +1150,15 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await nav("審查追蹤"); await nav("位址庫"); await open();
         assert.equal(await yaml.inputValue(), "name: ZZ9000GF");
         await yaml.fill(original);
+        const bulk = page.getByRole("textbox", { name: "使用者位址庫 YAML" });
+        const bulkSection = page.locator(".comparison-library > details").filter({ has: bulk });
+        await page.getByText("使用者位址庫 YAML／匯入匯出", { exact: true }).click();
+        const savedRules = ["SYN1001", "SYN1002"].map(name => ({ name, mpn: name, fixed: "0x48", src: name + ".pdf p.1" }));
+        const uncommitted = JSON.stringify({ devices: savedRules.slice(0, 1) });
+        await bulk.fill(JSON.stringify({ devices: savedRules }));
+        await bulkSection.getByRole("button", { name: "驗證並儲存" }).click();
+        await page.getByText("使用者位址庫已儲存。", { exact: true }).waitFor();
+        await bulk.fill(uncommitted);
         await who.fill(""); await panel.getByText(/請填寫簽核人/).waitFor();
         const confirm = panel.getByRole("checkbox", { name: /我已對照 PDF 核對/ });
         assert.ok(await sign.isDisabled());
@@ -1028,6 +1173,8 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         }
         await sign.click();
         await page.getByText(/已簽核並儲存「ZZ9000GF」。簽核人為 研發組，日期為 \d{4}-\d{2}-\d{2}。回到「比對檢查」重新執行後生效。/).waitFor();
+        await panel.getByText("編輯器有尚未儲存的修改，這次簽核沒有套用它。", { exact: true }).waitFor();
+        assert.equal(await bulk.inputValue(), uncommitted);
         assert.equal(requests.filter(r => r.type === "library" && r.payload.signedBy).length, 1);
         const headers = page.locator(".comparison-library-main th");
         assert.deepEqual(await headers.allTextContents(), ["來源", "名稱", "料號規則", "位址", "已驗證", "簽核", "出處"]);
@@ -1052,6 +1199,7 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await panel.getByText("0 份 PDF", { exact: true }).waitFor();
         assert.equal(await yaml.count(), 0);
         await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor();
+        for (const rule of savedRules) await page.locator(".comparison-library-main tbody strong").getByText(rule.name, { exact: true }).waitFor();
         const search = page.getByRole("textbox", { name: "搜尋位址庫" });
         failNextLibraryRead = true;
         await page.getByRole("button", { name: "重新整理", exact: true }).click();

@@ -39,15 +39,54 @@ test("missing conditions follow each tab; explicit all survives editing, changin
   assert.deepEqual([read().status, read().severity], ["NEW,CHANGE", "ERROR,WARN"]);
   writeComparisonFilter(url, "query", "U1");
   writeComparisonFilter(url, "tab", "review");
-  assert.deepEqual([read().status, read().severity, read().query], ["all", "ERROR,WARN", "U1"]);
+  assert.deepEqual([read().status, read().severity, read().query], ["all", "ERROR,WARN", ""]);
   writeComparisonFilter(url, "tab", "compare");
   assert.equal(read().status, "NEW,CHANGE");
+  assert.equal(read().query, "U1");
   clearComparisonFilters(url);
   assert.equal(url.searchParams.get("compareStatus"), "all");
   assert.equal(url.searchParams.get("compareSeverity"), "all");
   assert.equal(url.searchParams.get("module"), "comparison");
   assert.equal(read().query, "");
   assert.deepEqual(filterTrackingRows(rows, replies, read()), rows);
+});
+
+test("precise review links include INFO by default and honor each explicitly shared severity or status", () => {
+  for (const target of ["compareGroup=paper", "compareKey=C2"]) {
+    const search = "?comparisonTab=review&" + target;
+    assert.equal(readComparisonFilters(search).severity, "all");
+    assert.equal(readComparisonFilters(search).status, "all");
+    assert.equal(readComparisonFilters(search + "&compareSeverity=WARN").severity, "WARN");
+    assert.equal(readComparisonFilters(search + "&compareStatus=EXISTING").status, "EXISTING");
+  }
+  assert.deepEqual(filterTrackingRows(rows, replies, readComparisonFilters("?compareKey=C2")).map(row => row.key), ["C2"]);
+  assert.deepEqual(filterTrackingRows(rows, replies, readComparisonFilters("?compareKey=C2&compareSeverity=WARN")), []);
+});
+
+test("each tab keeps its search through edits and clear, and legacy review searches stay on review", () => {
+  const url = new URL("https://paper.test/?workspace=comparison&compareSearch=board");
+  const read = () => readComparisonFilters(url.search).query;
+  writeComparisonFilter(url, "tab", "review");
+  assert.equal(read(), "");
+  writeComparisonFilter(url, "query", "reply only");
+  assert.equal(url.searchParams.get("compareReviewSearch"), "reply only");
+  writeComparisonFilter(url, "tab", "compare");
+  assert.equal(read(), "board");
+  clearComparisonFilters(url);
+  writeComparisonFilter(url, "tab", "review");
+  assert.equal(read(), "reply only");
+
+  const old = new URL("https://paper.test/?comparisonTab=review&compareSearch=old+reply");
+  assert.equal(readComparisonFilters(old.search).query, "old reply");
+  writeComparisonFilter(old, "tab", "compare");
+  assert.equal(readComparisonFilters(old.search).query, "");
+  writeComparisonFilter(old, "query", "fresh board");
+  writeComparisonFilter(old, "tab", "review");
+  assert.equal(readComparisonFilters(old.search).query, "old reply");
+  clearComparisonFilters(old);
+  assert.equal(readComparisonFilters(old.search).query, "");
+  writeComparisonFilter(old, "tab", "compare");
+  assert.equal(readComparisonFilters(old.search).query, "fresh board");
 });
 
 test("legacy status links expose one revision selection and one disposition, including after editing", () => {

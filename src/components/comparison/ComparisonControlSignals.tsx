@@ -12,7 +12,7 @@ import {
   controlBreakdown, controlCounts, controlEmptyText, controlFilterFields, controlFilterKeys, controlLeftOut, filterControlRows, incompleteGpioList, missingControlNote, missingSchematicNote, readControlFilters,
   type ControlFilters,
 } from "./controlSignals";
-import { readPdfLocations } from "./reviewTools";
+import { describePdfAnnotation, readPdfLocations } from "./reviewTools";
 import type { Artifact, ComparisonSession, ControlSignalRow } from "./types";
 
 const PAGE_SIZE = 50;
@@ -85,7 +85,8 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
   const schematicNote = missingSchematicNote(data, Boolean(annotated));
   const leftOut = controlLeftOut(data.coverage);
   const showStatus = !single && (filters.view === "warn" || filters.view === "all");
-  const locationFor = (row: ControlSignalRow) => pdfUrl ? locations.get(text(row._key)) : undefined;
+  const locationFor = (row: ControlSignalRow) => locations.get(text(row._key));
+  const hasLocationNote = (row: ControlSignalRow) => Boolean(row._key && (annotated || locationFor(row)));
   const cellText = (row: ControlSignalRow, column: string) => {
     const value = text(row[column]);
     if (filters.view === "warn" && column === "備註" && !row._key) {
@@ -99,15 +100,15 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
   const rowKey = (row: ControlSignalRow, index: number) => `${filters.view}:${text(row._key) || text(row.Net)}:${index}`;
   const actions = (row: ControlSignalRow) => {
     const location = locationFor(row);
-    const target = location?.page;
-    const pdfNote = location?.boxed === true ? "這條訊號的 net 名已框起來。" : "只定位到這一頁，圖上沒有框。";
+    const target = pdfUrl && location?.page;
+    const pdfNote = describePdfAnnotation(location, [text(row.Net)]);
     return <>
       {target && <Button asChild variant="outline" size="sm"><a href={`${pdfUrl}#page=${target}`} target="_blank" rel="noopener noreferrer" title={`另開標註線路圖第 ${target} 頁。${pdfNote}`} aria-label={`看圖 ${text(row.Net)}`}><ExternalLink />看圖</a></Button>}
       {canReview(row) && <Button variant="outline" size="sm" title="到審查追蹤填這一筆的處置、負責人與備註" aria-label={`審查 ${text(row.Net)}`} onClick={() => onReview(text(row._key))}><ClipboardCheck />審查</Button>}
-      {target && location?.boxed !== true && <small>{pdfNote}</small>}
+      {hasLocationNote(row) && <small>{pdfNote}</small>}
     </>;
   };
-  const hasActions = filters.view === "warn" || pageRows.some(row => locationFor(row)?.page || canReview(row));
+  const hasActions = filters.view === "warn" || pageRows.some(row => hasLocationNote(row) || canReview(row));
 
   return <section className="comparison-results comparison-control" aria-label="控制訊號 PU／PD 審查">
     <div className="comparison-section-heading">
@@ -116,7 +117,7 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
         {anotherBoard}
         {workbook && <Button variant="outline" disabled={busy} title={single ? "下載 ctrl_pull 表：全部訊號一張、待確認（N1）一張" : "下載含目前已儲存回覆的 Excel 追蹤表。控制訊號列在「控制訊號 PU_PD」分頁。"} onClick={() => onDownload(workbook)}><Download />{single ? "下載控制訊號表" : "下載 Excel 追蹤表"}</Button>}
         {single && annotated && <Button variant="outline" disabled={busy} title="將這張板子的標註線路圖 PDF 存到裝置上。" onClick={() => onDownload(annotated)}><Download />下載標註線路圖</Button>}
-        {annotated && pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title={single ? "另開只框待確認訊號 net 名的線路圖" : "另開這次比對的標註線路圖"}><ExternalLink />開啟標註線路圖</a></Button>}
+        {annotated && pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title={single ? "另開這張板子的待確認訊號標註線路圖。" : "另開這次比對的標註線路圖"}><ExternalLink />開啟標註線路圖</a></Button>}
       </div>
     </div>
     <p className="comparison-control-intro">{data.intro}</p>
@@ -124,7 +125,7 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
       <span><strong>{counts.checked}</strong>已檢查訊號（node）</span>
       <span data-tone={counts.warn ? "warn" : "ok"}><strong>{counts.warn}</strong>待確認 WARN</span>
       <span><strong>{counts.unknown}</strong>無法判定</span>
-      <span><strong>{counts.gpio}</strong>GPIO 列出</span>
+      <span><strong>{counts.gpio}</strong>GPIO 列出{incompleteGpioList(data) && "（部分）"}</span>
     </div>
     <p className="comparison-control-breakdown">{controlBreakdown(data.coverage)}</p>
     {single && annotated && <p className="comparison-control-breakdown">標註線路圖：待確認 {data.annotated.rows ?? 0} 列，已框 {data.annotated.boxed ?? 0} 處。</p>}
@@ -145,7 +146,7 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
           subtitle={[text(row["#"]), text(row["狀態"]), text(row["分級"]), text(row["頁"]) && `頁 ${text(row["頁"])}`].filter(Boolean).join(" · ") || undefined}
           badges={showStatus && text(row._status) ? statusBadge(row) : undefined}
           meta={columns.filter(column => !["#", "Net", "狀態", "分級", "頁"].includes(column) && cellText(row, column)).map(column => ({ key: column, label: column, value: cellText(row, column), wide: wideColumns.has(column) || text(row[column]).length > 24 }))}
-        >{(locationFor(row)?.page || canReview(row)) && <div className="mobile-record-card__actions comparison-control-actions">{actions(row)}</div>}</MobileRecordCard>)}</div>
+        >{(hasLocationNote(row) || canReview(row)) && <div className="mobile-record-card__actions comparison-control-actions">{actions(row)}</div>}</MobileRecordCard>)}</div>
       : <Table className="comparison-control-table" data-view={filters.view}>
           <TableHeader><TableRow>{columns.map(column => <TableHead key={column} data-wide={wideColumns.has(column) || undefined}>{column}</TableHead>)}{showStatus && <TableHead>版本狀態</TableHead>}{hasActions && <TableHead data-actions>操作</TableHead>}</TableRow></TableHeader>
           <TableBody>

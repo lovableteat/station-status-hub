@@ -174,7 +174,7 @@ test("the workspace wires the page: tab, single-board wording, review jump, feed
   assert.match(results, /displayRuleName\(code, ruleNames\)/);
   const library = await read("ComparisonLibrary.tsx");
   assert.match(library, /目前這份結果缺位址表的料/);
-  assert.match(library, /colSpan=\{6\} className="comparison-empty-result">\{missing\.message\}/);
+  assert.match(library, /colSpan=\{6\} className="comparison-empty-result">\{missing\.missingBusOrder \? "這份結果沒有可列出的缺料紀錄。" : missing\.message\}/);
 });
 
 test("each control table rejects missing columns, non-text cells and invalid page numbers", () => {
@@ -216,7 +216,7 @@ test("a 25,000-character GPIO cell survives validation and a backup byte for byt
 });
 
 test("check outcomes and GPIO settings distinguish missing calculations from zero matches", () => {
-  assert.match(missingControlNote(), /舊版引擎.*重新執行一次就會算出來/);
+  assert.equal(missingControlNote(), "這份結果沒有記錄控制訊號的計算狀態；重新執行一次可以得到");
   assert.match(missingControlNote({ status: "ran" }), /已執行/);
   assert.match(missingControlNote({ status: "disabled" }), /規則設定把 CTRL_PULL 關掉了/);
   assert.equal(missingControlNote({ status: "failed", reason: "設定格式錯誤" }), "這次計算失敗：設定格式錯誤");
@@ -238,7 +238,38 @@ test("check outcomes and GPIO settings distinguish missing calculations from zer
   assert.match(missingAddressSummary(result).message, /沒有找到 I²C bus/);
   assert.equal(missingAddressSummary(result).count, 0);
   result.i2cMap = { buses: [{ bid: "Bus 1" }] };
-  assert.equal(missingAddressSummary(result).message, "這份結果的 I²C 裝置都查得到位址表。");
+  assert.match(missingAddressSummary(result).message, /資料不足/);
+  assert.equal(missingAddressSummary(result).count, null);
+});
+
+test("old results without the projection retain every bus/device membership in its recorded order", () => {
+  const devices = {
+    U5: { symbol: "TEST_U5", addr_note: "庫裡還沒有位址表", pin_states: ["A0=0", "A1=1"] },
+    U2: { symbol: "TEST_U2", addr_note: "料號不在 I2C 庫" },
+    U10: { symbol: "TEST_U10", addr_note: "料號不在 I2C 庫" },
+    U1: { symbol: "TEST_U1", addr_note: "" },
+  };
+  const buses = [{ bid: "ONE", devices: ["U10", "U1", "U5"] }, { bid: "TWO", devices: ["U2", "U5"] }];
+  const summary = missingAddressSummary({ i2cMap: { devices, buses } });
+  assert.deepEqual(summary.rows.map(row => [row.bus, row.refdes]),
+    [["ONE", "U10"], ["ONE", "U5"], ["TWO", "U2"], ["TWO", "U5"]]);
+  assert.equal(summary.rows[3].states, "A0=0 A1=1");
+  assert.equal(summary.count, 3);
+  assert.equal(summary.message, "");
+  const fallback = missingAddressSummary({ i2cMap: { devices } });
+  assert.deepEqual(fallback.rows.map(row => [row.bus, row.refdes]), [["", "U2"], ["", "U5"], ["", "U10"]]);
+  assert.match(fallback.message, /這份舊結果沒有保存 bus 順序/);
+
+  const noDetails = missingAddressSummary({ i2cMap: { buses } });
+  assert.equal(noDetails.count, null);
+  assert.match(noDetails.message, /資料不足/);
+  const noOrderOrAddress = missingAddressSummary({ i2cMap: { devices: { U1: {} } } });
+  assert.equal(noOrderOrAddress.missingBusOrder, true);
+  assert.match(noOrderOrAddress.message, /沒有保存 bus 順序.*裝置資料不足/);
+  const partial = missingAddressSummary({ i2cMap: { buses, devices: { U5: devices.U5 } } });
+  assert.deepEqual(partial.rows.map(row => [row.bus, row.refdes]), [["ONE", "U5"], ["TWO", "U5"]]);
+  assert.match(partial.message, /資料不足/);
+  assert.match(missingAddressSummary({ i2cMap: { buses, devices }, i2cMissing: [] }).message, /沒有列出缺位址表的料/);
 });
 
 test("the engine projection keeps duplicate devices on different buses and an authoritative empty list", () => {

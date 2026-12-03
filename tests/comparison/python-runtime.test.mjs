@@ -72,6 +72,11 @@ test('Python worker enforces file count, file bytes and YAML bounds', async () =
   assert.match(total.message, /超過限制/);
   const yaml = await worker().dispatch('library', { yaml: 'a'.repeat(2 * 1024 * 1024 + 1) });
   assert.match(yaml.message, /大小無效/);
+  for (const type of ['run', 'single']) {
+    const result = worker().prepare(type, { a: [], b: [], options: { library: '字'.repeat(1024 * 1024) } }, {});
+    assert.equal(result.options.libraryTooLarge, true);
+    assert.equal(result.options.library, undefined);
+  }
 });
 
 test('worker prepares the five optional-input combinations and validates classification sizes before Python loads', () => {
@@ -414,7 +419,7 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
   }
   assert.deepEqual(gpioCells(controlRun.result.ctrlPull), gpioCells(control), 'every B-side GPIO cell matches the single-board list');
   python.FS.writeFile('/fixture/control-run.xlsx', new Uint8Array(controlRun.result.artifacts.find(artifact => artifact.key === 'xlsx').bytes));
-  assert.equal(python.runPython(`w=load_workbook('/fixture/control-run.xlsx')\nassert '控制訊號 PU_PD (DVT)' in w.sheetnames\nassert all(c.data_type != 'f' for row in w['控制訊號 PU_PD (DVT)'] for c in row)\nassert any(str(row[0].value).startswith('規則覆蓋率 CTRL_PULL') for row in w['統計'].iter_rows())\nassert any(c.data_type == 'f' for row in w['統計'] for c in row)\nTrue`), true);
+  assert.equal(python.runPython(`w=load_workbook('/fixture/control-run.xlsx')\nassert '控制訊號 PU_PD (DVT)' in w.sheetnames\nassert all(c.data_type != 'f' for row in w['控制訊號 PU_PD (DVT)'] for c in row)\nassert any(str(row[0].value).startswith('規則覆蓋率 CTRL_PULL') for row in w['統計'].iter_rows())\nassert all(w['統計'][f'F{row}'].data_type == 'f' for row in range(3, 12))\nTrue`), true);
   assert.ok(single.result.inputIssues.some(([level]) => level === 'ERROR'), 'missing BOM is retained as an input issue, not silently treated as complete');
   assert.ok(run.result.rows.every(row => row.dest && row.key));
   // Keys are React keys and lookup keys on the page; the session store rejects duplicates (報表 Key 或檔名重複).
@@ -450,7 +455,7 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
   const hostileRun = await bridge.dispatch('run', { a, b: hostileNet, aLabel: 'EVT', bLabel: 'DVT', options: {} });
   assert.equal(hostileRun.type, 'result', hostileRun.message);
   python.FS.writeFile('/fixture/hostile.xlsx', new Uint8Array(hostileRun.result.artifacts.find(artifact => artifact.key === 'xlsx').bytes));
-  assert.equal(python.runPython(`from openpyxl import load_workbook\nw=load_workbook('/fixture/hostile.xlsx')\nassert any(c.value == '=1+1' for s in w for row in s for c in row)\nassert all(c.data_type == 's' for s in w for row in s for c in row if c.value == '=1+1')\nassert any(c.data_type == 'f' for row in w['統計'] for c in row)\nTrue`), true);
+  assert.equal(python.runPython(`from openpyxl import load_workbook\nw=load_workbook('/fixture/hostile.xlsx')\nassert any(c.value == '=1+1' for s in w for row in s for c in row)\nassert all(c.data_type == 's' for s in w for row in s for c in row if c.value == '=1+1')\nassert all(w['統計'][f'F{row}'].data_type == 'f' for row in range(3, 12))\nTrue`), true);
   const key = run.result.rows[0].key;
   const tracker = await bridge.dispatch('tracker', {
     template: artifacts.get('xlsx').bytes, rows: run.result.rows, aLabel: 'EVT', bLabel: 'DVT',
@@ -528,9 +533,14 @@ w.save('/fixture/agile-reordered.xlsx')
   assert.match(missing.message, /缺少必要 netlist/);
   const ambiguous = await bridge.dispatch('run', { a: [...a, file('other/pstchip.dat')], b, options: {} });
   assert.match(ambiguous.message, /多個 pstchip/);
-  const brokenPdf = await bridge.dispatch('run', { a, b: [...b.slice(0, -1), file('DVT/schematic.pdf', 'invalid PDF')], aLabel: 'EVT', bLabel: 'DVT', options: {} });
+  const pdfRun = contents => bridge.dispatch('run', { a, b: [...b.slice(0, -1), file('DVT/schematic.pdf', contents)], aLabel: 'EVT', bLabel: 'DVT', options: {} });
+  const wrongFile = await pdfRun('invalid PDF');
+  assert.equal(wrongFile.type, 'error');
+  assert.match(wrongFile.message, /B 版.*schematic\.pdf.*重新匯出 PDF/);
+  const brokenPdf = await pdfRun('%PDF-1.7\ntruncated');
   assert.equal(brokenPdf.type, 'result', brokenPdf.message);
-  assert.ok(brokenPdf.result.warnings.some(warning => warning.includes('未完整完成')));
+  assert.equal(brokenPdf.result.partial, true);
+  assert.ok(brokenPdf.result.warnings.some(warning => /B 版電路圖 PDF（schematic\.pdf）無法標註：.*其他報表照常產生/.test(warning)));
   assert.ok(brokenPdf.result.artifacts.some(artifact => artifact.key === 'xlsx'));
   assert.ok(!brokenPdf.result.artifacts.some(artifact => artifact.key === 'schematic'));
   assert.ok(bridge.messages.some(message => message.type === 'progress'));

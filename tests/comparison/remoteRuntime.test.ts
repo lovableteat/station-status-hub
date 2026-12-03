@@ -6,6 +6,17 @@ const bytes = (text: string): ArrayBuffer => Uint8Array.from(new TextEncoder().e
 const text = async (form: FormData, part: string) => (form.get(part) as File).text();
 const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+test("oversized legacy library is omitted from comparison transport and strict saves stay bounded", () => {
+  const yaml = "字".repeat(1024 * 1024);
+  for (const type of ["run", "single"]) {
+    const { form } = encodeRequest(type, { a: [], b: [], options: { library: yaml } });
+    const options = JSON.parse(String(form.get("request"))).options;
+    assert.equal(options.libraryTooLarge, true);
+    assert.equal(options.library, undefined);
+  }
+  assert.throws(() => encodeRequest("library", { yaml }), /大小無效/);
+});
+
 test("encodeRequest turns run inputs into multipart parts with {path, part} references", async () => {
   const { form, count, bytes: total } = encodeRequest("run", {
     a: [{ path: "EVT/pstxnet.dat", bytes: bytes("net") }], b: [{ path: "DVT\\pstxnet.dat", bytes: bytes("netb") }], aLabel: "EVT", bLabel: "DVT",
