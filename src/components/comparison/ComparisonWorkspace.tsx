@@ -28,7 +28,7 @@ import { engineHost, readEngineSettings, writeEngineSettings, type EngineSetting
 import { EngineSettingsControl } from "./EngineSettingsControl";
 import { inspectRevision, readRevision, validateRevision, selectedRevisionFiles, revisionProgress, sameRevisionSources, formatBytes, filePath, comparisonNames, revisionChoices, classifyRevision, checkSchematicPdf, mixedCompletePaths } from "./files";
 import { isFileDrag } from "@/lib/droppedFiles";
-import { ensureBackupCapacity, exportBackup, importBackup } from "./backup";
+import { ensureBackupCapacity, exportBackup, importBackup, recordedSourcePaths } from "./backup";
 import { listSessions, readSession, saveSession, readLibrary, saveLibrary } from "./storage";
 import { useComparisonFilters } from "./useComparisonFilters";
 import { runToken } from "./filters";
@@ -70,6 +70,8 @@ function preserveCompleteResult(next: ComparisonSession, previous?: ComparisonSe
     ...(changed.length ? { replies: {}, history: [], lastReviewKey: undefined } : {}),
     result: { ...next.result, partial: next.result.partial || !!missing.length, warnings } };
 }
+// Shown at 匯出備份 for an older result that recorded absolute source folders; the backup itself is never rewritten.
+const SOURCE_PATH_REMINDER = "這份結果是舊版產生的，裡面記錄了當時的來源資料夾路徑，備份會原樣保留；要交給別人之前，請用同樣的檔案重新比對一次再匯出，新產生的結果不含資料夾路徑。";
 // A page reload starts a new set. Editing replies or importing a backup never marks a run as new.
 const generatedOnPage = new Map<string, string>();
 const runIdentity = (account: string, id: string) => JSON.stringify([account, id]);
@@ -150,6 +152,8 @@ export default function ComparisonWorkspace() {
   const setDatasheets = useCallback((files: File[]) => setSheetSession(previous => selectDatasheets(previous, files)), []);
   const [sessions, setSessions] = useState<ComparisonSession[]>([]);
   const [session, setSession] = useState<ComparisonSession | null>(null);
+  // Only detection: an older result that recorded absolute source folders gets a reminder at 匯出備份.
+  const sourcePathsRecorded = useMemo(() => !!session && recordedSourcePaths(session), [session]);
   // Counts finished comparisons, so the report list shows open again after each of them (see the list below).
   const [reportRuns, setReportRuns] = useState(0);
   const singleReturnTab = useRef<"power" | "i2c" | "control">("power");
@@ -533,8 +537,10 @@ export default function ComparisonWorkspace() {
     await runJob(async () => {
       const { snapshot, readError } = await snapshotForDownload(current);
       downloadLocal(await exportBackup(snapshot), `${snapshot.projectName}_${snapshot.result.meta.a.label}_vs_${snapshot.result.meta.b.label}.autocheck.zip`, "application/zip");
-      setNotice(readError ? { tone: "info", message: "本機儲存暫時無法讀取。已匯出目前畫面載入的比對結果、回覆與報表。" }
-        : { tone: "success", message: "備份已匯出，包含比對結果、審查回覆與原始報表" });
+      const exported = readError ? "本機儲存暫時無法讀取。已匯出目前畫面載入的比對結果、回覆與報表。" : "備份已匯出，包含比對結果、審查回覆與原始報表";
+      // The backup is never rewritten; an older result that recorded its source folders only gets a reminder.
+      setNotice(recordedSourcePaths(snapshot) ? { tone: "info", message: `${exported.replace(/。?$/, "。")}${SOURCE_PATH_REMINDER}` }
+        : { tone: readError ? "info" : "success", message: exported });
       return true;
     }, "匯出備份");
   };
@@ -668,10 +674,10 @@ export default function ComparisonWorkspace() {
       <div className="comparison-engine-footer"><Button variant="outline" title="返回檢查來源" onClick={() => setMixedSources(null)}>返回選檔</Button><Button title="使用上列三條路徑開始檢查" onClick={() => { if (mixedSources) void start(mixedSources); setMixedSources(null); }}>確認來源並開始</Button></div>
     </DialogContent></Dialog>
     <div className="comparison-topbar">
-    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={<>{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" title="開啟說明、備份、引擎版本與處理位置設定。" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonEngineVersion /><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title="匯出備份：下載這份比對的 .autocheck.zip" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); clearRevisionSources(); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
+    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={<>{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" title="開啟說明、備份、引擎版本與處理位置設定。" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonEngineVersion /><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title={sourcePathsRecorded ? `匯出備份：下載這份比對的 .autocheck.zip。${SOURCE_PATH_REMINDER}` : "匯出備份：下載這份比對的 .autocheck.zip"} disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); clearRevisionSources(); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
     <div className="comparison-workspace-nav"><nav aria-label="比對系統頁面">{Object.entries(tabLabels).map(([key, label]) => <Button key={key} variant={filters.tab === key ? "secondary" : "ghost"} aria-current={filters.tab === key ? "page" : undefined} title={tabTitles[key as keyof typeof tabLabels]} onClick={() => { update("tab", key as keyof typeof tabLabels); if (key === "review" && session && session.result.mode !== "single") requestAnimationFrame(() => workspace.current?.querySelector(".comparison-review-anchor:not([hidden])")?.scrollIntoView({ block: "start" })); }}>{label}</Button>)}</nav></div>
     </div>
-    {compact && <MobileToolsSheet testId="comparison-mobile-tools" open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} title="AutoCheck 工具" description="查看引擎版本、使用說明、備份與比對處理位置。" sections={[{ key: "tools", content: <div className="comparison-mobile-tools"><ComparisonEngineVersion /><div><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button><EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy || !canEdit} /></div></div> }]} />}
+    {compact && <MobileToolsSheet testId="comparison-mobile-tools" open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} title="AutoCheck 工具" description="查看引擎版本、使用說明、備份與比對處理位置。" sections={[{ key: "tools", content: <div className="comparison-mobile-tools"><ComparisonEngineVersion /><div><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{sourcePathsRecorded && <p className="comparison-backup-paths-note" data-testid="comparison-backup-paths-note"><Info aria-hidden="true" />{SOURCE_PATH_REMINDER}</p>}<EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy || !canEdit} /></div></div> }]} />}
     <input ref={importInput} type="file" accept=".zip" className="sr-only" aria-label="匯入 AutoCheck 備份" onChange={event => { const file = event.target.files?.[0]; if (file) void importSession(file); event.target.value = ""; }} />
     {!!sessions.length && <div className="comparison-session-picker"><Label>已儲存的比對</Label><Select value={session?.id ?? "new"} disabled={busy} onValueChange={chooseSession}><SelectTrigger aria-label="已儲存的比對" title="依檢查時間選擇已儲存的結果。"><SelectValue placeholder="選擇比對" /></SelectTrigger><SelectContent className="comparison-session-menu" collisionPadding={12}>{!session && <SelectItem value="new" disabled>新比對</SelectItem>}{sessions.map(item => <SelectItem className="comparison-filter-option" key={item.id} value={item.id} title={`開啟 ${sessionTitle(item)} 的比對結果。`}>{sessionTitle(item)}</SelectItem>)}</SelectContent></Select><span>儲存於目前帳號與瀏覽器</span></div>}
     {error && <div className="comparison-alert" role="alert"><TriangleAlert /><p>{error}</p><Button variant="ghost" size="icon" aria-label="關閉錯誤訊息" onClick={() => setError("")}>×</Button></div>}

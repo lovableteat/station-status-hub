@@ -80,7 +80,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     } }) },
     "./engineSettings": { readEngineSettings: () => engine, writeEngineSettings() {}, engineHost: url => new URL(url).host },
     "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
-    "./backup": { async ensureBackupCapacity() {} },
+    "./backup": { async ensureBackupCapacity() {}, recordedSourcePaths() { return false; } },
     "./files": files,
     "./reviewTools": reviewTools,
     "./runPresentation": runPresentation,

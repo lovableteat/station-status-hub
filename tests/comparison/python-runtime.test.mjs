@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import test from 'node:test';
-import { exportBackup, importBackup } from '../../src/components/comparison/backup.ts';
+import { exportBackup, importBackup, recordedSourcePaths } from '../../src/components/comparison/backup.ts';
 import { parseSessionSnapshot } from '../../src/components/comparison/storage.ts';
 
 const publicRoot = new URL('../../public/comparison/', import.meta.url);
@@ -650,41 +650,12 @@ w.save('/fixture/agile-reordered.xlsx')
     const validated = parseSessionSnapshot(snapshot);
     const backup = await exportBackup(validated);
     const restored = await importBackup(new File([backup], 'old.autocheck.zip'));
-    // The old worker recorded its /work/request-N input folders. Export removes those recorded folders and changes
-    // nothing else: every other string, number, key and binary report comes back as it was (2026-12-04).
-    const recorded = /\/work\/request-\d+/;
-    let shortened = 0;
-    const same = (before, after, at) => {
-      if (before instanceof ArrayBuffer) {
-        const [left, right] = [new Uint8Array(before), new Uint8Array(after)];
-        if (Buffer.compare(left, right) === 0) return;
-        const [oldText, newText] = [new TextDecoder().decode(left), new TextDecoder().decode(right)];
-        assert.match(oldText, recorded, at);
-        assert.doesNotMatch(newText, recorded, at);
-        // Lines without a recorded folder are untouched, and no line is added or removed.
-        const [oldLines, newLines] = [oldText.split('\n'), newText.split('\n')];
-        assert.equal(newLines.length, oldLines.length, at);
-        oldLines.forEach((line, index) => { if (!recorded.test(line)) assert.equal(newLines[index], line, `${at} line ${index + 1}`); });
-        shortened++;
-        return;
-      }
-      if (typeof before === 'string') {
-        if (before === after) return;
-        assert.match(before, recorded, at);
-        assert.doesNotMatch(after, recorded, at);
-        shortened++;
-        return;
-      }
-      if (Array.isArray(before) || (before && typeof before === 'object')) {
-        assert.deepEqual(Object.keys(after), Object.keys(before), at);
-        for (const key of Object.keys(before)) same(before[key], after[key], `${at}.${key}`);
-        return;
-      }
-      assert.equal(after, before, at);
-    };
-    same(snapshot, restored, 'snapshot');
+    // The old worker recorded its /work/request-N input folders. A backup keeps them as stored: every string, number,
+    // key and report byte comes back unchanged, and the page only shows a reminder at 匯出備份 (2026-12-04).
+    assert.equal(recordedSourcePaths(validated), true);
+    assert.deepEqual(restored, validated);
     assert.deepEqual(restored.result.rows.map(row => row.key), snapshot.result.rows.map(row => row.key));
-    t.diagnostic(`${shortened} strings or text reports lost only their recorded /work/request-N folder.`);
+    t.diagnostic(`${restored.result.artifacts.length} reports and ${restored.result.rows.length} tracking rows came back unchanged; the recorded work folder is detected for the reminder.`);
     t.diagnostic('Opened and restored the actual 238902ad worker result for the synthetic board.');
   }
 });

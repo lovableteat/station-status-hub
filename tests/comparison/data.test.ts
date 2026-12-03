@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
 import { deflateRawSync } from "node:zlib";
 import JSZip from "jszip";
 import { addRevisionFiles, filePath, inspectRevision, readRevision, removeRevisionFile, revisionProgress, roleMismatch, sameRevisionSources, selectedRevisionFiles, validateRevision } from "../../src/components/comparison/files.ts";
-import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
+import { exportBackup, importBackup, recordedSourcePaths } from "../../src/components/comparison/backup.ts";
 import { listSessions, parseSessionSnapshot, readLibrary, saveLibrary, saveSession } from "../../src/components/comparison/storage.ts";
 import type { ComparisonSession } from "../../src/components/comparison/types.ts";
 
@@ -280,79 +279,7 @@ test("backup round trip retains reports, replies, history and project identity",
   assert.ok(Object.keys(zip.files).some(path => path.startsWith("reports/") && path.endsWith(".pdf")));
 });
 
-test("re-exporting a legacy backup shortens recorded source paths in the metadata and text reports", async t => {
-  const old = session();
-  const marker = "synthetic-backup-source";
-  const aPath = ["Q:", marker, "Design Folder", "pstxnet.dat"].join("\\");
-  const bPath = ["", "", "fixture-host", marker, "rev-b", "schematic.pdf"].join("\\");
-  const workA = ["", marker, "work", "a", "pstxnet.dat"].join("/");
-  const folder = ["", marker, "work", "datasheets"].join("/");
-  const declared = ["", marker, "work", "options", "declared.csv"].join("/");
-  const attachmentOnly = ["", marker, "work", "reports", "notes.txt"].join("/");
-  // Not recorded anywhere and not a Windows path: a hierarchical net name stays as written.
-  const signal = "/QA_BLOCK/NET_A";
-  const remote = "https://example.invalid/reports/notes.txt";
-  const relative = "board/Netlist/pstxnet.dat";
-  old.result.meta.a.sources = [{ path: aPath }, { path: relative }, { path: workA }];
-  old.result.meta.b.sources = [{ path: bPath }];
-  old.result.i2cMap.declared_file = declared;
-  old.result.warnings = [`Read ${folder} for suggestions`, `Check ${signal}`];
-  old.result.rows[0].detail = `Read "${aPath}"`;
-  old.lastReviewKey = old.result.rows[0].key;
-
-  const binary = Uint8Array.from(await readFile(new URL("fixtures/B/schematic.pdf", import.meta.url))).buffer;
-  old.result.artifacts[0].bytes = binary;
-  const textReports = [
-    ["json", "application/json", JSON.stringify({ path: aPath, other: bPath, folder, remote, relative }),
-      JSON.stringify({ path: "pstxnet.dat", other: "schematic.pdf", folder: "datasheets", remote, relative })],
-    ["txt", "text/plain", `Source: ${attachmentOnly}\n${relative}\n${signal}\n`, `Source: reports/notes.txt\n${relative}\n${signal}\n`],
-    ["csv", "text/csv", `\uFEFFSource,Link\r\n"${aPath}",${remote}\r\n`, `\uFEFFSource,Link\r\n"pstxnet.dat",${remote}\r\n`],
-    ["html", "text/html", `<p>From ${folder}</p><a href="${bPath}#page=2">PDF</a><a href="${remote}">External</a>`,
-      `<p>From datasheets</p><a href="schematic.pdf#page=2">PDF</a><a href="${remote}">External</a>`],
-    ["drawio", "application/vnd.jgraph.mxfile", `<mxfile><diagram><mxGraphModel><root><object id="a" link="${declared}" /></root></mxGraphModel></diagram></mxfile>`,
-      '<mxfile><diagram><mxGraphModel><root><object id="a" link="declared.csv" /></root></mxGraphModel></diagram></mxfile>'],
-  ] as const;
-  for (const [extension, mime, text] of textReports) {
-    old.result.artifacts.push({ key: extension, name: `test.${extension}`, mime, bytes: new TextEncoder().encode(text).buffer });
-  }
-
-  // Build the old ZIP directly so the export function under test cannot sanitize the fixture.
-  const legacy = new JSZip();
-  const artifacts = old.result.artifacts.map(({ bytes, ...entry }, index) => {
-    const path = `reports/${index}${entry.name.slice(entry.name.lastIndexOf("."))}`;
-    legacy.file(path, bytes, { createFolders: false });
-    return { ...entry, path };
-  });
-  legacy.file("session.json", JSON.stringify({ ...old, result: { ...old.result, artifacts } }));
-  const imported = await importBackup(new File([await legacy.generateAsync({ type: "arraybuffer" })], "legacy.zip"));
-  assert.deepEqual(imported, old);
-
-  const exported = await exportBackup(imported);
-  assert.deepEqual(imported, old, "export leaves the loaded snapshot intact");
-  const archive = await JSZip.loadAsync(await exported.arrayBuffer());
-  assert.ok(!(await archive.file("session.json")!.async("string")).includes(marker));
-  const restored = await importBackup(new File([exported], "restored.zip"));
-  assert.deepEqual(restored.result.meta.a.sources, [{ path: "pstxnet.dat" }, { path: relative }, { path: "pstxnet.dat" }]);
-  assert.deepEqual(restored.result.meta.b.sources, [{ path: "schematic.pdf" }]);
-  assert.equal(restored.result.i2cMap.declared_file, "declared.csv");
-  assert.deepEqual(restored.result.warnings, ["Read datasheets for suggestions", `Check ${signal}`]);
-  assert.equal(restored.result.rows[0].detail, 'Read "pstxnet.dat"');
-  assert.deepEqual(restored.result.rows.map(row => row.key), imported.result.rows.map(row => row.key));
-  assert.equal(restored.lastReviewKey, imported.lastReviewKey);
-  assert.deepEqual(restored.replies, imported.replies);
-  assert.deepEqual(restored.history, imported.history);
-  assert.deepEqual(restored.result.artifacts.map(entry => entry.name), imported.result.artifacts.map(entry => entry.name));
-  assert.deepEqual(restored.result.artifacts[0].bytes, binary);
-  for (const [extension, , , expected] of textReports) {
-    const { path } = artifacts.find(entry => entry.key === extension)!;
-    const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await archive.file(path)!.async("uint8array"));
-    assert.equal(content, expected, extension);
-    assert.ok(!content.includes(marker));
-  }
-  t.diagnostic(`${restored.result.rows.length} tracking key, ${Object.keys(restored.replies).length} reply, ${restored.result.artifacts.length} reports through both imports`);
-});
-
-// Builds a backup ZIP without exportBackup, so the export under test cannot clean the fixture first.
+// Builds a backup ZIP without exportBackup, so an older export's archive can be imported as it was written.
 async function legacyBackup(old: ComparisonSession) {
   const zip = new JSZip();
   const artifacts = old.result.artifacts.map(({ bytes, ...entry }, index) => {
@@ -364,113 +291,122 @@ async function legacyBackup(old: ComparisonSession) {
   return { file: new File([await zip.generateAsync({ type: "arraybuffer" })], "legacy.zip"), artifacts };
 }
 
-const textOf = (bytes: ArrayBuffer | Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-const hits = (text: string, needle: string) => text.split(needle).length - 1;
+const bytesOf = (bytes: ArrayBuffer | Uint8Array) => [...new Uint8Array(bytes)];
 
-test("backup export keeps hierarchical signal names word for word and still removes the recorded source folders (2026-12-04)", async t => {
+// Made-up engineering text and made-up source folders, one of each kind the 2026-12-04 acceptance check used.
+const SIGNAL = "/QA_BLOCK/CARD_RST_03";
+const WIN = String.raw`X:\qa-run\Rev (B)\核對, 版本`;
+const UNC = String.raw`\\qa-host\qa-share\Rev (B)`;
+const POSIX = "/qa-run/request-9/b";
+const LOSSLESS_CASES = [
+  "/A/B",
+  "/A/B/C",
+  "/TOP_1/U2.7/SIG_N.03",
+  "同句含 /OE、/RESET_N=0、/NC、3/4、/1.8V、/D+/D-",
+  `接腳 ${SIGNAL}，見 U1.2`,
+  "測點 C:/DOUT_N 與 I2C:/SDA/SCL",
+  "https://example.invalid/qa-run/request-9/b/spec.pdf#page=3 then /A/B",
+  "https://example.invalid/docs//qa-run/request-9/b/x.pdf",
+  String.raw`${WIN}\sensor data (終).pdf`,
+  String.raw`${UNC}\test.pdf`,
+  "file://qa-host/qa-share/test.pdf",
+  "file:///X:/qa-run/sensor%20rev.pdf#page=2",
+  `${POSIX}/pstxnet.dat`,
+  String.raw`${WIN}\sensor.pdf ; /A/B is low`,
+  String.raw`來源為${WIN}\sensor.pdf；請核對 U1.2`,
+  String.raw`樣品 "${WIN}\sensor.pdf then /A/B is low" OK`,
+  `Read '${POSIX}/pstxnet.dat' then ${SIGNAL}`,
+  `Read ${POSIX.toUpperCase()} during EMC; 訊號 ${POSIX.toUpperCase()}/RESET_N`,
+  `Source: ${POSIX}/pstxnet.dat ; U7.3`,
+  JSON.stringify({ source: String.raw`${WIN}\sensor.pdf`, unc: String.raw`${UNC}\test.pdf`, net: "/A/B", pin: "U1.2" }),
+];
+
+function legacySession(): ComparisonSession {
   const old = session();
-  const signal = "/QA_BLOCK/CARD_RST_03";
-  const other = "/QA_BLOCK/SUB_7/CARD_EN";
-  const workB = ["", "qa-run", "request-9", "b"].join("/");
-  const driveA = ["Q:", "qa-src", "A board"].join("\\");
-  old.result.meta.a.sources = [{ role: "pstxnet", path: `${driveA}\\pstxnet.dat`, sha256: "0" }];
-  old.result.meta.b.sources = [{ role: "pstxnet", path: `${workB}/pstxnet.dat`, sha256: "1" }];
-  old.result.warnings = [`Read ${workB}/pstxnet.dat for ${signal}`, `${signal} has no pull`];
-  old.result.findings = [
-    { id: "CTRL_PULL_NONE", title: `${signal}: no PU / PD`, detail: `net ${signal} leaves U7.3\nsee ${other}`, net: signal, nets: [signal] },
-    { id: "CTRL_PULL_NONE", title: `${other}: no PU / PD`, detail: `net ${other} joins ${signal}`, net: other },
+  const lines = LOSSLESS_CASES;
+  old.result.meta.a.sources = [{ role: "pstxnet", path: String.raw`${WIN}\pstxnet.dat`, sha256: "0" }, { role: "bom", path: "board/BOM (rev A).csv", sha256: "1" }];
+  old.result.meta.b.sources = [{ role: "pstxnet", path: `${POSIX}/pstxnet.dat`, sha256: "2" }];
+  old.result.i2cMap = { declared_file: String.raw`${UNC}\i2c_map_declared.csv` };
+  old.result.warnings = [...lines];
+  old.result.findings = lines.map((line, index) => ({ id: "CTRL_PULL_NONE", title: `${SIGNAL}: case ${index}`, detail: line, net: SIGNAL, nets: [SIGNAL] }));
+  old.result.findingWording = lines.map((line, index) => ({ index, tag: "請確認", title: `${SIGNAL} 第 ${index} 筆`, detail: `說明：${line}` }));
+  old.result.rows[0] = { ...old.result.rows[0], title: lines[3], detail: lines.join("\n"), nets: [SIGNAL, "/A/B"], wording: { tag: "請確認", title: lines[4], detail: lines[15] } };
+  const text = lines.join("\r\n");
+  const reports: [string, string, string, string][] = [
+    ["source", "source.json", "application/json", JSON.stringify({ a: WIN, b: POSIX, generated: "2026-12-03 10:00:00" }, null, 1)],
+    ["json", "findings_A_vs_B.json", "application/json", JSON.stringify({ source: `${POSIX}/pstxnet.dat`, lines, findings: old.result.findings }, null, 1)],
+    ["circuit_b", "circuit_B.txt", "text/plain", `\uFEFF${text}\r\n`],
+    ["caps", "caps.csv", "text/csv", `Source,Note\r\n${lines.map(line => `"${line.replaceAll('"', '""')}",${SIGNAL}`).join("\r\n")}\r\n`],
+    ["i2c_html", "i2c.html", "text/html", `<p>${lines.join("</p><p>")}</p><a href="file:///X:/qa-run/Rev%20(B)/schematic.pdf#page=2">PDF</a><a href="${lines[6]}">spec</a>`],
+    ["power_drawio_b", "power_B.drawio", "application/vnd.jgraph.mxfile", `<mxfile><diagram><mxGraphModel><root><object id="a" label="${SIGNAL}" link="${String.raw`${UNC}\test.pdf`}" /></root></mxGraphModel></diagram></mxfile>`],
   ];
-  old.result.findingWording = [
-    { index: 0, tag: "請確認", title: `${signal} 沒有上拉或下拉`, detail: `線 ${signal} 從 U7.3 出板` },
-    { index: 1, tag: "請確認", title: `${other} 沒有上拉或下拉`, detail: `線 ${other} 接到 ${signal}` },
-  ];
-  old.result.rows[0] = { ...old.result.rows[0], key: `CTRL_PULL_NONE|${signal}`, nets: [signal], title: `${signal}: no PU / PD`,
-    detail: `net ${signal} leaves U7.3`, wording: { tag: "請確認", title: `${signal} 沒有上拉或下拉`, detail: `線 ${signal} 從 U7.3 出板` } };
-  old.replies = { [old.result.rows[0].key]: old.replies["RULE|U1"] };
-  old.history = [{ ...old.history[0], key: old.result.rows[0].key }];
-  old.lastReviewKey = old.result.rows[0].key;
-  const findingsJson = JSON.stringify({ source: `${workB}/pstxnet.dat`, findings: old.result.findings, wording: old.result.findingWording }, null, 1);
-  const circuit = `Source: ${driveA}\\pstxnet.dat\r\nSource: ${workB}/pstxnet.dat\r\nU7.3 -> ${signal} (control)\r\n`;
-  old.result.artifacts.push(
-    { key: "json", name: "findings_A_vs_B.json", mime: "application/json", bytes: new TextEncoder().encode(findingsJson).buffer },
-    { key: "circuit_b", name: "circuit_B.txt", mime: "text/plain", bytes: new TextEncoder().encode(circuit).buffer },
-  );
-  const before = { json: hits(findingsJson, signal), txt: hits(circuit, signal) };
-  assert.deepEqual(before, { json: 8, txt: 1 });
+  for (const [key, name, mime, content] of reports) old.result.artifacts.push({ key, name, mime, bytes: new TextEncoder().encode(content).buffer });
+  return old;
+}
 
-  const { file, artifacts } = await legacyBackup(old);
-  const imported = await importBackup(file);
-  const exported = await exportBackup(imported);
-  assert.deepEqual(imported, old, "export leaves the loaded snapshot intact");
+test("a backup is a lossless copy: export and import change no field and no report byte (2026-12-04)", async t => {
+  const old = legacySession();
+  const original = structuredClone(old);
+  const exported = await exportBackup(old);
+  assert.deepEqual(old, original, "export leaves the stored snapshot intact");
   const archive = await JSZip.loadAsync(await exported.arrayBuffer());
-  const report = async (key: string) => textOf(await archive.file(artifacts.find(entry => entry.key === key)!.path)!.async("uint8array"));
-  const after = { json: hits(await report("json"), signal), txt: hits(await report("circuit_b"), signal) };
-  t.diagnostic(`full signal name in findings JSON ${before.json} -> ${after.json}, in circuit TXT ${before.txt} -> ${after.txt}`);
-  assert.deepEqual(after, before);
+  const metadataText = await archive.file("session.json")!.async("string");
+  const metadata = JSON.parse(metadataText) as ComparisonSession & { result: { artifacts: { key: string; name: string; mime: string; path: string }[] } };
+  // Every field of session.json is the stored value; only the report bytes moved to their own files.
+  assert.deepEqual({ ...metadata, result: { ...metadata.result, artifacts: [] } }, { ...original, result: { ...original.result, artifacts: [] } });
+  assert.deepEqual(metadata.result.artifacts.map(({ key, name, mime }) => ({ key, name, mime })), original.result.artifacts.map(({ key, name, mime }) => ({ key, name, mime })));
+  let compared = 0;
+  for (const [index, entry] of metadata.result.artifacts.entries()) {
+    assert.deepEqual(bytesOf(await archive.file(entry.path)!.async("uint8array")), bytesOf(original.result.artifacts[index].bytes), entry.name);
+    compared++;
+  }
+  for (const line of LOSSLESS_CASES) assert.ok(metadataText.includes(JSON.stringify(line).slice(1, -1)), line);
 
   const restored = await importBackup(new File([exported], "restored.zip"));
-  assert.deepEqual(restored.result.findings, old.result.findings);
-  assert.deepEqual(restored.result.findingWording, old.result.findingWording);
-  assert.deepEqual(restored.result.rows, old.result.rows);
-  assert.deepEqual(restored.result.warnings, [`Read pstxnet.dat for ${signal}`, `${signal} has no pull`]);
-  assert.deepEqual(restored.result.meta.a.sources, [{ role: "pstxnet", path: "pstxnet.dat", sha256: "0" }]);
-  assert.deepEqual(restored.result.meta.b.sources, [{ role: "pstxnet", path: "pstxnet.dat", sha256: "1" }]);
-  assert.equal(await report("circuit_b"), `Source: pstxnet.dat\r\nSource: pstxnet.dat\r\nU7.3 -> ${signal} (control)\r\n`);
-  assert.equal(JSON.parse(await report("json")).source, "pstxnet.dat");
-  const metadata = await archive.file("session.json")!.async("string");
-  for (const folder of ["qa-run", "qa-src", "A board"]) assert.equal(hits(metadata, folder), 0, folder);
-  assert.deepEqual(restored.replies, old.replies);
-  assert.deepEqual(restored.history, old.history);
+  assert.deepEqual(restored, original);
+  for (const [index, artifact] of restored.result.artifacts.entries()) assert.deepEqual(bytesOf(artifact.bytes), bytesOf(original.result.artifacts[index].bytes), artifact.name);
+
+  // A second round trip writes the same session.json and the same report bytes again.
+  const again = await JSZip.loadAsync(await (await exportBackup(restored)).arrayBuffer());
+  assert.equal(await again.file("session.json")!.async("string"), metadataText);
+  for (const entry of metadata.result.artifacts) {
+    assert.deepEqual(bytesOf(await again.file(entry.path)!.async("uint8array")), bytesOf(await archive.file(entry.path)!.async("uint8array")), entry.name);
+  }
+
+  // An archive written by an older export imports exactly as written, too.
+  const { file } = await legacyBackup(original);
+  assert.deepEqual(await importBackup(file), original);
+  t.diagnostic(`${LOSSLESS_CASES.length} kinds of text in ${original.result.warnings.length} warnings, ${original.result.findings.length} findings and ${compared} reports: unchanged through export, import and re-export`);
 });
 
-test("a legacy source folder with spaces and brackets leaves none of its folder names in any attachment (2026-12-04)", async t => {
-  const old = session();
-  const marker = "QA_INNER_FOLDER_ONLY";
-  const folderB = ["R:", "QA Share", "Rev (B)", marker].join("\\");
-  const workA = ["", "qa-work", "request-4", "a"].join("/");
-  old.result.meta.a.sources = [{ role: "pstxnet", path: `${workA}/pstxnet.dat`, sha256: "0" }];
-  old.result.meta.b.sources = [{ role: "pstxnet", path: `${folderB}\\pstxnet.dat`, sha256: "1" }, { role: "bom", path: `${folderB}\\Parts (rev B).csv`, sha256: "2" }];
-  old.result.warnings = [`B：這個標籤上次用的是另一個資料夾 (${folderB})，這次是 ${folderB}\\new；舊的圖已被這次覆蓋。`];
-  old.result.rows[0].detail = `Read ${folderB}\\pstxnet.dat -> NET_X (pin 3)`;
-  old.result.i2cMap = { declared_file: `${folderB}\\i2c_map_declared.csv` };
-  const binary = Uint8Array.from(await readFile(new URL("fixtures/B/schematic.pdf", import.meta.url))).buffer;
-  old.result.artifacts[0].bytes = binary;
-  const texts: [string, string, string][] = [
-    ["source", "application/json", JSON.stringify({ a: workA, b: folderB, generated: "2026-12-03 10:00:00" }, null, 1)],
-    ["circuit_b", "text/plain", `Folder: ${folderB} (pstxnet.dat)\r\n${folderB}\\pstxprt.dat;NET_X\r\nescaped ${folderB.replaceAll("\\", "\\\\")}\\\\pstchip.dat\r\nU7.3 -> NET_X\r\n`],
-    ["caps", "text/csv", `Source,Net\r\n"${folderB}\\Parts (rev B).csv",NET_X\r\n${workA}/pstxnet.dat,NET_Y\r\n`],
-    ["i2c_html", "text/html", `<p>From ${folderB}\\i2c_map_declared.csv: NET_X</p><a href="${folderB.replaceAll("\\", "/")}/schematic.pdf#page=2">PDF</a>`],
+test("only an older result that recorded an absolute source path is detected for the export reminder (2026-12-04)", async () => {
+  assert.equal(recordedSourcePaths(legacySession()), true);
+  // A new result: relative sources and folders, hierarchical nets, links and the engine's own slashes.
+  const fresh = session();
+  fresh.result.meta.a.sources = [{ role: "pstxnet", path: "board/Netlist/pstxnet.dat", sha256: "0" }];
+  fresh.result.meta.b.sources = [{ role: "pstxnet", path: "pstxnet.dat", sha256: "1" }];
+  fresh.result.source = { a: "board/Netlist", b: ".", generated: "2026-12-04 10:00:00" };
+  fresh.result.i2cMap = { declared_file: "i2c_map_declared.csv" };
+  fresh.result.warnings = LOSSLESS_CASES.slice(0, 8).filter(line => !line.includes("C:/"));
+  fresh.result.rows[0].detail = `把 datasheet PDF 放進 datasheets；${SIGNAL}`;
+  fresh.result.artifacts.push({ key: "circuit_b", name: "circuit_B.txt", mime: "text/plain", bytes: new TextEncoder().encode(`U7.3 -> ${SIGNAL}\r\nhttps://example.invalid/a/b\r\n`).buffer });
+  assert.equal(recordedSourcePaths(fresh), false);
+  const variants: [string, (value: ComparisonSession) => void][] = [
+    ["POSIX source only in the metadata", value => { value.result.meta.b.sources = [{ path: `${POSIX}/pstxnet.dat` }]; }],
+    ["Windows drive in a warning", value => { value.result.warnings = [String.raw`來源為${WIN}\sensor.pdf；請核對 U1.2`]; }],
+    ["UNC declared file", value => { value.result.i2cMap = { declared_file: String.raw`${UNC}\i2c.csv` }; }],
+    ["file:// link in a finding", value => { value.result.findings = [{ id: "X", detail: "file://qa-host/qa-share/test.pdf" }]; }],
+    ["absolute folder in source.json", value => { value.result.artifacts.push({ key: "source", name: "source.json", mime: "application/json", bytes: new TextEncoder().encode(JSON.stringify({ a: POSIX, b: ".", generated: "" })).buffer }); }],
+    ["Windows drive only in a text report", value => { value.result.artifacts.push({ key: "caps", name: "caps.csv", mime: "text/csv", bytes: new TextEncoder().encode(String.raw`"${WIN}\Parts.csv",NET_X`).buffer }); }],
   ];
-  for (const [key, mime, text] of texts) {
-    old.result.artifacts.push({ key, name: `${key}.${{ "application/json": "json", "text/plain": "txt", "text/csv": "csv", "text/html": "html" }[mime]}`, mime, bytes: new TextEncoder().encode(text).buffer });
+  for (const [name, change] of variants) {
+    const value = structuredClone(fresh);
+    change(value);
+    assert.equal(recordedSourcePaths(value), true, name);
+    // Detection never blocks or alters the export.
+    const restored = await importBackup(new File([await exportBackup(value)], "backup.zip"));
+    assert.deepEqual(restored, value, name);
   }
-  const { file, artifacts } = await legacyBackup(old);
-  const imported = await importBackup(file);
-  const exported = await exportBackup(imported);
-  assert.deepEqual(imported, old, "export leaves the loaded snapshot intact");
-  const archive = await JSZip.loadAsync(await exported.arrayBuffer());
-  const contents = new Map<string, string>();
-  for (const entry of artifacts.slice(1)) contents.set(entry.key, textOf(await archive.file(entry.path)!.async("uint8array")));
-  const metadata = await archive.file("session.json")!.async("string");
-  let total = hits(metadata, marker);
-  for (const text of contents.values()) total += hits(text, marker);
-  t.diagnostic(`${marker} in session.json and ${contents.size} text attachments: ${total}`);
-  for (const [name, text] of [["session.json", metadata], ...contents] as const) {
-    for (const folder of [marker, "Rev (B)", "QA Share", "qa-work", "request-4"]) assert.equal(hits(text, folder), 0, `${name}: ${folder}`);
-  }
-  assert.equal(contents.get("circuit_b"), "Folder: . (pstxnet.dat)\r\npstxprt.dat;NET_X\r\nescaped pstchip.dat\r\nU7.3 -> NET_X\r\n");
-  assert.equal(contents.get("caps"), 'Source,Net\r\n"Parts (rev B).csv",NET_X\r\npstxnet.dat,NET_Y\r\n');
-  assert.equal(contents.get("i2c_html"), '<p>From i2c_map_declared.csv: NET_X</p><a href="schematic.pdf#page=2">PDF</a>');
-  assert.deepEqual(JSON.parse(contents.get("source")!), { a: ".", b: ".", generated: "2026-12-03 10:00:00" });
-  const restored = await importBackup(new File([exported], "restored.zip"));
-  assert.equal(restored.result.rows[0].detail, "Read pstxnet.dat -> NET_X (pin 3)");
-  assert.deepEqual(restored.result.warnings, ["B：這個標籤上次用的是另一個資料夾 (.)，這次是 new；舊的圖已被這次覆蓋。"]);
-  assert.deepEqual(restored.result.meta.b.sources.map(source => source.path), ["pstxnet.dat", "Parts (rev B).csv"]);
-  assert.equal(restored.result.i2cMap.declared_file, "i2c_map_declared.csv");
-  assert.deepEqual(restored.result.rows.map(row => row.key), old.result.rows.map(row => row.key));
-  assert.deepEqual(restored.replies, old.replies);
-  assert.deepEqual(restored.history, old.history);
-  assert.deepEqual(restored.result.artifacts[0].bytes, binary);
 });
 
 test("backup preserves all native DRAWIO comparison pages byte-for-byte alongside legacy reports and rejects altered MIME metadata", async () => {

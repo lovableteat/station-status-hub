@@ -160,6 +160,8 @@ test("Power Tree and I²C legend samples keep the engine diagrams' own colours a
   assert.equal(sample(".comparison-legend-sample.orphan").background, fill("orphan"));
   assert.equal(sample(".comparison-legend-sample.dnp").background, fill("dnp"));
   assert.match(sample(".comparison-legend-sample.dnp").border, /dashed #808080/);
+  assert.equal(sample(".comparison-legend-sample.i2c-dnp").background, fill("dnp"));
+  assert.equal(sample(".comparison-legend-sample.i2c-dnp").border, `1px dashed ${constant(i2c, /^GREY = "(#[0-9A-F]{6})"/m)}`);
   assert.match(sample(".comparison-legend-sample.removed").border, /dashed #c00000/);
   assert.equal(sample(".comparison-legend-sample.sda::before, .comparison-legend-sample.scl::before").background, constant(i2c, /"SDA": "(#[0-9A-F]{6})"/));
   assert.equal(sample(".comparison-legend-sample.scl::before").background, constant(i2c, /"SCL": "(#[0-9A-F]{6})"/));

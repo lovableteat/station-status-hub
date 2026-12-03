@@ -423,12 +423,12 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           assert.equal(await guide.evaluate(n => n.open), false);
           await guide.locator("summary").click();
           assert.equal(await guide.evaluate(n => n.open), true);
-          const samples = heading === "Power Tree" ? ["added", "changed", "removed", "dnp", "orphan"] : heading.includes("陽春") ? ["sda", "scl", "junction", "dnp", "conflict"] : [];
+          const samples = heading === "Power Tree" ? ["added", "changed", "removed", "dnp", "orphan"] : heading.includes("陽春") ? ["sda", "scl", "junction", "i2c-dnp", "conflict"] : [];
           for (const sample of samples) assert.ok(await guide.locator(".comparison-legend-sample." + sample).isVisible(), sample);
           // The samples show the colours the engine's SVG draws, after the site palette pass (2026-12-04).
           const colours = heading === "Power Tree"
             ? { added: ["", "rgb(226, 239, 218)"], changed: ["", "rgb(255, 242, 204)"], removed: ["", "rgb(248, 203, 173)"], dnp: ["", "rgb(242, 242, 242)"], orphan: ["", "rgb(253, 233, 231)"] }
-            : heading.includes("陽春") ? { sda: ["::before", "rgb(31, 78, 121)"], scl: ["::before", "rgb(197, 90, 17)"], junction: ["", "rgb(192, 0, 192)"], dnp: ["", "rgb(242, 242, 242)"] } : {};
+            : heading.includes("陽春") ? { sda: ["::before", "rgb(31, 78, 121)"], scl: ["::before", "rgb(197, 90, 17)"], junction: ["", "rgb(192, 0, 192)"], "i2c-dnp": ["", "rgb(242, 242, 242)"] } : {};
           for (const [sample, [pseudo, colour]] of Object.entries(colours)) {
             assert.equal(await guide.locator(".comparison-legend-sample." + sample).first().evaluate((n, p) => getComputedStyle(n, p || null).backgroundColor, pseudo), colour, sample);
           }
@@ -438,7 +438,8 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           } else if (heading.includes("陽春")) {
             const conflict = await guide.locator(".comparison-legend-sample.conflict").first().evaluate(n => [getComputedStyle(n).borderTopWidth, getComputedStyle(n).borderTopColor]);
             assert.deepEqual(conflict, ["2px", "rgb(192, 0, 0)"]);
-            assert.equal(await guide.locator(".comparison-legend-sample.dnp").first().evaluate(n => getComputedStyle(n).borderTopStyle), "dashed");
+            // The I²C map's DNP part frame is its own grey #8C8C8C, not the power tree's #808080.
+            assert.deepEqual(await guide.locator(".comparison-legend-sample.i2c-dnp").first().evaluate(n => [getComputedStyle(n).borderTopStyle, getComputedStyle(n).borderTopColor]), ["dashed", "rgb(140, 140, 140)"]);
           }
           if (tab === "Power Tree") {
             const inside = btn("顯示 converter 內部 net（3）");
@@ -1102,6 +1103,90 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
       } finally { await context.close(); }
     });
     t.diagnostic("Finding and review screenshots under TEMP: " + path.basename(evidence));
+  } finally { await browser.close(); }
+});
+
+const SOURCE_PATH_REMINDER = "這份結果是舊版產生的，裡面記錄了當時的來源資料夾路徑，備份會原樣保留；要交給別人之前，請用同樣的檔案重新比對一次再匯出，新產生的結果不含資料夾路徑。";
+
+test("匯出備份 reminds about recorded source folders of an older result and never blocks or changes the backup (2026-12-04)", { timeout: 120000 }, async t => {
+  const assets = await buildFixture();
+  const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-backup-paths-ui-"));
+  // Made-up folders: an older result that recorded where its inputs were read from, and a new one that did not.
+  const legacy = findingSession();
+  legacy.projectName = "舊版假板";
+  legacy.id = JSON.stringify([legacy.projectName, "A1", "B1"]);
+  legacy.result.meta.a.sources = [{ role: "pstxnet", path: String.raw`X:\qa-run\Rev (B)\pstxnet.dat`, sha256: "0" }];
+  legacy.result.warnings = [...legacy.result.warnings, "Check /QA_BLOCK/CARD_RST_03"];
+  const fresh = findingSession();
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    for (const width of [1440, 390]) await t.test(String(width), async () => {
+      const phone = width === 390, height = phone ? 844 : 900;
+      const context = await browser.newContext({ viewport: { width, height }, isMobile: phone, hasTouch: phone, serviceWorkers: "block", acceptDownloads: true });
+      const errors = [];
+      try {
+        await context.route("**/*", route => {
+          const url = new URL(route.request().url()), file = url.origin === origin && assets.get(url.pathname);
+          return file ? route.fulfill(file) : route.abort();
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(10000);
+        page.on("pageerror", error => errors.push(error.message));
+        await page.goto(origin + "/?workspace=comparison&module=comparison");
+        const notice = page.locator(".comparison-notice");
+        const sheetNote = page.getByTestId("comparison-backup-paths-note");
+        const inView = box => box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width + 0.5 && box.y + box.height <= height + 0.5;
+        const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+        const exportOnce = async (item, expectReminder) => {
+          await importSession(page, item);
+          const exportButton = page.getByRole("button", { name: "匯出備份", exact: true });
+          if (phone) {
+            await page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
+            await exportButton.waitFor();
+            if (expectReminder) {
+              await sheetNote.waitFor();
+              assert.equal(await sheetNote.innerText(), SOURCE_PATH_REMINDER);
+              await sheetNote.scrollIntoViewIfNeeded();
+              const note = await sheetNote.boundingBox();
+              assert.ok(inView(note), `the reminder fits the ${width} sheet`);
+              for (const name of ["匯出備份", "匯入備份"]) {
+                const control = page.getByRole("button", { name, exact: true });
+                assert.ok(!overlaps(note, await control.boundingBox()), `the reminder leaves ${name} uncovered`);
+              }
+              await page.screenshot({ path: path.join(evidence, `${width}-sheet.png`) });
+            } else assert.equal(await sheetNote.count(), 0);
+          }
+          await exportButton.scrollIntoViewIfNeeded();
+          const hit = await exportButton.evaluate(button => {
+            const rect = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+          });
+          assert.ok(hit, "nothing covers 匯出備份");
+          const ready = page.waitForEvent("download");
+          await exportButton.click();
+          const file = await ready;
+          const restored = await importBackup(new File([await readFile(await file.path())], "backup.autocheck.zip"));
+          assert.deepEqual(restored.result.meta.a.sources, item.result.meta.a.sources, "the backup keeps the sources as stored");
+          assert.deepEqual(restored.result.warnings, item.result.warnings);
+          if (phone) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+          await notice.getByText(/備份已匯出/).waitFor();
+          const text = await notice.innerText();
+          if (expectReminder) {
+            assert.ok(text.includes(SOURCE_PATH_REMINDER), text);
+            await notice.scrollIntoViewIfNeeded();
+            assert.ok(inView(await notice.boundingBox()), `the reminder is visible at ${width}`);
+            await page.screenshot({ path: path.join(evidence, `${width}-notice.png`) });
+          } else assert.ok(!text.includes("來源資料夾路徑"), text);
+          return text;
+        };
+        const legacyText = await exportOnce(legacy, true);
+        const freshText = await exportOnce(fresh, false);
+        t.diagnostic(`${width}: older result → ${legacyText.length} characters with the reminder; new result → "${freshText}"`);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+    t.diagnostic("Reminder screenshots under TEMP: " + path.basename(evidence));
   } finally { await browser.close(); }
 });
 

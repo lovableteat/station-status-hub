@@ -70,7 +70,7 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
       views.legend.push(text);
       const styles: [RegExp, string][] = kind === "power"
         ? [[/^一般/, "normal"], [/灰框/, "dnp"], [/diode/, "diode"], [/^綠/, "added"], [/^黃/, "changed"], [/紅虛線/, "removed"], [/粗框/, "orphan"]]
-        : [[/^SDA$/, "sda"], [/^SCL$/, "scl"], [/^接點/, "junction"], [/電阻 DNP/, "resistor-dnp"], [/元件 DNP/, "dnp"], [/位址衝突/, "conflict"]];
+        : [[/^SDA$/, "sda"], [/^SCL$/, "scl"], [/^接點/, "junction"], [/電阻 DNP/, "resistor-dnp"], [/元件 DNP/, "i2c-dnp"], [/位址衝突/, "conflict"]];
       views.samples.push(styles.find(([label]) => label.test(text))?.[1] ?? "");
     }
   }

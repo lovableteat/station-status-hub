@@ -6,6 +6,8 @@
 .comparison-legend-sample.changed { background: #fff2cc; }
 .comparison-legend-sample.removed { background: #f8cbad; border: 1px dashed #c00000; }
 .comparison-legend-sample.dnp { background: #f2f2f2; border: 1px dashed #808080; }
+/* The I²C map draws a DNP part with its own grey (i2c_block_diagram.GREY), not the power tree's. */
+.comparison-legend-sample.i2c-dnp { background: #f2f2f2; border: 1px dashed #8c8c8c; }
 .comparison-legend-sample.diode { border-style: dashed; }
 .comparison-legend-sample.orphan, .comparison-legend-sample.conflict { border: 2px solid #c00000; }
 .comparison-legend-sample.orphan { background: #fde9e7; }
