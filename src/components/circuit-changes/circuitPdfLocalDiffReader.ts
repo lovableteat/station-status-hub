@@ -5,12 +5,12 @@
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
 import { readCircuitPageTexts } from "./circuitPdfPageText";
-import { compareCircuitNetlists } from "./circuitPdfNetlist";
+import { chooseCircuitRenumbering, circuitPairReadable, circuitRenumberingCost, compareCircuitNetlists, renumberCircuitNetlist, type CircuitPageNetlist } from "./circuitPdfNetlist";
 import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
   circuitInkDifferenceShare, circuitPageNames, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
-  type CircuitGraphicRegion, type CircuitLocalPageDiff,
+  findCircuitNearbyRenumberedParts, findCircuitRenumberedParts, renumberCircuitTexts, type CircuitGraphicRegion, type CircuitLocalPageDiff,
 } from "./circuitPdfLocalDiff";
 
 export interface CircuitDiffPageSource { pdf: PDFDocumentProxy; page: number }
@@ -409,11 +409,45 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     // the same pins is not reported, and a pin joined to other pins is. A page whose drawing cannot be read simply has none.
     // Each side read by itself: one drawing that cannot be read keeps the other's crosses and power symbols (ChatGPT review 2026-12-02).
     // ... with one ruler for both pages, so they are read alike (ChatGPT review 2026-12-02).
-    const { base: baseNetlist, work: workNetlist } = await readCircuitPdfNetlistPair(base, work, signal);
+    const { base: baseNetlist, work: workPrinted } = await readCircuitPdfNetlistPair(base, work, signal);
+    // A part the checked drawing numbers its own way, in the same place (位號改了), is the same part: called by the
+    // reference's number from here on, so its pins, value and not-fitted mark are compared like any other part's. Before,
+    // only parts both drawings print the same number on were compared: of four copies of one circuit, the first (numbered
+    // alike) had its differences listed and the other three (numbered another way) none (owner 2026-12-03).
+    // Told three ways, each on what the one before left: the number rewritten in place; the same lines on every pin
+    // (the only way on a sheet laid out again); the same kind of part drawn right beside (not on a sheet laid out again).
+    const renumbered: NonNullable<CircuitLocalPageDiff["renumbered"]> = [];
+    let workNetlist = workPrinted;
+    // Pairs are kept by the numbers the drawings print: a later way may tell a part an earlier one had set aside under
+    // a number nobody prints.
+    const printed = (ref: string) => workNetlist?.pins.find(pin => pin.ref === ref)?.own ?? ref;
+    const call = (pairs: ReadonlyArray<{ base: string; work: string }>, by: "place" | "lines" | "near") => {
+      if (!pairs.length || !workNetlist) return;
+      const named = pairs.map(pair => ({ base: pair.base, work: printed(pair.work), by }));
+      workNetlist = renumberCircuitNetlist(workNetlist, new Map(pairs.map(pair => [pair.work, pair.base])));
+      renumbered.push(...named);
+    };
+    const both = () => baseNetlist && workNetlist ? { base: baseNetlist, work: workNetlist } : null;
+    // In place first, numbers shifted along included when that explains the sheet no worse than without them: parts
+    // joined alike (the decoupling capacitors of four copies of one circuit) cannot be told apart by their lines, and on
+    // a real sheet the first copy's were paired with the fourth's.
+    const placed = findCircuitRenumberedParts(both(), changes), shifted = findCircuitRenumberedParts(both(), changes, true);
+    const costOf = (pairs: ReadonlyArray<{ base: string; work: string }>) => circuitRenumberingCost(baseNetlist!, renumberCircuitNetlist(workPrinted!, new Map(pairs.map(pair => [pair.work, pair.base]))));
+    call(shifted.length > placed.length && costOf(shifted) <= costOf(placed) ? shifted : placed, "place");
+    if (both() && circuitPairReadable(both()!)) {
+      const chosen = chooseCircuitRenumbering(baseNetlist!, workNetlist!);
+      renumbered.push(...chosen.pairs.map(pair => ({ base: pair.base, work: printed(pair.work), by: "lines" as const })));
+      workNetlist = chosen.work;
+    }
+    const laidOutAgain = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) > 0.015 || Boolean(textComparable && isCircuitLayoutRedrawn(matched));
+    if (!laidOutAgain) call(findCircuitNearbyRenumberedParts(both(), shift), "near");
+    const calledBy = new Map<string, string>();
+    for (const pin of (workNetlist as CircuitPageNetlist | null)?.pins ?? []) if (pin.own) calledBy.set(pin.own, pin.ref);
+    const workLabels = renumberCircuitTexts(workTexts, [...calledBy].map(([work, base]) => ({ base, work })));
     const netlists = baseNetlist && workNetlist ? { base: baseNetlist, work: workNetlist } : null;
     // Kept whenever the drawing was read, so a page read too poorly can say so (判讀有問題).
     const read = baseNetlist ?? workNetlist;
-    const connections = netlists ? { netlists, pins: compareCircuitNetlists([netlists.base], [netlists.work]) }
+    const connections = netlists ? { netlists, ...(renumbered.length ? { renumbered } : {}), pins: compareCircuitNetlists([netlists.base], [netlists.work]) }
       : { readFailed: true as const, ...(read ? { oneSide: { side: baseNetlist ? "base" as const : "work" as const, netlist: read } } : {}) };
     // Values part by part, whichever way the page is compared (R3410: 2.21KΩ → 100KΩ, 2026-11-25); a part with a cross drawn
     // over it is marked not fitted like one with NOPOP beside it (2026-12-01). Crosses count only when both drawings were
@@ -421,7 +455,7 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const drawn = Boolean(netlists?.base.roles.wire && netlists.base.roles.pin && netlists.work.roles.wire && netlists.work.roles.pin);
     const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((drawn ? netlists![side].crossed ?? [] : []).map(entry => [entry.ref, entry.box]));
     const crossed = { base: crossedOn("base"), work: crossedOn("work") };
-    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workTexts, crossed, netlists ? { base: netlists.base.parts ?? [], work: netlists.work.parts ?? [] } : undefined) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
+    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workLabels, crossed, netlists ? { base: netlists.base.parts ?? [], work: netlists.work.parts ?? [] } : undefined) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;

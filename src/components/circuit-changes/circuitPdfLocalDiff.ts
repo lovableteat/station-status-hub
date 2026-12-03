@@ -7,7 +7,7 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
-import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
+import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, isCircuitPlaceholderRef, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
 /** One string of a page; the box is its top-left corner and size as fractions of the page (0–1). */
@@ -81,6 +81,12 @@ export interface CircuitLocalPageDiff {
    * page pair. A batch reads the line names of all its pages together into `CircuitContentIndex.names`.
    */
   netlists?: { base: CircuitPageNetlist; work: CircuitPageNetlist };
+  /**
+   * Parts that are one part under two numbers, and how that was told: the number rewritten in place, the same lines on
+   * every pin (a sheet laid out again), or the same kind of part drawn right beside where the other drawing has it. In
+   * `netlists.work` such a part is called by the reference's number (`own` keeps the checked drawing's).
+   */
+  renumbered?: Array<{ base: string; work: string; by: "place" | "lines" | "near" }>;
   pins?: CircuitPinComparison;
   /** The drawing of this page pair could not be read at all (listed as 判讀有問題). */
   readFailed?: boolean;
@@ -342,7 +348,9 @@ export function circuitLabelKey(word: string): string {
   const text = word.trim();
   let match = /^(D\d+|\d+[KM]\d*|\d+)R\d[A-Z](?:-|$)/.exec(text);
   if (match) return `R:${precise(ohms(match[1]))}`;
-  match = /^(\d+(?:\.\d+)?)([kKmM]?)(?:ohm|OHM|Ohm|Ω)$/.exec(text);
+  // (with the tolerance typed against it, 100KOHM1%, as one reference board prints some of its resistors: read as no
+  // value, a change of such a resistor was a changed word for reference only; 2026-12-03)
+  match = /^(\d+(?:\.\d+)?)([kKmM]?)(?:ohm|OHM|Ohm|Ω)(?:[_/]?(?:\+\/-)?\d+(?:\.\d+)?%)?$/.exec(text);
   if (match) return `R:${precise(Number(match[1]) * ({ k: 1e3, K: 1e3, M: 1e6, m: 1e-3 }[match[2]] ?? 1))}`;
   // A capacitor by its capacitance alone: its voltage rating, like its package and dielectric, is not compared (owner
   // 2026-12-02: 「你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」).
@@ -1110,13 +1118,14 @@ const unreadAcross = (cross: CircuitContentIndex | null | undefined, side: "base
  * no part's pins surround may be a pin or ball name (A1, B12) and stays 字改了 (ChatGPT review 2026-12-02).
  */
 const REF_LABEL_MARGIN = 0.05;
-function partRefRewrite(diff: CircuitLocalPageDiff, before: CircuitDiffText, after: CircuitDiffText) {
+function partRefPair(diff: Pick<CircuitLocalPageDiff, "netlists">, before: CircuitDiffText, after: CircuitDiffText) {
   const ref = (side: "base" | "work", item: CircuitDiffText) => {
     const words = collapse(item.str).split(" ");
     if (words.length !== 1) return null;
     const name = circuitNameKey(words[0]);
     if (name?.type !== "refdes") return null;
-    const named = (pin: { ref: string }) => pin.ref === name.key || pin.ref === words[0].toUpperCase();
+    // By the number the drawing prints (`own` where the comparison calls the part by the other drawing's number).
+    const named = (pin: { ref: string; own?: string }) => { const printed = pin.own ?? pin.ref; return printed === name.key || printed === words[0].toUpperCase(); };
     const all = diff.netlists?.[side].pins ?? [], pins = all.filter(named);
     const area = boundsOf(pins.map(pin => pin.box)), point = center(item);
     const around = area && point.x >= area.x - REF_LABEL_MARGIN && point.x <= area.x + area.width + REF_LABEL_MARGIN && point.y >= area.y - REF_LABEL_MARGIN && point.y <= area.y + area.height + REF_LABEL_MARGIN;
@@ -1128,7 +1137,125 @@ function partRefRewrite(diff: CircuitLocalPageDiff, before: CircuitDiffText, aft
     return nearest && named(nearest.pin) ? name.key : null;
   };
   const from = ref("base", before), to = ref("work", after);
-  return Boolean(from && to && from !== to);
+  return from && to && from !== to ? { base: from, work: to } : null;
+}
+const partRefRewrite = (diff: CircuitLocalPageDiff, before: CircuitDiffText, after: CircuitDiffText) => Boolean(partRefPair(diff, before, after));
+const refLetters = (ref: string) => ref.match(/^[A-Z]+/)?.[0] ?? ref;
+/**
+ * The parts of a page pair that are one part under two numbers: the number was rewritten in place and both drawings read
+ * it as the Ref Des of the part right there (the proof of 位號改了), the two are the same kind of part (the same letters,
+ * as many pins drawn), and neither number is used by another part of the other drawing (two numbers exchanged are not
+ * renumbered parts; C3 says whether the parts swapped). `shifted`: also where the other drawing prints that number on
+ * another part (numbers shifted along a row of like parts: C35 → C41 here, C41 → C47 further down); the caller keeps
+ * those only when they explain the sheet no worse. Such a part is compared pin by pin, value by value and mark by
+ * mark under the reference's number (owner 2026-12-03: 「唯獨他的location不同就會第一組的有被抓到，但是第二組以後的都沒有抓到」).
+ */
+export function findCircuitRenumberedParts(netlists: { base: CircuitPageNetlist; work: CircuitPageNetlist } | null | undefined, changes: readonly CircuitTextChange[], shifted = false): Array<{ base: string; work: string }> {
+  if (!netlists || !circuitPairReadable(netlists)) return [];
+  const drawn = (side: "base" | "work") => { const count = new Map<string, number>(); for (const pin of netlists[side].pins ?? []) count.set(pin.ref, (count.get(pin.ref) ?? 0) + 1); return count; };
+  const inBase = drawn("base"), inWork = drawn("work"), pairs: Array<{ base: string; work: string }> = [];
+  for (const change of changes) {
+    if (change.kind !== "changed" || change.checkPlacement || !change.before || !change.after) continue;
+    const pair = partRefPair({ netlists }, change.before, change.after);
+    if (!pair || (!shifted && (inWork.has(pair.base) || inBase.has(pair.work)))) continue;
+    if (refLetters(pair.base) !== refLetters(pair.work) || inBase.get(pair.base) !== inWork.get(pair.work)) continue;
+    pairs.push(pair);
+  }
+  // One part each way: a number in two pairs proves nothing.
+  const times = (key: "base" | "work", value: string) => pairs.filter(pair => pair[key] === value).length;
+  return pairs.filter(pair => times("base", pair.base) === 1 && times("work", pair.work) === 1);
+}
+/**
+ * A part only the reference has and a part only the checked drawing has that are the same kind (the same letters, as many
+ * pins drawn) and drawn nearer each other than 3 % of the page, each the other's nearest such part and no other within
+ * twice that: the part moved a little and was renumbered (a capacitor moved to the next pin's row, on a sheet not laid
+ * out again). `shift`: how far the checked drawing's content sits from the reference's.
+ */
+export function findCircuitNearbyRenumberedParts(netlists: { base: CircuitPageNetlist; work: CircuitPageNetlist } | null | undefined, shift: { dx: number; dy: number } = { dx: 0, dy: 0 }): Array<{ base: string; work: string }> {
+  if (!netlists || !circuitPairReadable(netlists)) return [];
+  const numbers = (side: "base" | "work") => new Set((netlists[side].pins ?? []).map(pin => pin.ref));
+  const inBase = numbers("base"), inWork = numbers("work");
+  const once = (list: NonNullable<CircuitPageNetlist["drawn"]>) => list.filter(part => !part.own && list.filter(other => other.ref === part.ref).length === 1);
+  const mine = once(netlists.base.drawn ?? []).filter(part => !inWork.has(part.ref)), theirs = once(netlists.work.drawn ?? []).filter(part => !inBase.has(part.ref));
+  const centre = (box: CircuitCropRect, moved: boolean) => ({ x: box.x + box.width / 2 + (moved ? shift.dx : 0), y: box.y + box.height / 2 + (moved ? shift.dy : 0) });
+  const far = (a: (typeof mine)[number], b: (typeof theirs)[number]) => { const p = centre(a.box, true), q = centre(b.box, false); return Math.hypot(p.x - q.x, p.y - q.y); };
+  const alike = (a: (typeof mine)[number], b: (typeof theirs)[number]) => refLetters(a.ref) === refLetters(b.ref) && a.pins === b.pins;
+  const nearest = <T,>(list: readonly T[], distance: (entry: T) => number) => [...list].map(entry => ({ entry, far: distance(entry) })).sort((a, b) => a.far - b.far);
+  const pairs: Array<{ base: string; work: string }> = [];
+  for (const part of mine) {
+    const [first, second] = nearest(theirs.filter(other => alike(part, other)), other => far(part, other));
+    if (!first || first.far > 0.03 || (second && second.far < first.far * 2 + 0.01)) continue;
+    const [back, rival] = nearest(mine.filter(other => alike(other, first.entry)), other => far(other, first.entry));
+    if (back.entry !== part || (rival && rival.far < back.far * 2 + 0.01)) continue;
+    pairs.push({ base: part.ref, work: first.entry.ref });
+  }
+  return pairs;
+}
+/** The words of the checked drawing with its renumbered parts' numbers written as the reference's, for pairing values and marks with parts. */
+export function renumberCircuitTexts<T extends CircuitDiffText>(items: readonly T[], pairs: ReadonlyArray<{ base: string; work: string }>): T[] {
+  if (!pairs.length) return [...items];
+  const names = new Map(pairs.map(pair => [pair.work, pair.base]));
+  return items.map(item => {
+    const word = collapse(item.str).toUpperCase(), key = / /.test(word) ? null : circuitNameKey(word);
+    const to = key?.type === "refdes" ? names.get(key.key) : undefined;
+    // A part drawn in sections keeps its section letter (U102A → U2A).
+    return to ? { ...item, str: `${to}${word.slice(key!.key.length)}` } : item;
+  });
+}
+/**
+ * Findings about a part the checked drawing numbers its own way say both numbers: the comparison calls the part by the
+ * reference's number, and the user looks for their own on their drawing.
+ */
+export function nameCircuitRenumberedFindings(diff: Pick<CircuitLocalPageDiff, "netlists" | "renumbered">, listed: readonly CircuitLocalFinding[]): CircuitLocalFinding[] {
+  const own = new Map<string, string>(), unmatched = new Map<string, string>();
+  for (const pin of diff.netlists?.work.pins ?? []) if (pin.own) (isCircuitPlaceholderRef(pin.ref) ? unmatched : own).set(pin.ref, pin.own);
+  if (!own.size && !unmatched.size) return [...listed];
+  const findings = [...listed];
+  const drawnBox = (side: "base" | "work", ref: string) => { const part = (diff.netlists?.[side].drawn ?? []).find(entry => entry.ref === ref); return part ? pad(part.box, 0.01) : null; };
+  // The renumbering itself is one finding per part, 位號改了, however the words alone had put it: two parts each only one
+  // drawing has (told by their lines or their place: the words could not know), a word changed in place that was not
+  // proven a part's number by the pins around it, or nothing at all (a number both drawings print, on other parts: the
+  // numbers shifted along, on real revisions of the user's riser board, 2026-12-03).
+  const titled = (pattern: RegExp) => findings.findIndex(finding => pattern.test(finding.title));
+  for (const pair of diff.renumbered ?? []) {
+    if (titled(new RegExp(`^位號改了：${pair.base} → ${pair.work}$`)) >= 0) continue;
+    const rewritten = titled(new RegExp(`^字改了：${pair.base} → ${pair.work}$`));
+    if (rewritten >= 0) { findings[rewritten] = { ...findings[rewritten], title: `位號改了：${pair.base} → ${pair.work}`, priority: "high", certainty: "suspected", suggestion: PART_REF_NOTE }; continue; }
+    const gone = titled(new RegExp(`^(?:本頁只在基準版讀到的零件編號：|比對版少了：)${pair.base}$`)), came = titled(new RegExp(`^(?:本頁只在比對版讀到的零件編號：|比對版多了：)${pair.work}$`));
+    const old = gone >= 0 ? findings[gone] : undefined, now = came >= 0 ? findings[came] : undefined;
+    const told = pair.by === "near" ? "兩版這顆零件種類與腳數相同、畫在幾乎同一個位置，只有位號不同；接法不同的腳另外列出。" : pair.by === "place" ? "同一個位置的零件編號改了。" : "兩版這顆零件接的線對得起來（照腳位比過），只有位號不同；接法不同的腳另外列出。";
+    const officialBox = old?.officialBox ?? drawnBox("base", pair.base), workingBox = now?.workingBox ?? drawnBox("work", pair.base);
+    const merged: CircuitLocalFinding = { category: "label-name", priority: "high", certainty: "suspected", title: clip(`位號改了：${pair.base} → ${pair.work}`, 280),
+      location: (now ?? old)?.location ?? ((workingBox ?? officialBox) ? describeCircuitDiffPlace((workingBox ?? officialBox)!) : "這一頁"),
+      officialEvidence: clip(pair.base, 1900), workingEvidence: clip(`${pair.work}。${told}`, 1900),
+      suggestion: "位號要和官方版本一樣；不是故意改的就要改回來。這顆零件已經當成同一顆，接法、數值與上件狀態都照樣比對。", officialBox, workingBox };
+    if (gone >= 0) { findings[gone] = merged; if (came >= 0) findings.splice(came, 1); }
+    else if (came >= 0) findings[came] = merged;
+    else findings.push(merged);
+  }
+  // A number both drawings print on parts that are not one part, where the other drawing's part could not be told: said,
+  // since neither the words (the same on both) nor the pins (nothing to compare with) would.
+  const calledWork = new Set((diff.netlists?.work.pins ?? []).map(pin => pin.ref)), printedWork = new Set((diff.netlists?.work.pins ?? []).map(pin => pin.own ?? pin.ref));
+  const lost = [...new Set((diff.netlists?.base.pins ?? []).map(pin => pin.ref))].filter(ref => !calledWork.has(ref) && printedWork.has(ref));
+  const unmatchedNote = "這個位號兩版都有，但接的線對不起來，是不同的零件（位號可能整串往後挪了）；另一版對應的是哪一顆認不出來，這顆零件的接法、數值沒有比對，請人工核對。";
+  for (const ref of lost) { const box = drawnBox("base", ref); findings.push({ category: "label-name", priority: "medium", certainty: "unclear", title: clip(`位號對不上：基準版的 ${ref} 在比對版對不到同一顆零件`, 280), location: box ? describeCircuitDiffPlace(box) : "這一頁",
+    officialEvidence: `基準版的 ${ref}。`, workingEvidence: `比對版也有 ${ref}，但接在別的線上，是另一顆零件。`, suggestion: unmatchedNote, officialBox: box, workingBox: null }); }
+  for (const [ref, printed] of unmatched) { const box = drawnBox("work", ref); findings.push({ category: "label-name", priority: "medium", certainty: "unclear", title: clip(`位號對不上：比對版的 ${printed} 在基準版對不到同一顆零件`, 280), location: box ? describeCircuitDiffPlace(box) : "這一頁",
+    officialEvidence: `基準版的 ${printed} 接在別的線上，已經對到比對版的另一顆零件。`, workingEvidence: `比對版的 ${printed}。`, suggestion: unmatchedNote, officialBox: null, workingBox: box }); }
+  // Other findings about a renumbered part say both numbers. Not those about a number as a word (only one drawing has it,
+  // it is on another sheet, it changed), nor one that already says the checked drawing's number.
+  const aboutTheWord = /(?:^|：)(?:位號改了|位號重複|位號對不上|字改了|比對版少了|比對版多了|同一位置的標示互換)：|^本頁只在.{3}讀到的|^這一頁只有(?:基準版|比對版)有 |^本頁未對到 /;
+  const token = (ref: string) => new RegExp(`(^|[^A-Z0-9_])${ref}(?![A-Z0-9_])`);
+  return findings.map(finding => {
+    if (aboutTheWord.test(finding.title)) return finding;
+    let title = finding.title;
+    // A number nobody prints never shows: the part's own number, marked as the checked drawing's.
+    for (const [ref, printed] of unmatched) title = title.replace(new RegExp(`(^|[^A-Z0-9_])${ref}(?![A-Z0-9_])`, "g"), `$1${printed}（比對版的）`);
+    const said = [...own].filter(([ref, mine]) => token(ref).test(title) && !token(mine).test(title));
+    if (!said.length) return title === finding.title ? finding : { ...finding, title: clip(title, 280) };
+    for (const [ref, mine] of said) title = title.replace(token(ref), `$1${ref}（比對版${mine}）`);
+    return { ...finding, title: clip(title, 280), workingEvidence: clip(`${finding.workingEvidence} ${said.map(([ref, mine]) => `比對版把 ${ref} 編成 ${mine}（同一顆零件）。`).join("")}`, 1900) };
+  });
 }
 const PART_REF_NOTE = "同一個位置的零件編號改了（兩版這裡都是零件，腳接在這個編號上）。位號要和官方版本一樣；不是故意改的就要改回來。";
 const PARTIAL_NOTE = "（其他頁這次沒有一起比對，可能畫在別頁）";
@@ -2038,6 +2165,15 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
  * words of every page are compared by content, never by where they sit (contentOnlyText).
  */
 export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
+  const summary = summarizeLocalPage(read, common, limit, cross);
+  // Untouched where no part is called by the other drawing's number (nearly every page).
+  if (!(read.netlists?.work.pins ?? []).some(pin => pin.own)) return summary;
+  // Named over the whole list (a pair of findings may sit on either side of the first 40), then cut where it was.
+  const all = nameCircuitRenumberedFindings(read, [...summary.findings, ...summary.additionalFindings]), shown = Math.max(summary.findings.length, Math.min(limit, all.length));
+  const counted = (list: readonly CircuitLocalFinding[]) => list.filter(finding => !isCircuitReferenceFinding(finding)).length;
+  return { ...summary, passed: undefined, own: Math.max(0, summary.own + counted(all) - counted([...summary.findings, ...summary.additionalFindings])), findings: all.slice(0, shown), additionalFindings: all.slice(shown) };
+}
+function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const diff = withoutPartAttributes(read);
   // One drawing has this page as a picture (its words cannot be read): its words are not compared and nothing is listed for
   // it (owner 2026-12-02: 「你只需要直接用AI讀取內容不就好了…要不然就乾脆不要你也不用顯示」); an AI service, when chosen, reads it.
@@ -2589,7 +2725,10 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   // once, by that part. Only that label: the same value changed on a part nobody could name keeps its own finding
   // (2026-11-25: one named 9.1K → 4.7K hid the other three of sheet 22).
   const sameLabel = (left?: CircuitDiffText, right?: CircuitDiffText) => Boolean(left && right) && Math.abs(left!.x - right!.x) < 1e-6 && Math.abs(left!.y - right!.y) < 1e-6 && collapse(left!.str) === collapse(right!.str);
-  const explainedText = (change: CircuitTextChange) => change.kind !== "moved" && (diff.valueChanges ?? []).some(value => sameLabel(change.before, value.baseItem) || sameLabel(change.after, value.workItem));
+  // A part's number rewritten in place is never one of those: the not-fitted finding of a renumbered part points at the
+  // reference's number, and took the 位號改了 of that part with it (2026-12-03).
+  const explainedText = (change: CircuitTextChange) => change.kind !== "moved" && !(change.kind === "changed" && change.before && change.after && partRefRewrite(diff, change.before, change.after))
+    && (diff.valueChanges ?? []).some(value => sameLabel(change.before, value.baseItem) || sameLabel(change.after, value.workItem));
   // The words are compared by content (contentOnlyText): every string left here differs, wherever it sits. A block of the
   // sheet whose words moved is no longer one 「這一塊整個搬走或重畫了」 line: where words sit is not compared (owner
   // 2026-12-02); its lines that differ are drawing differences like any other.

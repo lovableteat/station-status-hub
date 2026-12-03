@@ -283,13 +283,23 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * Parts of one number on a page are left out of the pin comparison. A type word shaped like a Ref Des printed beside
  * each part's own number is no number (reading cases 72-75). Older reports never looked for this, so they are compared
  * again: a page that passed may hold one.
+ * 27 (2026-12-03, owner: 「如果你只看pin腳位來比對的話會有大量的東西沒有被比對到…同一組相同的電路…唯獨他的location不同就會
+ * 第一組的有被抓到，但是第二組以後的都沒有抓到」): parts were compared only where both drawings print the same Ref Des, so a
+ * part the checked drawing numbers its own way had its wiring compared with nothing and its value and not-fitted mark
+ * left as reference words, and a drawing whose numbers were shifted along compared each number with another part. Now
+ * the parts that are one part are told first, by the lines their pins are on (line names, then part by part), a shared
+ * number being a lead only; also by a number rewritten in place and by the same kind of part drawn right beside. Such a
+ * part is called by the reference's number (`own` keeps its own), listed once as 位號改了, and compared like any other;
+ * a number both drawings print on parts that could not be matched is 位號對不上 (to judge). Reading cases 76-79. Older
+ * reports compared those parts with nothing or with the wrong part, so they are compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 26;
+export const CIRCUIT_LOCAL_METHOD = 27;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.
+ * 27: no earlier method compared a part the two drawings number differently.
  */
-const CIRCUIT_LOCAL_RELIST_BELOW = 26;
+const CIRCUIT_LOCAL_RELIST_BELOW = 27;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&

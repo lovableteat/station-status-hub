@@ -1361,3 +1361,173 @@ test("案例 75 零件旁邊印的型號字長得像位號（每個測試點的�
   assert.equal(twice.typeWords, undefined);
   assert.deepEqual(plain(k.findCircuitDuplicateParts([twice]).map(part => part.ref)), ["TP61"]);
 });
+
+/**
+ * Copies of one small circuit down a sheet (a chip, a series resistor on pin 1, a capacitor from pin 3 or 4 to ground),
+ * each with its own Ref Des and its own line names: what the owner's boards repeat channel after channel.
+ */
+const channels = (copies, { pitch = 20 } = {}) => {
+  const s = sheet();
+  copies.forEach(copy => {
+    const top = 80 + (copy.slot ?? copy.channel - 1) * 150, n = copy.channel, named = copy.named !== false;
+    const u = s.chip(copy.chip, 300, top, ["1", "2", "3", "4"], { pitch });
+    const r = s.resistor(copy.series, 200, u["1"][1]);
+    s.wire(r.right, u["1"]); s.wire([150, r.left[1]], r.left);
+    if (named) s.word(`CH${n}_IN`, 152, r.left[1] - 1, OWN.name, 3.6);
+    s.wire([150, u["2"][1]], u["2"]);
+    if (named) s.word(`CH${n}_EN`, 152, u["2"][1] - 1, OWN.name, 3.6);
+    const on = copy.capPin ?? "3", free = on === "3" ? "4" : "3", c = s.resistor(copy.cap, 230, u[on][1]);
+    s.wire(c.right, u[on]); s.wire([190, c.left[1]], c.left); s.word("GND", 172, c.left[1] - 1, OWN.name, 3.6);
+    s.wire([150, u[free][1]], u[free]);
+    if (named) s.word(`CH${n}_OUT`, 152, u[free][1] - 1, OWN.name, 3.6);
+  });
+  return s.page;
+};
+const copyOf = (channel, by = 0, more = {}) => ({ channel, chip: `U${channel + by}`, series: `R${channel + by}`, cap: `C${channel + by}`, ...more });
+
+test("案例 76 同一組電路畫了幾份、比對版用自己的位號又整頁重畫：依每支腳接的線認出是同一顆，每一份都逐腳比對", () => {
+  // Owner 2026-12-03: 「同一組相同的電路…唯獨他的location不同就會第一組的有被抓到，但是第二組以後的都沒有抓到」. Parts were compared
+  // only where both drawings print the same Ref Des: a part numbered another way was compared with nothing.
+  const k = netlist();
+  const base = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2), copyOf(3)]), 5, ROLES);
+  // Every part renumbered (+20), the copies in the opposite order down the sheet.
+  const relaid = more => k.readCircuitPageNetlist(channels([1, 2, 3].map(n => copyOf(n, 20, { slot: 3 - n, ...(more?.[n] ?? {}) }))), 5, ROLES);
+  const same = relaid();
+  assert.equal(k.compareCircuitNetlists([base], [same]).compared, 0, "numbered another way, nothing is compared by Ref Des alone");
+  const pairs = k.matchCircuitPartsByLines([base], [same]);
+  assert.deepEqual(plain(pairs.map(pair => `${pair.base}>${pair.work}`)), ["C1>C21", "C2>C22", "C3>C23", "R1>R21", "R2>R22", "R3>R23", "U1>U21", "U2>U22", "U3>U23"]);
+  const called = k.renumberCircuitNetlist(same, new Map(pairs.map(pair => [pair.work, pair.base])));
+  assert.deepEqual(plain(called.pins.filter(pin => pin.ref === "C2").map(pin => pin.own)), ["C22", "C22"], "the number the drawing prints is kept");
+  const compared = k.compareCircuitNetlists([base], [called]);
+  assert.equal(compared.compared, base.pins.length);
+  assert.deepEqual(plain(compared.differences), []);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([called])), [], "duplicates go by the numbers printed");
+  // The capacitor of the second and third copy on pin 4 instead of pin 3: still those capacitors, and the pin is listed.
+  const wrong = relaid({ 2: { capPin: "4" }, 3: { capPin: "4" } }), again = k.matchCircuitPartsByLines([base], [wrong]);
+  assert.equal(again.length, 9, plain(again.map(pair => `${pair.base}>${pair.work}`)).join(" "));
+  const differences = k.compareCircuitNetlists([base], [k.renumberCircuitNetlist(wrong, new Map(again.map(pair => [pair.work, pair.base])))]).differences;
+  assert.deepEqual(plain([...new Set(differences.map(entry => entry.ref))].sort()), ["C2", "C3"], "the difference of every copy, not only the first");
+  // Nothing to tell the copies apart (no line names): no part is taken for another.
+  const blind = more => k.readCircuitPageNetlist(channels([1, 2, 3].map(n => copyOf(n, more, { named: false }))), 5, ROLES);
+  assert.deepEqual(plain(k.matchCircuitPartsByLines([blind(0)], [blind(20)])), []);
+  // A part the checked drawing adds on a line of its own is nobody's renumbered part.
+  const extra = channels([copyOf(1), copyOf(2)]), added = sheet();
+  added.page.segments.push(...channels([copyOf(1), copyOf(2, 20)]).segments); added.page.texts.push(...channels([copyOf(1), copyOf(2, 20)]).texts);
+  const lone = added.resistor("R90", 600, 100); added.wire([560, 100], lone.left); added.wire(lone.right, [660, 100]); added.word("SPARE_A", 562, 99, OWN.name, 3.6); added.word("SPARE_B", 640, 99, OWN.name, 3.6);
+  const found = k.matchCircuitPartsByLines([k.readCircuitPageNetlist(extra, 5, ROLES)], [k.readCircuitPageNetlist(added.page, 5, ROLES)]);
+  assert.deepEqual(plain(found.map(pair => pair.work).sort()), ["C22", "R22", "U22"]);
+});
+
+test("案例 77 位號在同一個位置被改掉、或零件挪了一格又改號：是同一顆零件；兩個位號互換、換成別種零件、另一版也有這個位號都不算", () => {
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const read = copies => k.readCircuitPageNetlist(channels(copies, { pitch: 12 }), 6, ROLES);
+  const base = read([copyOf(1), copyOf(2)]);
+  /** The label over a part, as the word comparison hands it over (a share of the page). */
+  const label = (str, netlist, ref) => { const pins = netlist.pins.filter(pin => (pin.own ?? pin.ref) === ref), x = Math.min(...pins.map(pin => pin.box.x)), y = Math.min(...pins.map(pin => pin.box.y)); return { str, x: x + 0.008, y: y - 0.004, width: 0.012, height: 0.007 }; };
+  const rewritten = (work, from, to) => ({ kind: "changed", before: label(from, base, from), after: label(to, work, to) });
+  // In place: the second copy's resistor and capacitor carry other numbers.
+  const work = read([copyOf(1), { channel: 2, chip: "U2", series: "R22", cap: "C22" }]);
+  const placed = local.findCircuitRenumberedParts({ base, work }, [rewritten(work, "R2", "R22"), rewritten(work, "C2", "C22")]);
+  assert.deepEqual(plain(placed), [{ base: "R2", work: "R22" }, { base: "C2", work: "C22" }]);
+  // Not when the checked drawing has an R2 of its own elsewhere, nor when the reference has an R22.
+  const taken = read([{ channel: 1, chip: "U1", series: "R2", cap: "C1" }, { channel: 2, chip: "U2", series: "R22", cap: "C2" }]);
+  assert.deepEqual(plain(local.findCircuitRenumberedParts({ base, work: taken }, [rewritten(taken, "R2", "R22")])), [], "R2 still names a part of the checked drawing");
+  // Not another kind of part in its place.
+  const other = read([copyOf(1), { channel: 2, chip: "U2", series: "L22", cap: "C2" }]);
+  assert.deepEqual(plain(local.findCircuitRenumberedParts({ base, work: other }, [rewritten(other, "R2", "L22")])), []);
+  // Moved to the next pin's row (2 % of the page) and renumbered: the nearest part of its kind that only this drawing has.
+  const moved = read([copyOf(1), { channel: 2, chip: "U2", series: "R2", cap: "C22", capPin: "4" }]);
+  assert.deepEqual(plain(local.findCircuitNearbyRenumberedParts({ base, work: moved })), [{ base: "C2", work: "C22" }]);
+  assert.deepEqual(plain(local.findCircuitNearbyRenumberedParts({ base, work: base })), []);
+  // The words of the checked drawing, for giving values and not-fitted marks to parts: called by the reference's numbers.
+  assert.deepEqual(plain(local.renumberCircuitTexts([{ str: "R22" }, { str: "U22A" }, { str: "R220" }, { str: "10KOhm" }], [{ base: "R2", work: "R22" }, { base: "U2", work: "U22" }]).map(item => item.str)), ["R2", "U2A", "R220", "10KOhm"]);
+});
+
+test("案例 78 改號零件的項目寫出兩個位號；依接線或位置認出的改號只列一項「位號改了」，不再列成兩顆各只有一版有的零件", () => {
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts"), rules = loader()("src/components/circuit-changes/circuitCheckRules.ts");
+  const base = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2)]), 7, ROLES);
+  const printed = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2, 20, { capPin: "4" })]), 7, ROLES);
+  const pairs = k.matchCircuitPartsByLines([base], [printed]);
+  const work = k.renumberCircuitNetlist(printed, new Map(pairs.map(pair => [pair.work, pair.base])));
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 7, work: 7 }, netlists: { base, work },
+    renumbered: pairs.map(pair => ({ ...pair, by: "lines" })), pins: k.compareCircuitNetlists([base], [work]) };
+  const titles = plain(local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.map(item => item.title));
+  assert.ok(titles.some(title => /^C2（比對版C22） (?:第 2 腳|有一端)接的地方不一樣/.test(title)), titles.join(" | "));
+  const wired = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.find(item => item.title.startsWith("C2（比對版C22）"));
+  assert.equal(rules.circuitFindingRule(wired), "C2");
+  assert.equal(rules.circuitFindingSeverity(wired, { source: "local" }), "critical");
+  assert.match(wired.workingEvidence, /比對版把 C2 編成 C22/);
+  // Two parts 「only one drawing has」 that are one renumbered part: said once.
+  const finding = title => ({ category: "label-name", priority: "high", certainty: "suspected", title, location: "", officialEvidence: "", workingEvidence: "", suggestion: "", officialBox: null, workingBox: null });
+  const merged = local.nameCircuitRenumberedFindings(diff, [finding("本頁只在基準版讀到的零件編號：R2"), finding("本頁只在比對版讀到的零件編號：R22"), finding("本頁只在比對版讀到的零件編號：R90"), finding("位號改了：U2 → U22")]);
+  // … and a renumbered part the words said nothing about (C2 → C22) is listed too: every renumbered part once.
+  assert.deepEqual(plain(merged.map(item => item.title)), ["位號改了：R2 → R22", "本頁只在比對版讀到的零件編號：R90", "位號改了：U2 → U22", "位號改了：C2 → C22"]);
+  assert.equal(rules.circuitFindingSeverity(merged[0], { source: "local" }), "critical");
+  // A page with no renumbered part comes back as it was.
+  const plainDiff = { ...diff, netlists: { base, work: base }, renumbered: undefined, pins: k.compareCircuitNetlists([base], [base]) };
+  assert.deepEqual(plain(local.summarizeCircuitLocalDiff(plainDiff, null, 40, null).findings.filter(item => /比對版[A-Z]/.test(item.title))), []);
+});
+
+test("案例 79 比對版把位號整串往後挪（基準版的 R1、R2、R3 印成 R2、R3、R4）：同一個位號在兩版是不同的零件，依接的線對回去；對不回去的列「位號對不上」", () => {
+  // Two revisions of the user's own riser board (2026-12-03): compared by number alone, every part of the chain was
+  // compared with its neighbour (25 pins 「joined elsewhere」 on one sheet, none of them real, and a 102 kΩ → 0 Ω that was
+  // two different resistors).
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts"), rules = loader()("src/components/circuit-changes/circuitCheckRules.ts");
+  const base = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2), copyOf(3)]), 8, ROLES);
+  // The resistors shifted by one (R1 → R2, R2 → R3, R3 → R4); chips and capacitors keep their numbers.
+  const shifted = k.readCircuitPageNetlist(channels([1, 2, 3].map(n => ({ channel: n, chip: `U${n}`, series: `R${n + 1}`, cap: `C${n}` }))), 8, ROLES);
+  const byNumber = k.compareCircuitNetlists([base], [shifted]);
+  assert.ok(byNumber.differences.some(entry => entry.ref === "R2"), "by number alone R2 is compared with another resistor");
+  const pairs = k.matchCircuitPartsByLines([base], [shifted]);
+  assert.deepEqual(plain(pairs.map(pair => `${pair.base}>${pair.work}`)), ["R1>R2", "R2>R3", "R3>R4"]);
+  const work = k.renumberCircuitNetlist(shifted, new Map(pairs.map(pair => [pair.work, pair.base])));
+  assert.deepEqual(plain([...new Set(work.pins.filter(pin => pin.own).map(pin => `${pin.own}>${pin.ref}`))].sort()), ["R2>R1", "R3>R2", "R4>R3"], "called by the reference's numbers in one pass");
+  const compared = k.compareCircuitNetlists([base], [work]);
+  assert.equal(compared.compared, base.pins.length);
+  assert.deepEqual(plain(compared.differences), []);
+  // The same drawing compared with itself tells nothing to renumber, whatever its numbers.
+  assert.deepEqual(plain(k.matchCircuitPartsByLines([base], [base])), []);
+  // A part whose number another part now goes by, and that matches nothing itself: a number nobody prints, and said.
+  const odd = channels([{ channel: 1, chip: "U1", series: "R2", cap: "C1" }, { channel: 2, chip: "U2", series: "R9", cap: "C2", named: false }]);
+  const twoBase = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2)]), 8, ROLES), twoWork = k.readCircuitPageNetlist(odd, 8, ROLES);
+  const called = k.renumberCircuitNetlist(twoWork, new Map([["R2", "R1"]]));
+  assert.deepEqual(plain([...new Set(called.pins.map(pin => pin.ref))].filter(ref => /^R/.test(ref)).sort()), ["R1", "R9"]);
+  const clash = k.renumberCircuitNetlist(k.readCircuitPageNetlist(channels([{ channel: 1, chip: "U1", series: "R2", cap: "C1" }, { channel: 2, chip: "U2", series: "R1", cap: "C2", named: false }]), 8, ROLES), new Map([["R2", "R1"]]));
+  const spare = [...new Set(clash.pins.filter(pin => pin.own === "R1").map(pin => pin.ref))];
+  assert.equal(spare.length, 1);
+  assert.ok(k.isCircuitPlaceholderRef(spare[0]), "the checked drawing's own R1 no longer shares the number R1");
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 8, work: 8 }, netlists: { base: twoBase, work: clash }, renumbered: [{ base: "R1", work: "R2", by: "lines" }], pins: k.compareCircuitNetlists([twoBase], [clash]) };
+  const findings = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings, titles = plain(findings.map(item => item.title));
+  assert.ok(titles.includes("位號改了：R1 → R2"), titles.join(" | "));
+  assert.ok(titles.includes("位號對不上：基準版的 R2 在比對版對不到同一顆零件"), titles.join(" | "));
+  assert.ok(titles.includes("位號對不上：比對版的 R1 在基準版對不到同一顆零件"), titles.join(" | "));
+  assert.ok(!titles.some(title => /9\d{5}/.test(title)), "the number nobody prints never shows");
+  assert.equal(rules.circuitFindingSeverity(findings.find(item => item.title.startsWith("位號對不上：")), { source: "local" }), "judge");
+});
+
+test("案例 80 電阻值和誤差黏在一起寫（100KOHM1%）：是電阻值，和 100KOhm 是同一個值", () => {
+  const local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  assert.equal(local.circuitLabelKey("100KOHM1%"), "R:100000");
+  assert.equal(local.circuitLabelKey("100KOHM1%"), local.circuitLabelKey("100KOhm"));
+  assert.equal(local.circuitLabelKey("4.7kOHM_5%"), "R:4700");
+  assert.equal(local.circuitLabelKey("0Ohm"), "R:0");
+  assert.equal(local.circuitLabelKey("1%"), "1%", "a tolerance alone is no value");
+  assert.equal(local.circuitLabelKey("50OHM_NETCLASS2"), "50OHM_NETCLASS2", "a net class name is no resistor value");
+});
+
+test("案例 81 沒有重畫的頁，位號整串往後挪：同一個位置的零件是同一顆（接法完全相同的幾顆電容，靠接線分不出來，靠位置）", () => {
+  // Four copies of one circuit on a sheet of the user's riser board: the decoupling capacitors of all four are joined
+  // alike, and by their lines alone the first copy's were paired with the fourth's (seen on the page picture, 2026-12-03).
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const read = copies => k.readCircuitPageNetlist(channels(copies, { pitch: 12 }), 9, ROLES);
+  const base = read([copyOf(1), copyOf(2)]);
+  const work = read([{ channel: 1, chip: "U1", series: "R2", cap: "C1" }, { channel: 2, chip: "U2", series: "R3", cap: "C2" }]);
+  const label = (str, netlist, ref) => { const pins = netlist.pins.filter(pin => pin.ref === ref), x = Math.min(...pins.map(pin => pin.box.x)), y = Math.min(...pins.map(pin => pin.box.y)); return { str, x: x + 0.008, y: y - 0.004, width: 0.012, height: 0.007 }; };
+  const changes = [{ kind: "changed", before: label("R1", base, "R1"), after: label("R2", work, "R2") }, { kind: "changed", before: label("R2", base, "R2"), after: label("R3", work, "R3") }];
+  assert.deepEqual(plain(local.findCircuitRenumberedParts({ base, work }, changes)), [], "a number the other drawing prints too is left to the caller");
+  const shifted = local.findCircuitRenumberedParts({ base, work }, changes, true);
+  assert.deepEqual(plain(shifted), [{ base: "R1", work: "R2" }, { base: "R2", work: "R3" }]);
+  const called = k.renumberCircuitNetlist(work, new Map(shifted.map(pair => [pair.work, pair.base])));
+  assert.ok(k.circuitRenumberingCost(base, called) < k.circuitRenumberingCost(base, work), "called so, the sheet is explained better");
+  assert.deepEqual(plain(k.compareCircuitNetlists([base], [called]).differences), []);
+});

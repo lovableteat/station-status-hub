@@ -29,8 +29,10 @@ export interface CircuitInkRoles { wire: string | null; pin: string | null; body
 /**
  * `copy`: the page draws more than one part carrying this Ref Des, and this pin belongs to the second (1), third (2)…
  * one; absent on the first. Without it two parts of one number were one part to everything that reads pins.
+ * `own`: the number this drawing itself prints on the part, when `ref` is the other drawing's number for the same part
+ * (renumberCircuitNetlist): the part is then compared pin by pin under one name.
  */
-export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean; noConnect?: boolean; copy?: number }
+export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean; noConnect?: boolean; copy?: number; own?: string }
 /** What one page joins: every pin read with the line it is on, and the names printed on each line. */
 export interface CircuitPageNetlist {
   page: number;
@@ -48,18 +50,18 @@ export interface CircuitPageNetlist {
    * The body outline of each named part of three pins or more: words printed inside it are the part's own (its pin names),
    * never a Ref Des, line name or text difference of the page (2026-12-02, owner: 「為什麼他會去看零件內部寫什麼？他不是應該看pin角而已嗎？」).
    */
-  parts?: Array<{ ref: string; box: CircuitCropRect }>;
+  parts?: Array<{ ref: string; box: CircuitCropRect; own?: string }>;
   /** The words printed with a part's Ref Des (its value, part number, package, notes): a part's own label, never a line name. */
   partWords?: string[];
   /** Parts with a cross drawn over them (not fitted, the user's company's way), with where the cross is. */
-  crossed?: Array<{ ref: string; box: CircuitCropRect }>;
+  crossed?: Array<{ ref: string; box: CircuitCropRect; own?: string }>;
   /** Off-page connectors: a line name with the sheet numbers printed beside it ("3,5"), and where the name is. */
   offPage?: Array<{ name: string; pages: number[]; box: CircuitCropRect }>;
   /**
    * Every part drawn with a Ref Des: where it is (body and pins) and how many pins it draws, one entry per part drawn, so
    * two parts carrying one Ref Des are two entries (`copy` as on their pins). findCircuitDuplicateParts reads it.
    */
-  drawn?: Array<{ ref: string; copy?: number; box: CircuitCropRect; pins: number }>;
+  drawn?: Array<{ ref: string; copy?: number; box: CircuitCropRect; pins: number; own?: string }>;
   /**
    * Words shaped like a Ref Des that this page prints as the type of several parts (TPD30T beside each test point's own
    * number): never a part's number, on this page or, printed once, on another page of the same PDF.
@@ -1710,7 +1712,7 @@ export function findCircuitDuplicateParts(pages: readonly CircuitPageNetlist[]):
     seen.add(page.page);
     const numbers = new Map<string, Set<string>>(), boxes = new Map<string, CircuitCropRect[]>(), keyOf = (ref: string, copy?: number) => `${ref}#${copy ?? 0}`;
     for (const pin of page.pins ?? []) {
-      const key = keyOf(pin.ref, pin.copy);
+      const key = keyOf(pin.own ?? pin.ref, pin.copy);
       if (!numbers.has(key)) { numbers.set(key, new Set()); boxes.set(key, []); }
       numbers.get(key)!.add(pin.pin); boxes.get(key)!.push(pin.box);
     }
@@ -1721,10 +1723,11 @@ export function findCircuitDuplicateParts(pages: readonly CircuitPageNetlist[]):
       return { ref: key.slice(0, at), copy: Number(key.slice(at + 1)) || undefined, box: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, pins: numbers.get(key)!.size };
     });
     for (const part of listed) {
-      if (typeWords.has(part.ref)) continue;
-      const list = byRef.get(part.ref) ?? [];
-      list.push({ page: page.page, box: part.box, pins: [...(numbers.get(keyOf(part.ref, part.copy)) ?? [])], drawn: part.pins });
-      byRef.set(part.ref, list);
+      const printed = (part as { own?: string }).own ?? part.ref;
+      if (typeWords.has(printed)) continue;
+      const list = byRef.get(printed) ?? [];
+      list.push({ page: page.page, box: part.box, pins: [...(numbers.get(keyOf(printed, part.copy)) ?? [])], drawn: part.pins });
+      byRef.set(printed, list);
     }
   }
   const same = (a: CircuitPartCopy, b: CircuitPartCopy) => {
@@ -1743,6 +1746,35 @@ export function findCircuitDuplicateParts(pages: readonly CircuitPageNetlist[]):
   return found.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }));
 }
 
+const PLACEHOLDER_FROM = 900000;
+/** A number given to a part only so that it shares none (renumberCircuitNetlist): never printed, never shown as such. */
+export const isCircuitPlaceholderRef = (ref: string) => /^[A-Z]+9\d{5}$/.test(ref);
+/**
+ * A drawing's reading with some of its parts called by the other drawing's numbers (`names`: the number it prints → the
+ * number to call it by; `own` keeps the printed one). Owner 2026-12-03: 「同一組相同的電路…唯獨他的location不同就會第一組的
+ * 有被抓到，但是第二組以後的都沒有抓到」 — parts were compared only where both drawings print the same Ref Des, so a part the
+ * checked drawing numbers its own way was compared with nothing: its wiring, value and not-fitted mark went unchecked.
+ */
+export function renumberCircuitNetlist(netlist: CircuitPageNetlist, names: ReadonlyMap<string, string>): CircuitPageNetlist {
+  if (!names.size) return netlist;
+  // A part of this drawing whose number another part is now called by, and that was told to be no part itself (the
+  // reference's part of that number is another one), goes by a number nobody prints: left under its own it would be two
+  // parts of one number, and the reference's part would be compared with the wrong one again.
+  const targets = new Set(names.values()), spare = new Map<string, string>();
+  for (const pin of netlist.pins) {
+    if (!targets.has(pin.ref) || names.has(pin.ref) || spare.has(pin.ref)) continue;
+    spare.set(pin.ref, `${pin.ref.match(/^[A-Z]+/)?.[0] ?? "X"}${PLACEHOLDER_FROM + spare.size}`);
+  }
+  const rename = <T extends { ref: string; own?: string }>(entry: T): T => {
+    const to = names.get(entry.ref) ?? spare.get(entry.ref), printed = entry.own ?? entry.ref;
+    if (!to) return entry;
+    if (to === printed) { const { own: _own, ...rest } = entry; return { ...rest, ref: to } as T; }
+    return { ...entry, ref: to, own: printed };
+  };
+  return { ...netlist, pins: netlist.pins.map(rename), ...(netlist.drawn ? { drawn: netlist.drawn.map(rename) } : {}), ...(netlist.parts ? { parts: netlist.parts.map(rename) } : {}),
+    ...(netlist.crossed ? { crossed: netlist.crossed.map(rename) } : {}) };
+}
+
 type SidePin = { key: string; ref: string; pin: string; root: string; page: number; box: CircuitCropRect; guessed: boolean; noConnect: boolean };
 /** One drawing's lines across the pages given: lines of different pages carrying one name are one line. */
 function joinSide(pages: readonly CircuitPageNetlist[]) {
@@ -1754,7 +1786,7 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   const duplicates = findCircuitDuplicateParts(pages), twice = new Set(duplicates.map(part => part.ref));
   const pins = new Map<string, SidePin>();
   for (const page of pages) for (const pin of page.pins ?? []) {
-    if (twice.has(pin.ref)) continue;
+    if (twice.has(pin.own ?? pin.ref)) continue;
     const key = `${pin.ref}.${pin.pin}`;
     if (!pins.has(key)) pins.set(key, { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored, noConnect: Boolean(pin.noConnect) });
   }
@@ -1765,6 +1797,197 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   const byName = new Map<string, string>();
   for (const net of nets.values()) for (const name of net.names) byName.set(name, net.root);
   return { pins, nets, byName, duplicates };
+}
+
+/**
+ * Parts each drawing numbers its own way, recognised by what they are joined to (a sheet laid out again has no place in
+ * common to go by; and a drawing whose numbers were shifted along — the reference's R76, R77, R78 printed as R77, R78,
+ * R79, on two revisions of the user's own riser board, 2026-12-03 — prints the reference's numbers on other parts, so a
+ * number both drawings print is a lead, not a proof).
+ *
+ * Lines are the same line when they carry the same name; every part recognised makes the lines of its other pins known.
+ * 1. A part both drawings number alike is that part when none of its pins is on another known line and its pins say so
+ *    (two on the same known lines, or one on a line that tells parts apart: six pins at most, so not ground or a rail).
+ * 2. A part left (only one drawing prints its number, or the other drawing's part of that number is joined otherwise) and
+ *    a part left in the other drawing are one part when they are the same kind (the same letters, the same pin numbers; a
+ *    resistor or capacitor either way round), every pin on a known line is on the same line in both, with the same
+ *    evidence as in 1, and no other part left fits either of them.
+ * 3. When neither finds more: parts numbered alike with a pin on the same known line and none on another (a capacitor
+ *    known only by its ground) are taken as that part, and 1–2 go on.
+ * 4. Then parts only one drawing prints the number of, joined differently: one is the other when each pin is on the same
+ *    line or on a line that in both drawings goes to the same neighbouring part (a capacitor on pin 4 of its chip
+ *    instead of pin 3), one pin at least on the same line, no part of any number fits either of them pin for pin, and no
+ *    other fits; a part of four pins or more when half its pins are on the same lines (a chip with two pins exchanged).
+ * Returned: the pairs whose numbers differ. Parts numbered alike that nothing else claimed stay compared under their
+ * number, as before.
+ *
+ * `trust`: what is taken on trust to begin with. "lines": the line names, as above. "numbers": the Ref Des both
+ * drawings print (lines are then the same line by the pins of those parts, a line name only where that says nothing),
+ * and only parts whose number one drawing alone prints are looked for. Neither holds on every sheet: one revision of the
+ * user's riser board shifted its part numbers along, the next renamed its lines along (a name moved to the neighbouring
+ * line). chooseCircuitRenumbering tries both and keeps what explains the sheet best. (Owner 2026-12-03: 「同一組相同的電路…唯獨他的location不同就會第一組的有被抓到，但是第二組以後的都沒有抓到」.)
+ */
+export function matchCircuitPartsByLines(basePages: readonly CircuitPageNetlist[], workPages: readonly CircuitPageNetlist[], trust: "lines" | "numbers" = "lines"): Array<{ base: string; work: string }> {
+  const base = joinSide(basePages), work = joinSide(workPages);
+  const partsOf = (side: ReturnType<typeof joinSide>) => { const parts = new Map<string, SidePin[]>(); for (const pin of side.pins.values()) parts.set(pin.ref, [...(parts.get(pin.ref) ?? []), pin]); return parts; };
+  const baseParts = partsOf(base), workParts = partsOf(work);
+  // Nothing to tell when every number is printed by both drawings on parts joined alike: found below at no cost.
+  const forward = new Map<string, string>(), backward = new Map<string, string>();
+  const know = (b: string, w: string) => { if (forward.has(b) || backward.has(w)) return false; forward.set(b, w); backward.set(w, b); return true; };
+  if (trust === "numbers") {
+    // By the pins of the parts numbered alike first (lines that are each other's best match), names after.
+    const votes = new Map<string, Map<string, number>>(), back = new Map<string, Map<string, number>>();
+    for (const pin of base.pins.values()) {
+      const other = work.pins.get(pin.key);
+      if (!other || pin.guessed || other.guessed || circuitTurnable(pin.ref, base.pins, work.pins)) continue;
+      const row = votes.get(pin.root) ?? new Map<string, number>(); tally(row, other.root); votes.set(pin.root, row);
+      const column = back.get(other.root) ?? new Map<string, number>(); tally(column, pin.root); back.set(other.root, column);
+    }
+    const top = (row: Map<string, number> | undefined) => row ? [...row].sort((a, b) => b[1] - a[1])[0]?.[0] : undefined;
+    for (const [b, row] of votes) { const w = top(row); if (w && top(back.get(w)) === b) know(b, w); }
+  }
+  for (const [name, b] of base.byName) { const w = work.byName.get(name); if (w) know(b, w); }
+  const letters = (ref: string) => ref.match(/^[A-Z]+/)?.[0] ?? ref;
+  const telling = (b: string, w: string) => (base.nets.get(b)?.pins.size ?? 0) <= 6 && (work.nets.get(w)?.pins.size ?? 0) <= 6;
+  /** The ways the pins of two parts can be the same pins: by number, and both ways round for a part that works either way. */
+  const orders = (b: string, w: string) => {
+    const mine = baseParts.get(b)!, theirs = workParts.get(w)!, list: Array<Array<[SidePin, SidePin]>> = [];
+    if (letters(b) !== letters(w) || mine.length !== theirs.length) return list;
+    const byNumber = mine.map(pin => [pin, theirs.find(other => other.pin === pin.pin)] as const);
+    if (byNumber.every(pair => pair[1])) list.push(byNumber as unknown as Array<[SidePin, SidePin]>);
+    if (mine.length === 2 && circuitEitherWay(b) && circuitEitherWay(w)) list.push([[mine[0], theirs[1]], [mine[1], theirs[0]]], [[mine[0], theirs[0]], [mine[1], theirs[1]]]);
+    return list;
+  };
+  /** How a reference part fits a checked part with no pin on another known line: pins on the same known line, and the lines still open. */
+  const fit = (b: string, w: string) => {
+    let best: { agree: number; tells: boolean; open: Array<[string, string]>; pins: number } | null = null;
+    for (const order of orders(b, w)) {
+      let agree = 0, tells = false, clash = false;
+      const open: Array<[string, string]> = [];
+      for (const [pin, other] of order) {
+        const known = forward.get(pin.root), from = backward.get(other.root);
+        if (known === other.root) { agree++; tells ||= telling(pin.root, other.root); }
+        else if (known !== undefined || from !== undefined) { clash = true; break; }
+        else open.push([pin.root, other.root]);
+      }
+      if (!clash && (!best || agree > best.agree)) best = { agree, tells, open, pins: order.length };
+    }
+    return best;
+  };
+  const sure = (found: NonNullable<ReturnType<typeof fit>>) => found.agree >= 2 || (found.agree >= 1 && found.tells) || (found.agree >= 1 && found.agree === found.pins);
+  const learn = (found: NonNullable<ReturnType<typeof fit>>) => {
+    if (found.open.some(([from, to]) => (forward.has(from) && forward.get(from) !== to) || (backward.has(to) && backward.get(to) !== from))) return false;
+    for (const [from, to] of found.open) know(from, to);
+    return true;
+  };
+  const kept = new Set<string>(), takenBase = new Set<string>(), takenWork = new Set<string>(), pairs: Array<{ base: string; work: string }> = [];
+  const alike = [...baseParts.keys()].filter(ref => workParts.has(ref));
+  // Trusting the numbers, every part numbered alike is that part, whatever its lines say (their lines teach where they can).
+  if (trust === "numbers") for (const ref of alike) { kept.add(ref); const found = fit(ref, ref); if (found) learn(found); }
+  const keep = (weak: boolean) => {
+    let made = 0;
+    for (const ref of alike) {
+      if (kept.has(ref) || takenBase.has(ref) || takenWork.has(ref)) continue;
+      const found = fit(ref, ref);
+      if (!found || !(weak ? found.agree >= 1 : sure(found)) || !learn(found)) continue;
+      kept.add(ref); made++;
+    }
+    return made;
+  };
+  /** Left to be told by its lines: not kept, not paired, and either alone with its number or contradicted under it. */
+  const left = (ref: string, theirs: ReadonlyMap<string, SidePin[]>, taken: ReadonlySet<string>) => !kept.has(ref) && !taken.has(ref) && (!theirs.has(ref) || fit(ref, ref) === null);
+  const cross = () => {
+    const leftBase = [...baseParts.keys()].filter(ref => left(ref, workParts, takenBase)), leftWork = [...workParts.keys()].filter(ref => left(ref, baseParts, takenWork));
+    const fits = new Map<string, string[]>(), fitted = new Map<string, string[]>(), how = new Map<string, NonNullable<ReturnType<typeof fit>>>();
+    for (const b of leftBase) for (const w of leftWork) {
+      if (b === w) continue;
+      const found = fit(b, w);
+      if (!found || !sure(found)) continue;
+      fits.set(b, [...(fits.get(b) ?? []), w]); fitted.set(w, [...(fitted.get(w) ?? []), b]); how.set(`${b}>${w}`, found);
+    }
+    let made = 0;
+    for (const [b, list] of fits) {
+      if (list.length !== 1 || fitted.get(list[0])!.length !== 1 || takenBase.has(b) || takenWork.has(list[0])) continue;
+      if (!learn(how.get(`${b}>${list[0]}`)!)) continue;
+      pairs.push({ base: b, work: list[0] }); takenBase.add(b); takenWork.add(list[0]); made++;
+    }
+    return made;
+  };
+  for (let round = 0; round < 200; round++) {
+    if (keep(false) + cross() > 0) continue;
+    if (keep(true) === 0) break;
+  }
+  // 4. Parts only one drawing prints the number of, joined differently. In rounds: each pair is a neighbour for the next.
+  const baseOnly = [...baseParts.keys()].filter(ref => !workParts.has(ref)), workOnly = [...workParts.keys()].filter(ref => !baseParts.has(ref));
+  const called = new Map(pairs.map(pair => [pair.work, pair.base]));
+  const neighbours = (side: ReturnType<typeof joinSide>, root: string, self: string, name: (ref: string) => string | undefined) => {
+    const net = side.nets.get(root), refs = new Set<string>();
+    if (!net || net.pins.size > 6) return refs;
+    for (const key of net.pins) { const ref = side.pins.get(key)!.ref, known = ref === self ? undefined : name(ref); if (known) refs.add(known); }
+    return refs;
+  };
+  const baseName = (ref: string) => kept.has(ref) || takenBase.has(ref) ? ref : undefined;
+  const workName = (ref: string) => kept.has(ref) ? ref : called.get(ref);
+  const pinForPin = (found: ReturnType<typeof fit>) => Boolean(found && found.agree === found.pins);
+  const twin = (ref: string, own: boolean) => own ? [...workParts.keys()].some(other => pinForPin(fit(ref, other))) : [...baseParts.keys()].some(other => pinForPin(fit(other, ref)));
+  const moved = (b: string, w: string) => orders(b, w).some(order => {
+    let agree = 0, beside = 0, told = false;
+    for (const [pin, other] of order) {
+      if (forward.get(pin.root) === other.root) { agree++; told ||= telling(pin.root, other.root); continue; }
+      const here = neighbours(base, pin.root, b, baseName), there = neighbours(work, other.root, w, workName);
+      if ([...here].some(ref => there.has(ref))) { beside++; told = true; }
+    }
+    return told && ((agree >= 1 && agree + beside === order.length) || (order.length >= 4 && agree >= 2 && agree * 2 >= order.length));
+  });
+  for (let round = 0; round < 50; round++) {
+    const leftBase = baseOnly.filter(ref => !takenBase.has(ref) && !twin(ref, true)), leftWork = workOnly.filter(ref => !takenWork.has(ref) && !twin(ref, false));
+    const movedFits = new Map(leftBase.map(b => [b, leftWork.filter(w => moved(b, w))] as const));
+    let made = 0;
+    for (const [b, list] of movedFits) {
+      if (list.length !== 1 || [...movedFits].filter(([, others]) => others.includes(list[0])).length !== 1) continue;
+      pairs.push({ base: b, work: list[0] }); takenBase.add(b); takenWork.add(list[0]); called.set(list[0], b); made++;
+    }
+    if (!made) break;
+  }
+  return pairs.sort((left, right) => left.base.localeCompare(right.base, undefined, { numeric: true }));
+}
+
+/**
+ * What a reading of the two drawings leaves unexplained: two for each pin joined differently, one for each pin of a part
+ * the other drawing has no part for (not compared at all).
+ */
+export function circuitRenumberingCost(base: CircuitPageNetlist, work: CircuitPageNetlist) {
+  const compared = compareCircuitNetlists([base], [work]);
+  const refs = (netlist: CircuitPageNetlist) => new Set(netlist.pins.map(pin => pin.ref));
+  const inBase = refs(base), inWork = refs(work);
+  const alone = base.pins.filter(pin => !inWork.has(pin.ref)).length + work.pins.filter(pin => !inBase.has(pin.ref)).length;
+  return compared.differences.length * 2 + alone;
+}
+/**
+ * The checked drawing with its parts called by the reference's numbers, the way that explains the page best: as printed,
+ * with the parts only one drawing prints the number of told by their lines (trusting the numbers both print), or with
+ * every part told by its lines (trusting the line names). The one that leaves the least unexplained is kept; as printed,
+ * or the less far-reaching one, when nothing is gained. Returns the pairs taken and the drawing so called.
+ */
+export function chooseCircuitRenumbering(base: CircuitPageNetlist, work: CircuitPageNetlist): { pairs: Array<{ base: string; work: string }>; work: CircuitPageNetlist } {
+  let best = { pairs: [] as Array<{ base: string; work: string }>, work, cost: circuitRenumberingCost(base, work) };
+  const call = (pairs: ReadonlyArray<{ base: string; work: string }>) => renumberCircuitNetlist(work, new Map(pairs.map(pair => [pair.work, pair.base])));
+  for (const trust of ["numbers", "lines"] as const) {
+    let pairs = matchCircuitPartsByLines([base], [work], trust);
+    // A pair the comparison itself does not bear out is given up: called by that number, not one of the part's pins is on
+    // the line it is on in the reference (the lines were told by names that had moved, on a sheet of the user's riser
+    // board where numbers and names both changed, 2026-12-03). A part with one pin joined elsewhere keeps its pair.
+    for (let round = 0; round < 10 && pairs.length; round++) {
+      const compared = compareCircuitNetlists([base], [call(pairs)]);
+      const unproven = new Set(pairs.filter(pair => !(compared.agreeing[pair.base] > 0) && compared.differences.some(entry => entry.ref === pair.base)).map(pair => pair.base));
+      if (!unproven.size) break;
+      pairs = pairs.filter(pair => !unproven.has(pair.base));
+    }
+    if (!pairs.length) continue;
+    const called = call(pairs), cost = circuitRenumberingCost(base, called);
+    if (cost < best.cost) best = { pairs, work: called, cost };
+  }
+  return { pairs: best.pairs, work: best.work };
 }
 
 /**
