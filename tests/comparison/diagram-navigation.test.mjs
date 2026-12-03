@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import * as reviewTools from "../../src/components/comparison/reviewTools.ts";
 import * as files from "../../src/components/comparison/files.ts";
 import * as diagramZoom from "../../src/components/comparison/diagramZoom.ts";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
@@ -69,15 +70,16 @@ function workspace(tab = "diagram", stored = []) {
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },
     "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
-    "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, clear() {} }) },
+    "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, clear() {}, selectRun() {} }) },
     "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
       requests.push({ type, payload });
       return { ...session().result, mode: type === "single" ? "single" : "compare", meta: { a: { label: payload.aLabel }, b: { label: payload.bLabel } },
         ctrlPull: { tables: { warn: [{ Net: "PAPER_EN" }, { Net: "PAPER_RST" }] } } };
     } }) },
     "./engineSettings": { readEngineSettings: () => ({ mode: "browser", url: "", token: "" }), writeEngineSettings() {}, engineHost: url => url },
-    "./storage": { async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); } },
+    "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
     "./files": files,
+    "./reviewTools": reviewTools,
     "./datasheetSelection": { DATASHEET_COUNT_LIMIT: 1000, DATASHEET_BATCH_LIMIT: 128 * 1024 * 1024 },
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
     "./controlSignals": { missingAddressSummary },

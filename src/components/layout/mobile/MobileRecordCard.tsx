@@ -16,6 +16,7 @@ export interface MobileRecordMeta {
 export interface MobileRecordAction {
   key: string;
   label: string;
+  title?: string;
   icon?: ComponentType<{ className?: string }>;
   onClick: () => void;
   tone?: "primary" | "secondary" | "danger";
@@ -87,7 +88,7 @@ export function MobileRecordCard({
           {visibleActions.map((action) => {
             const Icon = action.icon;
             return (
-              <Button key={action.key} type="button" size="sm" variant={action.tone === "primary" ? "default" : action.tone === "danger" ? "destructive" : "outline"} disabled={action.disabled} onClick={action.onClick} data-testid={action.testId} className="mobile-record-card__action">
+              <Button key={action.key} type="button" size="sm" variant={action.tone === "primary" ? "default" : action.tone === "danger" ? "destructive" : "outline"} disabled={action.disabled} title={action.title} onClick={action.onClick} data-testid={action.testId} className="mobile-record-card__action">
                 {Icon && <Icon className="h-4 w-4" />}
                 <span className="truncate">{action.label}</span>
               </Button>

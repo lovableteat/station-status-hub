@@ -114,7 +114,7 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
       <div><h2>控制訊號 PU／PD 審查</h2><p>{single ? `單板：${data.label}` : `比對 ${session.result.meta.a.label} → ${session.result.meta.b.label} 的 B 版：${data.label}`} · 產生 {data.generated}</p></div>
       <div className="comparison-control-downloads">
         {anotherBoard}
-        {workbook && <Button variant="outline" disabled={busy} title={single ? "下載 ctrl_pull 表：全部訊號一張、待確認（N1）一張" : "下載 Excel 追蹤表，控制訊號在「控制訊號 PU_PD」分頁，有追蹤 Key 的列可以在追蹤表中填寫處置。"} onClick={() => onDownload(workbook)}><Download />{single ? "下載控制訊號表" : "下載 Excel 追蹤表"}</Button>}
+        {workbook && <Button variant="outline" disabled={busy} title={single ? "下載 ctrl_pull 表：全部訊號一張、待確認（N1）一張" : "下載含目前已儲存回覆的 Excel 追蹤表。控制訊號列在「控制訊號 PU_PD」分頁。"} onClick={() => onDownload(workbook)}><Download />{single ? "下載控制訊號表" : "下載 Excel 追蹤表"}</Button>}
         {single && annotated && <Button variant="outline" disabled={busy} title="將這張板子的標註線路圖 PDF 存到裝置上。" onClick={() => onDownload(annotated)}><Download />下載標註線路圖</Button>}
         {annotated && pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title={single ? "另開只框待確認訊號 net 名的線路圖" : "另開這次比對的標註線路圖"}><ExternalLink />開啟標註線路圖</a></Button>}
       </div>

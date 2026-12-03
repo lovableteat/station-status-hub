@@ -195,7 +195,7 @@
 .comparison-result-table th { font-size: 12px; text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .comparison-result-table td { font-size: 12px; line-height: 1.6; vertical-align: top; padding: 14px 16px; }
 .comparison-result-table :is(th, td):nth-child(3) { width: 7.5rem; }
-.comparison-result-table td:nth-child(4) { width: 38%; min-width: 17rem; overflow-wrap: anywhere; }
+.comparison-result-table[data-view=tracking] td:nth-child(4), .comparison-result-table[data-view=findings] td:nth-child(7) { width: 38%; min-width: 17rem; overflow-wrap: anywhere; }
 .comparison-result-table td:nth-child(5) { max-width: 19rem; overflow-wrap: anywhere; }
 .comparison-result-table tr[data-current=true] { background: hsl(var(--primary) / .10); }
 .comparison-result-table tr[data-current=true] td:first-child { box-shadow: inset 3px 0 hsl(var(--primary)); color: hsl(var(--primary)); }
@@ -551,7 +551,10 @@
 .comparison-review-evidence > summary, .comparison-review-children > summary { cursor: pointer; color: hsl(var(--primary)); }
 .comparison-review-current p { margin-top: 6px; color: hsl(var(--muted-foreground)); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .comparison-review-children { margin-top: 8px; padding: 10px; border: 1px solid hsl(var(--border)); border-radius: 6px; }
-.comparison-review-children button { display: flex; width: 100%; margin-top: 6px; text-align: left; white-space: normal; justify-content: flex-start; }
+.comparison-review-children table { width: max-content; max-width: none; text-align: left; }
+.comparison-review-children :is(th, td) { max-width: 20rem; padding: 6px; overflow-wrap: anywhere; }
+.comparison-review-children th { white-space: nowrap; }
+.comparison-review-children button { white-space: nowrap; }
 .comparison-pdf-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; min-width: 0; }
 .comparison-pdf-mobile-sides { display: none; }
 .comparison-pdf-pane { min-width: 0; border: 1px solid hsl(var(--border)); border-radius: 8px; overflow: hidden; }
@@ -582,15 +585,16 @@
 .comparison-review-fields-inline label { display: grid; align-content: start; gap: 6px; font-size: 13px; }
 .comparison-review-note { grid-column: 1 / -1; }
 .comparison-review-note textarea { min-height: 68px; }
-.comparison-batch-review { padding: 0 12px; }
+.comparison-batch-review { min-width: 0; max-width: 100%; padding: 0 12px; }
+.comparison-batch-review > .comparison-review-view-options { position: static; display: flex; flex-wrap: wrap; align-items: center; width: auto; gap: 8px; border: 0; box-shadow: none; background: transparent; }
 .comparison-batch-scroll { overflow: auto; border: 1px solid hsl(var(--border)); border-radius: 8px; }
-.comparison-batch-table { width: 100%; min-width: 1450px; font-size: 13px; border-collapse: separate; border-spacing: 0; }
+.comparison-batch-table { width: 100%; min-width: 1850px; font-size: 13px; border-collapse: separate; border-spacing: 0; }
 .comparison-batch-table th { position: sticky; top: 0; z-index: 1; background: hsl(var(--card)); text-align: left; white-space: nowrap; }
 .comparison-batch-table :is(th, td) { padding: 8px; border-bottom: 1px solid hsl(var(--border)); vertical-align: top; }
-.comparison-batch-table td:nth-child(3) { min-width: 220px; max-width: 320px; }
-.comparison-batch-table td:nth-child(5) { max-width: 220px; overflow-wrap: anywhere; }
+.comparison-batch-table td:is(:nth-child(7), :nth-child(16), :nth-child(17)) { min-width: 12rem; max-width: 23rem; overflow-wrap: anywhere; }
+.comparison-batch-table td:nth-child(6) { max-width: 220px; overflow-wrap: anywhere; }
 .comparison-batch-table :is(input, select) { min-width: 110px; min-height: 36px; font-size: 13px; }
-.comparison-batch-table td:nth-child(9) input { min-width: 260px; }
+.comparison-batch-table td:nth-child(12) input { min-width: 260px; }
 .comparison-batch-table small { display: block; color: hsl(var(--muted-foreground)); }
 .comparison-workspace .comparison-history { padding: 12px; }
 .comparison-workspace .comparison-history p { padding: 8px 0; border-bottom: 1px solid hsl(var(--border)); overflow-wrap: anywhere; }
@@ -634,7 +638,12 @@
   .comparison-filterbar > .comparison-search input { height: 44px; font-size: 16px; }
   .comparison-filterbar > [role=combobox], .comparison-filterbar > button { width: 100%; min-width: 0; max-width: none; min-height: 44px; font-size: 13px; }
   .comparison-filter-chips { padding: 8px 12px; gap: 6px; }
-  .comparison-filter-chips button { min-height: 36px; }
+  .comparison-filter-chips button, .comparison-results-view button,
+  .comparison-workspace .comparison-results :is(button, select, summary, input:not([type=checkbox])),
+  .comparison-workspace .comparison-review-modes > label,
+  .comparison-multi-filter :is(label, button), .comparison-filter-option, .comparison-pdf-pane > header a { min-height: 44px; }
+  .comparison-results summary { align-content: center; }
+  .comparison-multi-filter input[type=checkbox] { flex-shrink: 0; }
   .comparison-result-cards { display: grid; gap: 8px; padding: 10px 12px; }
   .comparison-result-cards .comparison-row-status { align-self: center; }
   .comparison-result-cards .comparison-empty-result { margin: 0; padding: 32px 12px; text-align: center; font-size: 14px; color: hsl(var(--muted-foreground)); }

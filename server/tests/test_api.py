@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import io
 import json
 import tempfile
@@ -334,21 +335,70 @@ def test_single_board_uses_original_pipeline_without_bom_or_comparison_reports(c
     assert post(client, "single", {}, headers={}).status_code == 401
 
 
-def test_tracker_fills_replies_into_the_workbook(client, run_result):
+def test_tracker_fills_replies_into_the_workbook(client, run_result, monkeypatch):
     template = next(artifact for artifact in run_result["artifacts"] if artifact["key"] == "xlsx")
+    original = base64.b64decode(template["bytes"])
+    assert template["name"] == "AutoCheck_tracker_EVT_vs_DVT.xlsx"
     key = run_result["rows"][0]["key"]
-    response = post(client, "tracker", {"template": {"part": "t"}, "rows": run_result["rows"], "aLabel": "EVT", "bLabel": "DVT",
-                                        "replies": {key: {"owner": "王小明", "note": "=1+1", "disp": "已確認"}}},
-                    [("t", ("template.xlsx", base64.b64decode(template["bytes"]), "application/octet-stream"))])
+
+    class TestClock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = cls(2026, 11, 30, 16, 5, tzinfo=datetime.timezone.utc)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(datetime, "datetime", TestClock)
+        response = post(client, "tracker", {"template": {"part": "t"}, "rows": list(reversed(run_result["rows"])),
+                                            "aLabel": "EVT", "bLabel": "DVT",
+                                            "replies": {key: {"owner": "測試組", "note": "=1+1", "disp": "已確認"}}},
+                        [("t", ("template.xlsx", original, "application/octet-stream"))])
     assert response.status_code == 200, response.text
     artifact = response.json()
-    assert artifact["key"] == "xlsx" and artifact["name"] == "AutoCheck_tracker_EVT_vs_DVT.xlsx" and "path" not in artifact
-    sheet = load_workbook(io.BytesIO(base64.b64decode(artifact["bytes"])))["追蹤表"]
-    head = [cell.value for cell in sheet[1]]
-    owner, note = head.index("負責人"), head.index("備註")
-    rows = list(sheet.iter_rows(min_row=2))
-    assert any(row[owner].value == "王小明" for row in rows)
-    assert any(row[note].value == "=1+1" and row[note].data_type == "s" for row in rows), "formula-looking replies stay text"
+    assert artifact["key"] == "xlsx" and artifact["name"] == "AutoCheck_tracker_EVT_vs_DVT_回覆_20261201.xlsx" and "path" not in artifact
+    before = load_workbook(io.BytesIO(original))
+    after = load_workbook(io.BytesIO(base64.b64decode(artifact["bytes"])))
+    head = [cell.value for cell in before["追蹤表"][1]]
+    for old, new in zip(before["追蹤表"].iter_rows(min_row=2), after["追蹤表"].iter_rows(min_row=2), strict=True):
+        assert old[head.index("負責人")].value is None
+        if old[head.index("追蹤 Key")].value == key:
+            assert new[head.index("負責人")].value == "測試組" and new[head.index("處置")].value == "已確認"
+            note = new[head.index("備註")]
+            assert note.value == "=1+1" and note.data_type == "s"
+        else:
+            assert [cell.value for cell in new] == [cell.value for cell in old]
+    def formulas(book):
+        return {(sheet.title, cell.coordinate): cell.value for sheet in book for row in sheet for cell in row if cell.data_type == "f"}
+    original_formulas = formulas(before)
+    assert any("HYPERLINK(" in formula and "#nameddest=" in formula for formula in original_formulas.values())
+    assert any(sheet == "統計" for sheet, _ in original_formulas)
+    assert formulas(after) == original_formulas
+    assert after["版本資訊"]["B5"].value == before["版本資訊"]["B5"].value
+    assert template["bytes"] == base64.b64encode(original).decode()
+
+
+def test_reply_download_uses_the_legacy_tracker_headers_for_keys_and_pdf_formulas(client, run_result):
+    from openpyxl import Workbook
+
+    key, other = [row["key"] for row in run_result["rows"][:2]]
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "追蹤表"
+    sheet.append(["追蹤 Key", "預計版次", "負責人", "填寫日期", "PDF 目的地", "備註", "規則", "處置", "PDF"])
+    target = '=IF(OR(版本資訊!$B$5="",E3=""),"",HYPERLINK(版本資訊!$B$5&"#nameddest="&E3,"PDF"))'
+    sheet.append([other, "B2", "測試組"])
+    sheet.append([key, None, None, None, "paper_dest", None, "PIN_MOVED", None, target])
+    book.create_sheet("版本資訊")["B5"] = "paper.pdf"
+    buf = io.BytesIO()
+    book.save(buf)
+    reply = post(client, "tracker", {"template": {"part": "t"}, "rows": run_result["rows"],
+                                     "aLabel": "A", "bLabel": "B", "replies": {key: {"note": "確認接腳"}}},
+                 [("t", ("paper.xlsx", buf.getvalue(), "application/octet-stream"))])
+    assert reply.status_code == 200, reply.text
+    updated = load_workbook(io.BytesIO(base64.b64decode(reply.json()["bytes"])))["追蹤表"]
+    assert updated["F3"].value == "確認接腳" and updated["A3"].value == key
+    assert updated["B2"].value == "B2" and updated["C2"].value == "測試組"
+    assert updated["I3"].data_type == "f" and updated["I3"].value == target
 
 
 def test_library_and_datasheet_jobs(client):

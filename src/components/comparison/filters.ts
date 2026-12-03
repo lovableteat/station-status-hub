@@ -1,61 +1,134 @@
+import { ruleName } from "./ruleNames.ts";
 import type { ReviewReply, TrackRow } from "./types";
 
 export const comparisonTabs = ["compare", "review", "power", "i2c", "control", "library", "diagram"] as const;
 export type ComparisonTab = typeof comparisonTabs[number];
-export interface ComparisonFilters {
-  tab: ComparisonTab;
-  query: string;
-  key?: string;
-  status: string;
-  owner: string;
-  severity: string;
-  category: string;
-  page: string;
-  rule?: string;
-  disposition?: string;
-  revisionStatus?: string;
+export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", rule: "compareRule", page: "comparePage", disposition: "compareDisposition", key: "compareKey", group: "compareGroup" } as const;
+export type FilterKey = keyof typeof filterKeys;
+export type ComparisonFilters = Record<FilterKey, string> & { tab: ComparisonTab };
+export const statusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增問題", EXISTING: "既有問題", CHANGE: "改版差異", none: "舊網址的狀態條件沒有交集" });
+export const severityOptions = ["ERROR", "WARN", "INFO"];
+const statusOptions = ["NEW", "EXISTING", "CHANGE"];
+const legacyRevision = "compareRevisionStatus";
+const replyOnly = ["key", "group", "owner", "disposition"] as const;
+const isFillState = (value: string | null) => value === "unfilled" || value === "filled";
+const multi = (value: string | null, options: string[]) => {
+  const values = value?.split(",") ?? [];
+  return values.length && values.every(item => options.includes(item)) ? [...new Set(values)].join(",") : "all";
+};
+const includes = (selection: string, value: string) => selection === "all" || selection.split(",").includes(value);
+
+/** A short code for a saved result, for the compareRun link parameter. The result's id is JSON of its name and
+ *  version labels; those stay out of the address bar (a reload sends the address to the hosting server). */
+export function runToken(id: string): string {
+  let a = 0x811c9dc5, b = 0x01000193;
+  for (let index = 0; index < id.length; index += 1) {
+    const code = id.charCodeAt(index);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ ((code << 5) | (code >>> 3)) ^ index, 0x85ebca6b) >>> 0;
+  }
+  return `r${a.toString(36)}${b.toString(36)}`;
 }
-const statuses = ["all", "unfilled", "filled", "NEW", "EXISTING", "CHANGE"];
-const severities = ["all", "ERROR", "WARN", "INFO"];
-export const filterKeys = { key: "compareKey", query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", page: "comparePage", rule: "compareRule", disposition: "compareDisposition", revisionStatus: "compareRevisionStatus" } as const;
 
 export function readComparisonFilters(search: string): ComparisonFilters {
   const params = new URLSearchParams(search);
-  const tab = params.get("comparisonTab") ?? "compare";
-  const status = params.get("compareStatus") ?? "all";
-  const severity = params.get("compareSeverity") ?? "all";
+  const requested = params.get("comparisonTab") as ComparisonTab;
+  let tab = comparisonTabs.includes(requested) ? requested : "compare";
+  const oldStatus = params.get(filterKeys.status);
+  const legacyFill = isFillState(oldStatus);
+  // Reply-only links from the former combined list still open their actual tracking rows.
+  if (tab === "compare" && (legacyFill || replyOnly.some(key => {
+    const value = params.get(filterKeys[key]);
+    return value && (key === "group" || key === "key" || value !== "all");
+  }))) tab = "review";
+  let status = oldStatus === "none" ? "none" : multi(oldStatus, statusOptions);
+  const revision = params.get(legacyRevision);
+  if (revision !== null) {
+    const second = multi(revision, statusOptions);
+    if (status === "all") status = second;
+    else if (second !== "all") status = status.split(",").filter(item => includes(second, item)).join(",") || "none";
+  } else if (oldStatus === null && tab === "compare") status = "NEW,CHANGE";
+  let disposition = params.get(filterKeys.disposition) || "all";
+  if (legacyFill && disposition === "all") disposition = oldStatus!;
+  else if (oldStatus === "unfilled" && disposition !== "unfilled" || oldStatus === "filled" && disposition === "unfilled") disposition = "none";
   return {
-    tab: comparisonTabs.includes(tab as ComparisonTab) ? tab as ComparisonTab : "compare",
-    key: params.get(filterKeys.key) ?? "",
-    query: params.get("compareSearch") ?? "",
-    status: statuses.includes(status) || status.split(",").every(value => ["NEW", "EXISTING", "CHANGE"].includes(value)) ? status : "all",
-    owner: params.get("compareOwner") || "all",
-    severity: severities.includes(severity) || severity.split(",").every(value => ["ERROR", "WARN", "INFO"].includes(value)) ? severity : "all",
-    category: params.get("compareCategory") || "all",
-    page: params.get("comparePage") || "all",
-    rule: params.get("compareRule") || "all",
-    disposition: params.get("compareDisposition") || "all",
-    revisionStatus: params.get("compareRevisionStatus")?.split(",").every(value => ["NEW", "EXISTING", "CHANGE"].includes(value)) ? params.get("compareRevisionStatus")! : "all",
+    tab, status,
+    query: params.get(filterKeys.query) ?? "", key: params.get(filterKeys.key) ?? "", group: params.get(filterKeys.group) ?? "",
+    owner: params.get(filterKeys.owner) || "all", rule: params.get(filterKeys.rule) || "all",
+    category: params.get(filterKeys.category) || "all", page: params.get(filterKeys.page) || "all",
+    severity: params.has(filterKeys.severity) ? multi(params.get(filterKeys.severity), severityOptions) : "ERROR,WARN",
+    disposition,
   };
 }
 
-export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters): TrackRow[] {
+export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: string) {
+  // Migrate both legacy controls together before editing either one or changing tabs.
+  const params = url.searchParams;
+  const current = readComparisonFilters(url.search);
+  if (isFillState(params.get(filterKeys.status)) || params.has(legacyRevision)) {
+    params.set(filterKeys.status, current.status);
+    if (current.disposition !== "all") params.set(filterKeys.disposition, current.disposition);
+    params.delete(legacyRevision);
+  }
+  if (key === "tab") {
+    if (value === "compare") {
+      params.delete("comparisonTab");
+      for (const field of replyOnly) params.delete(filterKeys[field]);
+    } else params.set("comparisonTab", value);
+  } else {
+    if (current.tab === "review") params.set("comparisonTab", "review");
+    if (value && (value !== "all" || ["status", "severity", "query", "key", "group"].includes(key))) params.set(filterKeys[key], value);
+    else params.delete(filterKeys[key]);
+  }
+}
+
+export function clearComparisonFilters(url: URL) {
+  const { tab } = readComparisonFilters(url.search);
+  for (const param of Object.values(filterKeys)) url.searchParams.delete(param);
+  url.searchParams.delete(legacyRevision);
+  if (tab === "review") url.searchParams.set("comparisonTab", "review");
+  url.searchParams.set(filterKeys.status, "all");
+  url.searchParams.set(filterKeys.severity, "all");
+}
+
+export type Finding = Pick<TrackRow, "category" | "severity" | "status" | "rule" | "title" | "page" | "page_title" | "detail" | "key" | "refdes" | "nets" | "pins"> & { id: string };
+
+// Stored finding records are extensible. Read the displayed fields without changing the snapshot.
+export function readFindings(records: Record<string, unknown>[]): Finding[] {
+  return records.map(record => {
+    const text = (key: string) => typeof record[key] === "string" ? record[key] as string : "";
+    const list = (key: string): string[] => Array.isArray(record[key]) ? record[key].filter(value => typeof value === "string") : [];
+    return { id: text("id"), key: text("key"), category: text("category"), severity: text("severity"), status: text("status"),
+      rule: text("rule"), title: text("title"), detail: text("detail"), page_title: text("page_title"),
+      page: typeof record.page === "number" ? record.page : null, refdes: list("refdes"), nets: list("nets"), pins: list("pins") };
+  });
+}
+
+function matchesRow(row: Omit<Finding, "id">, filters: ComparisonFilters) {
+  return includes(filters.status, row.status) && includes(filters.severity, row.severity) && includes(filters.rule, row.rule)
+    && (filters.category === "all" || row.category === filters.category)
+    && (filters.page === "all" || String(row.page ?? "unknown") === filters.page);
+}
+
+function matchesQuery(row: Omit<Finding, "id">, query: string, names?: Record<string, string>, extra: (string | undefined)[] = []) {
+  return !query || [row.key, row.rule, ruleName(row.rule, names), row.title, row.detail, row.page_title, ...row.refdes, ...row.nets, ...row.pins, ...extra].join(" ").toLocaleLowerCase().includes(query);
+}
+
+export function filterFindings(rows: Finding[], filters: ComparisonFilters, names?: Record<string, string>) {
+  const query = filters.query.trim().toLocaleLowerCase();
+  return rows.filter(row => matchesRow(row, filters) && matchesQuery(row, query, names, [row.id]));
+}
+
+export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters, names?: Record<string, string>): TrackRow[] {
   const query = filters.query.trim().toLocaleLowerCase();
   return rows.filter(row => {
-    if (filters.key && row.key !== filters.key) return false;
+    if ((filters.key && row.key !== filters.key) || (filters.group && row.gid !== filters.group) || !matchesRow(row, filters)) return false;
     const reply = replies[row.key];
-    const filled = Boolean(reply?.disp);
-    if (filters.revisionStatus && filters.revisionStatus !== "all" && !filters.revisionStatus.split(",").includes(row.status)) return false;
-    if (filters.rule && filters.rule !== "all" && !filters.rule.split(",").includes(row.rule)) return false;
-    if (filters.disposition && filters.disposition !== "all" && reply?.disp !== filters.disposition) return false;
-    if (filters.status === "filled" && !filled) return false;
-    if (filters.status === "unfilled" && filled) return false;
-    if (!["all", "filled", "unfilled"].includes(filters.status) && !filters.status.split(",").includes(row.status)) return false;
+    const disp = reply?.disp || "";
+    if (filters.disposition === "none" || (filters.disposition === "filled" && !disp) || (filters.disposition === "unfilled" && disp)) return false;
+    if (!["all", "filled", "unfilled"].includes(filters.disposition) && filters.disposition !== disp) return false;
     if (filters.owner === "unassigned" && reply?.owner) return false;
     if (!["all", "unassigned"].includes(filters.owner) && reply?.owner !== filters.owner) return false;
-    if (filters.severity !== "all" && !filters.severity.split(",").includes(row.severity)) return false;
-    if (filters.category !== "all" && row.category !== filters.category) return false;
-    if (filters.page !== "all" && String(row.page ?? "unknown") !== filters.page) return false;
-    return !query || [row.key, row.rule, row.title, row.detail, row.page_title, ...row.refdes, ...row.nets, ...row.pins, reply?.disp, reply?.owner, reply?.note].join(" ").toLocaleLowerCase().includes(query);
+    return matchesQuery(row, query, names, [row.gid, disp, reply?.owner, reply?.note, reply?.target_rev]);
   });
 }

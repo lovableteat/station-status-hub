@@ -436,10 +436,21 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
     replies: { [key]: { disp: '修改', owner: 'Synthetic RD', target_rev: 'PVT', note: '=1+1', filled: '2026-10-12' } },
   });
   assert.equal(tracker.type, 'result', tracker.message);
+  assert.equal(artifacts.get('xlsx').name, 'AutoCheck_tracker_EVT_vs_DVT.xlsx');
+  const taipeiDay = python.runPython("import datetime\ndatetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y%m%d')");
+  assert.equal(tracker.result.name, 'AutoCheck_tracker_EVT_vs_DVT_回覆_' + taipeiDay + '.xlsx');
+  python.FS.writeFile('original-tracker.xlsx', new Uint8Array(artifacts.get('xlsx').bytes));
   python.FS.writeFile('/fixture/replied.xlsx', new Uint8Array(tracker.result.bytes));
   // Columns are found by header name: the 2026-10-27 layout inserted 父項 after 狀態, which moved every later column.
   assert.equal(python.runPython(`from openpyxl import load_workbook\nw=load_workbook('/fixture/replied.xlsx')\nhead=[c.value for c in w['追蹤表'][1]]\nassert '父項' in head and '處置' in head\nowner, note = head.index('負責人'), head.index('備註')\nassert any(row[owner] == 'Synthetic RD' for row in w['追蹤表'].iter_rows(values_only=True))\nTrue`), true);
   assert.equal(python.runPython(`assert any(row[note].value == '=1+1' and row[note].data_type == 's' for row in w['追蹤表'].iter_rows())\nassert any(c.data_type == 'f' for row in w['追蹤表'].iter_rows(min_row=2) for c in row if c.column == head.index('PDF') + 1), 'PDF link formulas survive the safety pass'\nTrue`), true);
+  assert.equal(python.runPython(`original = load_workbook('original-tracker.xlsx')
+def formulas(book):
+    return {(s.title, c.coordinate): c.value for s in book for row in s for c in row if c.data_type == 'f'}
+assert formulas(original) == formulas(w)
+assert original['版本資訊']['B5'].value == w['版本資訊']['B5'].value
+assert all(row[owner].value is None for row in original['追蹤表'].iter_rows(min_row=2))
+True`), true);
   const datasheet = await bridge.dispatch('datasheet', { file: { path: 'TMP9999.pdf', bytes: python.FS.readFile('/fixture/datasheet.pdf').slice().buffer }, name: 'TMP9999', mpn: 'TMP9999' });
   assert.equal(datasheet.type, 'result', datasheet.message);
   assert.equal(Object.keys(datasheet.result.entry.table).length, 4);

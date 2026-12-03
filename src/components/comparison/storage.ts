@@ -1,5 +1,6 @@
 import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
+import { byCheckTime } from "./reviewTools.ts";
 import type { ComparisonSession } from "./types.ts";
 
 const DATABASE = "work-platform:comparison:v1";
@@ -200,19 +201,52 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveSession(accountId: string, session: ComparisonSession): Promise<void> {
+function storedSession(value: unknown, accountId: string): ComparisonSession {
+  if (!record(value) || value.accountId !== accountId) throw new Error("帳號資料不一致");
+  const { accountId: _accountId, ...snapshot } = value;
+  return parseSessionSnapshot(snapshot);
+}
+
+// The read and patch share one IndexedDB transaction, including when another tab edits the same run.
+export async function saveSession(accountId: string, session: ComparisonSession, edit?: (latest: ComparisonSession) => ComparisonSession): Promise<ComparisonSession> {
   account(accountId);
-  const snapshot = structuredClone(parseSessionSnapshot(session));
+  const validated = parseSessionSnapshot(session);
+  const initial = edit ? validated : structuredClone(validated);
   const db = await openDatabase();
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<ComparisonSession>((resolve, reject) => {
+      let saved = initial;
       const transaction = db.transaction(STORE, "readwrite");
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = transaction.onabort = () => reject(new Error(`本機儲存失敗，原有結果已保留：${transaction.error?.message || "儲存空間不足或瀏覽器拒絕寫入"}`));
-      transaction.objectStore(STORE).put({ accountId, ...snapshot });
+      const store = transaction.objectStore(STORE);
+      transaction.oncomplete = () => resolve(saved);
+      transaction.onerror = transaction.onabort = () => reject(new Error(transaction.error?.message || "儲存空間不足或瀏覽器拒絕寫入"));
+      if (!edit) { store.put({ accountId, ...initial }); return; }
+      const read = store.get([accountId, initial.id]);
+      read.onsuccess = () => {
+        try {
+          const latest = read.result ? storedSession(read.result, accountId) : initial;
+          saved = edit(latest);
+          if (saved !== latest || !read.result) store.put({ accountId, ...parseSessionSnapshot(saved) });
+        } catch (error) { transaction.abort(); reject(error); }
+      };
     });
   } catch (error) {
     throw new Error(`本機儲存失敗，請匯出備份：${error instanceof Error ? error.message : String(error)}`);
+  } finally { db.close(); }
+}
+
+export async function readSession(accountId: string, id: string): Promise<ComparisonSession | undefined> {
+  account(accountId);
+  const db = await openDatabase();
+  try {
+    return await new Promise<ComparisonSession | undefined>((resolve, reject) => {
+      const request = db.transaction(STORE, "readonly").objectStore(STORE).get([accountId, id]);
+      request.onerror = () => reject(new Error("無法讀取這份比對的回覆。"));
+      request.onsuccess = () => {
+        try { resolve(request.result && storedSession(request.result, accountId)); }
+        catch (error) { reject(error); }
+      };
+    });
   } finally { db.close(); }
 }
 
@@ -227,13 +261,11 @@ export async function listSessions(accountId: string): Promise<ComparisonSession
       request.onsuccess = () => {
         try {
           for (const stored of request.result) {
-            if (!record(stored) || stored.accountId !== accountId) throw new Error("帳號資料不一致");
-            const { accountId: _accountId, ...snapshot } = stored;
-            sessions.push(parseSessionSnapshot(snapshot));
+            sessions.push(storedSession(stored, accountId));
           }
         } catch (error) { reject(new Error(`無法讀取本機儲存，原有資料已保留：${error instanceof Error ? error.message : String(error)}`)); }
       };
-      transaction.oncomplete = () => resolve(sessions.sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt)));
+      transaction.oncomplete = () => resolve(sessions.sort(byCheckTime));
       transaction.onerror = transaction.onabort = () => reject(new Error(`本機儲存讀取失敗：${transaction.error?.message || "瀏覽器拒絕讀取"}`));
     });
   } finally { db.close(); }

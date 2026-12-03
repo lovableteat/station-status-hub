@@ -56,3 +56,38 @@ export function reviewSession(single = false) {
     },
   };
 }
+
+// One invented finding spans ten refs and three tracking keys. One child has a parent in a different finding.
+export function findingSession() {
+  const session = reviewSession();
+  const refs = Array.from({ length: 10 }, (_, i) => "U" + (i + 1));
+  const finding = (id, severity, status, category, rule, title, refdes, page) => ({
+    id, key: id + "|paper", severity, status, category, rule, title, refdes, page,
+    detail: title + "的測試細節", page_title: "測試板", nets: ["PAPER_NET"], pins: ["U1.1", "U1.2"],
+  });
+  const first = finding("F-1", "WARN", "NEW", "DRC", "PIN_ISOLATED", "請核對測試板的接腳", refs, 7);
+  const other = finding("F-10", "ERROR", "CHANGE", "CONN", "NET_SHORTED", "兩條測試線相連", ["J2"], 3);
+  const info = finding("F-20", "INFO", "EXISTING", "PART", "PART_ADDED", "既有的測試元件", ["C5"], null);
+  session.result.findings = [first, other, info];
+  session.result.ruleNames = { PIN_ISOLATED: "接腳孤立", NET_SHORTED: "網路短接", PART_ADDED: "新增元件" };
+  const track = (f, key, parent = "", children = []) => ({
+    key, gid: f.id, parent, children, title: f.title + " " + key, severity: f.severity, status: f.status, category: f.category,
+    rule: f.rule, refdes: f.refdes.slice(0, 1), nets: f.nets, pins: f.pins, page: f.page, page_title: f.page_title, detail: f.detail, related: [], dest: key,
+  });
+  session.result.rows = [track(other, "outside", "", ["cross"]), track(first, "root", "", ["pin-two"]),
+    track(first, "pin-two", "root"), track(first, "cross", "outside"), track(info, "info")];
+  session.lastReviewKey = "pin-two";
+  session.result.meta.generated = "2026-12-01 13:45:56";
+  session.replies.root = { disp: "修改", owner: "測試組", target_rev: "B2", note: "保留原備註", filled: "2026-12-01" };
+  const schematic = session.result.artifacts[0];
+  const locations = (a) => ({
+    key: a ? "annotations_a" : "annotations", name: a ? "paper-a.json" : "paper-b.json", mime: "application/json",
+    bytes: new TextEncoder().encode(JSON.stringify({ rows: {
+      root: { pdf_page: 2, boxed: true, centre_top: [32, 40] },
+      "pin-two": { pdf_page: a ? null : 3, boxed: false },
+      outside: { pdf_page: 3, boxed: true }, cross: { pdf_page: null }, info: { pdf_page: null },
+    } })).buffer,
+  });
+  session.result.artifacts = [schematic, { ...schematic, key: "schematic_a", name: "paper-a.pdf" }, locations(true), locations(false)];
+  return session;
+}

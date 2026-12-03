@@ -31,9 +31,38 @@ export function readPdfLocations(artifacts: Artifact[], side: "a" | "b"): Map<st
 export function rootCauseView(all: TrackRow[], matches: TrackRow[], fold: boolean, locations: Map<string, PdfLocation>, revealKey?: string): TrackRow[] {
   const keys = new Set(matches.map(row => row.key));
   for (const row of matches) if (row.parent) keys.add(row.parent);
-  if (revealKey && all.some(row => row.key === revealKey)) keys.add(revealKey);
   return all.filter(row => keys.has(row.key) && (!fold || !row.parent || !keys.has(row.parent)
-    || locations.get(row.key)?.boxed !== false || row.key === revealKey));
+    || locations.get(row.key)?.boxed === true || row.key === revealKey));
+}
+
+export function resumableKey(matches: TrackRow[], key?: string) {
+  return key && matches.some(row => row.key === key) ? key : "";
+}
+
+export function savedCellsMessage(count: number, now = new Date()) {
+  const time = now.toLocaleTimeString("en-GB", { timeZone: "Asia/Taipei", hour12: false });
+  return count > 0 ? `已儲存 ${count} 格（${time}）` : "";
+}
+
+// Desktop snapshots use the engine's wall clock. Preserve it when there is no offset.
+function checkTimestamp(value: string) {
+  const wall = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(:\d\d(?:\.\d+)?)?)?$/.exec(value);
+  return Date.parse(wall ? `${wall[1]}T${wall[2] ?? "00:00"}${wall[3] ?? ":00"}+08:00` : value);
+}
+
+export function checkTimeLabel(value: string) {
+  const time = checkTimestamp(value);
+  if (!Number.isFinite(time)) return value || "未記錄檢查時間";
+  if (/^\d{4}-\d\d-\d\d$/.test(value)) return `${value}（未記錄時分）`;
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(time);
+}
+
+export function byCheckTime(a: ComparisonSession, b: ComparisonSession) {
+  const time = (item: ComparisonSession) => {
+    const value = checkTimestamp(item.result.meta.generated);
+    return Number.isFinite(value) ? value : -Infinity;
+  };
+  return time(b) - time(a) || a.id.localeCompare(b.id);
 }
 
 export function pdfTarget(url: string, row: TrackRow, location: PdfLocation | undefined, zoom: number, width: number, height: number): string {
@@ -44,6 +73,19 @@ export function pdfTarget(url: string, row: TrackRow, location: PdfLocation | un
     return `${base}#page=${location.page}&zoom=${zoom},${Math.round(left)},${Math.round(top)}`;
   }
   return location?.page ? `${base}#page=${location.page}` : `${base}#nameddest=${encodeURIComponent(row.dest)}`;
+}
+
+// Register edits at the input event, so both exports and reruns can wait for every earlier write.
+export function createReviewQueue() {
+  let pending = Promise.resolve();
+  return {
+    write<T>(work: () => Promise<T>): Promise<T> {
+      const result = pending.then(work);
+      pending = result.then(() => {}, () => {});
+      return result;
+    },
+    settled: () => pending,
+  };
 }
 
 /** Apply only edited cells to the latest snapshot, once, so batch saves cannot erase other replies. */

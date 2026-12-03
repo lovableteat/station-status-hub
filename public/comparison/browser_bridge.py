@@ -274,10 +274,10 @@ def _safe_workbook(workbook):
     from openpyxl.cell.cell import Cell
     from openpyxl.formula import Tokenizer
     from openpyxl.utils import get_column_letter
-    from autocheck.report.xlsx_tracker import BASE_URL_CELL, COL
-    # Column letters follow the workbook layout the engine writes (2026-10-27 inserted 父項 after 狀態), never a
-    # hard-coded letter, so an engine update cannot silently turn the PDF links into plain text.
-    dest_col, rule_col = get_column_letter(COL['PDF 目的地']), get_column_letter(COL['規則'])
+    from autocheck.report.xlsx_tracker import BASE_URL_CELL
+    columns = {cell.value: cell.column for cell in workbook['追蹤表'][1]}
+    dest_col = get_column_letter(columns['PDF 目的地']) if 'PDF 目的地' in columns else None
+    rule_col = get_column_letter(columns['規則']) if '規則' in columns else None
     base_ref = BASE_URL_CELL.replace('$', '')
     base = workbook['版本資訊'][base_ref]
     if not isinstance(base.value, str) or not re.fullmatch(r'[^/\\:\x00-\x1f]{1,240}\.pdf', base.value):
@@ -302,9 +302,9 @@ def _safe_workbook(workbook):
                             for t in tokens)
                     except Exception:
                         pass
-                elif sheet.title == '規則說明' and cell.column == 6:
+                elif sheet.title == '規則說明' and cell.column == 6 and rule_col:
                     trusted = bool(re.fullmatch(r'=COUNTIF\(追蹤表!\$' + rule_col + r'\$2:\$' + rule_col + r'\$[1-9]\d*,A[1-9]\d*\)', cell.value))
-                elif sheet.title == '追蹤表' and cell.column == COL['PDF']:
+                elif sheet.title == '追蹤表' and cell.column == columns.get('PDF') and dest_col:
                     r = cell.row
                     trusted = cell.value == (f'=IF(OR(版本資訊!{BASE_URL_CELL}="",{dest_col}{r}=""),"",'
                                              f'HYPERLINK(版本資訊!{BASE_URL_CELL}&"#nameddest="&{dest_col}{r},"PDF"))')
@@ -593,14 +593,17 @@ def _tracker(payload, root):
             converted[key][target] = value
     workbook = load_workbook(payload['template'], keep_links=False)
     review.fill_replies(workbook['追蹤表'], converted)
-    from autocheck.report.xlsx_tracker import COL
-    for row in workbook['追蹤表'].iter_rows(min_row=2):
+    sheet = workbook['追蹤表']
+    columns = {cell.value: cell.column for cell in sheet[1]}
+    for row in sheet.iter_rows(min_row=2):
         for field in fields.values():
-            cell = row[COL[field] - 1]
+            cell = row[columns[field] - 1]
             if cell.value is not None:
                 cell.data_type = 's'
     _safe_workbook(workbook)
-    out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}.xlsx'
+    taipei = datetime.timezone(datetime.timedelta(hours=8))
+    day = datetime.datetime.now(taipei).strftime('%Y%m%d')
+    out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}_回覆_{day}.xlsx'
     workbook.save(out)
     return _artifact(out, 'xlsx')
 

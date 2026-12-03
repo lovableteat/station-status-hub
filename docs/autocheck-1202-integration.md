@@ -129,7 +129,7 @@ node scripts/run-unit-tests.mjs
 
 Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸入欄取得焦點後另將可視高度縮到 500 像素。點按測試控制 worker 與本機 HTTP 的回應時間，驗證手選不被覆蓋、失敗回退與是否送出請求。引擎選檔及實際報表由 pytest 與 Pyodide 驗證。未使用實體手機。
 
-在這個 Windows 沙箱直接跑全套時，既有 Router 測試的 esbuild 讀取儲存庫上層目錄遇到權限限制。實測先用 `subst.exe V: (Get-Location).Path` 將同一個工作區映射到空閒的 `V:`，在 `V:\` 執行原指令 `node scripts/run-unit-tests.mjs`，保留 `AUDIT_QA_DIR` 的實際絕對路徑。回到原目錄後以 `subst.exe V: /D` 移除映射。
+在這個 Windows 沙箱直接跑全套時，既有 Router 測試的 esbuild 讀取儲存庫上層目錄遇到權限限制。實測先用 `subst.exe V: (Get-Location).Path` 將同一個工作區映射到空閒的 `V:`，在映射的根目錄執行原指令 `node scripts/run-unit-tests.mjs`，保留 `AUDIT_QA_DIR` 的實際絕對路徑。回到原目錄後以 `subst.exe V: /D` 移除映射。
 
 ## 2026-12-03 Power Tree 與 I²C Map 圖頁
 
@@ -177,7 +177,7 @@ Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸
 | `& $env:AUTOCHECK_PYTHON -m pytest -q -p no:cacheprovider server/tests --basetemp (Join-Path $env:TEMP ('diagram-pytest-'+[guid]::NewGuid()))` | 29／29 通過。Starlette 的測試客戶端回報一則既有的 httpx 棄用提示。 |
 | `node --test tests/comparison/python-runtime.test.mjs` | 真實 Pyodide 7／7 通過，並成功開啟、匯出及還原 `238902ad` 的假板結果。 |
 | `node --test tests/comparison/controlReview.ui.mjs` | 離線 Chrome 9／9 通過。 |
-| `node scripts/run-unit-tests.mjs` | 3265／3265 通過。直接從桌面路徑執行時，既有 Router 測試的 esbuild 無權列出工作區的上層目錄。依上節方法把同一工作區暫時映射為 `V:\`，保留所有斷言重跑成功。 |
+| `node scripts/run-unit-tests.mjs` | 3265／3265 通過。直接從桌面路徑執行時，既有 Router 測試的 esbuild 無權列出工作區的上層目錄。依上節方法把同一工作區暫時映射為磁碟根目錄，保留所有斷言重跑成功。 |
 
 本輪圖頁驗收全部使用自編假板，以上各組均無略過。`fixtures/diagramReports.mjs` 呼叫 `fixtures/diagram_reports.py`，以 12 月 2 日引擎產生實際 HTML 與 DRAWIO。Chrome 以 1440 × 900 與 390 × 844 驗證點按、返回、圖例、下載檔內容及縮放後的實際 SVG 尺寸。手機輸入版本名稱時另將可視高度縮至 500 像素。手機尺寸由瀏覽器模擬，沒有使用實體裝置。編輯器測到頁面與 iframe 開啟及返回，外部 draw.io 服務全程由離線測試頁替代。
 
@@ -196,3 +196,76 @@ Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸
 2. 檢查註解裡有沒有人名或公司資料再發布。
 3. 對一次橋接用到的引擎介面：`pipeline.run`／`run_single`、`cli.write_outputs`／`write_single`、`tracking.expand_rows`／`link_root_causes`、`ui_ctrl_pull` 的四個表格函式與 `_numbers`、`netrules.ctrl_pull_summary`、`xlsx_tracker.CTRL_LIMITS`／`COL`／`BASE_URL_CELL`、`rules_zh.RULES`。
 4. 更新寫死版本的測試：`python-runtime.test.mjs`、`drawio-engine.test.mjs`、`server/tests/test_api.py`、`controlSignals.test.ts`。
+
+## 檢查結果清單與審查追蹤對齊桌面版
+
+比對檢查按引擎的 `findings` 順序呈現每個發現。審查以該次比對的完整追蹤 Key 為儲存單位。畫面項次、排序位置與發現 ID 都不作為回覆的儲存索引。這一輪沿用原有資料庫版本、備份格式與引擎檔案。
+
+| 稽核項目 | 改動檔案 | 可重現的驗收 |
+| --- | --- | --- |
+| A16 發現清單 | `ComparisonResults.tsx`、`filters.ts`、`useComparisonFilters.ts`、`MobileRecordCard.tsx`、`comparison.css` | `tests/auditComparisonResultsCards.integration.cjs` 對十個位號、三個追蹤 Key 的假發現逐格核對九欄、前八個位號、列序、手機卡片與第 51 筆。按「審查」後，`compareGroup` 只選中相同 gid，另一個發現的父項也不會混入。 |
+| A14、A15、R4、R5 預設與舊網址 | `filters.ts`、`useComparisonFilters.ts`、`ComparisonResults.tsx`、`pages/Index.tsx` | `tests/comparison/filters.test.ts`、卡片測試及 `reviewEditing.test.mjs` 核對單一狀態控制項、八個處置選項、各分頁預設、每個選值的標籤、清除、舊值對應。控制訊號仍以 `compareKey` 精確選列。重新整理及瀏覽器返回、前進由 `controlReview.ui.mjs` 點按驗證。 |
+| A17 原始及含回覆 Excel | `ComparisonWorkspace.tsx`、`ComparisonControlSignals.tsx`、`public/comparison/browser_bridge.py` | `server/tests/test_api.py` 將時間固定在 UTC 跨入台北隔日的時刻，將輸入的追蹤列倒序，核對回覆寫在相同 Key、原始檔名與空白回覆、兩版所有公式、PDF 連結及其基準檔名。 `tests/comparison/python-runtime.test.mjs` 在 Pyodide 另行驗證。 |
+| R1、R缺1 已存結果 | `ComparisonWorkspace.tsx`、`reviewTools.ts`、`storage.ts` | `reviewTools.test.ts` 比較原檢查時間與較晚的回覆時間。瀏覽器測試建立兩份假比對，在較早的結果填回覆、重開、檢查選單次序。這次開頁產生的結果沒有舊結果提醒，重新整理後會顯示。舊檔只有日期時會明示未記錄時分。 |
+| R2、R7、R8 同根因與續審 | `reviewTools.ts`、`ComparisonResults.tsx`、`ComparisonReviewTools.tsx`、`ComparisonWorkspace.tsx` | `reviewTools.test.ts` 驗證有框、無框、未知、缺 sidecar、續審摺疊子項及範圍外的 Key。 `reviewEditing.test.mjs` 核對選中項次與「回上次審到」的可用狀態。進度略過同根因子項，各 Key 個別填處置。 |
+| R13、R14、R16、R18 並排瀏覽 | `ComparisonReviewTools.tsx`、`ComparisonPdfViewer.tsx`、`comparison.css` | `reviewEditing.test.mjs` 核對資訊列、差異詳情、子項表與逐列跳轉、末筆儲存、實際寫入格數與時間、零改動。瀏覽器測試驗證首次未定位側沒有索引頁，已定位過則保留上次頁面。 |
+| R19、R21 批次填寫與紀錄 | `ComparisonReviewTools.tsx`、`ComparisonResults.tsx`、`ComparisonWorkspace.tsx`、`reviewTools.ts`、`storage.ts`、`comparison.css` | `reviewEditing.test.mjs` 核對 17 欄、即選即存、離開欄位才存、寫入中排隊、失敗草稿跨頁與篩選後重試、空與多筆修改紀錄。瀏覽器測試從兩個分頁改同一 Key 的不同欄位，再讀備份逐格核對歷程。 |
+| R3、R6、R15、R17、R20 延續行為 | 上述清單與檢視器元件 | 沒有 B 標註檔時仍可審查，並排下方的清單可選列。搜尋、回覆欄位、填寫日期及批次看圖沿用網站操作方式，測試共用 `tests/comparison/fixtures/controlReview.mjs` 的自編板子。操作說明同步於 `ComparisonGuide.tsx`、手冊 4.2 與 `docs/filter-ui-audit.md`。 |
+
+發現與控制訊號的審查連結另外帶 `compareRun`，讓有多份結果的瀏覽器能重開原本那一份。`compareRun` 是那份結果的短代碼（`filters.ts` 的 `runToken`），不是比對名稱或版本名稱：重新整理時網址會送到網站主機，名稱不放進網址。清除篩選保留這個上下文。舊網址仍可用 `compareRevisionStatus` 選擇版本狀態，或用 `compareStatus=filled`、`unfilled` 選處置。含回覆 Excel 用台北日期命名。新匯出的備份分別保存原報表、回覆和紀錄。早期備份若已把回覆填進唯一的 Excel，「下載原始檔」會忠實下載該備份所附的檔案。
+
+### 刻意保留與桌面版不同
+
+- **搜尋範圍較廣。** 除位號與 Net，也能用規則中文名稱、代碼、Pin、頁名及說明找資料。在審查還能搜尋 Key、處置、負責人與備註，延續舊連結與日常查詢。
+- **多選清空等於不篩。** 取消最後一項即可看全部，在網址明寫 `all`。使用者重新整理後仍能查看 INFO 或既有問題。
+- **PDF 自動量寬，預設高度「配合螢幕」。** 檢視器依各側可用空間繪圖，手機可切換 A／B，桌面可調高度，兩者都能保留閱讀位置。
+- **批次「看圖」先切到並排。** 在同一工作區選中原 Key，方便對照兩版線路圖、細節及回覆，也讓使用者在手機繼續操作。
+- **兩種 BOM 追蹤 Key 使用雜湊。** `BOM_REF_UNRESOLVED` 與 `BOM_ALT_ORPHAN` 依來源識別、位號及接腳產生穩定的 Key。後者略去匯入列號，避免 BOM 換序或共用位號時把回覆配到別筆。原有其他 Key 沿用引擎規則，本輪沒有重算舊資料。
+
+### 既有測試斷言調整
+
+- 手機卡片原先建立兩個追蹤列，現在建立三個發現與五個追蹤列。預設仍斷言兩張卡，並核對每張是符合條件的發現。保留 ERROR 與 CHANGE 的樣式斷言。
+- 原 RefDes 的局部文字比對改為完整核對前八個位號及其順序。原「處置／負責人」已填與未填的兩個斷言改為核對類別、頁、RefDes，並確認發現卡沒有回覆欄位。已填與未填的處置仍在審查測試核對。
+- 原「檢視」情境改為點按「審查」，核對卡片標題、副標、`compareGroup`、全部三個 Key、重開與個別／全部清除。卡片模式有結果時仍不掛載表格，仍保留呈現方式切換。零筆保留原文，另核對九欄表頭與跨欄位置。桌面仍核對有表格、沒有卡片，新增九欄內容與列序斷言。
+- `filters.test.ts` 的舊未填連結加上 `compareSeverity=all` 以涵蓋 INFO，另測沒有參數時的預設。原 `filters.status === "filled"` 改驗處置為已填及狀態為全部，原追蹤 Key 集合仍相同。
+- `reviewTools.test.ts` 將無 sidecar 時顯示所有子項的斷言改為只顯示父項，另測明確有框與指定續審子項。舊版狀態值無效時，改核對合併後的 `status` 欄。
+- `controlSignals.test.ts` 的三次狀態更新接線改驗一次帶入精確 Key 和比對識別的導覽。 `comparisonWorkspaceNavigation.test.mjs` 增列工作區切換應移除的網址參數。 `diagram-navigation.test.mjs` 的工作區替身補上選擇比對、讀取單份存檔與儲存結果的介面，原有斷言保留。
+- 伺服器追蹤表測試原先要求回覆版沿用原檔名，現在分別核對原始檔名與帶台北日期的回覆檔名。原本逐欄搜尋任意符合值，現在核對該 Key 的回覆、其他列與兩份 Excel 的全部公式。測試中的負責人使用虛構組別。
+
+### 本輪驗收方式與離線指令
+
+批次測試另將同一個空白處置連續選成「修改、誤報、修改」，暫停第一筆寫入並使第三筆失敗。驗收時資料庫應保有第二個值，畫面應保有第三個值且可重試。重試後，這個 Key 的紀錄應依序出現三個成功寫入的值，各一次。並排瀏覽另以真實 IndexedDB 模擬寫入失敗、返回比對分頁再回來重試。跨分頁案例同時改同一個 Key 的兩個欄位，最後重新打開匯出的備份核對原值、新值與未動的欄位。另模擬資料庫暫時無法讀取，核對畫面有說明，且仍能從目前載入的結果匯出可還原的備份。
+
+從儲存庫根目錄執行。使用預先備妥的 Python 3.12、伺服器套件、Pyodide、wheels、Chrome 與 QA 工具。`AUTOCHECK_PYTHON` 指向 Python 執行檔，`AUTOCHECK_PYODIDE_WHEELS` 指向本機 wheel 目錄。下列命令使用 PowerShell。
+
+```powershell
+$env:npm_config_offline = 'true'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:AUTOCHECK_PYODIDE = '1'
+$env:AUTOCHECK_TEST_238902AD = '1'
+$env:AUDIT_QA_DIR = (Resolve-Path '../qa-tools').Path
+$changedScripts = @((git -c core.quotePath=false -c core.safecrlf=false diff --name-only) + (git -c core.quotePath=false ls-files --others --exclude-standard -- tests/comparison)) | Where-Object { $_ -match '\.(tsx?|[cm]?js)$' }
+
+npx.cmd tsc --noEmit -p tsconfig.app.json
+npx.cmd eslint @changedScripts
+& $env:AUTOCHECK_PYTHON -m pytest -q -p no:cacheprovider server/tests --basetemp (Join-Path $env:TEMP ('review-parity-pytest-'+[guid]::NewGuid()))
+$env:PYTHONPATH = Join-Path $env:AUTOCHECK_PYODIDE_WHEELS 'pypdf-6.1.1-py3-none-any.whl'
+node --test tests/comparison/*.test.ts tests/comparison/*.test.mjs tests/comparisonWorkspaceNavigation.test.mjs tests/auditComparisonResultsCards.integration.cjs
+node --test tests/comparison/python-runtime.test.mjs
+node --test tests/comparison/controlReview.ui.mjs
+node scripts/run-unit-tests.mjs
+```
+
+若 Windows 沙箱禁止 esbuild 列出儲存庫上層，全套測試可沿用前節的暫時磁碟映射，在同一工作區的根目錄執行最後一行。測試結束後移除映射。
+
+| 已執行的驗證 | 結果 |
+| --- | --- |
+| TypeScript 與改動檔案 ESLint | TypeScript 通過。ESLint 檢查 22 個 JS／TS 檔，零錯誤。一則 Fast Refresh 警告來自 `src/pages/Index.tsx` 原有的 `prepareInitialWorkspace` 匯出，改動前版本以同一 ESLint 指令亦有此警告。 |
+| 比對單元、元件、卡片與工作區導覽 | 256／256 通過。 |
+| 伺服器 pytest | 30／30 通過。Starlette 測試客戶端有一則既有的 httpx 棄用提示。 |
+| 真實 Pyodide | 7／7 通過。包含舊版 `238902ad` 引擎的自編板子結果開啟、匯出與還原。 |
+| 離線 Chrome 操作 | 12／12 通過。桌面 1440 × 900、手機模擬 390 × 844，另縮至 500 像素可視高度操作回覆欄及儲存。 |
+| 全套單元測試 | 3,274／3,274 通過。在暫時映射的工作區根目錄執行，所有斷言均啟用。 |
+
+各組均無略過。瀏覽器測試使用自編假板和本機帶入的資源，實際操作控制項、返回、重開及下載，並檢查表格只在區塊內捲動。手機驗收使用 Chrome 模擬尺寸，未使用實體手機。

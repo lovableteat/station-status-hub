@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { replaceWorkspaceHistory } from "@/lib/workspaceHistory";
-import { filterKeys, readComparisonFilters, type ComparisonFilters } from "./filters";
+import { pushWorkspaceHistory, replaceWorkspaceHistory } from "@/lib/workspaceHistory";
+import { clearComparisonFilters, filterKeys, readComparisonFilters, runToken, writeComparisonFilter, type ComparisonFilters } from "./filters";
 
 export function useComparisonFilters() {
   const [filters, setFilters] = useState(() => readComparisonFilters(window.location.search));
@@ -9,18 +9,36 @@ export function useComparisonFilters() {
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
-  useEffect(() => {
+  const commit = (url: URL, push = false) => {
+    if (url.href !== window.location.href) (push ? pushWorkspaceHistory : replaceWorkspaceHistory)(url);
+    setFilters(readComparisonFilters(url.search));
+  };
+  const update = <K extends keyof ComparisonFilters>(key: K, value: ComparisonFilters[K]) => {
     const url = new URL(window.location.href);
-    for (const [key, param] of Object.entries(filterKeys)) {
-      const value = filters[key as keyof typeof filterKeys];
-      if (value && (key === "key" || key === "query" || value !== "all")) url.searchParams.set(param, value);
-      else url.searchParams.delete(param);
-    }
-    if (filters.tab !== "compare") url.searchParams.set("comparisonTab", filters.tab);
-    else url.searchParams.delete("comparisonTab");
-    if (url.href !== window.location.href) replaceWorkspaceHistory(url);
-  }, [filters]);
-  const update = <K extends keyof ComparisonFilters>(key: K, value: ComparisonFilters[K]) => setFilters(current => ({ ...current, [key]: value }));
-  const clear = () => setFilters(current => ({ ...current, key: "", query: "", status: "all", owner: "all", severity: "all", category: "all", page: "all", rule: "all", disposition: "all", revisionStatus: "all" }));
-  return { filters, update, clear };
+    writeComparisonFilter(url, key, value);
+    commit(url, key === "tab");
+  };
+  const clear = () => {
+    const url = new URL(window.location.href);
+    clearComparisonFilters(url);
+    commit(url);
+  };
+  const openReview = (kind: "group" | "key", value: string, run: string) => {
+    const url = new URL(window.location.href);
+    clearComparisonFilters(url);
+    url.searchParams.set("comparisonTab", "review");
+    url.searchParams.set("compareRun", runToken(run));
+    url.searchParams.set(filterKeys[kind], value);
+    commit(url, true);
+  };
+  const selectRun = (id: string) => {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("compareRun", runToken(id));
+    else url.searchParams.delete("compareRun");
+    url.searchParams.delete(filterKeys.group);
+    url.searchParams.delete(filterKeys.key);
+    commit(url);
+  };
+  const runId = new URLSearchParams(window.location.search).get("compareRun");
+  return { filters, update, clear, openReview, selectRun, runId };
 }

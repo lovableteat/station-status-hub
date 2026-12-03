@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyReplyPatches, pdfTarget, readPdfLocations, rootCauseView } from "../../src/components/comparison/reviewTools.ts";
+import { applyReplyPatches, byCheckTime, checkTimeLabel, pdfTarget, readPdfLocations, resumableKey, rootCauseView, savedCellsMessage } from "../../src/components/comparison/reviewTools.ts";
 import { filterTrackingRows, readComparisonFilters } from "../../src/components/comparison/filters.ts";
 import { parseSessionSnapshot } from "../../src/components/comparison/storage.ts";
 import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
@@ -14,12 +14,12 @@ function session(): ComparisonSession {
   return { version: 1, projectName: "TEST", id: JSON.stringify(["TEST", "A", "B"]), savedAt: "2026-11-04T01:00:00.000Z", replies: {}, history: [], result: { meta: { tool_version: "0.2.0", generated: "2026-11-04", a: { label: "A", sources: [] }, b: { label: "B", sources: [] } }, rows, findings: [], overview: [], capRows: [], railTodo: [], railDomain: [], powerTree: {}, powerTreeA: {}, i2cMap: {}, i2cMapA: {}, inputIssues: [], warnings: [], library: [], artifacts: [] } };
 }
 
-test("root-cause folding includes filtered-out parents but never hides boxed or unverified child rows", () => {
+test("root-cause folding includes filtered-out parents but keeps explicitly boxed children visible", () => {
   const locations = new Map([["child", { page: 2, centre: null, boxed: false }], ["boxed-child", { page: 2, centre: null, boxed: true }]]);
   assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), true, locations).map(item => item.key), ["parent", "boxed-child"]);
   assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), false, locations).map(item => item.key), ["parent", "child", "boxed-child"]);
   assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), true, locations, "child").map(item => item.key), ["parent", "child", "boxed-child"]);
-  assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), true, new Map()).map(item => item.key), ["parent", "child", "boxed-child"]);
+  assert.deepEqual(rootCauseView(rows, rows.slice(1, 3), true, new Map()).map(item => item.key), ["parent"]);
 });
 
 test("PDF targeting uses physical annotation pages and the native 300 percent centred jump formula", () => {
@@ -64,7 +64,7 @@ test("native combinations of severity, revision state, rule and disposition filt
   const filters = readComparisonFilters("?compareSeverity=ERROR,WARN&compareRevisionStatus=NEW,CHANGE&compareRule=NET_SHORTED,PIN_ISOLATED&compareDisposition=修改");
   const replies = { child: { disp: "修改", owner: "RD", target_rev: "", note: "", filled: "" } };
   assert.deepEqual(filterTrackingRows(rows, replies, filters).map(item => item.key), ["child"]);
-  assert.equal(readComparisonFilters("?compareRevisionStatus=bad").revisionStatus, "all");
+  assert.equal(readComparisonFilters("?compareRevisionStatus=bad").status, "all");
 });
 
 test("single board requires only the three netlist files, OrCAD BOM text remains selectable, and backups retain mode", async () => {
@@ -79,4 +79,29 @@ test("single board requires only the three netlist files, OrCAD BOM text remains
   const restored = await importBackup(new File([blob], "single.autocheck.zip"));
   assert.equal(restored.result.mode, "single");
   assert.deepEqual(restored.result.bomCheck, saved.result.bomCheck);
+});
+
+test("unknown box state folds; resume reveals a matched child without adding an out-of-range key", () => {
+  const locations = new Map([["child", { page: 2, centre: null, boxed: null }]]);
+  const matches = [rows[1]];
+  assert.deepEqual(rootCauseView(rows, matches, true, locations), [rows[0]]);
+  const last = resumableKey(matches, "child");
+  assert.equal(last, "child");
+  assert.deepEqual(rootCauseView(rows, matches, true, locations, last), [rows[0], rows[1]]);
+  assert.equal(resumableKey(matches, "independent"), "");
+  assert.deepEqual(rootCauseView(rows, matches, true, locations, "independent"), [rows[0]]);
+  assert.deepEqual(rootCauseView(rows, [], true, locations, "child"), []);
+});
+
+test("saved comparisons sort by their original check time even after a later reply", () => {
+  const early = session(), late = session();
+  early.result.meta.generated = "2026-11-03 23:59:55";
+  late.result.meta.generated = "2026-11-03T16:01:10Z";
+  const changed = applyReplyPatches(early, { child: { note: "測試組填寫" } }, new Date("2026-12-01T13:00:00Z"));
+  assert.deepEqual([changed, late].sort(byCheckTime), [late, changed]);
+  assert.equal(checkTimeLabel(early.result.meta.generated), "2026-11-03 23:59");
+  assert.equal(checkTimeLabel(late.result.meta.generated), "2026-11-04 00:01");
+  assert.match(checkTimeLabel("2026-11-03"), /未記錄時分/);
+  assert.equal(savedCellsMessage(2, new Date("2026-11-03T06:05:09Z")), "已儲存 2 格（14:05:09）");
+  assert.equal(savedCellsMessage(0), "");
 });

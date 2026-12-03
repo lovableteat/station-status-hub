@@ -9,8 +9,9 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   artifact: Artifact; row: TrackRow; location?: PdfLocation; zoom: number; height: number; width: number; label: string; externalUrl: string;
 }) {
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
-  const [pageNumber, setPageNumber] = useState(1);
-  const [pageInput, setPageInput] = useState("1");
+  const [pageNumber, setPageNumber] = useState(0);
+  const [pageInput, setPageInput] = useState("");
+  const hasLocated = useRef(false);
   const [message, setMessage] = useState("載入線路圖…");
   const [error, setError] = useState("");
   const [locationNote, setLocationNote] = useState("");
@@ -28,7 +29,9 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   useEffect(() => {
     let active = true;
     let destroy: (() => Promise<void>) | undefined;
-    setDocument(null); setPageNumber(1); setError(""); setMessage("載入線路圖…"); setRendered(false);
+    hasLocated.current = false;
+    destination.current = null; targetCentre.current = null;
+    setDocument(null); setPageNumber(0); setPageInput(""); setLocationNote(""); setError(""); setMessage("載入線路圖…"); setRendered(false);
     void (async () => {
       const [pdfjs, resources] = await Promise.all([import("pdfjs-dist"), import("./pdfResources")]);
       const { default: workerSrc } = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
@@ -40,12 +43,13 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       const pdf = await task.promise;
       if (active) setDocument(pdf);
     })().catch(reason => { if (active) { setError(`無法顯示 PDF：${reason instanceof Error ? reason.message : String(reason)}`); setMessage(""); } });
-    return () => { active = false; navigation.current++; renderTask.current?.cancel(); void destroy?.().catch(() => {}); };
+    return () => { active = false; navigation.current += 1; renderTask.current?.cancel(); void destroy?.().catch(() => {}); };
   }, [artifact]);
 
   useEffect(() => {
     if (!document) return;
     const request = ++navigation.current;
+    const missing = () => setLocationNote(hasLocated.current ? "這筆沒有定位，保留上次顯示的圖面。" : "這一側尚未定位到任何頁面。");
     destination.current = null;
     setLocationNote("");
     void (async () => {
@@ -56,19 +60,20 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
         : location?.page === null || !row.dest ? null : await resolveDestination(document, row.dest);
       if (request !== navigation.current) return;
       if (!known) {
-        setLocationNote("本筆未定位，保留目前圖面");
+        missing();
         return;
       }
+      hasLocated.current = true;
       destination.current = known;
       targetCentre.current = known.centre;
       setPageNumber(known.page); setPageInput(String(known.page)); setTargetRevision(value => value + 1);
       if (!known.centre) setLocationNote("已定位到頁面，這筆沒有框選");
-    })().catch(() => { if (request === navigation.current) setLocationNote("本筆未定位，保留目前圖面"); });
-    return () => { navigation.current++; };
+    })().catch(() => { if (request === navigation.current) missing(); });
+    return () => { navigation.current += 1; };
   }, [document, row.key, row.dest, location]);
 
   useEffect(() => {
-    if (!document || pageNumber > document.numPages || !canvas.current || !scroll.current || width <= 0) return;
+    if (!document || !pageNumber || pageNumber > document.numPages || !canvas.current || !scroll.current || width <= 0) return;
     let active = true;
     const previous = renderTask.current;
     previous?.cancel();
@@ -105,13 +110,13 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   const manualPage = (page: number) => {
     if (!document || !Number.isInteger(page)) { setPageInput(String(pageNumber)); return; }
     const next = Math.min(document.numPages, Math.max(1, page));
-    navigation.current++;
+    navigation.current += 1;
     targetCentre.current = null;
     setPageNumber(next); setPageInput(String(next)); setTargetRevision(value => value + 1);
   };
   const recenter = () => {
     if (!destination.current) return;
-    navigation.current++;
+    navigation.current += 1;
     const { page, centre } = destination.current;
     targetCentre.current = centre;
     setPageNumber(page); setPageInput(String(page)); setTargetRevision(value => value + 1);
@@ -126,6 +131,7 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       setPageNumber(target.page); setPageInput(String(target.page)); setTargetRevision(value => value + 1);
     } catch { if (request === navigation.current) setLocationNote("此連結無法定位，可用頁碼查看"); }
   };
+  if (!pageNumber) return <p className="comparison-pdf-message" role="status">{error || locationNote || "正在定位這個版本的線路圖…"}</p>;
   return <div className="comparison-pdf-viewer">
     <div className="comparison-pdf-controls">
       <button title="上一頁" disabled={!document || pageNumber <= 1} onClick={() => manualPage(pageNumber - 1)} aria-label={`${label} 上一頁`}><ChevronLeft /></button>
