@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/security/applied-internal-rpc-cutover-20261112.md`；程式參考基準：`7986ced63440734a079a4e0a580a0466f0e6dcb9`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/security/applied-internal-rpc-cutover-20261112.md`；程式參考基準：`afaaf89a7e47edae2c286e77ce0133088b5e3a29`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Applied internal RPC and daily-stats baseline
 
@@ -19,7 +19,7 @@ Only unauthenticated OPTIONS was live-smoke-tested (200 `ok`). No production GET
 
 ## Exact migration-history synchronization
 
-The repository file [20261112001122_restrict_internal_stats_cleanup_execution.sql](https://github.com/lovableteat/station-status-hub/blob/7986ced63440734a079a4e0a580a0466f0e6dcb9/supabase/migrations/20261112001122_restrict_internal_stats_cleanup_execution.sql) was copied from the existing server `supabase_migrations.schema_migrations` record, not reconstructed or given a new timestamp. Its single statement matches the retained cutover evidence byte-for-byte:
+The repository file [20261112001122_restrict_internal_stats_cleanup_execution.sql](https://github.com/lovableteat/station-status-hub/blob/afaaf89a7e47edae2c286e77ce0133088b5e3a29/supabase/migrations/20261112001122_restrict_internal_stats_cleanup_execution.sql) was copied from the existing server `supabase_migrations.schema_migrations` record, not reconstructed or given a new timestamp. Its single statement matches the retained cutover evidence byte-for-byte:
 
 - Version: `20261112001122`
 - Name: `restrict_internal_stats_cleanup_execution`

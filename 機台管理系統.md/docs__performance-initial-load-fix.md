@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/performance-initial-load-fix.md`；程式參考基準：`7986ced63440734a079a4e0a580a0466f0e6dcb9`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/performance-initial-load-fix.md`；程式參考基準：`afaaf89a7e47edae2c286e77ce0133088b5e3a29`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Performance initial and repeat loading fix (2026-10-01)
 
