@@ -162,12 +162,14 @@ test("diagram keyboard navigation opens only bounded integer pages of the known 
     if (page !== null) node.setAttribute("data-pdf-page", page);
     return node;
   };
-  for (const page of [null, "", "0", "-1", "1.5", "10001", "Infinity", "javascript:alert(1)"]) h.dispatch("click", target(page));
+  for (const page of [null, "", "0", "-1", "1.5", "9007199254740992", "Infinity", "javascript:alert(1)"]) h.dispatch("click", target(page));
   assert.equal(h.opened.length, 0);
   for (const key of ["Enter", " "]) assert.equal(h.dispatch("keydown", target("2"), key).defaultPrevented, true);
   assert.deepEqual(h.opened, [["/known.pdf#page=2", "_blank", "noopener,noreferrer"], ["/known.pdf#page=2", "_blank", "noopener,noreferrer"]]);
   assert.equal(h.dispatch("keydown", target("2"), "Escape").defaultPrevented, false);
   assert.equal(h.opened.length, 2);
+  h.dispatch("click", target("10001"));
+  assert.equal(h.opened.at(-1)[0], "/known.pdf#page=10001");
   h.close();
 });
 
@@ -213,7 +215,7 @@ test("new report extraction sanitizes each SVG independently and converts only e
   const valid = new SvgNode("a", { href: "known.pdf#page=2" });
   const external = new SvgNode("a", { href: "https://example.test/known.pdf#page=3", "data-pdf-page": "999" });
   const prefixOnly = new SvgNode("a", { href: "known.pdf.evil#page=4" });
-  const invalidPage = new SvgNode("a", { href: "known.pdf#page=10001" });
+  const invalidPage = new SvgNode("a", { href: "known.pdf#page=9007199254740992" });
   const internal = new SvgNode("text", { class: "intl", "data-key": "converter-1" });
   const forged = new SvgNode("text", { "data-diagram-internal": "true", "data-pdf-page": "1" });
   const compact = new SvgFixture("compact", [valid, external, prefixOnly, invalidPage, internal, forged]);

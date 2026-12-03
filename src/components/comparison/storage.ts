@@ -1,6 +1,6 @@
 import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
-import { byCheckTime } from "./reviewTools.ts";
+import { byCheckTime, previousReplyContext, relinkReplies } from "./reviewTools.ts";
 import type { ComparisonSession } from "./types.ts";
 
 const DATABASE = "work-platform:comparison:v1";
@@ -20,7 +20,7 @@ function record(value: unknown): value is Record<string, unknown> {
     && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
-function text(value: unknown, required = false, limit = 1000000): value is string {
+function text(value: unknown, required = false, limit = Infinity): value is string {
   return typeof value === "string" && value.length <= limit && (!required || value.trim().length > 0);
 }
 
@@ -101,7 +101,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence"]), "比對結果結構");
   require(result.partial === undefined || typeof result.partial === "boolean", "部分結果標記");
   require(result.hasSchematicPdfB === undefined || typeof result.hasSchematicPdfB === "boolean", "B 版線路圖來源");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
@@ -146,6 +146,14 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     require(!rowKeys.has(row.key as string), "追蹤 Key 重複");
     rowKeys.add(row.key as string);
   }
+  for (const [mapping, targetsRows] of [[result.replyAliases, true], [result.replyEvidence, false]] as const) {
+    if (mapping === undefined) continue;
+    require(record(mapping) && Object.entries(mapping).every(([key, target]) => {
+      const rule = /^(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?$/.exec(key)?.[1];
+      return rule && typeof target === "string" && ((!targetsRows && target === "") ||
+        target.startsWith(rule + "|") && /^[a-f0-9]{24}(?:#\d+)?$/.test(target.slice(rule.length + 1)) && (!targetsRows || rowKeys.has(target)));
+    }), "舊回覆的追蹤 Key 對照");
+  }
   require(record(value.replies) && Object.keys(value.replies).length <= MAX_ROWS, "回覆清單");
   for (const [key, reply] of Object.entries(value.replies)) {
     require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key), "回覆 Key");
@@ -173,7 +181,21 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     reportBytes += artifact.bytes.byteLength;
     require(reportBytes <= MAX_REPORT_BYTES, "報表總量不可超過 256 MiB");
   }
-  return value as unknown as ComparisonSession;
+  const session = value as unknown as ComparisonSession;
+  const legacy = Object.keys(session.replies).filter(key => /^(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?$/.test(key) && !rowKeys.has(key));
+  if (!legacy.length) return session;
+  const { replyEvidence } = previousReplyContext(session);
+  const aliases: Record<string, string> = {};
+  for (const key of legacy) {
+    const target = replyEvidence?.[key];
+    if (!target || session.replies[target] || !rowKeys.has(target)) continue;
+    if (session.result.rows.some(row => row.key.startsWith(target + "#"))) continue;
+    if (legacy.filter(old => replyEvidence?.[old] === target).length === 1) aliases[key] = target;
+  }
+  if (!Object.keys(aliases).length) return session;
+  return { ...session, replies: relinkReplies(session.replies, aliases),
+    result: { ...session.result, replyAliases: { ...session.result.replyAliases, ...aliases },
+      replyEvidence: { ...session.result.replyEvidence, ...aliases } } };
 }
 
 function account(value: string): void {

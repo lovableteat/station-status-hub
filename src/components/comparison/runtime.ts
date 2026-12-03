@@ -100,7 +100,7 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
   } else if (type === "run" || type === "single") {
     const options = (body.options ?? {}) as Record<string, unknown>;
     const out: Record<string, unknown> = { ...options, datasheets: files(options.datasheets ?? []) };
-    for (const key of ["config", "railMap", "railDomain", "i2cDeclared", "library"]) {
+    for (const key of ["config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library"]) {
       if (options[key] == null) continue;
       if (typeof options[key] === "string") {
         const text = options[key] as string;

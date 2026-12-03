@@ -355,7 +355,7 @@ def test_tracker_fills_replies_into_the_workbook(client, run_result, monkeypatch
                         [("t", ("template.xlsx", original, "application/octet-stream"))])
     assert response.status_code == 200, response.text
     artifact = response.json()
-    assert artifact["key"] == "xlsx" and artifact["name"] == "AutoCheck_tracker_EVT_vs_DVT_回覆_20261201.xlsx" and "path" not in artifact
+    assert artifact["key"] == "xlsx" and artifact["name"] == "AutoCheck_tracker_EVT_vs_DVT_回覆_20261130.xlsx" and "path" not in artifact
     before = load_workbook(io.BytesIO(original))
     after = load_workbook(io.BytesIO(base64.b64decode(artifact["bytes"])))
     head = [cell.value for cell in before["追蹤表"][1]]
@@ -683,7 +683,7 @@ def test_output_path_chosen_by_writer_and_failed_b_with_a_still_available(client
     assert json.loads(artifact_bytes(run, "annotations"))["rows"][waiting["_key"]]["pdf_page"] == waiting["頁"]
 
     monkeypatch.setattr(cli, "_writable", original)
-    invalid = [(part, (name, b"%PDF-1.7\ntruncated" if name.endswith(".pdf") else data, mime))
+    invalid = [(part, (name, scaled_schematic(data, 1e308) if name.endswith(".pdf") else data, mime))
                for part, (name, data, mime) in b[1]]
     run = checked_job(client, "run", a, (b[0], invalid))
     keys = {item["key"] for item in run["artifacts"]}
@@ -867,7 +867,14 @@ def _replace_upload(side, name, replace):
 
 @pytest.mark.parametrize("name", ["pstxnet.dat", "pstxprt.dat", "pstchip.dat"])
 @pytest.mark.parametrize("content", [b"", b"file header without any records\n"])
-def test_required_netlists_reject_an_empty_file_or_an_empty_parse_on_either_side(client, name, content):
+def test_required_netlists_reject_an_empty_file_or_an_empty_parse_on_either_side(client, name, content, monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck import pipeline
+    diff = Mock(wraps=pipeline.diff_designs)
+    resolve = Mock(wraps=pipeline.resolve_bom_tokens)
+    monkeypatch.setattr(pipeline, "diff_designs", diff)
+    monkeypatch.setattr(pipeline, "resolve_bom_tokens", resolve)
     for side in ("A", "B"):
         a, b = revision("Old", "A"), revision("New", "B")
         if side == "A":
@@ -882,6 +889,7 @@ def test_required_netlists_reject_an_empty_file_or_an_empty_parse_on_either_side
         if side == "B":
             response = post(client, "single", {"b": b[0]}, b[1])
             assert response.status_code == 400 and name in response.json()["error"]
+    assert (diff.call_count, resolve.call_count) == (0, 0)
 
 
 @pytest.mark.parametrize(("a_label", "b_label"), [
@@ -894,18 +902,29 @@ def test_report_labels_validate_before_normalizing(client, a_label, b_label):
     assert response.status_code == 400 and "版" in response.json()["error"]
 
 
-@pytest.mark.parametrize("side", ["A", "B", "single"])
-def test_fake_pdf_blocks_and_extreme_pdf_returns_other_reports(client, side):
+def scaled_schematic(data, unit):
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import FloatObject, NameObject
 
-    def scaled(data, unit):
-        writer = PdfWriter()
-        writer.append(PdfReader(io.BytesIO(data)))
-        writer.pages[0][NameObject("/UserUnit")] = FloatObject(unit)
-        output = io.BytesIO()
-        writer.write(output)
-        return output.getvalue()
+    writer = PdfWriter()
+    writer.append(PdfReader(io.BytesIO(data)))
+    writer.pages[0][NameObject("/UserUnit")] = FloatObject(unit)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("side", ["A", "B", "single"])
+def test_fake_pdf_blocks_and_extreme_pdf_returns_other_reports(client, side, monkeypatch):
+    from unittest.mock import Mock
+    from pypdf import PdfWriter
+
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck import pipeline
+    diff = Mock(wraps=pipeline.diff_designs)
+    resolve = Mock(wraps=pipeline.resolve_bom_tokens)
+    monkeypatch.setattr(pipeline, "diff_designs", diff)
+    monkeypatch.setattr(pipeline, "resolve_bom_tokens", resolve)
 
     def send(replace):
         a, b = control_kit("Paper"), control_kit("Cloth")
@@ -919,11 +938,17 @@ def test_fake_pdf_blocks_and_extreme_pdf_returns_other_reports(client, side):
     named = ("A" if side == "A" else "B") + " 版電路圖 PDF（schematic.pdf）"
     invalid = send(lambda _: b"this file contains ordinary text")
     assert invalid.status_code == 400 and named in invalid.json()["error"] and "重新匯出 PDF" in invalid.json()["error"]
-    normal = send(lambda data: scaled(data, 2))
+    empty = io.BytesIO()
+    PdfWriter().write(empty)
+    for invalid_pdf in (lambda _: b"%PDF-1.7\nonly text\n%%EOF", lambda data: data[:128], lambda _: empty.getvalue()):
+        rejected = send(invalid_pdf)
+        assert rejected.status_code == 400 and named in rejected.json()["error"]
+    assert (diff.call_count, resolve.call_count) == (0, 0)
+    normal = send(lambda data: scaled_schematic(data, 2))
     assert normal.status_code == 200 and not normal.json().get("partial")
     failed_key = "schematic_a" if side == "A" else "schematic"
     assert artifact_bytes(normal.json(), failed_key).startswith(b"%PDF-")
-    extreme = send(lambda data: scaled(data, 1e308))
+    extreme = send(lambda data: scaled_schematic(data, 1e308))
     assert extreme.status_code == 200
     result = extreme.json()
     assert result["partial"] is True
@@ -1019,3 +1044,134 @@ def test_original_and_reply_workbooks_retain_every_writer_formula_and_literal_ne
         literal = [cell for sheet in book for row in sheet for cell in row if str(cell.value).startswith("=1+1")]
         assert any(cell.value == "=1+1" for cell in literal)
         assert literal and all(cell.data_type == "s" for cell in literal)
+
+
+def test_recheck_boards_history_and_engine_options(client, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from parity_board import write_board
+
+    boards, uploads = {}, []
+    for side in "ab":
+        folder = tmp_path / side
+        write_board(folder, side.upper())
+        boards[side] = []
+        for path in sorted(folder.iterdir()):
+            part = side + path.name
+            boards[side].append({"path": side + "/" + path.name, "part": part})
+            uploads.append((part, (path.name, path.read_bytes(), "application/octet-stream")))
+    def execute(kind, extra=None, additions=()):
+        response = post(client, kind, {**boards, "aLabel": "EVT", "bLabel": "DVT", **(extra or {})}, uploads + list(additions))
+        assert response.status_code == 200, response.text[:500]
+        return response.json()
+
+    first = execute("run")
+    assert (len(first["findings"]), len(first["rows"])) == (122, 122)
+    key = first["rows"][0]["key"]
+    reply = dict(disp="修改", owner="設計組", target_rev="R3", note="=1+1", filled="2026-11-29")
+    rerun = execute("run", {"replies": {key: reply, "missing|entry": {"note": "待核對"}}})
+    assert len(rerun["rows"]) == 122
+    book = load_workbook(io.BytesIO(artifact_bytes(rerun, "xlsx")))
+    rows = list(book["追蹤表"])
+    columns = {c.value: i for i, c in enumerate(rows[0])}
+    row, = [row for row in rows[1:] if row[columns["追蹤 Key"]].value == key]
+    assert [row[columns[name]].value for name in ["處置", "負責人", "預計版次", "備註", "填寫日期"]] == list(reply.values())
+    assert row[columns["備註"]].data_type == "s"
+    assert all(book["統計"][f"F{n}"].data_type == "f" for n in range(3, 12))
+    assert book["沒有對到列的舊回覆"]["A2"].value == "missing|entry"
+    single = execute("single")
+    assert (len(single["findings"]), len(single["rows"])) == (57, 57)
+    assert len({row["key"] for row in single["rows"]}) == 57
+    power = b"loads:\n- name: QA GPIO module\n  mpn: QA_GPIO_DRIVER\n  pins: [{pin: VDD, v: 2.7}]\n"
+    extra = {"options": {"library": "devices: [{name: ZZ9000GF, mpn: ZZ9000GF, fixed: 72}]",
+                         "powerLibrary": {"path": "power.yaml", "part": "power"}}}
+    changed = execute("run", extra, [("power", ("power.yaml", power, "text/plain"))])
+    rail = changed["powerTree"]["rails"]["P3V3"]
+    assert [v["v"] for v in rail["vcands"]] == [3.3, 2.7] and rail["vconflict"]
+    device = changed["i2cMap"]["devices"]["U5"]
+    assert device["addr"] == 0x48 and "未驗證" in device["addr_note"]
+
+
+def test_windows_declared_order_in_both_staging_orders(client, tmp_path, monkeypatch):
+    from pathlib import PureWindowsPath
+
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck.loader import classify_report, files_in
+
+    paths = ["Z-group/i2c_map_declared_02.csv", "a-group/i2c_map_declared_01.csv"]
+    for name in paths:
+        source = tmp_path / name
+        source.parent.mkdir()
+        source.write_text("kind,refdes,net\n", encoding="utf-8")
+    desktop_files = files_in(tmp_path)
+    # On Windows this is the desktop application's unmodified classify_report(files_in(folder)).
+    if not isinstance(tmp_path, PureWindowsPath):
+        desktop_files = sorted(desktop_files, key=lambda path: PureWindowsPath(path.relative_to(tmp_path)))
+    desktop, _ = classify_report(desktop_files)
+    assert desktop["i2c_declared"].relative_to(tmp_path).as_posix() == paths[1]
+    for order in (paths, paths[::-1]):
+        refs = [{"path": name, "part": str(i)} for i, name in enumerate(order)]
+        uploads = [(str(i), (Path(name).name, b"kind,refdes,net\n", "text/csv")) for i, name in enumerate(order)]
+        result = post(client, "classify", {"files": refs}, uploads)
+        assert result.status_code == 200 and result.json()["selected"]["i2c_declared"] == paths[1]
+
+
+def test_agile_legacy_answers_verify_subjects_and_surface_unmatched_rows(client, tmp_path, monkeypatch):
+    import csv
+    from openpyxl import Workbook
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from parity_board import write_board
+
+    payload = {"aLabel": "A", "bLabel": "B"}
+    uploads = []
+    for side in "ab":
+        board = tmp_path / side
+        write_board(board, side.upper())
+        book = Workbook()
+        sheet = book.active
+        sheet.append(["Level", "Find Num", "Main / Sub", "Item Number", "Item Description", "Qty", "Ref Des"])
+        with (board / "assembly_bom.csv").open(encoding="ascii") as stream:
+            for n, part in enumerate(csv.DictReader(stream), 1):
+                sheet.append([1, str(n), "M", part["Part Number"], part["Description"], 1, part["Reference"]])
+        if side == "b":
+            sheet.append([1, "700", "M", "TEST-NO-SOCKET", "fixture", 1, "FOR J999"])
+            sheet.append([1, "999", "S", "TEST-ORPHAN", "fixture", 1, ""])
+        book.save(board / "assembly.xlsx")
+        payload[side] = []
+        for path in [*board.glob("*.dat"), board / "assembly.xlsx"]:
+            part = side + path.name
+            payload[side].append({"path": side + "/" + path.name, "part": part})
+            uploads.append((part, (path.name, path.read_bytes(), "application/octet-stream")))
+    def run(extra):
+        response = post(client, "run", {**payload, **extra}, uploads)
+        assert response.status_code == 200, response.text[:500]
+        return response.json()
+
+    first = run({})
+    rules = {"BOM_ALT_ORPHAN", "BOM_REF_UNRESOLVED"}
+    actual = {row["rule"]: row for row in first["rows"] if row["rule"] in rules}
+    assert set(actual) == rules
+    subjects, replies = {}, {}
+    for rule, row in actual.items():
+        finding, = [f for f in first["findings"] if f["id"] == row["gid"] and f["rule"] == rule]
+        old = rule + "|"
+        replies[old] = {"note": rule + " reviewed"}
+        subjects[old] = {"findingKey": finding["key"], "detail": finding["detail"], "refdes": row["refdes"], "pins": row["pins"]}
+    resolved = run({"replies": replies, "previousSubjects": subjects})
+    assert resolved["replyAliases"] == {rule + "|": row["key"] for rule, row in actual.items()}
+    book = load_workbook(io.BytesIO(artifact_bytes(resolved, "xlsx")))
+    sheet = book["追蹤表"]
+    headers = [c.value for c in sheet[1]]
+    notes = {r[headers.index("追蹤 Key")]: r[headers.index("備註")] for r in list(sheet.values)[1:]}
+    assert all(notes[row["key"]] == rule + " reviewed" for rule, row in actual.items())
+    # Two historical keys claim one target, while the other rule describes a different part.
+    duplicate = "BOM_ALT_ORPHAN|#2"
+    replies[duplicate] = {"note": "second candidate"}
+    subjects[duplicate] = subjects["BOM_ALT_ORPHAN|"]
+    subjects["BOM_REF_UNRESOLVED|"]["findingKey"] += "-different"
+    uncertain = run({"replies": replies, "previousSubjects": subjects})
+    assert uncertain["replyAliases"] == {}
+    book = load_workbook(io.BytesIO(artifact_bytes(uncertain, "xlsx")))
+    assert {r[0] for r in list(book["沒有對到列的舊回覆"].values)[1:]} == set(replies)
+    assert not any(r[headers.index("備註")] for r in list(book["追蹤表"].values)[1:])

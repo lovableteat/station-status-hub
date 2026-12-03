@@ -10,7 +10,7 @@ import { checkEngineServer } from "./runtime";
 type Status = { tone: "ok" | "error" | "busy"; text: string } | null;
 
 /** The badge beside the tabs: shows where comparisons run and opens the dialog that changes it. */
-export function EngineSettingsControl({ settings, onChange, disabled }: { settings: EngineSettings; onChange: (next: EngineSettings) => void; disabled?: boolean }) {
+export function EngineSettingsControl({ settings, onChange, disabled, canRecordFailures }: { canRecordFailures: boolean; settings: EngineSettings; onChange: (next: EngineSettings) => void; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<EngineMode>(settings.mode);
   const [url, setUrl] = useState(settings.url);
@@ -42,9 +42,10 @@ export function EngineSettingsControl({ settings, onChange, disabled }: { settin
     <Dialog open={open} onOpenChange={setOpen}><DialogContent className="comparison-engine-dialog">
       <DialogHeader><DialogTitle>比對在哪裡處理</DialogTitle><DialogDescription>兩種方式用同一套引擎，結果相同；這個設定只存在這台電腦的瀏覽器。</DialogDescription></DialogHeader>
       <div className="comparison-engine-modes" role="radiogroup" aria-label="處理位置">
-        <label data-selected={mode === "browser"}><input type="radio" name="comparison-engine-mode" checked={mode === "browser"} onChange={() => setMode("browser")} /><Laptop aria-hidden="true" /><span><strong>在這台電腦的瀏覽器處理</strong><small>第一次會下載約 40 MB 的執行套件；工程檔案不離開這台電腦</small></span></label>
+        <label data-selected={mode === "browser"}><input type="radio" name="comparison-engine-mode" checked={mode === "browser"} onChange={() => setMode("browser")} /><Laptop aria-hidden="true" /><span><strong>在這台電腦的瀏覽器處理</strong><small>首次使用時下載執行套件，工程檔案在本機計算。</small></span></label>
         <label data-selected={mode === "server"}><input type="radio" name="comparison-engine-mode" checked={mode === "server"} onChange={() => setMode("server")} /><Server aria-hidden="true" /><span><strong>送到比對伺服器處理</strong><small>檔案上傳到伺服器計算，瀏覽器只收結果；伺服器處理完就刪除檔案</small></span></label>
       </div>
+      <p className="comparison-help">正式登入且有 AI 對話檢視權限時，兩種處理位置遇到系統執行失敗，都會將檔名及可取得的相關內容預覽送到本站「意見收集」後台。一般選檔提示只顯示在畫面。{canRecordFailures ? "目前帳號會送出這類失敗紀錄，離線時暫存在本機等候重送。" : "目前工作階段的失敗紀錄只顯示在本機。"}</p>
       {mode === "server" && <div className="comparison-engine-fields">
         <div><Label htmlFor="comparison-engine-url">伺服器位址</Label><Input id="comparison-engine-url" placeholder="http://autocheck.company.local:8000" value={url} autoComplete="off" spellCheck={false} onChange={event => setUrl(event.target.value)} /></div>
         <div><Label htmlFor="comparison-engine-token">API token（伺服器有設定才需要）</Label><Input id="comparison-engine-token" type="password" value={token} autoComplete="off" onChange={event => setToken(event.target.value)} /></div>

@@ -216,7 +216,7 @@ test("a 25,000-character GPIO cell survives validation and a backup byte for byt
 });
 
 test("check outcomes and GPIO settings distinguish missing calculations from zero matches", () => {
-  assert.equal(missingControlNote(), "這份結果沒有記錄控制訊號的計算狀態；重新執行一次可以得到");
+  assert.equal(missingControlNote(), "這份結果沒有記錄控制訊號的計算狀態，無法確認當時是否執行。");
   assert.match(missingControlNote({ status: "ran" }), /已執行/);
   assert.match(missingControlNote({ status: "disabled" }), /規則設定把 CTRL_PULL 關掉了/);
   assert.equal(missingControlNote({ status: "failed", reason: "設定格式錯誤" }), "這次計算失敗：設定格式錯誤");

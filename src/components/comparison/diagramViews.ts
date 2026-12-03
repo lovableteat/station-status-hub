@@ -10,6 +10,7 @@ export interface DiagramViews {
   notes: string[];
   instructions: string[];
   legend: string[];
+  samples: string[];
 }
 
 /** Earlier A diagrams omitted links. Use only the saved A model and its own physical-page index. */
@@ -22,7 +23,7 @@ export function legacyDiagramPages(index?: Artifact, tree?: Record<string, unkno
     const add = (key: string, logical: unknown) => {
       if (typeof logical !== "number" && typeof logical !== "string") return;
       const page = physical[logical];
-      if (Number.isSafeInteger(page) && page > 0 && page <= 10000 && !pages.has(key)) pages.set(key, page);
+      if (Number.isSafeInteger(page) && page > 0 && !pages.has(key)) pages.set(key, page);
     };
     if (Array.isArray(tree?.edges)) for (const edge of tree.edges) {
       if (typeof edge?.conv === "string" && typeof edge.rail_out === "string") add(["conv", edge.conv, edge.rail_out].join("|"), edge.page);
@@ -35,8 +36,8 @@ export function legacyDiagramPages(index?: Artifact, tree?: Record<string, unkno
 }
 
 /** Keep engine diagrams as inert SVG; React provides every interactive action. */
-export function readDiagramViews(artifact?: Artifact, schematicName?: string, kind: DiagramKind = "power", legacyPages?: Map<string, number>): DiagramViews {
-  const views: DiagramViews = { title: "", compact: "", expanded: "", internalCount: 0, notes: [], instructions: [], legend: [] };
+export function readDiagramViews(artifact?: Artifact, schematicName?: string, kind: DiagramKind = "power", legacyPages?: Map<string, number>, pageLimit = Number.MAX_SAFE_INTEGER): DiagramViews {
+  const views: DiagramViews = { title: "", compact: "", expanded: "", internalCount: 0, notes: [], instructions: [], legend: [], samples: [] };
   if (!artifact) return views;
   const document = new DOMParser().parseFromString(new TextDecoder().decode(artifact.bytes), "text/html");
   for (const node of document.querySelectorAll("script, style, template, noscript, iframe, object")) node.remove();
@@ -59,7 +60,13 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
   }
   for (const item of document.querySelectorAll("body > div > .lg")) {
     const text = item.textContent?.trim();
-    if (text) views.legend.push(text);
+    if (text) {
+      views.legend.push(text);
+      const styles: [RegExp, string][] = kind === "power"
+        ? [[/^一般/, "normal"], [/灰框/, "dnp"], [/diode/, "diode"], [/^綠/, "added"], [/^黃/, "changed"], [/紅虛線/, "removed"], [/粗框/, "orphan"]]
+        : [[/^SDA$/, "sda"], [/^SCL$/, "scl"], [/^接點/, "junction"], [/電阻 DNP/, "resistor-dnp"], [/元件 DNP/, "dnp"], [/位址衝突/, "conflict"]];
+      views.samples.push(styles.find(([label]) => label.test(text))?.[1] ?? "");
+    }
   }
   if (expanded) {
     const toggle = document.querySelector("#showint")?.closest("label")?.textContent;
@@ -83,7 +90,7 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
       const filename = href.slice(0, split);
       const page = split >= 0 && schematicName && (filename === schematicName || filename === encodedName)
         ? href.slice(split + "#page=".length) : "";
-      if (/^[1-9]\d*$/.test(page) && Number(page) <= 10000) {
+      if (/^[1-9]\d*$/.test(page) && Number.isSafeInteger(Number(page)) && Number(page) <= pageLimit) {
         anchor.setAttribute("data-pdf-page", page);
         anchor.setAttribute("tabindex", "0");
         anchor.setAttribute("role", "link");
@@ -96,7 +103,7 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
       for (const node of boxes) {
         const ref = kind === "power" ? node.getAttribute("data-key") : node.textContent?.trim().split(/\s+/)[0];
         const page = ref && legacyPages.get(ref);
-        if (!page) continue;
+        if (!page || page > pageLimit) continue;
         node.setAttribute("data-pdf-page", String(page));
         node.setAttribute("tabindex", "0");
         node.setAttribute("role", "link");

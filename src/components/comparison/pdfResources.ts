@@ -23,3 +23,14 @@ export class LocalStandardFontDataFactory {
 export class LocalWasmFactory {
   async fetch({ filename }: { filename: string }) { return readResource("wasm", filename); }
 }
+
+
+export async function loadComparisonPdfReader() {
+  const [pdfjs, worker] = await Promise.all([import("pdfjs-dist"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")]);
+  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+  // PDF.js transfers this copy to its worker. Keep the original available for export.
+  return (bytes: ArrayBuffer) => pdfjs.getDocument({
+    data: new Uint8Array(bytes.slice(0)), isEvalSupported: false, useSystemFonts: false, useWorkerFetch: false,
+    CMapReaderFactory: LocalCMapReaderFactory, StandardFontDataFactory: LocalStandardFontDataFactory, WasmFactory: LocalWasmFactory,
+  });
+}

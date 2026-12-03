@@ -88,11 +88,7 @@ export function ComparisonControlSignals({ session, pdfUrl, busy, canEdit, onDow
   const locationFor = (row: ControlSignalRow) => locations.get(text(row._key));
   const hasLocationNote = (row: ControlSignalRow) => Boolean(row._key && (annotated || locationFor(row)));
   const cellText = (row: ControlSignalRow, column: string) => {
-    const value = text(row[column]);
-    if (filters.view === "warn" && column === "備註" && !row._key) {
-      return [value, "只列在表裡：已由其他規則報告"].filter(Boolean).join("。");
-    }
-    return value;
+    return text(row[column]);
   };
   const canReview = (row: ControlSignalRow) => !single && reviewKeys.has(text(row._key));
   const statusBadge = (row: ControlSignalRow) => text(row._status) && CONTROL_STATUS_LABELS[text(row._status)]

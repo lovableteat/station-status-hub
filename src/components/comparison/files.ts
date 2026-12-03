@@ -25,6 +25,7 @@ export interface Classification { selected: RolePaths; reasons: RolePaths; bomPa
 export interface RevisionSelection {
   files: File[];
   selected: RolePaths;
+  retained?: RolePaths;
   manual?: Partial<Record<InputRole, boolean>>;
   classification?: Classification;
   classifying?: boolean;
@@ -64,7 +65,7 @@ export function inspectRevision(files: File[]): RevisionInventory {
   }
   // files_in sorts path components before taking the first declared CSV.
   roles.i2c_declared.sort((a, b) => {
-    const left = filePath(a).split("/"), right = filePath(b).split("/");
+    const left = filePath(a).toLowerCase().split("/"), right = filePath(b).toLowerCase().split("/");
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
       if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
     }
@@ -139,27 +140,37 @@ export function addRevisionFiles(current: RevisionSelection, added: File[], slot
   const incomingRoles = inspectRevision(incoming).roles;
   const before = inspectRevision(current.files);
   const replaced = new Set(incoming.map(key));
+  const previousChoices = revisionChoices(current);
   const selected = { ...current.selected };
+  const retained: RolePaths = { ...current.retained };
+  for (const role of INPUT_ROLES) {
+    if (incomingRoles[role].length) delete retained[role];
+    else if (slot || current.classification) {
+      const chosen = chosenFile(before, role, previousChoices);
+      if (chosen && (NETLIST_ROLES.includes(role) || current.classification)) retained[role] = filePath(chosen);
+    }
+  }
   for (const role of INPUT_ROLES) {
     if (current.manual?.[role] && slot !== role) continue;
     if (incomingRoles[role].length > 1) delete selected[role];
     if (incomingRoles[role].length !== 1) continue;
-    const previous = chosenFile(before, role, current.selected);
+    const previous = chosenFile(before, role, previousChoices);
     if (previous && (slot === role || (!current.classification && role !== "i2c_declared"))) replaced.add(key(previous));
     if (role === "i2c_declared" && !slot) delete selected[role];
     else selected[role] = filePath(incomingRoles[role][0]);
   }
-  return { files: [...current.files.filter(file => !replaced.has(key(file))), ...incoming], selected, manual: slot ? { ...current.manual, [slot]: true } : current.manual };
+  return { files: [...current.files.filter(file => !replaced.has(key(file))), ...incoming], selected, retained, manual: slot ? { ...current.manual, [slot]: true } : current.manual };
 }
 
 /** Takes one file out of a version and forgets any slot that pointed at it. */
 export function removeRevisionFile(current: RevisionSelection, path: string): RevisionSelection {
-  const selected = { ...current.selected }, manual = { ...current.manual };
+  const selected = { ...current.selected }, manual = { ...current.manual }, retained = { ...current.retained };
+  for (const role of INPUT_ROLES) if (retained[role] === path) delete retained[role];
   for (const role of INPUT_ROLES) if (selected[role] === path) {
     delete selected[role];
     delete manual[role];
   }
-  return { files: current.files.filter(file => filePath(file) !== path), selected, manual };
+  return { files: current.files.filter(file => filePath(file) !== path), selected, manual, retained };
 }
 
 /** True when both sides use netlists with the same name, size and modified time: usually one folder picked twice. */
@@ -197,10 +208,10 @@ export function checkSchematicPdf(files: InputFile[], side: string): void {
 }
 
 export function revisionChoices(value: RevisionSelection): RolePaths {
-  if (!value.classification) return value.selected;
+  if (!value.classification) return { ...value.retained, ...value.selected };
   const choices = { ...value.selected };
   for (const role of INPUT_ROLES) {
-    if (!value.manual?.[role]) choices[role] = value.classification.selected[role] ?? "";
+    if (!value.manual?.[role]) choices[role] = value.retained?.[role] ?? value.classification.selected[role] ?? "";
   }
   return choices;
 }
@@ -211,6 +222,7 @@ export function selectRevisionRole(value: RevisionSelection, role: InputRole, pa
 
 export function roleReason(value: RevisionSelection, role: InputRole, inventory = inspectRevision(value.files)): string {
   if (value.manual?.[role]) return value.selected[role] ? "已手動指定這份檔案。" : "已手動選擇不使用這份檔案。";
+  if (value.retained?.[role] && value.classification && value.retained[role] !== value.classification.selected[role]) return `沿用原已選來源 ${value.retained[role]}`;
   if (role === "i2c_declared" && inventory.roles[role].length > 1) return `共有 ${inventory.roles[role].length} 份圖對照 CSV，依路徑排序取第一份。`;
   return value.classification?.reasons[role] ?? "";
 }
@@ -235,6 +247,16 @@ export function revisionHints(value: RevisionSelection, inventory = inspectRevis
     else bom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
   }
   return { bom, pick, mixed };
+}
+
+/** A known mix of complete netlist directories needs consent for the exact paths about to run. */
+export function mixedCompletePaths(files: File[], selected: RolePaths): string[] {
+  const inventory = inspectRevision(files);
+  const dir = (path: string) => path.slice(0, path.lastIndexOf("/") + 1).toLowerCase();
+  const paths = NETLIST_ROLES.map(role => chosenFile(inventory, role, selected)).filter((file): file is File => Boolean(file)).map(filePath);
+  const folders = new Set(paths.map(dir).filter(Boolean));
+  const complete = [...folders].filter(folder => NETLIST_ROLES.every(role => inventory.roles[role].some(file => dir(filePath(file)) === folder)));
+  return paths.length === 3 && complete.length > 1 ? paths : [];
 }
 
 /** loader.classify_report only opens pstxprt and BOM candidates outside its generated-report exclusions. */

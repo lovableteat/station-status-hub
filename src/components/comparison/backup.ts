@@ -93,7 +93,7 @@ function readEntry(zip: JSZip, path: string, entry: ArchiveEntry): Promise<Array
   });
 }
 
-export async function exportBackup(session: ComparisonSession): Promise<Blob> {
+function prepareArchive(session: ComparisonSession) {
   const snapshot = parseSessionSnapshot(session);
   const zip = new JSZip();
   const artifacts = snapshot.result.artifacts.map((artifact, index) => {
@@ -104,11 +104,26 @@ export async function exportBackup(session: ComparisonSession): Promise<Blob> {
   });
   const metadata = JSON.stringify({ ...snapshot, result: { ...snapshot.result, artifacts } });
   const metadataBytes = new TextEncoder().encode(metadata);
-  if (metadataBytes.byteLength + snapshot.result.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0) > 256 * MiB) throw new Error("備份解壓縮總量不可超過 256 MiB");
+  const size = metadataBytes.byteLength + snapshot.result.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0);
+  if (size > 256 * MiB) throw new Error("這份結果的資料和報表合計超過備份容量 256 MiB");
   zip.file("session.json", metadataBytes);
+  return { zip, size };
+}
+
+export async function ensureBackupCapacity(session: ComparisonSession) {
+  const archive = prepareArchive(session);
+  // Leave room for DEFLATE overhead and ZIP headers before skipping compression.
+  if (archive.size >= 126 * MiB) await compressArchive(archive.zip);
+}
+
+async function compressArchive(zip: JSZip) {
   const bytes = await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
   if (bytes.byteLength > 128 * MiB) throw new Error("備份 ZIP 不可超過 128 MiB");
   return new Blob([bytes], { type: "application/zip" });
+}
+
+export async function exportBackup(session: ComparisonSession): Promise<Blob> {
+  return compressArchive(prepareArchive(session).zip);
 }
 
 export async function importBackup(file: File): Promise<ComparisonSession> {

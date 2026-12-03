@@ -11,6 +11,7 @@ interface ChartProps {
   drawioArtifact?: Artifact;
   pdfUrl?: string;
   schematicName?: string;
+  pageLimit?: number;
   legacyPages?: Map<string, number>;
   bomBanner?: string;
   canEdit?: boolean;
@@ -25,8 +26,8 @@ function originalSize(svg: SVGSVGElement) {
   return { width: pixels("width") || viewBox?.width || 300, height: pixels("height") || viewBox?.height || 150 };
 }
 
-function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, legacyPages, bomBanner, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
-  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind, legacyPages), [artifact, schematicName, kind, legacyPages]);
+function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, legacyPages, pageLimit, bomBanner, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
+  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind, legacyPages, pageLimit), [artifact, schematicName, kind, legacyPages, pageLimit]);
   const [expanded, setExpanded] = useState<Artifact>();
   const internal = Boolean(views.expanded && expanded === artifact);
   const rendered = internal ? views.expanded : views.compact;
@@ -81,7 +82,7 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, l
       return true;
     }
     const page = Number(target.closest?.("[data-pdf-page]")?.getAttribute("data-pdf-page"));
-    if (!pdfUrl || !Number.isInteger(page) || page < 1 || page > 10000) return false;
+    if (!pdfUrl || !Number.isSafeInteger(page) || page < 1 || (pageLimit !== undefined && page > pageLimit)) return false;
     window.open(`${pdfUrl}#page=${page}`, "_blank", "noopener,noreferrer");
     return true;
   };
@@ -97,7 +98,7 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, l
     {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
       <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
       {views.instructions.map((line, i) => <p key={i}>{line}</p>)}
-      {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+      {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{views.samples[i] && <i aria-hidden="true" className={`comparison-legend-sample ${views.samples[i]}`} />}{line}</li>)}</ul>}
     </details>}
     {notes.map(note => <p key={note} className="comparison-notice">{note}</p>)}
     {artifact && <div className="comparison-diagram-tools" role="group" aria-label={`${heading} 圖表工具`}>
@@ -127,10 +128,31 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, l
   </section>;
 }
 
-export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, ...props }: ChartProps & { kind: "power" | "i2c"; blockArtifact?: Artifact }) {
+export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, schematic, ...props }: ChartProps & { kind: "power" | "i2c"; blockArtifact?: Artifact; schematic?: Artifact }) {
+  const [pageCount, setPageCount] = useState<{ file: Artifact; count: number }>();
+  useEffect(() => {
+    if (!schematic) return;
+    let active = true;
+    let destroy: (() => Promise<void>) | undefined;
+    void (async () => {
+      const { loadComparisonPdfReader } = await import("./pdfResources");
+      const openPdf = await loadComparisonPdfReader();
+      if (!active) return;
+      const task = openPdf(schematic.bytes);
+      destroy = () => task.destroy();
+      try {
+        const pdf = await task.promise;
+        if (active) setPageCount({ file: schematic, count: pdf.numPages });
+      } finally {
+        if (active) { destroy = undefined; await task.destroy(); }
+      }
+    })().catch(() => { if (active) setPageCount({ file: schematic, count: 0 }); });
+    return () => { active = false; void destroy?.().catch(() => {}); };
+  }, [schematic]);
+  const pageLimit = schematic ? pageCount?.file === schematic ? pageCount.count : 0 : props.pageLimit;
   return <>
-    <DiagramPanel key={kind} kind={kind} {...props} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
-    {kind === "i2c" && (blockArtifact ? <DiagramPanel kind="i2c-block" {...props} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
+    <DiagramPanel key={kind} kind={kind} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
+    {kind === "i2c" && (blockArtifact ? <DiagramPanel kind="i2c-block" {...props} pageLimit={pageLimit} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
       : props.artifact && <section className="comparison-section" aria-label={headings["i2c-block"]}>
         <div className="comparison-section-heading"><h2>{headings["i2c-block"]}</h2></div>
         <p className="comparison-help">這次沒有陽春版，重新執行一次就會產生。</p>

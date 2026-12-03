@@ -70,6 +70,8 @@ export interface MissingAddressPart {
 }
 
 export interface ComparisonResult {
+  replyAliases?: Record<string, string>;
+  replyEvidence?: Record<string, string>;
   /** The engine or a comparison with the preceding run found an incomplete output. */
   partial?: boolean;
   engineNotes?: { ctrlPull: EngineCheck; i2c: EngineCheck };

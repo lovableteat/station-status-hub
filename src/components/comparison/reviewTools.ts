@@ -20,7 +20,7 @@ export function describePdfAnnotation(location: PdfLocation | undefined, nets: s
   const labels = [...new Set(location.found)];
   const foundNets = labels.filter(label => nets.includes(label));
   if (foundNets.length) return `net 名已框起來（${foundNets.join("、")}）。`;
-  return `${nets.length ? "圖上找不到這列的 net 名，" : ""}已框選相關零件 ${labels.join("、")}。`;
+  return `已框選相關零件 ${labels.join("、")}。`;
 }
 
 /** Use the engine's annotated-PDF sidecars, whose physical pages include the index. */
@@ -35,7 +35,7 @@ export function readPdfLocations(artifacts: Artifact[], side: "a" | "b"): Map<st
       const row = item as Record<string, unknown>;
       const centre = row.centre_top;
       output.set(key, {
-        page: row.pdf_page === null ? null : Number.isSafeInteger(row.pdf_page) && Number(row.pdf_page) > 0 && Number(row.pdf_page) <= 100000 ? Number(row.pdf_page) : undefined,
+        page: row.pdf_page === null ? null : Number.isSafeInteger(row.pdf_page) && Number(row.pdf_page) > 0 ? Number(row.pdf_page) : undefined,
         centre: Array.isArray(centre) && centre.length === 2 && centre.every(value => typeof value === "number" && Number.isFinite(value) && value >= 0) ? centre as [number, number] : null,
         boxed: typeof row.boxed === "boolean" ? row.boxed : null,
         found: Array.isArray(row.found) ? row.found.filter((label): label is string => typeof label === "string" && label.length > 0) : undefined,
@@ -90,7 +90,7 @@ export function pdfTarget(url: string, row: TrackRow, location: PdfLocation | un
     const top = Math.max(0, location.centre[1] * 4 / 3 - Math.max(0, height - 56) / (zoom / 100) / 2);
     return `${base}#page=${location.page}&zoom=${zoom},${Math.round(left)},${Math.round(top)}`;
   }
-  return location?.page ? `${base}#page=${location.page}` : `${base}#nameddest=${encodeURIComponent(row.dest)}`;
+  return row.dest ? `${base}#nameddest=${encodeURIComponent(row.dest)}` : location?.page ? `${base}#page=${location.page}` : base;
 }
 
 // Register edits at the input event, so both exports and reruns can wait for every earlier write.
@@ -111,7 +111,7 @@ export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatc
   const replies = { ...current.replies };
   const history = [...current.history];
   const rowKeys = new Set(current.result.rows.map(row => row.key));
-  const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  const date = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
   for (const [key, patch] of Object.entries(patches)) {
     if (!rowKeys.has(key)) throw new Error("找不到要回覆的追蹤項目，請重新選取。");
     const old = current.replies[key] ?? EMPTY_REPLY;
@@ -119,7 +119,7 @@ export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatc
     let changed = false;
     for (const field of ["disp", "owner", "target_rev", "note"] as const) {
       if (patch[field] === undefined) continue;
-      if (typeof patch[field] !== "string" || patch[field].length > (field === "note" ? 10000 : 120)) throw new Error("回覆欄位格式或長度無效。");
+      if (typeof patch[field] !== "string") throw new Error("回覆欄位必須是文字。");
       const value = patch[field].trim();
       if (value === old[field]) continue;
       history.push({ key, field, old: old[field], value, at: now.toISOString() });
@@ -128,4 +128,33 @@ export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatc
     if (changed) replies[key] = { ...next, filled: date };
   }
   return history.length === current.history.length ? current : { ...current, replies, history, savedAt: now.toISOString() };
+}
+
+/** Carry the previous finding's identity across a rerun, including changes in spreadsheet row order. */
+export function previousReplyContext(previous?: ComparisonSession) {
+  if (!previous || !Object.keys(previous.replies).length) return {};
+  const previousSubjects: Record<string, object> = {};
+  const replyEvidence = { ...previous.result.replyEvidence };
+  for (const key of Object.keys(previous.replies)) {
+    const rule = /^(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?$/.exec(key)?.[1];
+    if (!rule || key in replyEvidence) continue;
+    const rows = previous.result.rows.filter(row => row.rule === rule);
+    const row = rows.find(row => row.key === key);
+    const finding = row && previous.result.findings.find(item => item.id === row.gid && item.rule === rule);
+    if (row && finding) previousSubjects[key] = { findingKey: finding.key || "", detail: finding.detail || row.detail, refdes: row.refdes, pins: row.pins };
+    else if (rows.length === 1 && /^[^|]+\|[a-f0-9]{24}$/.test(rows[0].key) && key.endsWith("|")) replyEvidence[key] = rows[0].key;
+    else replyEvidence[key] = "";
+  }
+  return { replies: previous.replies, previousSubjects, replyEvidence };
+}
+
+export function relinkReplies(replies: ComparisonSession["replies"], aliases = {} as Record<string, string>) {
+  const linked = { ...replies };
+  for (const [old, target] of Object.entries(aliases)) {
+    if (linked[old] && !linked[target]) {
+      linked[target] = linked[old];
+      delete linked[old];
+    }
+  }
+  return linked;
 }

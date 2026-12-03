@@ -259,7 +259,7 @@ export function ComparisonLibrary({
           <p className="comparison-help">0 表示 GND，1 表示 VDD，Z 表示浮接。SDA／SCL 表示接自己的訊號。</p>
         </div><div className="comparison-datasheet-text">
           <h3>PDF 原文（第 {draft.pages.join("、") || "?"} 頁，請逐列對照）</h3>
-          {draft.pageTexts?.slice(0, 4).map(item => <details key={item.page} open><summary title={`展開或收合第 ${item.page} 頁的 PDF 原文。`}>第 {item.page} 頁</summary><pre>{item.text}</pre></details>)}
+          {draft.pageTexts?.slice(0, 4).map((item, index) => <details key={item.page} open={index === 0}><summary title={`展開或收合第 ${item.page} 頁的 PDF 原文。`}>第 {item.page} 頁</summary><pre>{item.text}</pre></details>)}
           {!draft.pageTexts?.length && <p>未找到可確認的位址表，請核對 PDF 並補齊候選規則。</p>}
         </div></div>
         <div className="comparison-signoff">

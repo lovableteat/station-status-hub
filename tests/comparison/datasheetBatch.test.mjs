@@ -301,7 +301,7 @@ test("review starts at the first filename without case sensitivity, uses folder 
     [["ZZ9000GF", "^ZZ9000GF$"], ["C/Tmp9999", ""], ["B/tmp9999", ""]]);
 });
 
-test("every engine note precedes the YAML, the heading lists all hits, and only four expanded excerpts appear", async () => {
+test("every engine note precedes the YAML, the heading lists all hits, and only the first of four excerpts starts open", async () => {
   const notes = ["同一組狀態讀到不同位址", "疑似 8-bit，已換算成 7-bit", "抓不到位址腳名"];
   const pages = [3, 7, 12, 15, 20];
   const harness = await libraryHarness({ datasheet: async payload => ({ ...draft(payload), notes, pages,
@@ -313,7 +313,8 @@ test("every engine note precedes the YAML, the heading lists all hits, and only 
   assert.ok(warnings.every(node => node.props.className === "comparison-datasheets-error" && all.indexOf(node) < all.findIndex(n => n.props.id === "compare-entry-yaml")));
   assert.equal(content(all.find(node => node.type === "h3")), "PDF 原文（第 3、7、12、15、20 頁，請逐列對照）");
   assert.deepEqual(all.filter(node => node.type === "details" && node.props.open && node.props.children?.some?.(child => child?.type === "pre")).map(content),
-    pages.slice(0, 4).map(page => "第 " + page + " 頁PDF " + page));
+    ["第 3 頁PDF 3"]);
+  assert.equal(all.filter(node => node.type === "details" && node.props.children?.some?.(child => child?.type === "pre")).length, 4);
   const empty = await libraryHarness({ datasheet: async payload => ({ ...draft(payload), notes: ["沒找到「狀態 + 位址」成對的列"], pages: [], pageTexts: [] }) });
   empty.choose([pdf("ZZ9100.pdf")]); empty.start(); await empty.settle();
   assert.match(content(empty.tree), /沒找到「狀態 \+ 位址」成對的列.*PDF 原文（第 \? 頁/);

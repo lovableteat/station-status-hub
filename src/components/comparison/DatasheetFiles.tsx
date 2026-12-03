@@ -2,8 +2,8 @@ import { useId, useRef, useState, type DragEvent, type InputHTMLAttributes } fro
 import { ChevronDown, FilePlus2, FolderOpen, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fileModifiedMinute, filePath, formatBytes } from "./files";
-import { DATASHEET_BATCH_LIMIT, mergeDatasheetFiles, sortedDatasheets } from "./datasheetSelection";
-import { isFileDrag, readDroppedFiles } from "@/lib/droppedFiles";
+import { DATASHEET_BATCH_LIMIT, droppedDatasheets, mergeDatasheetFiles, sortedDatasheets } from "./datasheetSelection";
+import { isFileDrag } from "@/lib/droppedFiles";
 
 export interface DatasheetFilesProps {
   value: File[];
@@ -29,23 +29,25 @@ export function DatasheetFiles({ value, onChange, disabled, inputPrefix, maxTota
   const select = (input: HTMLInputElement) => {
     const selected = input.files ? Array.from(input.files) : [];
     input.value = "";
-    addFiles(selected);
+    addFiles(selected, input === folder.current);
   };
   // Dragging a folder in skips Chrome's "upload N files to this site?" confirmation.
   const handleDrop = (event: DragEvent<HTMLElement>) => {
     if (disabled || !isFileDrag(event.dataTransfer)) return;
     event.preventDefault();
     setDragging(false);
-    void readDroppedFiles(event.dataTransfer).files
-      .then(addFiles)
+    void droppedDatasheets(event.dataTransfer)
+      .then(list => addFiles(list, true))
       .catch(() => { setNotice(""); setError("這個資料夾讀不到，請改用「選擇 Datasheet 資料夾」"); });
   };
-  const addFiles = (selected: File[]) => {
+  const addFiles = (selected: File[], fromFolder: boolean) => {
     if (disabled) return;
     try {
-      const result = mergeDatasheetFiles(value, selected, { maxTotalBytes });
+      const top = fromFolder ? selected.filter(file => filePath(file).split("/").length <= 2) : selected;
+      const result = mergeDatasheetFiles(value, top, { maxTotalBytes });
       setError("");
       const message = [result.added ? `已加入 ${result.added} 份 PDF` : "沒有新增 PDF"];
+      if (top.length < selected.length) message.push(`略過子資料夾的 ${selected.length - top.length} 份檔案`);
       if (result.duplicates) message.push(`略過 ${result.duplicates} 份已選取的 PDF`);
       if (result.skipped) message.push(`略過 ${result.skipped} 份非 PDF 檔案`);
       setNotice(message.join("；"));
@@ -66,12 +68,12 @@ export function DatasheetFiles({ value, onChange, disabled, inputPrefix, maxTota
 
   return <section className="comparison-datasheets-picker" aria-label="Datasheet PDF 選取" data-dragging={dragging || undefined} onDragOver={event => { if (disabled || !isFileDrag(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; if (!dragging) setDragging(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={handleDrop}>
     <div className="comparison-datasheets-actions">
-      <Button type="button" variant="outline" className="comparison-datasheets-folder" title="加入所選資料夾及子資料夾內的 PDF。" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇 Datasheet 資料夾</Button>
+      <Button type="button" variant="outline" className="comparison-datasheets-folder" title="加入所選資料夾這一層的 PDF。" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇 Datasheet 資料夾</Button>
       <Button type="button" variant="ghost" title="加入一份或多份 PDF 規格書。" disabled={disabled} onClick={() => files.current?.click()}><FilePlus2 />選擇 PDF 檔案</Button>
     </div>
     <input id={`${id}-folder`} ref={folder} {...directoryProps} type="file" multiple className="sr-only" aria-label="選取 Datasheet 資料夾" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
     <input id={`${id}-files`} ref={files} type="file" multiple accept=".pdf,application/pdf" className="sr-only" aria-label="選取 Datasheet PDF 檔案" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
-    <p id={`${id}-help`} className="comparison-datasheets-help">一次選取整個資料夾，會包含子資料夾的 PDF；直接把資料夾拖到這裡不會跳確認視窗；可繼續加入其他資料夾，其他格式自動略過。{maxTotalBytes !== undefined && maxTotalBytes > DATASHEET_BATCH_LIMIT ? "最多 1000 份、每份 64 MiB，批次逐份處理。" : "單檔上限 64 MiB，合計 128 MiB／1000 份。"}</p>
+    <p id={`${id}-help`} className="comparison-datasheets-help">只選取資料夾這一層的 PDF。直接把資料夾拖到這裡不會跳確認視窗；可繼續加入其他資料夾，其他格式自動略過。{maxTotalBytes !== undefined && maxTotalBytes > DATASHEET_BATCH_LIMIT ? "最多 1000 份、每份 64 MiB，批次逐份處理。" : "單檔上限 64 MiB，合計 128 MiB／1000 份。"}</p>
     <div className="comparison-datasheets-summary"><p><strong>{value.length} 份 PDF</strong><span> · {formatBytes(totalBytes)}</span></p>{value.length > 0 ? <Button type="button" variant="ghost" size="sm" title="移除這批規格書及對應的暫存草稿。" disabled={disabled} onClick={() => { setError(""); setNotice("已清空選取的 Datasheet PDF"); onChange([]); }}><Trash2 />清空選取</Button> : null}</div>
     {notice ? <p className="comparison-datasheets-notice" role="status">{notice}</p> : null}
     {error ? <p id={`${id}-error`} className="comparison-datasheets-error" role="alert">{error}</p> : null}

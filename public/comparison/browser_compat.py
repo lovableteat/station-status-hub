@@ -6,28 +6,31 @@ import math
 import re
 
 
+BOM_LEGACY_RULES = {'BOM_REF_UNRESOLVED', 'BOM_ALT_ORPHAN'}
+
+
+def bom_tracking_key(rule, finding_key, detail, refs, pins):
+    identity = finding_key or f'{rule}|{detail}'
+    if rule == 'BOM_ALT_ORPHAN':
+        identity = re.sub(r'\s*\(row\s+\d+\)\s*$', '', identity, flags=re.I)
+    subject = json.dumps([identity, refs, pins], ensure_ascii=False, separators=(',', ':'))
+    return f'{rule}|{hashlib.sha256(subject.encode("utf-8")).hexdigest()[:24]}'
+
+
 def _compat_tracking_rows(original):
     def expand_rows(findings, cap_rows=None, design=None):
         findings = list(findings)
         identities = {}
-        rules = {'BOM_REF_UNRESOLVED', 'BOM_ALT_ORPHAN'}
         for finding in findings:
-            if finding.rule not in rules:
-                continue
-            identity = finding.key or f'{finding.rule}|{finding.detail}'
-            if finding.rule == 'BOM_ALT_ORPHAN':
-                # Agile's diagnostic appends its physical spreadsheet row. It is
-                # provenance, not the identity of the unmatched PN / Find Num.
-                identity = re.sub(r'\s*\(row\s+\d+\)\s*$', '', identity, flags=re.I)
-            identities[(finding.id, finding.rule, finding.detail)] = identity
+            if finding.rule in BOM_LEGACY_RULES:
+                identities[(finding.id, finding.rule, finding.detail)] = finding.key or ''
         rows = original(findings, cap_rows, design)
         seen = {}
         for row in rows:
             identity = identities.get((row.gid, row.rule, row.detail))
             if identity is None:
                 continue
-            subject = json.dumps([identity, row.refdes, row.pins], ensure_ascii=False, separators=(',', ':'))
-            key = f'{row.rule}|{hashlib.sha256(subject.encode("utf-8")).hexdigest()[:24]}'
+            key = bom_tracking_key(row.rule, identity, row.detail, row.refdes, row.pins)
             occurrence = seen.get(key, 0)
             seen[key] = occurrence + 1
             row.key = key if occurrence == 0 else f'{key}#{occurrence}'

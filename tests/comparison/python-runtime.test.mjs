@@ -126,7 +126,7 @@ test('Folder datasheets preserve nested paths and duplicate basenames without we
   }, fs), /超過限制/);
 });
 
-test('Browser bridge discovers top-level and nested mixed-case PDF datasheets using original part matching', {
+test('Browser bridge discovers only direct mixed-case PDF datasheets using original part matching', {
   skip: !process.env.AUTOCHECK_PYTHON && 'Set AUTOCHECK_PYTHON to a native Python 3 interpreter for this standard-library regression',
 }, () => {
   const script = String.raw`
@@ -149,7 +149,7 @@ exec(compile(ast.Module(body=nodes, type_ignores=[]), '<browser datasheet adapte
 assert i2c.matching_datasheets is scope['_folder_datasheets']
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
-    names = ['TMP9999.pdf', 'ICs/A/TMP9999.PDF', 'ICs/B/TMP9999.pdf', 'ICs/MATCH.pdf',
+    names = ['TMP9999.pdf', 'ICs/A/TMP9999.PDF', 'ICs/B/TMP9999.pdf', 'ICs/TMP9999.PDF', 'ICs/MATCH.pdf',
              'ICs/TMP9999.txt', 'ICs/AB12.pdf', 'ICs/TMP8888.pdf']
     for name in names:
         path = root / name
@@ -157,7 +157,7 @@ with tempfile.TemporaryDirectory() as temporary:
         path.write_text('synthetic fixture', encoding='utf-8')
     (root / 'TMP9999-directory.PDF').mkdir()
     result = [path.relative_to(root).as_posix() for path in i2c.matching_datasheets(root, ['IC TMP-9999GF', 'AB12'])]
-    assert result == ['ICs/A/TMP9999.PDF', 'ICs/B/TMP9999.pdf', 'TMP9999.pdf'], result
+    assert result == ['ICs/TMP9999.PDF', 'TMP9999.pdf'], result
     assert i2c.matching_datasheets(root / 'absent', ['TMP9999']) == []
     assert i2c.matching_datasheets(root, ['TMP7777']) == []
     print(json.dumps(result))
@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory() as temporary:
   const result = spawnSync(process.env.AUTOCHECK_PYTHON, ['-c', script, fileURLToPath(new URL('browser_bridge.py', publicRoot))], { encoding: 'utf8' });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout), ['ICs/A/TMP9999.PDF', 'ICs/B/TMP9999.pdf', 'TMP9999.pdf']);
+  assert.deepEqual(JSON.parse(result.stdout), ['ICs/TMP9999.PDF', 'TMP9999.pdf']);
 });
 
 test('Public engine manifest includes only original Python source and safe config', async () => {
@@ -219,11 +219,15 @@ await micropip.install(['emfs:' + str(p) for p in Path('/test-wheels').glob('*.w
   assert.ok(library.result.entries.length > 20);
   assert.deepEqual(library.result.errors, []);
   const synthetic = ['pstxnet.dat', 'pstxprt.dat', 'pstchip.dat'].map(name => file('Paper/set/' + name, "PART_NAME\nU97 'PAPER':;"));
-  const classified = await bridge.dispatch('classify', { files: [...synthetic, file('Paper/i2c_map_declared_2.csv'), file('Paper/i2c_map_declared_1.csv')] });
+  const declarations = [file('Z-group/i2c_map_declared_02.csv'), file('a-group/i2c_map_declared_01.csv')];
+  const classified = await bridge.dispatch('classify', { files: [...synthetic, ...declarations] });
   assert.equal(classified.type, 'result', classified.message);
   assert.equal(classified.result.selected.pstxprt, 'Paper/set/pstxprt.dat');
   assert.equal(classified.result.reasons.pstxprt, '1 顆零件');
-  assert.equal(classified.result.selected.i2c_declared, 'Paper/i2c_map_declared_1.csv');
+  assert.equal(classified.result.selected.i2c_declared, declarations[1].path);
+  const reversed = await bridge.dispatch('classify', { files: [...synthetic, ...declarations.toReversed()] });
+  assert.equal(reversed.type, 'result', reversed.message);
+  assert.equal(reversed.result.selected.i2c_declared, declarations[1].path);
   const invalidLibrary = await bridge.dispatch('library', { yaml: 'devices: [bad]' });
   assert.ok(invalidLibrary.result.errors.length);
   const circular = await bridge.dispatch('library', { yaml: 'devices: &a [*a]' });
@@ -463,8 +467,8 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
   });
   assert.equal(tracker.type, 'result', tracker.message);
   assert.equal(artifacts.get('xlsx').name, 'AutoCheck_tracker_EVT_vs_DVT.xlsx');
-  const taipeiDay = python.runPython("import datetime\ndatetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y%m%d')");
-  assert.equal(tracker.result.name, 'AutoCheck_tracker_EVT_vs_DVT_回覆_' + taipeiDay + '.xlsx');
+  const localDay = python.runPython("import datetime\ndatetime.datetime.now().strftime('%Y%m%d')");
+  assert.equal(tracker.result.name, 'AutoCheck_tracker_EVT_vs_DVT_回覆_' + localDay + '.xlsx');
   python.FS.writeFile('original-tracker.xlsx', new Uint8Array(artifacts.get('xlsx').bytes));
   python.FS.writeFile('/fixture/replied.xlsx', new Uint8Array(tracker.result.bytes));
   // Columns are found by header name: the 2026-10-27 layout inserted 父項 after 狀態, which moved every later column.
@@ -534,15 +538,47 @@ w.save('/fixture/agile-reordered.xlsx')
   const ambiguous = await bridge.dispatch('run', { a: [...a, file('other/pstchip.dat')], b, options: {} });
   assert.match(ambiguous.message, /多個 pstchip/);
   const pdfRun = contents => bridge.dispatch('run', { a, b: [...b.slice(0, -1), file('DVT/schematic.pdf', contents)], aLabel: 'EVT', bLabel: 'DVT', options: {} });
+  // Exercise the same reusable synthetic board through the real worker, including both custom libraries.
+  python.FS.writeFile('/fixture/parity_board.py', await readFile(new URL('./fixtures/parity_board.py', import.meta.url)));
+  python.FS.writeFile('/fixture/control-page.dsn', await readFile(new URL('./fixtures/control-page.dsn', import.meta.url)));
+  python.runPython("import runpy\nmake_board = runpy.run_path('/fixture/parity_board.py')['write_board']\nfor side in 'AB': make_board(Path('/fixture/parity') / side, side)");
+  const parityFiles = side => {
+    const directory = '/fixture/parity/' + side;
+    return python.FS.readdir(directory).filter(name => !name.startsWith('.')).map(name => ({
+      path: side + '/' + name, bytes: python.FS.readFile(directory + '/' + name).slice().buffer,
+    }));
+  };
+  const checked = await bridge.dispatch('single', { b: parityFiles('B'), bLabel: 'B', options: {} });
+  assert.equal(checked.type, 'result', checked.message);
+  assert.deepEqual([checked.result.findings.length, checked.result.rows.length], [57, 57]);
+  const parity = { a: parityFiles('A'), b: parityFiles('B'), aLabel: 'EVT', bLabel: 'DVT' };
+  const original = await bridge.dispatch('run', { ...parity, options: {} });
+  assert.equal(original.type, 'result', original.message);
+  assert.deepEqual([original.result.findings.length, original.result.rows.length], [122, 122]);
+  const rowKey = original.result.rows[0].key;
+  const reused = await bridge.dispatch('run', { ...parity, replies: { [rowKey]: { disp: '修改', owner: '測試組', target_rev: 'R3', note: '=1+1', filled: '2026-11-29' } }, options: {
+    library: 'devices: [{name: ZZ9000GF, mpn: ZZ9000GF, fixed: 72}]',
+    powerLibrary: file('power.yaml', 'loads: [{name: Test load, mpn: QA_GPIO_DRIVER, pins: [{pin: VDD, v: 2.7}]}]'),
+  } });
+  assert.equal(reused.type, 'result', reused.message);
+  assert.deepEqual(reused.result.powerTree.rails.P3V3.vcands.map(item => item.v), [3.3, 2.7]);
+  assert.equal(reused.result.i2cMap.devices.U5.addr, 0x48);
+  assert.match(reused.result.i2cMap.devices.U5.addr_note, /未驗證/);
+  python.FS.writeFile('/fixture/rerun.xlsx', new Uint8Array(reused.result.artifacts.find(a => a.key === 'xlsx').bytes));
+  assert.equal(python.runPython("w = load_workbook('/fixture/rerun.xlsx')\ns = w['追蹤表']\nh = [c.value for c in s[1]]\nr, = [r for r in list(s.rows)[1:] if r[h.index('備註')].value == '=1+1']\nassert r[h.index('備註')].data_type == 's'\nassert [r[h.index(k)].value for k in ['處置','負責人','預計版次','填寫日期']] == ['修改','測試組','R3','2026-11-29']\nTrue"), true);
   const wrongFile = await pdfRun('invalid PDF');
   assert.equal(wrongFile.type, 'error');
   assert.match(wrongFile.message, /B 版.*schematic\.pdf.*重新匯出 PDF/);
   const brokenPdf = await pdfRun('%PDF-1.7\ntruncated');
-  assert.equal(brokenPdf.type, 'result', brokenPdf.message);
-  assert.equal(brokenPdf.result.partial, true);
-  assert.ok(brokenPdf.result.warnings.some(warning => /B 版電路圖 PDF（schematic\.pdf）無法標註：.*其他報表照常產生/.test(warning)));
-  assert.ok(brokenPdf.result.artifacts.some(artifact => artifact.key === 'xlsx'));
-  assert.ok(!brokenPdf.result.artifacts.some(artifact => artifact.key === 'schematic'));
+  assert.equal(brokenPdf.type, 'error');
+  assert.match(brokenPdf.message, /B 版.*schematic\.pdf.*重新匯出 PDF/);
+  python.runPython("from pypdf import PdfWriter\nfrom pypdf.generic import NameObject, FloatObject\nw = PdfWriter()\nw.add_blank_page(width=300, height=400)[NameObject('/UserUnit')] = FloatObject(1e308)\nw.write('/fixture/extreme.pdf')");
+  const partial = await bridge.dispatch('run', { a, b: [...b.slice(0, -1), { path: 'DVT/schematic.pdf', bytes: python.FS.readFile('/fixture/extreme.pdf').slice().buffer }], aLabel: 'EVT', bLabel: 'DVT', options: {} });
+  assert.equal(partial.type, 'result', partial.message);
+  assert.equal(partial.result.partial, true);
+  assert.ok(partial.result.warnings.some(warning => /B 版電路圖 PDF（schematic\.pdf）無法標註：.*其他報表照常產生/.test(warning)));
+  assert.ok(partial.result.artifacts.some(artifact => artifact.key === 'xlsx'));
+  assert.ok(!partial.result.artifacts.some(artifact => artifact.key === 'schematic'));
   assert.ok(bridge.messages.some(message => message.type === 'progress'));
   assert.deepEqual(python.FS.readdir('/work'), ['.', '..']);
 

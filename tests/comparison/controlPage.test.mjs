@@ -125,7 +125,7 @@ for (const compact of [false, true]) {
       assert.deepEqual(links.map(link => link.props.href), ["blob:synthetic#page=2", "blob:synthetic#page=3"]);
       assert.match(links[0].props.title, /net 名已框/);
       assert.match(links[1].props.title, /只定位到這一頁，圖上沒有框/);
-      assert.match(description(root), /只列在表裡：已由其他規則報告/);
+      assert.doesNotMatch(description(root), /只列在表裡：已由其他規則報告/);
       const review = root.root.findAll(node => node.type === "stub" && node.props["aria-label"]?.startsWith("審查 "));
       assert.deepEqual(review.map(button => button.props["aria-label"]), ["審查 CARD_RST", "審查 CARD_RST_N"]);
       await act(async () => review[0].props.onClick());

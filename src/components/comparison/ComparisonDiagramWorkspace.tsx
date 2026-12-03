@@ -19,6 +19,7 @@ export default function ComparisonDiagramWorkspace(props: DiagramEditorProps) {
   }, [props.initialSource, props.session]);
   const [engine, setEngine] = useState<"drawio" | "quick">(() => props.initialSource && !generated ? "quick" : "drawio");
   const [converted, setConverted] = useState<DrawioDocument>();
+  const [quickSource, setQuickSource] = useState<{ sessionId: string; source: NonNullable<typeof props.initialSource> }>();
   const [consumedSource, setConsumedSource] = useState<typeof props.initialSource>();
   // A new source navigation takes priority over the previously selected editor.
   const incoming = props.initialSource && props.initialSource !== consumedSource;
@@ -27,9 +28,25 @@ export default function ComparisonDiagramWorkspace(props: DiagramEditorProps) {
     setConverted({ ...createBlankDrawioDocument(document.title), xml: diagramToDrawioXml(document) });
     setEngine("drawio");
   };
-  const consume = () => { if (incoming) setEngine(generated ? "drawio" : "quick"); setConsumedSource(props.initialSource); props.onSourceConsumed?.(); };
+  const consume = () => {
+    setConsumedSource(props.initialSource);
+    props.onSourceConsumed?.();
+  };
+  const keepSourceForQuickEditor = () => {
+    if (incoming && props.initialSource && props.session) {
+      setQuickSource({ sessionId: props.session.id, source: props.initialSource });
+      consume();
+    }
+  };
+  const pendingQuickSource = quickSource?.sessionId === props.session?.id ? quickSource?.source : undefined;
   return <div className="comparison-diagram-workspace">
     {selected === "quick" && <div className="diagram-engine-tools"><span>快速繪圖</span><Button variant="outline" onClick={() => { setEngine("drawio"); setConsumedSource(props.initialSource); }}>DRAWIO 完整圖形庫</Button></div>}
-    {selected === "drawio" ? <DrawioDiagramEditor key={props.accountId} accountId={props.accountId} canEdit={props.canEdit} capturePersistence={props.capturePersistence} initialDocument={incoming ? generated : converted} onInitialConsumed={() => { if (incoming) consume(); setConverted(undefined); }} onQuickEditor={() => { setEngine("quick"); setConsumedSource(props.initialSource); }} /> : <ComparisonDiagramEditor {...props} onSourceConsumed={consume} onOpenDrawio={openNative} />}
+    {selected === "drawio" ? <DrawioDiagramEditor key={props.accountId} accountId={props.accountId} canEdit={props.canEdit}
+      capturePersistence={props.capturePersistence} initialDocument={incoming ? generated : converted}
+      onInitialConsumed={() => { keepSourceForQuickEditor(); setEngine("drawio"); setConverted(undefined); }}
+      onQuickEditor={() => { keepSourceForQuickEditor(); setEngine("quick"); }} />
+      : <ComparisonDiagramEditor {...props} initialSource={props.initialSource ?? pendingQuickSource}
+        onSourceConsumed={() => { setQuickSource(undefined); if (incoming) { setEngine("quick"); consume(); } }}
+        onOpenDrawio={openNative} />}
   </div>;
 }

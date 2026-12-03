@@ -111,7 +111,7 @@ export function missingSchematicNote(data: ControlSignalResult, hasAnnotated: bo
 }
 
 export function missingControlNote(check?: EngineCheck): string {
-  if (!check) return "這份結果沒有記錄控制訊號的計算狀態；重新執行一次可以得到";
+  if (!check) return "這份結果沒有記錄控制訊號的計算狀態，無法確認當時是否執行。";
   if (check.status === "disabled") return "規則設定把 CTRL_PULL 關掉了。請在設定中啟用這條規則，再執行檢查。";
   if (check.status === "failed") return `這次計算失敗：${check.reason}`;
   return "這次已執行 CTRL_PULL，結果中沒有控制訊號表。";

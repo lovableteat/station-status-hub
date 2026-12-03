@@ -4,9 +4,16 @@ import type { ReviewReply, TrackRow } from "./types";
 export const comparisonTabs = ["compare", "review", "power", "i2c", "control", "library", "diagram"] as const;
 export type ComparisonTab = typeof comparisonTabs[number];
 export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", rule: "compareRule", page: "comparePage", disposition: "compareDisposition", key: "compareKey", group: "compareGroup" } as const;
+export type ReviewMode = "side" | "batch" | "list";
+export const readReviewMode = (params: URLSearchParams): ReviewMode => {
+  const mode = params.get("compareReviewMode");
+  return mode === "batch" || mode === "list" ? mode : "side";
+};
+const batchParam = (key: string) => key.replace(/^compare/, "compareBatch");
+const batchActive = (params: URLSearchParams) => params.get("comparisonTab") === "review" && readReviewMode(params) === "batch";
 export type FilterKey = keyof typeof filterKeys;
 export type ComparisonFilters = Record<FilterKey, string> & { tab: ComparisonTab };
-export const statusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增問題", EXISTING: "既有問題", CHANGE: "改版差異", none: "舊網址的狀態條件沒有交集" });
+export const statusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增問題", EXISTING: "既有問題", CHANGE: "改版差異", none: "未選取任何狀態" });
 export const severityOptions = ["ERROR", "WARN", "INFO"];
 const statusOptions = ["NEW", "EXISTING", "CHANGE"];
 const reviewSearch = "compareReviewSearch";
@@ -14,6 +21,7 @@ const legacyRevision = "compareRevisionStatus";
 const replyOnly = ["key", "group", "owner", "disposition"] as const;
 const isFillState = (value: string | null) => value === "unfilled" || value === "filled";
 const multi = (value: string | null, options: string[]) => {
+  if (value === "none") return "none";
   const values = value?.split(",") ?? [];
   return values.length && values.every(item => options.includes(item)) ? [...new Set(values)].join(",") : "all";
 };
@@ -33,6 +41,14 @@ export function runToken(id: string): string {
 
 export function readComparisonFilters(search: string): ComparisonFilters {
   const params = new URLSearchParams(search);
+  if (batchActive(params)) {
+    const scoped = new URLSearchParams({ comparisonTab: "review" });
+    for (const param of Object.values(filterKeys)) {
+      const value = params.get(batchParam(param));
+      if (value !== null) scoped.set(param, value);
+    }
+    return readComparisonFilters(scoped.toString());
+  }
   const requested = params.get("comparisonTab") as ComparisonTab;
   let tab = comparisonTabs.includes(requested) ? requested : "compare";
   const oldStatus = params.get(filterKeys.status);
@@ -73,6 +89,12 @@ function migrateReviewSearch(params: URLSearchParams, tab: ComparisonTab) {
 export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: string) {
   // Migrate both legacy controls together before editing either one or changing tabs.
   const params = url.searchParams;
+  if (batchActive(params) && key !== "tab") {
+    const param = batchParam(filterKeys[key]);
+    if (value && (value !== "all" || ["status", "severity", "query"].includes(key))) params.set(param, value);
+    else params.delete(param);
+    return;
+  }
   const current = readComparisonFilters(url.search);
   migrateReviewSearch(params, current.tab);
   if (isFillState(params.get(filterKeys.status)) || params.has(legacyRevision)) {
@@ -99,6 +121,11 @@ export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: s
 }
 
 export function clearComparisonFilters(url: URL) {
+  if (batchActive(url.searchParams)) {
+    for (const param of Object.values(filterKeys)) url.searchParams.delete(batchParam(param));
+    url.searchParams.set(batchParam(filterKeys.severity), "all");
+    return;
+  }
   const { tab } = readComparisonFilters(url.search);
   migrateReviewSearch(url.searchParams, tab);
   for (const param of Object.values(filterKeys)) {
@@ -142,7 +169,7 @@ export function filterFindings(rows: Finding[], filters: ComparisonFilters, name
   return rows.filter(row => matchesRow(row, filters) && matchesQuery(row, query, names, [row.id]));
 }
 
-export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters, names?: Record<string, string>): TrackRow[] {
+export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters): TrackRow[] {
   const query = filters.query.trim().toLocaleLowerCase();
   return rows.filter(row => {
     if ((filters.key && row.key !== filters.key) || (filters.group && row.gid !== filters.group) || !matchesRow(row, filters)) return false;
@@ -152,6 +179,7 @@ export function filterTrackingRows(rows: TrackRow[], replies: Record<string, Rev
     if (!["all", "filled", "unfilled"].includes(filters.disposition) && filters.disposition !== disp) return false;
     if (filters.owner === "unassigned" && reply?.owner) return false;
     if (!["all", "unassigned"].includes(filters.owner) && reply?.owner !== filters.owner) return false;
-    return matchesQuery(row, query, names, [row.gid, disp, reply?.owner, reply?.note, reply?.target_rev]);
+    return !query || [row.refdes.join(", "), row.nets.join(", "), row.rule, reply?.owner, row.title, row.key]
+      .join(" ").toLocaleLowerCase().includes(query);
   });
 }

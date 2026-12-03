@@ -202,7 +202,7 @@ test("restored results start with sources collapsed while new comparisons keep i
   assert.match(inputs, /readDroppedFiles\(event\.dataTransfer\)/);
   assert.match(inputs, /不會跳確認視窗/);
   const datasheets = await readFile(new URL("../../src/components/comparison/DatasheetFiles.tsx", import.meta.url), "utf8");
-  assert.match(datasheets, /readDroppedFiles\(event\.dataTransfer\)\.files/);
+  assert.match(datasheets, /droppedDatasheets\(event\.dataTransfer\)/);
   assert.doesNotMatch(source, /<p key=\{index\}><Badge/);
 });
 
@@ -227,7 +227,7 @@ test("the input page reads as a checklist: one tool row, numbered steps and a pi
   // Title, tabs and tools share one bar on desktop; the engine badge moved in with the other tools.
   const topbar = workspace.slice(workspace.indexOf('className="comparison-topbar"'), workspace.indexOf("{compact && <MobileToolsSheet"));
   assert.match(topbar, /className="comparison-page-header"[\s\S]*className="comparison-workspace-nav"/);
-  assert.match(topbar, /<EngineSettingsControl settings=\{engine\} onChange=\{changeEngine\} disabled=\{busy\} \/>/);
+  assert.match(topbar, /<EngineSettingsControl settings=\{engine\} canRecordFailures=\{canRecordFailures\} onChange=\{changeEngine\} disabled=\{busy\}[^>]*\/>/);
   assert.match(css, /@media \(min-width: 1024px\) \{\s*\.comparison-topbar \{ display: flex;/);
   assert.match(css, /\.comparison-topbar > \.comparison-page-header, \.comparison-topbar > \.comparison-page-header > header \{ display: contents; \}/);
   // The mode switch no longer takes its own row above the name field.

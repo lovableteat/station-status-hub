@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { build } from "vite";
-import { exportBackup } from "../../src/components/comparison/backup.ts";
+import { jsPDF } from "jspdf";
+import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
 import { comparisonNames } from "../../src/components/comparison/files.ts";
 import { reviewSession, shortKey } from "./fixtures/controlReview.mjs";
 
@@ -21,20 +23,21 @@ before(async () => {
   const bundle = await build({
     configFile: false, publicDir: false, logLevel: "error",
     resolve: { alias: [
-      ...["@/integrations/supabase/client", "@/components/auth/UserContext", "@/hooks/usePermissions"].map(find => ({ find, replacement: mock })),
+      { find: "@/hooks/usePermissions", replacement: path.resolve("tests/comparison/fixtures/comparisonPermissions.ts") },
+      ...["@/integrations/supabase/client", "@/components/auth/UserContext"].map(find => ({ find, replacement: mock })),
       { find: "@", replacement: path.resolve("src") },
     ] },
     build: { target: "esnext", write: false, minify: false, rollupOptions: { input: path.resolve("tests/support/comparisonFailureFixture.jsx") } },
   });
-  let entry, css;
+  let entry, styles = "";
   for (const asset of bundle.output) {
     if (asset.isEntry) entry = asset.fileName;
-    if (asset.fileName.endsWith(".css")) css = asset.fileName;
-    assets.set("/" + asset.fileName, { contentType: asset.type === "chunk" ? "text/javascript" : asset.fileName.endsWith(".css") ? "text/css" : "application/octet-stream",
+    if (asset.fileName.endsWith(".css")) styles += '<link rel="stylesheet" href="/' + asset.fileName + '">';
+    assets.set("/" + asset.fileName, { contentType: asset.type === "chunk" || asset.fileName.endsWith(".mjs") ? "text/javascript" : asset.fileName.endsWith(".css") ? "text/css" : "application/octet-stream",
       body: asset.type === "chunk" ? asset.code : asset.source });
   }
   assets.set("/comparison/engine/manifest.json", { contentType: "application/json", body: await readFile("public/comparison/engine/manifest.json") });
-  assets.set("/", { contentType: "text/html", body: '<!doctype html><html lang="zh-Hant" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><link rel="stylesheet" href="/' + css + '"></head><body><div id="root"></div><script type="module" src="/' + entry + '"></script></body></html>' });
+  assets.set("/", { contentType: "text/html", body: '<!doctype html><html lang="zh-Hant" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">' + styles + '</head><body><div id="root"></div><script type="module" src="/' + entry + '"></script></body></html>' });
   browser = await chromium.launch({ channel: "chrome" });
 });
 after(async () => browser?.close());
@@ -80,7 +83,7 @@ async function nativeRequest(type, fields, payload) {
   return JSON.parse((await job).stdout);
 }
 
-async function openBoard(t, mode = "browser", width = 1440, native = false) {
+async function openBoard(t, mode = "browser", width = 1440, native = false, feedback = true) {
   const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: "block" });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -97,8 +100,11 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
     }
     assert.ok(["single", "run"].includes(type), "unexpected engine job " + type);
     requests.push({ type, a: paths(payload.a), b: paths(payload.b) });
+    if (controls.failure) throw new Error("pstxprt.dat 解析失敗");
     const entry = boardSnapshot(controls.partial ? "Partial" : "BoardX", type === "single");
     const result = entry.result;
+    if (controls.gpio) result.ctrlPull.tables.gpio = controls.gpio;
+    if (controls.overLimit) result.syntheticOversize = true;
     result.meta.a.label = payload.aLabel;
     result.meta.b.label = payload.bLabel;
     result.ctrlPull.label = payload.bLabel;
@@ -108,7 +114,8 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
     return result;
   };
   await page.exposeFunction("fixtureRequest", (type, payload) => reply(type, payload, false));
-  await page.addInitScript(({ mode, origin }) => {
+  await page.addInitScript(({ mode, origin, feedback }) => {
+    sessionStorage.setItem("fixtureFeedback", String(feedback));
     localStorage.setItem("comparison.engine.v1", JSON.stringify({ mode, url: origin, token: "" }));
     const nativeWorker = window.Worker;
     window.Worker = class {
@@ -118,11 +125,16 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
         try {
           const result = await window.fixtureRequest(type, payload);
           for (const file of result.artifacts ?? []) file.bytes = Uint8Array.from(file.bytes).buffer;
+          if (result.syntheticOversize) {
+            delete result.syntheticOversize;
+            const bytes = new ArrayBuffer(1024 * 1024);
+            result.artifacts = Array.from({ length: 257 }, (_, i) => ({ key: "r" + i, name: i + ".txt", mime: "text/plain", bytes }));
+          }
           this.onmessage({ data: { id, type: "result", result } });
         } catch (error) { this.onmessage({ data: { id, type: "error", message: error.message } }); }
       }
     };
-  }, { mode, origin });
+  }, { mode, origin, feedback });
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === origin && assets.has(url.pathname)) return route.fulfill(assets.get(url.pathname));
@@ -148,6 +160,7 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
   });
   await page.goto(origin + "/?workspace=comparison");
   await page.getByTestId("comparison-run").waitFor();
+  assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, width === 390 ? 844 : 900]);
   t.after(() => { assert.deepEqual(unexpected, []); assert.deepEqual(pageErrors, []); });
   const run = page.getByTestId("comparison-run");
   const nav = label => page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
@@ -160,8 +173,19 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
     await settled();
   };
   const choose = async label => {
-    await page.getByRole("combobox", { name: "已儲存的比對" }).click();
-    await page.getByRole("option", { name: new RegExp(label) }).click();
+    const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+    await picker.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    const option = page.getByRole("option", { name: new RegExp(label) });
+    if (width === 390) await picker.tap(); else await picker.click();
+    try {
+      if (width === 390) await option.tap(); else await option.click();
+    } catch (error) {
+      const hit = await option.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return { box: rect.toJSON(), viewport: [innerWidth, innerHeight], hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.tagName };
+      });
+      throw new Error("Result picker hit test " + JSON.stringify(hit), { cause: error });
+    }
   };
   const snapshots = () => page.evaluate(async () => {
     const db = await new Promise(resolve => { const open = indexedDB.open("work-platform:comparison:v1"); open.onsuccess = () => resolve(open.result); });
@@ -174,7 +198,7 @@ async function openBoard(t, mode = "browser", width = 1440, native = false) {
           const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", file.bytes));
           reports.push([file.key, file.name, Array.from(hash)]);
         }
-        snapshots.push({ id: entry.id, name: entry.projectName, partial: entry.result.partial, controls: entry.result.ctrlPull?.tables,
+        snapshots.push({ id: entry.id, name: entry.projectName, findings: entry.result.findings.length, partial: entry.result.partial, controls: entry.result.ctrlPull?.tables,
           keys: entry.result.rows.map(row => row.key), replies: entry.replies, history: entry.history, reports });
       }
       return snapshots;
@@ -383,6 +407,7 @@ test("native server start uses its classified BOM and PDF, then preserves a save
     const [original] = await ui.snapshots();
     await ui.page.locator(".comparison-source-settings > summary").click();
     const pdf = await readFile("tests/comparison/fixtures/B/schematic.pdf");
+    const { stdout: extreme } = await execute(process.env.AUTOCHECK_PYTHON, ["-c", "import sys,io,base64; sys.path.insert(0, 'server'); import runpy; scale=runpy.run_path('server/tests/test_api.py')['scaled_schematic']; print(base64.b64encode(scale(open('tests/comparison/fixtures/B/schematic.pdf','rb').read(), 1e308)).decode())"]);
     async function inputs(side, invalid = "") {
       const list = [];
       for (const name of [...roles.map(role => role + ".dat"), "bom.csv"]) {
@@ -390,7 +415,7 @@ test("native server start uses its classified BOM and PDF, then preserves a save
         list.push(upload(name, data));
       }
       list.push(upload("notes.txt", "Paper assembly notes"), upload("extra.pdf", pdf),
-        upload("main_sch.pdf", invalid === "pdf" ? "%PDF-1.7\ntruncated" : pdf));
+        upload("main_sch.pdf", invalid === "pdf" ? "%PDF-1.7\ntruncated" : invalid === "scale" ? Buffer.from(extreme.trim(), "base64") : pdf));
       await ui.files(side, list);
     }
     await inputs("A"); await inputs("B", "net");
@@ -398,6 +423,10 @@ test("native server start uses its classified BOM and PDF, then preserves a save
     await ui.page.getByText(/B 版.*pstxprt.dat.*零/).first().waitFor();
     assert.deepEqual(await ui.snapshots(), [original]);
     await inputs("B", "pdf");
+    await ui.run.click(); await ui.settled();
+    await ui.page.getByText(/B 版電路圖 PDF.*重新匯出 PDF/).first().waitFor();
+    assert.deepEqual(await ui.snapshots(), [original]);
+    await inputs("B", "scale");
     await ui.run.click(); await ui.settled();
     const run = ui.requests.find(item => item.type === "run");
     assert.ok(run);
@@ -413,3 +442,196 @@ test("native server start uses its classified BOM and PDF, then preserves a save
     assert.deepEqual(after.find(item => item.id === original.id), original);
     assert.match(await ui.page.locator(".comparison-notice").first().innerText(), /無法標註.*原有的「Pair」已保留/);
   });
+
+
+async function downloadSession(page, width) {
+  if (width === 390) await page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "匯出備份", exact: true }).click();
+  const file = await pending;
+  const bytes = await readFile(await file.path());
+  if (width === 390) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+  return { bytes, saved: await importBackup(new File([bytes], "board.autocheck.zip")) };
+}
+
+for (const width of [1440, 390]) {
+  test("replacing one DAT preserves the 122 rows, and single-board backup restores 57 rows at " + width,
+    { skip: !process.env.AUTOCHECK_PYTHON, timeout: 150000 }, async t => {
+      const folder = await mkdtemp(path.join(tmpdir(), "comparison-board-"));
+      await execute(process.env.AUTOCHECK_PYTHON, ["tests/comparison/fixtures/parity_board.py", folder]);
+      const ui = await openBoard(t, "server", width, true);
+      const { page } = ui;
+      for (const side of ["A", "B"]) await page.getByLabel("選取 " + side + " 版資料夾", { exact: true }).setInputFiles(path.join(folder, side));
+      await ui.run.click(); await ui.settled();
+      const [first] = await ui.snapshots();
+      assert.deepEqual([first.findings, first.keys.length], [122, 122]);
+      const sources = page.locator(".comparison-source-settings");
+      if (!(await sources.evaluate(el => el.open))) await sources.locator("summary").first().click();
+      const slot = page.locator('[data-slot="pstxprt"]').last();
+      const picker = page.waitForEvent("filechooser");
+      await slot.getByRole("button", { name: /更換 B/ }).click();
+      await (await picker).setFiles(path.join(folder, "B", "pstxprt.dat"));
+      await ui.run.click(); await ui.settled();
+      assert.equal(ui.requests.filter(job => job.type === "run").length, 2);
+      const [second] = await ui.snapshots();
+      assert.deepEqual(second.keys, first.keys);
+      await page.getByRole("button", { name: "新比對", exact: true }).click();
+      await page.getByRole("button", { name: "單板檢查", exact: true }).click();
+      await page.getByLabel("選取 B 版資料夾", { exact: true }).setInputFiles(path.join(folder, "B"));
+      await ui.run.click(); await ui.settled();
+      const { saved } = await downloadSession(page, width);
+      assert.deepEqual([saved.result.findings.length, saved.result.rows.length], [57, 57]);
+      await ui.importSession(saved);
+      const restored = (await ui.snapshots()).find(item => item.name !== saved.projectName && item.findings === 57);
+      assert.deepEqual(restored.keys, saved.result.rows.map(row => row.key));
+    });
+
+  test("long engine cells survive save, reopen, export, isolated storage clear and import at " + width, { skip: !process.env.AUTOCHECK_PYTHON }, async t => {
+    const ui = await openBoard(t, "browser", width);
+    const table = await execute(process.env.AUTOCHECK_PYTHON, ["tests/comparison/fixtures/parity_board.py", "--long-gpio"], { maxBuffer: 4 * 1024 * 1024 });
+    const gpio = JSON.parse(table.stdout).map(row => ({ ...row, _key: "", _status: "" }));
+    assert.deepEqual(gpio.map(row => row["node 內 net"].length), [25000, 1000001]);
+    ui.controls.gpio = gpio;
+    await ui.files("A", trio("LongA")); await ui.files("B", trio("LongB")); await ui.settled();
+    await ui.run.click(); await ui.settled();
+    await ui.page.reload(); await ui.settled();
+    const { bytes, saved } = await downloadSession(ui.page, width);
+    assert.deepEqual(saved.result.ctrlPull.tables.gpio, gpio);
+    await ui.page.evaluate(async () => {
+      const db = await new Promise(resolve => { const request = indexedDB.open("work-platform:comparison:v1"); request.onsuccess = () => resolve(request.result); });
+      const tx = db.transaction("sessions", "readwrite");
+      tx.objectStore("sessions").clear();
+      await new Promise((ok, fail) => { tx.oncomplete = ok; tx.onerror = fail; });
+      db.close();
+    });
+    await ui.page.reload(); await ui.settled();
+    assert.equal((await ui.snapshots()).length, 0);
+    await ui.page.getByLabel("匯入 AutoCheck 備份").setInputFiles(upload("long.autocheck.zip", bytes));
+    await ui.page.getByRole("combobox", { name: "已儲存的比對" }).waitFor();
+    assert.deepEqual((await ui.snapshots())[0].controls, saved.result.ctrlPull.tables);
+  });
+
+  for (const feedback of [true, false]) test("processing notice agrees with offline feedback capture at " + width + " permission " + feedback, async t => {
+    const ui = await openBoard(t, "browser", width, false, feedback);
+    if (width === 390) await ui.page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
+    await ui.page.getByTitle("選擇比對在哪裡處理").click();
+    const dialog = ui.page.getByRole("dialog", { name: "比對在哪裡處理" });
+    assert.match(await dialog.innerText(), /檔名及可取得的相關內容預覽送到本站「意見收集」後台/);
+    assert.match(await dialog.innerText(), feedback ? /目前帳號會送出/ : /只顯示在本機/);
+    await dialog.getByRole("button", { name: "取消" }).click();
+    if (width === 390) await ui.page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+    await ui.files("A", trio("SampleA")); await ui.files("B", trio("SampleB")); await ui.settled();
+    ui.controls.failure = true;
+    await ui.run.click(); await ui.settled();
+    await ui.page.getByText(/pstxprt.dat 解析失敗/).first().waitFor();
+    if (feedback) await ui.page.waitForFunction(() => window.__failureQA.rows.some(row => row.is_submitted));
+    const rows = await ui.page.evaluate(() => window.__failureQA.rows);
+    assert.equal(rows.length, feedback ? 1 : 0);
+    if (feedback) {
+      assert.match(rows[0].description, /pstxprt\.dat/);
+      for (const label of ["SampleA", "SampleB"]) assert.ok(rows[0].description.includes(label + "-pstxprt"));
+    }
+  });
+}
+
+
+for (const width of [1440, 390]) test("direct entry selects a usable session and RefDes opens physical page 10001 at " + width, async t => {
+  const ui = await openBoard(t, "browser", width);
+  const { page } = ui;
+  const charts = boardSnapshot("Chart board", false), newest = boardSnapshot("One board");
+  charts.result.meta.generated = "2026-11-28";
+  newest.result.meta.generated = "2026-11-29";
+  const doc = new jsPDF();
+  for (let i = 1; i < 10001; i++) doc.addPage();
+  doc.text("U10001", 20, 20);
+  charts.result.artifacts = [{ key: "schematic_a", name: "long.pdf", mime: "application/pdf", bytes: doc.output("arraybuffer") }];
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100"><a href="long.pdf#page=10001"><text y="30">U10001</text></a><a href="long.pdf#page=10002"><text y="60">U10002</text></a></svg>';
+  for (const key of ["ptree_html_a", "i2c_html_a"]) charts.result.artifacts.push({ key, name: key + ".html", mime: "text/html", bytes: new TextEncoder().encode(svg).buffer });
+  await ui.importSession(charts);
+  await ui.importSession(newest);
+  for (const tab of ["review", "power", "i2c"]) {
+    await page.goto(origin + "/?workspace=comparison&comparisonTab=" + tab);
+    const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+    await picker.getByText(/Chart board/).waitFor();
+    if (tab === "review") {
+      await page.getByRole("button", { name: "批次填寫", exact: true }).click();
+      await page.getByText(/這次比對沒有 B 版標註線路圖/).waitFor();
+    } else {
+      const link = page.getByRole("link", { name: "查看線路圖第 10001 頁" });
+      await link.waitFor();
+      assert.equal(await page.getByRole("link", { name: "查看線路圖第 10002 頁" }).count(), 0);
+      const pending = page.context().waitForEvent("page");
+      await link.click();
+      const popup = await pending;
+      await popup.waitForURL(/#page=10001$/, { waitUntil: "commit" });
+      await popup.close();
+    }
+    await ui.choose("One board");
+    await page.reload();
+    await picker.getByText(/One board/).waitFor();
+  }
+});
+
+
+for (const width of [1440, 390]) test("annotation wording and named FitR destination at " + width, async t => {
+  const ui = await openBoard(t, "browser", width);
+  const item = reviewSession();
+  const doc = new jsPDF();
+  doc.text("Index", 20, 20); doc.addPage();
+  doc.text("CARD_RST", 25, 25); doc.text("J1", 50, 50); doc.rect(48, 43, 16, 12);
+  doc.internal.events.subscribe("putCatalog", () => {
+    const pageId = doc.internal.getPageInfo(2).objId;
+    doc.internal.write("/Dests << /item0 [" + pageId + " 0 R /FitR 80 600 180 720] >>");
+  });
+  item.result.artifacts = [
+    { key: "schematic", name: "named.pdf", mime: "application/pdf", bytes: doc.output("arraybuffer") },
+    { key: "annotations", name: "annotations.json", mime: "application/json", bytes: new TextEncoder().encode(JSON.stringify({ rows: {
+      [shortKey]: { pdf_page: 2, boxed: true, found: ["J1"] },
+      [item.result.rows[1].key]: { pdf_page: 2 },
+    } })).buffer },
+  ];
+  await ui.importSession(item);
+  for (const [index, phrase] of [[0, "已框選相關零件 J1"], [1, "標框狀態未知"]]) {
+    const net = item.result.rows[index].nets[0];
+    await ui.nav("控制訊號");
+    const note = await ui.page.getByRole("link", { name: "看圖 " + net, exact: true }).getAttribute("title");
+    assert.ok(note.includes(phrase)); assert.ok(!note.includes("圖上找不到"));
+    await ui.page.getByRole("button", { name: "審查 " + net, exact: true }).click();
+    const info = ui.page.locator(".comparison-review-info");
+    await info.getByText(new RegExp(phrase)).first().waitFor();
+    const pane = ui.page.locator('.comparison-pdf-pane[data-side="b"]');
+    await pane.getByText(new RegExp(phrase)).waitFor();
+    const canvas = pane.getByRole("img", { name: /第 2 頁（已顯示）/ });
+    await canvas.waitFor();
+    if (!index) {
+      await ui.page.waitForFunction(el => el.getBoundingClientRect().width > el.closest(".comparison-pdf-scroll").clientWidth * 1.5, await canvas.elementHandle());
+      assert.ok(await canvas.evaluate(el => el.closest(".comparison-pdf-scroll").scrollTop > 0));
+    }
+  }
+});
+
+
+test("an oversized run retains the previous saved result and explains the aggregate limit", async t => {
+  const ui = await openBoard(t);
+  await ui.importSession(boardSnapshot("Pair", false));
+  const before = await ui.snapshots();
+  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.files("A", trio("A")); await ui.files("B", trio("B")); await ui.settled();
+  ui.controls.overLimit = true;
+  await ui.run.click(); await ui.settled();
+  await ui.page.getByText(/這份結果無法完整保存.*256 MiB.*原有結果已保留/).first().waitFor();
+  assert.deepEqual(await ui.snapshots(), before);
+});
+
+test("review lists the exact unmatched legacy BOM key and its saved reply", async t => {
+  const ui = await openBoard(t);
+  const item = boardSnapshot("Unmatched BOM", false);
+  const legacy = "BOM_ALT_ORPHAN|";
+  const exact = legacy + "a".repeat(24);
+  item.result.rows = [exact, exact + "#2"].map(key => ({ ...item.result.rows[0], key, rule: "BOM_ALT_ORPHAN" }));
+  item.replies = { [legacy]: { disp: "修改", owner: "設計組", target_rev: "R2", note: "保留這筆舊回覆", filled: "2026-11-28" } };
+  await ui.importSession(item); await ui.nav("審查追蹤");
+  await ui.page.getByText("這幾筆舊回覆沒有對到列（1 筆）", { exact: true }).waitFor();
+  assert.match(await ui.page.locator(".comparison-notice li").innerText(), /BOM_ALT_ORPHAN\|.*保留這筆舊回覆/);
+  assert.deepEqual((await ui.snapshots())[0].replies, item.replies);
+});

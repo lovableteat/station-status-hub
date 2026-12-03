@@ -1,3 +1,4 @@
+import { withRelativePath } from "../../lib/droppedFiles.ts";
 import { filePath, isSafeRelativePath } from "./files.ts";
 
 const MiB = 1024 * 1024;
@@ -122,4 +123,28 @@ export function mergeDatasheetFiles(previous: readonly File[], incoming: readonl
   }
   if (!pdfCount) throw new Error(incoming.length ? `沒有找到 PDF，已略過 ${skipped} 份其他檔案。請選擇包含 Datasheet PDF 的資料夾或檔案` : "沒有選到 PDF。請選擇包含 Datasheet PDF 的資料夾或檔案");
   return { files, added, duplicates, skipped, totalBytes };
+}
+
+
+/** Take the entries during the drop event. Read only the immediate files of each chosen folder. */
+export function droppedDatasheets(data: DataTransfer): Promise<File[]> {
+  const entries = Array.from(data.items ?? []).filter(item => item.kind === "file").map(item => item.webkitGetAsEntry?.());
+  if (!entries.length || entries.some(entry => !entry)) return Promise.resolve(Array.from(data.files));
+  const file = (entry: FileSystemEntry) => new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail));
+  return (async () => {
+    const files: File[] = [];
+    for (const entry of entries) {
+      if (entry?.isFile) files.push(await file(entry));
+      if (!entry?.isDirectory) continue;
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail));
+        if (!batch.length) break;
+        for (const child of batch) {
+          if (child.isFile) files.push(withRelativePath(await file(child), entry.name + "/" + child.name));
+        }
+      }
+    }
+    return files;
+  })();
 }

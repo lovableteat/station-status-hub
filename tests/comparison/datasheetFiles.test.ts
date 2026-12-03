@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, DATASHEET_FILE_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "../../src/components/comparison/datasheetSelection.ts";
+import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, DATASHEET_FILE_LIMIT, droppedDatasheets, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "../../src/components/comparison/datasheetSelection.ts";
 
 function pdf(path: string, size = 32, lastModified = 100): File {
   return { name: path.split("/").at(-1), webkitRelativePath: path, size, lastModified, arrayBuffer: () => { throw new Error("Selection must not read file bytes"); } } as unknown as File;
 }
 
-test("folder selection collects nested PDFs, skips unrelated files and preserves paths and previous selections", () => {
+test("explicit file selection preserves nested paths, skips unrelated files and preserves paths and previous selections", () => {
   const old = pdf("previous/existing.pdf");
   const top = pdf("Datasheets/IC.PDF");
   const nested = pdf("Datasheets/vendor/IC.pdf");
@@ -117,4 +117,14 @@ test("adding and removing a namesake updates only ungenerated default names and 
   const replacement = selectDatasheets(both, [second]);
   assert.equal(replacement.activePath, b);
   assert.deepEqual(replacement.work, {});
+});
+
+
+test("a folder drop enumerates only its direct PDFs across reader batches", async () => {
+  const file = new File(["paper"], "AA1000.pdf");
+  const batches = [[{ isDirectory: true, name: "nested", createReader: () => assert.fail("nested folder was read") }],
+    [{ isFile: true, name: file.name, file: (ok: (value: File) => void) => ok(file) }], []];
+  const entry = { isDirectory: true, name: "Spec", createReader: () => ({ readEntries: (ok: (value: unknown[]) => void) => ok(batches.shift()!) }) };
+  const data = { items: [{ kind: "file", webkitGetAsEntry: () => entry }] } as unknown as DataTransfer;
+  assert.deepEqual((await droppedDatasheets(data)).map(item => item.webkitRelativePath), ["Spec/AA1000.pdf"]);
 });

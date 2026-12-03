@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { pushWorkspaceHistory, replaceWorkspaceHistory } from "@/lib/workspaceHistory";
-import { clearComparisonFilters, filterKeys, readComparisonFilters, runToken, writeComparisonFilter, type ComparisonFilters } from "./filters";
+import { clearComparisonFilters, filterKeys, readReviewMode, type ReviewMode, readComparisonFilters, runToken, writeComparisonFilter, type ComparisonFilters } from "./filters";
 
 export function useComparisonFilters() {
   const [filters, setFilters] = useState(() => readComparisonFilters(window.location.search));
@@ -18,6 +18,12 @@ export function useComparisonFilters() {
     writeComparisonFilter(url, key, value);
     commit(url, key === "tab");
   };
+  const changeReviewMode = (mode: ReviewMode) => {
+    const url = new URL(window.location.href);
+    if (mode === "side") url.searchParams.delete("compareReviewMode");
+    else url.searchParams.set("compareReviewMode", mode);
+    commit(url);
+  };
   const clear = () => {
     const url = new URL(window.location.href);
     clearComparisonFilters(url);
@@ -25,6 +31,7 @@ export function useComparisonFilters() {
   };
   const openReview = (kind: "group" | "key", value: string, run: string) => {
     const url = new URL(window.location.href);
+    url.searchParams.delete("compareReviewMode");
     writeComparisonFilter(url, "tab", "review");
     clearComparisonFilters(url);
     url.searchParams.delete(filterKeys.severity);
@@ -42,5 +49,5 @@ export function useComparisonFilters() {
     commit(url);
   };
   const runId = new URLSearchParams(window.location.search).get("compareRun");
-  return { filters, update, clear, openReview, selectRun, runId };
+  return { filters, update, clear, openReview, selectRun, runId, reviewMode: readReviewMode(new URLSearchParams(window.location.search)), changeReviewMode };
 }

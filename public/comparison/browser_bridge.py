@@ -6,11 +6,12 @@ import json
 import os
 import re
 from html import escape
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from contextlib import contextmanager
 
 import yaml
 
-from autocheck import review
+from autocheck import pipeline, review
 from autocheck.checks import i2c_map as i2c
 from autocheck.cli import write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
@@ -32,12 +33,14 @@ pdf_report._FONT.update(name='MSung-Light', bold='MSung-Light', cjk=True)
 
 
 def _folder_datasheets(folder, texts):
-    """Keep browser-selected subfolders and recognize PDF extension casing."""
+    """Uploads retain one selected directory name above each directly selected PDF."""
     if not folder.is_dir():
         return []
     norm = [i2c._norm(text) for text in texts]
+    entries = list(folder.iterdir())
+    candidates = [*entries, *(child for parent in entries if parent.is_dir() for child in parent.iterdir())]
     paths = sorted(
-        (path for path in folder.rglob('*') if path.is_file() and path.suffix.lower() == '.pdf'),
+        (path for path in candidates if path.is_file() and path.suffix.lower() == '.pdf'),
         key=lambda path: (path.relative_to(folder).as_posix().casefold(), path.relative_to(folder).as_posix()),
     )
     return [path for path in paths if len(stem := i2c._norm(path.stem)) >= 5
@@ -153,6 +156,11 @@ def _library(payload, root, *, for_comparison=False):
             name = item.get('name') if isinstance(item, dict) else None
             label = f"使用者位址庫第 {n} 筆（{name or '未命名'}）"
             err, warn = _check_entry(item)
+            if for_comparison and err == ['缺 src']:
+                # Validate every other field, including conversion by the lookup engine.
+                err, warn = _check_entry(dict(item, src='未提供出處'))
+                item = dict(item, verified=False)
+                warnings.append(f'{label}缺少出處，位址表未驗證。')
             if err:
                 reason = '、'.join(err)
                 if for_comparison:
@@ -172,7 +180,7 @@ def _library(payload, root, *, for_comparison=False):
             warnings.extend(warn)
         if not preview and not errors:
             # Only the job's temporary lookup file omits rejected rows. Keep the source YAML intact.
-            lookup = text if len(valid) == len(items) else yaml.safe_dump(dict(doc, devices=valid), allow_unicode=True, sort_keys=False)
+            lookup = text if valid == items else yaml.safe_dump(dict(doc, devices=valid), allow_unicode=True, sort_keys=False)
             path.write_text(lookup, encoding='utf-8')
             if candidate is not None and not errors:
                 signed = accept_entry(candidate, payload.get('signedBy'), path)
@@ -213,7 +221,7 @@ def _role(path):
 def _classify(root):
     # files_in sorts before classify_report, including the first i2c_declared CSV.
     folder = root / 'candidates'
-    paths = files_in(folder)
+    paths = sorted(files_in(folder), key=lambda path: PureWindowsPath(path.relative_to(folder)))
     found, why = classify_report(paths)
     # Desktop bom_hint scans the parent recursively. Only examine parents that
     # exist inside the supplied tree, including for a manually selected trio.
@@ -255,9 +263,30 @@ def _classified(paths, side):
             raise ValueError(f'{side} 版必要 netlist（{path.name}）是空檔，請重新匯出後比對')
     pdf = seen.get('pdf')
     if pdf:
-        with pdf.open('rb') as stream:
-            if stream.read(5) != b'%PDF-':
-                raise ValueError(f'{side} 版電路圖 PDF（{pdf.name}）檔頭無效，請從 OrCAD 重新匯出 PDF，或改選另一份。')
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+        try:
+            with pdf.open('rb') as stream:
+                if stream.read(5) != b'%PDF-':
+                    raise ValueError('檔頭無效')
+                stream.seek(max(0, pdf.stat().st_size - 4096))
+                if not stream.read().rstrip().endswith(b'%%EOF'):
+                    raise ValueError('檔案末端不完整')
+                stream.seek(0)
+                try:
+                    first = PdfReader(stream).pages[0]
+                    if first.get('/Type') != '/Page':
+                        raise ValueError('缺少可讀取的頁面')
+                except PdfReadError as error:
+                    # A valid page may contain a numeric UserUnit beyond pypdf's token limit.
+                    # Independently read that page; the annotation step reports unsupported geometry.
+                    if 'exceeds maximum allowed length' not in str(error):
+                        raise
+                    from pdfminer.pdfpage import PDFPage
+                    stream.seek(0)
+                    next(PDFPage.get_pages(stream, maxpages=1))
+        except Exception as error:
+            raise ValueError(f'{side} 版電路圖 PDF（{pdf.name}）讀不到有效頁面，請從 OrCAD 重新匯出 PDF，或改選另一份。') from error
     return seen
 
 
@@ -265,6 +294,24 @@ def _check_parsed_netlist(design, files, side):
     for role, records in (('pstxprt', design.parts), ('pstxnet', design.nets), ('pstchip', design.primitives)):
         if not records:
             raise ValueError(f'{side} 版必要 netlist（{files[role].name}）解析為零筆，請確認檔案後重新匯出')
+
+
+@contextmanager
+def _validated_designs(sides):
+    """Validate the design produced by the engine's parser before it enters any check."""
+    original = pipeline.build_design
+
+    def build(label, files, cfg):
+        design, warnings = original(label, files, cfg)
+        _check_parsed_netlist(design, files, sides[label])
+        return design, warnings
+
+    # Both adapters serialize jobs. Restore the original entry point even on parse failure.
+    pipeline.build_design = build
+    try:
+        yield
+    finally:
+        pipeline.build_design = original
 
 
 def _artifact(path, key=None):
@@ -523,7 +570,11 @@ def _prepare_context(payload, root):
     custom.setdefault('power_tree', {})
     if not isinstance(custom['power_tree'], dict):
         raise ValueError('power_tree 設定必須是欄位對照')
-    custom['power_tree']['library'] = str(DEFAULT.parent / 'power_parts.yaml')
+    power_path = DEFAULT.parent / 'power_parts.yaml'
+    if options.get('powerLibrary'):
+        power_path = Path(options['powerLibrary']['file'])
+        _yaml_doc(power_path.read_text(encoding='utf-8-sig'))
+    custom['power_tree']['library'] = str(power_path)
     custom['publish'] = {'base_url': '', 'static_dir': 'static'}
     config = root / 'effective.yaml'
     config.write_text(yaml.safe_dump(custom, allow_unicode=True), encoding='utf-8')
@@ -537,7 +588,7 @@ def _report_context(result, root, payload, library):
     cfg['i2c'] = {key: value for key, value in cfg['i2c'].items() if key not in ('library', 'user_library', 'datasheets_dir')}
     cfg['power_tree'] = {key: value for key, value in cfg['power_tree'].items() if key != 'library'}
     cfg['i2c_devices'] = library['entries']
-    cfg['power_parts'] = yaml.safe_load((DEFAULT.parent / 'power_parts.yaml').read_text(encoding='utf-8'))
+    cfg['power_parts'] = yaml.safe_load(Path(result.cfg['power_tree']['library']).read_text(encoding='utf-8-sig'))
     result.cfg['_hash'] = hashlib.sha256(yaml.safe_dump(cfg, sort_keys=True).encode()).hexdigest()[:10]
 
     # The engine includes paths inside prose as well as structured fields. Translate before
@@ -605,8 +656,8 @@ def _single(payload, root, progress):
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
-    result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
-    _check_parsed_netlist(result.design, files, 'B')
+    with _validated_designs({label: 'B'}):
+        result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     paths = write_single(result, root / 'out', publish=False)
@@ -623,10 +674,11 @@ def _single(payload, root, progress):
             paths['annotations'] = sidecar
     design = {'label': label, 'sources': [vars(source) for source in result.design.sources]}
     ctrl = _ctrl_pull(result, label, schematic, True)
+    rows = expand_rows(result.findings, None, result.design)
     return {'mode': 'single', 'partial': partial, 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
             'rules_version': result.cfg.get('rules_version'), 'config_hash': result.cfg.get('_hash'),
             'a': design, 'b': design, 'warnings': result.warnings},
-            'findings': [], 'rows': [], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
+            'findings': [f.to_dict() for f in result.findings], 'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
             'powerTree': result.power_tree, 'powerTreeA': {}, 'i2cMap': result.i2c_map, 'i2cMapA': {},
             'bomCheck': {label: result.bom_check}, 'inputIssues': result.input_issues,
             'warnings': result.warnings, 'library': library['entries'],
@@ -643,16 +695,16 @@ def _run(payload, root, progress):
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析 A/B netlist、BOM、DSN 並執行原始檢查')
-    result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
-                 option('i2cDeclared'), root / 'datasheets')
-    _check_parsed_netlist(result.a, a, 'A')
-    _check_parsed_netlist(result.b, b, 'B')
+    with _validated_designs({a_label: 'A', b_label: 'B'}):
+        result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
+                     option('i2cDeclared'), root / 'datasheets')
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     rows = expand_rows(result.findings, result.cap_rows, result.b)
     # 2026-10-27 B-full: consequence rows of a NET_SHORTED / CAP_ONLY_NET root cause point at their parent, exactly as
     # cli.write_outputs links the rows it writes to Excel, so the website rows and the workbook agree.
     link_root_causes(rows, result.cfg)
+    aliases, evidence = _reply_matches(rows, payload)
     out = root / 'out'
     progress('產生原始 PDF、Excel、JSON、CSV、圖表與可編輯 draw.io')
     paths = {}
@@ -701,6 +753,8 @@ def _run(payload, root, progress):
         from autocheck.report.xlsx_tracker import BASE_URL_CELL
         workbook = load_workbook(path, keep_links=False)
         workbook['版本資訊'][BASE_URL_CELL.replace('$', '')] = schematic.name if schematic else ''
+        if payload.get('replies'):
+            _fill_workbook(workbook, payload['replies'], aliases)
         _safe_workbook(workbook)
         workbook.save(path)
         review.store_xlsx(root / 'review.db', f'{a_label}_vs_{b_label}', path)
@@ -734,7 +788,7 @@ def _run(payload, root, progress):
         used.add(unique)
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
-    return {**_check_details(result, b_label, False), 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **_check_details(result, b_label, False), 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
             'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
@@ -745,11 +799,33 @@ def _run(payload, root, progress):
             'rootcause': getattr(result, 'rootcause', None) or {}, 'bomCheck': getattr(result, 'bom_check', None) or {}}
 
 
-def _tracker(payload, root):
-    from openpyxl import load_workbook
-    a_label, b_label = _label(payload.get('aLabel'), 'A'), _label(payload.get('bLabel'), 'B')
-    rows = [TrackRow(**{key: value for key, value in row.items() if key in TrackRow.__dataclass_fields__}) for row in payload['rows']]
+def _reply_matches(rows, payload):
+    """Resolve an old desktop key only when its engineering subject identifies exactly one row."""
     replies = payload.get('replies') or {}
+    previous = payload.get('previousSubjects') or {}
+    evidence = {}
+    proposals = {}
+    keys = {row.key for row in rows}
+    for old in replies:
+        match = re.fullmatch(r'(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?', old)
+        if not match or old in keys:
+            continue
+        rule = match[1]
+        candidates = [key for key in keys if key.startswith(rule + '|')]
+        subject = previous.get(old)
+        known = (payload.get('replyEvidence') or {}).get(old)
+        if subject is not None:
+            known = bom_tracking_key(rule, subject['findingKey'], subject['detail'], subject['refdes'], subject['pins'])
+        if known is None:
+            known = ''
+        evidence[old] = known
+        matches = [key for key in candidates if key.split('#')[0] == known]
+        if len(matches) == 1 and matches[0] not in replies:
+            proposals.setdefault(matches[0], []).append(old)
+    return {olds[0]: key for key, olds in proposals.items() if len(olds) == 1}, evidence
+
+
+def _fill_workbook(workbook, replies, aliases):
     if not isinstance(replies, dict):
         raise ValueError('追蹤回覆必須是欄位對照')
     fields = {'disp': '處置', 'owner': '負責人', 'target_rev': '預計版次', 'note': '備註', 'filled': '填寫日期'}
@@ -757,24 +833,44 @@ def _tracker(payload, root):
     for key, values in replies.items():
         if not isinstance(values, dict):
             raise ValueError('追蹤回覆格式無效')
-        converted[key] = {}
+        target_key = aliases.get(key, key)
+        converted[target_key] = {}
         for source, target in fields.items():
             value = values.get(source) or ''
-            if not isinstance(value, str) or len(value) > 10000:
-                raise ValueError('回覆欄位必須是文字且不得超過 10000 字')
-            converted[key][target] = value
-    workbook = load_workbook(payload['template'], keep_links=False)
+            if not isinstance(value, str):
+                raise ValueError('回覆欄位必須是文字')
+            converted[target_key][target] = value
     review.fill_replies(workbook['追蹤表'], converted)
     sheet = workbook['追蹤表']
     columns = {cell.value: cell.column for cell in sheet[1]}
+    unmatched = dict(converted)
     for row in sheet.iter_rows(min_row=2):
+        unmatched.pop(row[columns['追蹤 Key'] - 1].value, None)
         for field in fields.values():
             cell = row[columns[field] - 1]
             if cell.value is not None:
                 cell.data_type = 's'
+    name = '沒有對到列的舊回覆'
+    if name in workbook:
+        del workbook[name]
+    if unmatched:
+        extra = workbook.create_sheet(name)
+        extra.append(['追蹤 Key', *fields.values()])
+        for key, reply in unmatched.items():
+            extra.append([key, *reply.values()])
+            for cell in extra[extra.max_row]:
+                cell.data_type = 's'
+
+
+def _tracker(payload, root):
+    from openpyxl import load_workbook
+    a_label, b_label = _label(payload.get('aLabel'), 'A'), _label(payload.get('bLabel'), 'B')
+    rows = [TrackRow(**{key: value for key, value in row.items() if key in TrackRow.__dataclass_fields__}) for row in payload['rows']]
+    workbook = load_workbook(payload['template'], keep_links=False)
+    aliases, _ = _reply_matches(rows, payload)
+    _fill_workbook(workbook, payload.get('replies') or {}, aliases)
     _safe_workbook(workbook)
-    taipei = datetime.timezone(datetime.timedelta(hours=8))
-    day = datetime.datetime.now(taipei).strftime('%Y%m%d')
+    day = datetime.datetime.now().strftime('%Y%m%d')
     out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}_回覆_{day}.xlsx'
     workbook.save(out)
     return _artifact(out, 'xlsx')

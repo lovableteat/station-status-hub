@@ -49,7 +49,7 @@ function validateRequest(type, payload) {
     const b = validateFiles(payload.b, totals);
     const options = payload.options || {};
     const out = { ...options, datasheets: validateFiles(options.datasheets || [], totals) };
-    for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'library']) {
+    for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'powerLibrary', 'library']) {
       if (options[key] == null) continue;
       if (typeof options[key] === 'string') {
         const text = options[key];
@@ -141,7 +141,7 @@ function writeInputs(pyodide, root, type, payload) {
   }
   if (type === 'run' || type === 'single') {
     const options = { ...payload.options };
-    for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'library']) {
+    for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'powerLibrary', 'library']) {
       if (options[key] && typeof options[key] !== 'string') options[key] = { file: write(options[key], `options/${key}`) };
     }
     options.datasheets = options.datasheets.map(file => write(file, 'datasheets'));

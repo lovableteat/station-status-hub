@@ -50,7 +50,7 @@ test("PDF targeting uses physical annotation pages and the native 300 percent ce
   assert.equal(readPdfLocations(artifacts, "a").size, 0);
   assert.equal(pdfTarget("blob:local", rows[0], locations.get("parent"), 300, 600, 740), "blob:local#page=4&zoom=300,700,486");
   assert.equal(pdfTarget("blob:local", rows[0], undefined, 300, 600, 740), "blob:local#nameddest=parent");
-  assert.equal(pdfTarget("blob:local", rows[0], locations.get("parent"), 0, 600, 740), "blob:local#page=4");
+  assert.equal(pdfTarget("blob:local", rows[0], locations.get("parent"), 0, 600, 740), "blob:local#nameddest=parent");
   assert.equal(readPdfLocations([{ ...artifacts[0], bytes: new TextEncoder().encode("broken").buffer }], "b").size, 0);
 });
 
@@ -61,7 +61,7 @@ test("batch edits update only touched cells, preserve other reviewers and export
   assert.equal(first.replies.parent.note, "Original note");
   assert.equal(first.replies.parent.disp, "自由文字舊處置");
   assert.equal(first.replies.parent.owner, "New RD");
-  assert.equal(first.replies.child.filled, "2026-11-04");
+  assert.equal(first.replies.child.filled, new Date("2026-11-03T17:00:00Z").toLocaleDateString("sv-SE"));
   assert.equal(first.history.length, 3);
   assert.equal(original.history.length, 0);
   const second = applyReplyPatches(first, { parent: { target_rev: "D" } });
@@ -69,7 +69,11 @@ test("batch edits update only touched cells, preserve other reviewers and export
   assert.equal(second.replies.child.note, "batch note");
   assert.equal(applyReplyPatches(first, { child: { disp: "修改" } }), first, "no-op must not create history");
   assert.throws(() => applyReplyPatches(first, { missing: { note: "cannot write" } }), /找不到/);
-  assert.throws(() => applyReplyPatches(first, { child: { owner: "x".repeat(121) } }), /長度/);
+  const longReply = { owner: "甲".repeat(512), target_rev: "R".repeat(250), note: "核".repeat(10001) };
+  const edited = applyReplyPatches(first, { child: longReply });
+  const archive = await exportBackup(edited);
+  const reopened = await importBackup(new File([archive], "long-replies.autocheck.zip"));
+  assert.deepEqual(reopened.replies.child, { ...edited.replies.child, ...longReply });
   second.lastReviewKey = "child";
   assert.equal(parseSessionSnapshot(second).lastReviewKey, "child");
   const blob = await exportBackup(second);
@@ -123,4 +127,35 @@ test("saved comparisons sort by their original check time even after a later rep
   assert.match(checkTimeLabel("2026-11-03"), /未記錄時分/);
   assert.equal(savedCellsMessage(2, new Date("2026-11-03T06:05:09Z")), "已儲存 2 格（14:05:09）");
   assert.equal(savedCellsMessage(0), "");
+});
+
+
+test("old BOM replies attach only to a unique saved subject and keep their original history", async () => {
+  const item = session();
+  const rule = "BOM_ALT_ORPHAN";
+  const old = rule + "|", key = old + "abc123".repeat(4);
+  item.result.rows = [{ ...row(key), rule }];
+  item.replies[old] = { disp: "修改", owner: "測試組", target_rev: "R2", note: "same subject", filled: "2026-11-01" };
+  item.history = [{ key: old, field: "note", old: "", value: "same subject", at: item.savedAt }];
+  const exact = parseSessionSnapshot(item);
+  assert.deepEqual(exact.replies, { [key]: item.replies[old] });
+  assert.equal(exact.history[0].key, old);
+
+  item.result.rows.push({ ...row(key + "#2"), rule });
+  const uncertain = parseSessionSnapshot(item);
+  assert.deepEqual(uncertain.replies, item.replies);
+  const copy = await importBackup(new File([await exportBackup(uncertain)], "ambiguous.zip"));
+  assert.deepEqual(copy.replies, item.replies);
+  item.result.rows.pop();
+  item.result.replyEvidence = { [old]: old + "111111".repeat(4) };
+  assert.deepEqual(parseSessionSnapshot(item).replies, item.replies);
+});
+
+test("review search uses desktop fields and excludes reply notes, target revisions and pin details", () => {
+  const replies = { child: { disp: "修改", owner: "測試組", target_rev: "only-revision", note: "only-note", filled: "2026-10-01" } };
+  const filters = readComparisonFilters("?comparisonTab=review&compareSeverity=all");
+  for (const query of ["only-revision", "only-note", "U1.1", "2026-10-01"]) {
+    assert.deepEqual(filterTrackingRows(rows, replies, { ...filters, query }), []);
+  }
+  assert.deepEqual(filterTrackingRows(rows, replies, { ...filters, query: "測試組" }).map(row => row.key), ["child"]);
 });

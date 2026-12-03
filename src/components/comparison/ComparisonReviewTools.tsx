@@ -12,9 +12,9 @@ import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types
 export function ReviewReplyFields({ value, onChange, disabled, prefix }: { value: ReviewReply; onChange: (field: keyof ReplyPatch, value: string) => void; disabled: boolean; prefix: string }) {
   return <div className="comparison-review-fields-inline">
     <label>處置<select aria-label="處置" value={value.disp} disabled={disabled} onChange={event => onChange("disp", event.target.value)}><option value="">未填</option>{[...new Set([...DISPOSITIONS, value.disp].filter(Boolean))].map(item => <option key={item}>{item}</option>)}</select></label>
-    <label>負責人<Input id={`${prefix}-owner`} value={value.owner} maxLength={120} disabled={disabled} onChange={event => onChange("owner", event.target.value)} /></label>
-    <label>預計版次<Input id={`${prefix}-target`} value={value.target_rev} maxLength={120} disabled={disabled} onChange={event => onChange("target_rev", event.target.value)} /></label>
-    <label className="comparison-review-note">備註<Textarea id={`${prefix}-note`} value={value.note} maxLength={10000} disabled={disabled} onChange={event => onChange("note", event.target.value)} /></label>
+    <label>負責人<Input id={`${prefix}-owner`} value={value.owner} disabled={disabled} onChange={event => onChange("owner", event.target.value)} /></label>
+    <label>預計版次<Input id={`${prefix}-target`} value={value.target_rev} disabled={disabled} onChange={event => onChange("target_rev", event.target.value)} /></label>
+    <label className="comparison-review-note">備註<Textarea id={`${prefix}-note`} value={value.note} disabled={disabled} onChange={event => onChange("note", event.target.value)} /></label>
   </div>;
 }
 
@@ -41,7 +41,7 @@ export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, se
 }) {
   const row = rows.find(item => item.key === selectedKey) ?? rows[0];
   const [zoom, setZoom] = useState(300);
-  const [height, setHeight] = useState(0);
+  const [height, setHeight] = useState(() => typeof window !== "undefined" && window.innerWidth >= 1024 ? 740 : 0);
   const [showPdf, setShowPdf] = useState(true);
   const [mobileSide, setMobileSide] = useState<"a" | "b">("b");
   const [drafts, setDrafts] = useState<Record<string, ReplyPatch>>({});
@@ -129,7 +129,7 @@ export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, se
 type DraftCell = { value: string; error?: string };
 type BatchDrafts = Record<string, Partial<Record<keyof ReplyPatch, DraftCell>>>;
 
-export function ComparisonBatchReview({ session, rows, canEdit, busy, onSave, onOpen }: { session: ComparisonSession; rows: TrackRow[]; canEdit: boolean; busy: boolean; onSave: (patches: ReplyPatches) => Promise<number>; onOpen: (row: TrackRow) => void }) {
+export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdit, busy, onSave, onOpen }: { session: ComparisonSession; rows: TrackRow[]; folded?: boolean; matchKeys?: Set<string>; canEdit: boolean; busy: boolean; onSave: (patches: ReplyPatches) => Promise<number>; onOpen: (row: TrackRow) => void }) {
   const [patches, setPatches] = useState<BatchDrafts>({});
   const [page, setPage] = useState(0);
   const [height, setHeight] = useState(460);
@@ -137,6 +137,7 @@ export function ComparisonBatchReview({ session, rows, canEdit, busy, onSave, on
   const [message, setMessage] = useState("");
   const pending = useRef(0);
   const numbers = useMemo(() => new Map(session.result.rows.map((item, index) => [item.key, index + 1])), [session.result.rows]);
+  const visibleKeys = useMemo(() => new Set(rows.map(row => row.key)), [rows]);
   const pages = Math.max(1, Math.ceil(rows.length / 50));
   const currentPage = Math.min(page, pages - 1);
   const draftError = Object.values(patches).flatMap(row => Object.values(row)).find(cell => cell.error)?.error;
@@ -171,6 +172,7 @@ export function ComparisonBatchReview({ session, rows, canEdit, busy, onSave, on
   return <section className="comparison-batch-review">
     <div className="comparison-review-view-options"><label>表格高度<select value={height} onChange={event => setHeight(Number(event.target.value))}><option value={460}>筆電 · 460 px</option><option value={740}>桌機 · 740 px</option><option value={1090}>大螢幕 · 1090 px</option></select></label><span role="status">{draftError ? `${draftError}。草稿已保留，可重新儲存。` : message || "選擇處置後立即儲存。文字欄位在離開時儲存。"}</span><Button disabled={!canEdit || busy || saving || !Object.keys(patches).length} onClick={() => save(patches)}>儲存全部草稿（{Object.keys(patches).length}）</Button></div>
     <div className="comparison-batch-scroll" style={{ maxHeight: height }}><table className="comparison-batch-table"><thead><tr>{["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節", "追蹤 Key"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.slice(currentPage * 50, (currentPage + 1) * 50).map(row => {
+      const hiddenChildren = folded ? row.children?.filter(key => (!matchKeys || matchKeys.has(key)) && !visibleKeys.has(key)) ?? [] : [];
       const reply = session.replies[row.key] ?? EMPTY_REPLY;
       const draft = patches[row.key] ?? {};
       const edit = (field: keyof ReplyPatch, value: string) => {
@@ -183,9 +185,9 @@ export function ComparisonBatchReview({ session, rows, canEdit, busy, onSave, on
         if (cell) void save({ [row.key]: { [field]: cell } });
       };
       return <tr key={row.key}><td>#{numbers.get(row.key)}</td><td>{row.severity}</td><td><small title={row.rule}>{ruleName(row.rule, session.result.ruleNames)}</small></td>
-        <td>{row.parent ? `#${numbers.get(row.parent) ?? "?"}` : "—"}</td><td>{row.page ?? "—"}</td><td>{row.refdes.join(", ") || "—"}</td><td>{row.title}</td>
+        <td>{row.parent ? `#${numbers.get(row.parent) ?? "?"}` : "—"}</td><td>{row.page ?? "—"}</td><td>{row.refdes.join(", ") || "—"}</td><td>{row.title}{hiddenChildren.length > 0 && `（含 ${hiddenChildren.length} 筆摺起的子項 ${hiddenChildren.map(key => "#" + numbers.get(key)).join(" ")}）`}</td>
         <td><Button variant="outline" title="切換到並排瀏覽，查看這筆項目的線路圖與回覆。" onClick={() => onOpen(row)}>看圖</Button></td>
-        <td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} maxLength={field === "note" ? 10000 : 120} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{row.detail || "—"}</td><td>{row.key}</td></tr>;
+        <td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{row.detail || "—"}</td><td>{row.key}</td></tr>;
     })}{!rows.length && <tr><td colSpan={17} className="comparison-empty-result">目前篩選條件沒有符合的比對結果</td></tr>}</tbody></table></div>
     <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1}／{pages} 頁 · 草稿不因篩選或翻頁遺失</span><div><Button variant="outline" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一頁</Button><Button variant="outline" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一頁</Button></div></footer>
   </section>;

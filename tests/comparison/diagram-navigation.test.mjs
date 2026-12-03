@@ -79,6 +79,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     } }) },
     "./engineSettings": { readEngineSettings: () => engine, writeEngineSettings() {}, engineHost: url => new URL(url).host },
     "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
+    "./backup": { async ensureBackupCapacity() {} },
     "./files": files,
     "./reviewTools": reviewTools,
     "./datasheetSelection": datasheetSelection,
@@ -251,9 +252,9 @@ test("the input and library share files across navigation, reset on account chan
     const view = type => children(h.tree).find(n => n.type === type);
     const click = label => { children(h.tree).find(n => n.type === "Button" && text(n) === label).props.onClick(); h.render(); };
     const fields = () => children(h.tree).filter(n => n.props.id?.startsWith("comparison-option-")).map(n => n.props.label);
-    const all = ["Net 電壓對照 CSV", "電源域 CSV", "I²C Block Diagram 對照 CSV", "規則設定 YAML"];
+    const all = ["Net 電壓對照 CSV", "電源域 CSV", "I²C Block Diagram 對照 CSV", "自訂 Power 庫 YAML", "規則設定 YAML"];
     assert.deepEqual(fields(), all);
-    click("單板檢查"); assert.deepEqual(fields(), [all[0], all[2], all[3]]);
+    click("單板檢查"); assert.deepEqual(fields(), [all[0], all[2], all[3], all[4]]);
     click("A／B 版本比對");
     const sheets = ["ZZ9002.pdf", "ZZ9000.pdf", "tmp9999.PDF"].map(name => ({ name, webkitRelativePath: "folder/" + name }));
     view("DatasheetFiles").props.onChange(sheets); h.render();

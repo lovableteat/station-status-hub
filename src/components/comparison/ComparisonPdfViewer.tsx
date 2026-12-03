@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronLeft, ChevronRight, Crosshair, List } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { Artifact, TrackRow } from "./types";
-import type { PdfLocation } from "./reviewTools";
+import { describePdfAnnotation, type PdfLocation } from "./reviewTools";
+
+type Destination = { page: number; centre: [number, number] | null; rect?: [number, number]; xyz?: { left: number; top: number; scale: number } };
 
 /** Render locally, including the original engine's annotation appearances, without a PDF browser plug-in. */
 export function ComparisonPdfViewer({ artifact, row, location, zoom, height, width, label, externalUrl }: {
@@ -21,7 +23,8 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderTask = useRef<RenderTask | null>(null);
   const targetCentre = useRef<[number, number] | null>(null);
-  const destination = useRef<{ page: number; centre: [number, number] | null } | null>(null);
+  const destination = useRef<Destination | null>(null);
+  const targetView = useRef<Destination | null>(null);
   const navigation = useRef(0);
   const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [targetRevision, setTargetRevision] = useState(0);
@@ -33,12 +36,10 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
     destination.current = null; targetCentre.current = null;
     setDocument(null); setPageNumber(0); setPageInput(""); setLocationNote(""); setError(""); setMessage("載入線路圖…"); setRendered(false);
     void (async () => {
-      const [pdfjs, resources] = await Promise.all([import("pdfjs-dist"), import("./pdfResources")]);
-      const { default: workerSrc } = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+      const { loadComparisonPdfReader } = await import("./pdfResources");
+      const openPdf = await loadComparisonPdfReader();
       if (!active) return;
-      pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
-      // PDF.js transfers its buffer to a worker; never detach the persisted/exportable artifact.
-      const task = pdfjs.getDocument({ data: new Uint8Array(artifact.bytes.slice(0)), isEvalSupported: false, useSystemFonts: false, useWorkerFetch: false, CMapReaderFactory: resources.LocalCMapReaderFactory, StandardFontDataFactory: resources.LocalStandardFontDataFactory, WasmFactory: resources.LocalWasmFactory });
+      const task = openPdf(artifact.bytes);
       destroy = () => task.destroy();
       const pdf = await task.promise;
       if (active) setDocument(pdf);
@@ -46,18 +47,21 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
     return () => { active = false; navigation.current += 1; renderTask.current?.cancel(); void destroy?.().catch(() => {}); };
   }, [artifact]);
 
+  const annotation = describePdfAnnotation(location, row.nets);
   useEffect(() => {
     if (!document) return;
     const request = ++navigation.current;
-    const missing = () => setLocationNote(hasLocated.current ? "這筆沒有定位，保留上次顯示的圖面。" : "這一側尚未定位到任何頁面。");
+    const missing = () => setLocationNote(annotation + (hasLocated.current ? " 保留上次顯示的圖面。" : " 這一側尚未定位到任何頁面。"));
     destination.current = null;
     setLocationNote("");
     void (async () => {
       // The archive stores physical pages per side, including the inserted index pages.
       // An explicit null means the part was not found on this side; keep the user's current page.
-      const known = location?.page && location.page <= document.numPages
-        ? { page: location.page, centre: location.centre }
-        : location?.page === null || !row.dest ? null : await resolveDestination(document, row.dest);
+      const physical = location?.page && location.page <= document.numPages ? { page: location.page, centre: location.centre } : null;
+      let known: Destination | null = physical;
+      if (location?.page !== null && row.dest && !(zoom && physical?.centre)) {
+        known = await resolveDestination(document, row.dest).catch(() => null) ?? physical;
+      }
       if (request !== navigation.current) return;
       if (!known) {
         missing();
@@ -65,12 +69,13 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       }
       hasLocated.current = true;
       destination.current = known;
+      targetView.current = known;
       targetCentre.current = known.centre;
       setPageNumber(known.page); setPageInput(String(known.page)); setTargetRevision(value => value + 1);
-      if (!known.centre) setLocationNote("已定位到頁面，這筆沒有框選");
+      setLocationNote(annotation);
     })().catch(() => { if (request === navigation.current) missing(); });
     return () => { navigation.current += 1; };
-  }, [document, row.key, row.dest, location]);
+  }, [document, row.key, row.dest, location, zoom, annotation]);
 
   useEffect(() => {
     if (!document || !pageNumber || pageNumber > document.numPages || !canvas.current || !scroll.current || width <= 0) return;
@@ -84,7 +89,10 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       if (!active) return;
       const page = await document.getPage(pageNumber);
       const base = page.getViewport({ scale: 1 });
-      const scale = zoom && targetCentre.current ? zoom / 100 * 4 / 3 : Math.max(.1, (width - 16) / base.width);
+      const target = targetView.current;
+      const fitWidth = Math.max(.1, (width - 16) / base.width);
+      const scale = target?.rect ? Math.min((width - 16) / target.rect[0], (scroll.current?.clientHeight || height || 360) / target.rect[1])
+        : target?.xyz ? target.xyz.scale || fitWidth : zoom && targetCentre.current ? zoom / 100 * 4 / 3 : fitWidth;
       const viewport = page.getViewport({ scale });
       const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(16000000 / (viewport.width * viewport.height)));
       if (!active || !canvas.current || !scroll.current) return;
@@ -100,8 +108,8 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       if (!active) return;
       setLinks(annotations.filter(item => item.subtype === "Link" && (typeof item.dest === "string" || Array.isArray(item.dest))).map(item => ({ dest: item.dest, rect: viewport.convertToViewportRectangle(item.rect) })));
       const centre = targetCentre.current;
-      scroll.current.scrollLeft = centre ? Math.max(0, centre[0] * scale - scroll.current.clientWidth / 2) : 0;
-      scroll.current.scrollTop = centre ? Math.max(0, centre[1] * scale - scroll.current.clientHeight / 2) : 0;
+      scroll.current.scrollLeft = target?.xyz ? target.xyz.left * scale : centre ? Math.max(0, centre[0] * scale - scroll.current.clientWidth / 2) : 0;
+      scroll.current.scrollTop = target?.xyz ? target.xyz.top * scale : centre ? Math.max(0, centre[1] * scale - scroll.current.clientHeight / 2) : 0;
       setRendered(true); setMessage("");
     })().catch(reason => { if (active) { setMessage(""); setError(`PDF 繪製失敗：${reason instanceof Error ? reason.message : String(reason)}`); } });
     return () => { active = false; renderTask.current?.cancel(); };
@@ -112,11 +120,13 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
     const next = Math.min(document.numPages, Math.max(1, page));
     navigation.current += 1;
     targetCentre.current = null;
+    targetView.current = null;
     setPageNumber(next); setPageInput(String(next)); setTargetRevision(value => value + 1);
   };
   const recenter = () => {
     if (!destination.current) return;
     navigation.current += 1;
+    targetView.current = destination.current;
     const { page, centre } = destination.current;
     targetCentre.current = centre;
     setPageNumber(page); setPageInput(String(page)); setTargetRevision(value => value + 1);
@@ -127,6 +137,7 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
     try {
       const target = await resolveDestination(document, destination);
       if (request !== navigation.current || !target) return;
+      targetView.current = target;
       targetCentre.current = target.centre;
       setPageNumber(target.page); setPageInput(String(target.page)); setTargetRevision(value => value + 1);
     } catch { if (request === navigation.current) setLocationNote("此連結無法定位，可用頁碼查看"); }
@@ -165,16 +176,22 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   </div>;
 }
 
-async function resolveDestination(document: PDFDocumentProxy, destination: string | unknown[]) {
+async function resolveDestination(document: PDFDocumentProxy, destination: string | unknown[]): Promise<Destination | null> {
   const dest = typeof destination === "string" ? await document.getDestination(destination) : destination;
   if (!dest?.length || dest[0] == null) return null;
   const page = typeof dest[0] === "number" ? dest[0] + 1 : await document.getPageIndex(dest[0] as { num: number; gen: number }) + 1;
   if (!Number.isInteger(page) || page < 1 || page > document.numPages) return null;
-  let centre: [number, number] | null = null;
-  if ((dest[1] as { name?: string })?.name === "FitR") {
+  const mode = (dest[1] as { name?: string })?.name;
+  if (mode === "FitR" && dest.slice(2, 6).length === 4 && dest.slice(2, 6).every(Number.isFinite)) {
     const physical = await document.getPage(page);
     const [left, top, right, bottom] = physical.getViewport({ scale: 1 }).convertToViewportRectangle(dest.slice(2, 6) as number[]);
-    centre = [(left + right) / 2, (top + bottom) / 2];
+    const rect: [number, number] = [Math.abs(right - left), Math.abs(bottom - top)];
+    if (rect.every(size => size > 0)) return { page, centre: [(left + right) / 2, (top + bottom) / 2], rect };
   }
-  return { page, centre };
+  if (mode === "XYZ") {
+    const physical = await document.getPage(page);
+    const [left, top] = physical.getViewport({ scale: 1 }).convertToViewportPoint(Number(dest[2] ?? physical.view[0]), Number(dest[3] ?? physical.view[3]));
+    return { page, centre: null, xyz: { left, top, scale: Number(dest[4]) > 0 ? Number(dest[4]) * 4 / 3 : 0 } };
+  }
+  return { page, centre: null };
 }

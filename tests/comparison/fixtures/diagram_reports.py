@@ -98,7 +98,7 @@ def revision_reports(pdf_sides):
         pages = {}
         for item in result["artifacts"]:
             key = item["key"]
-            if key.startswith(("ptree_html", "i2c_html", "i2c_block_html", "schematic", "annotations")):
+            if key.startswith(("ptree_html", "i2c_html", "i2c_block_html", "schematic", "annotations", "power_drawio", "i2c_drawio")):
                 file = Path(item["path"])
                 artifacts.append(dict(key=key, name=item["name"], mime=item["mime"],
                                       base64=base64.b64encode(file.read_bytes()).decode("ascii")))
@@ -109,7 +109,7 @@ def revision_reports(pdf_sides):
                     pages[side] = page
         if set(pdf_sides) == {"a", "b"}:
             assert pages["a"] != pages["b"], pages
-        return dict(artifacts=artifacts, pages=pages, power=bridge["_plain"](result["powerTreeA"]), i2c=bridge["_plain"](result["i2cMapA"]))
+        return dict(artifacts=artifacts, pages=pages, models={key: bridge["_plain"](result[key]) for key in ("powerTree", "powerTreeA", "i2cMap", "i2cMapA")}, power=bridge["_plain"](result["powerTreeA"]), i2c=bridge["_plain"](result["i2cMapA"]))
 
 
 if __name__ == "__main__":
