@@ -1030,7 +1030,7 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
   // Where the rows are closer than a line of text, that tie-break is not enough: in two columns of resistors 3.6 pt apart
   // with two test points between them (letters 3.2 pt), each number of the right column sat left of its resistor, over the
   // pin-2 end of the left column and touching that row's outline (0 pt from it, 4.8 pt from its own resistor), and three
-  // rows, the test points and the left column all read one place off (a reference carrier board, 2026-12-04). A number
+  // rows, the test points and the left column all read one place off (a reference board, 2026-12-04). A number
   // standing beside a lying part on the line of that part's pin numbers (within 0.4 of its letter height) is that part's
   // over any part whose pin numbers are more than a whole letter height off its line: those are set two letter heights back.
   const lineGap = (pair: Pair) => {

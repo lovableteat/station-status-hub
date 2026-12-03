@@ -298,7 +298,7 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * of the power-symbol check) and two identical pages were 影像不同 in one run and 相同 in the next. Pictures are now handed
  * over as plain pixels, and fewer than 12 differing pixels on a whole sheet are the renderer's wobble, not a difference.
  * Same: older reports stay until their page is compared again.
- * 29 (2026-12-04, a reference carrier board): in two columns of resistors 3.6 pt apart with two test points between them
+ * 29 (2026-12-04, a reference board): in two columns of resistors 3.6 pt apart with two test points between them
  * (letters 3.2 pt), the right column's numbers, printed over the pin-2 end of the left column, were given to the left
  * column, and the left column's, the test points' and the right column's numbers moved one place each. A number standing
  * beside a lying part on the line of that part's pin numbers now outweighs a part whose pin numbers are a whole letter

@@ -1533,7 +1533,7 @@ test("案例 81 沒有重畫的頁，位號整串往後挪：同一個位置的�
 });
 
 test("案例 82 兩欄密集的電阻中間夾兩個單腳測試點（列距 3.6 pt、字高 3.2 pt，每顆旁邊有位號、NI、數值）：位號照和自己腳號同一行配，不會配到隔壁欄或上下列", () => {
-  // A reference carrier board (2026-12-04): the right column's numbers are printed left of their resistors, over the pin-2
+  // A reference board (2026-12-04): the right column's numbers are printed left of their resistors, over the pin-2
   // end of the left column, touching that row's outline; nearest-first gave three of them to the left column, and the left
   // column's numbers, the test points' and the right column's moved one place each. Every number sits on the text line of
   // its own part's pin numbers; the row it touches has its pin numbers a line higher.
@@ -1565,7 +1565,7 @@ test("案例 82 兩欄密集的電阻中間夾兩個單腳測試點（列距 3.6
     s.line(327.2, y - 1.4, 330.4, y - 1.4, OWN.body, 0.36, id); s.line(330.4, y - 1.4, 330.4, y + 1.4, OWN.body, 0.36, id);
     s.line(330.4, y + 1.4, 327.2, y + 1.4, OWN.body, 0.36, id); s.line(327.2, y + 1.4, 327.2, y - 1.4, OWN.body, 0.36, id);
     s.line(323.6, y, 327.2, y, OWN.pin);
-    at("1", 323.8, y - 2.5); s.word(ref, 313.2, y - 2.5 + size / 2, OWN.text, size); at("TPC28T", 337.6, y - 2.5);
+    at("1", 323.8, y - 2.5); s.word(ref, 313.2, y - 2.5 + size / 2, OWN.text, size); at("TPD30T", 337.6, y - 2.5);
   });
   const read = k.readCircuitPageNetlist(s.page, 34, ROLES);
   const placed = plain(read.drawn.map(part => `${part.ref}@${((part.box.x + part.box.width / 2) * 842).toFixed(0)},${((part.box.y + part.box.height / 2) * 595).toFixed(0)}`).sort());
