@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { addRevisionFiles, chosenFile, filePath, fileMetadata, formatBytes, inspectRevision, readClassificationFiles, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, REQUIRED_ROLES, type Classification, type RevisionSelection } from "./files";
+import { singleBoardFolder, addRevisionFiles, chosenFile, filePath, fileMetadata, formatBytes, inspectRevision, readClassificationFiles, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, REQUIRED_ROLES, type Classification, type RevisionSelection } from "./files";
 import type { EngineRuntime } from "./runtime";
 import type { EngineMode } from "./engineSettings";
 import type { InputRole } from "./types";
@@ -132,7 +132,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
       <span className="comparison-revision-mark">{single ? "單" : side}</span>
       <div className="comparison-revision-title"><h2>{single ? "單板資料" : side === "A" ? "舊版資料" : "新版資料"}</h2><p>{step ? `步驟 ${step} · ` : ""}{single ? "畫這張板子的 Power Tree、I²C Map，並審查控制訊號 PU／PD" : side === "A" ? "作為比對基準的版本" : "要檢查的改版內容"}</p></div>
       {!inventory.error && <p className="comparison-required-summary" data-ready={readyCount === required.length} role="status">{readyCount === required.length ? <Check /> : <AlertCircle />}<span>必要檔案 <strong>{readyCount}／{required.length}</strong></span><span>{readyCount === required.length ? "已選齊" : `還需 ${required.length - readyCount} 份`}</span></p>}
-      <div className="comparison-revision-name"><Label htmlFor={labelId}><PenLine />版本名稱（可改）</Label><Input id={labelId} aria-label={single ? "單板版本名稱" : `${side} 版名稱`} title="會寫進報表檔名與比對紀錄，例如 EVT、DVT" value={label} onChange={event => onLabel(event.target.value)} placeholder={single ? "BOARD" : side} maxLength={80} disabled={disabled} className="comparison-revision-label" /></div>
+      <div className="comparison-revision-name"><Label htmlFor={labelId}><PenLine />版本名稱（可改）</Label><Input id={labelId} aria-label={single ? "單板版本名稱" : `${side} 版名稱`} title={single ? "版本名稱會寫進報表。留空時使用選入的資料夾名稱，逐檔加入時使用 BOARD。" : "版本名稱會寫進報表檔名與比對紀錄，例如 EVT、DVT。"} value={label} onChange={event => onLabel(event.target.value)} placeholder={single ? singleBoardFolder(value.files) : side} maxLength={80} disabled={disabled} className="comparison-revision-label" /></div>
     </div>
     <div className="comparison-dropzone">
       <FolderOpen className="comparison-dropzone-icon" aria-hidden="true" />

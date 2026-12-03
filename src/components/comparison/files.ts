@@ -270,9 +270,14 @@ export function fileMetadata(file: File): string {
   return `${time} · ${(file.size / 1024).toFixed(1)} KB`;
 }
 
-export function comparisonNames(mode: "compare" | "single", labelA: string, labelB: string, board: string, project: string) {
+export function singleBoardFolder(files: File[]) {
+  const folder = files.find(file => file.webkitRelativePath?.includes("/"));
+  return folder ? filePath(folder).split("/")[0] : "BOARD";
+}
+
+export function comparisonNames(mode: "compare" | "single", labelA: string, labelB: string, board: string, project: string, files: File[] = []) {
   const single = mode === "single";
-  const a = single ? board.trim() || "BOARD" : labelA.trim() || "A";
+  const a = single ? board.trim() || singleBoardFolder(files) : labelA.trim() || "A";
   const b = single ? a : labelB.trim() || "B";
   const suggested = single ? b : `${a} → ${b}`;
   const name = project.trim() || suggested;

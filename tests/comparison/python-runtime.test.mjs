@@ -253,11 +253,11 @@ c.save()
     R1: ['RES1', '2.2Kohm', [['1', 'I2C_SDA'], ['2', 'P3V3']]],
     R2: ['RES2', '2.2Kohm', [['1', 'I2C_SCL'], ['2', 'P3V3']]],
   };
-  function revision(label, highVoltage) {
+  function revision(label, highVoltage, boardParts = parts) {
     const nets = new Map();
     const chips = [];
     const prts = [];
-    for (const [ref, [primitive, value, pins]] of Object.entries(parts)) {
+    for (const [ref, [primitive, value, pins]] of Object.entries(boardParts)) {
       const pinText = pins.map(([name], i) => `  '${name}':\n    PIN_NUMBER='(${i + 1})';`).join('\n');
       chips.push(`primitive '${primitive}';\npin\n${pinText}\nend_pin;\nbody\nVALUE='${value}';\nend_body;\nend_primitive;`);
       prts.push(`PART_NAME\n${ref} '${primitive}':;\nP_PATH=':page1_POWER';`);
@@ -268,7 +268,7 @@ c.save()
         nets.set(net, nodes);
       });
     }
-    const bom = 'Part Number,Description,Spec,Qty,Reference\n' + Object.entries(parts).map(([ref, [, value]]) => `PN_${ref},${ref === 'C1' ? 'MLCC ' : ''}${value},${value},1,${ref}`).join('\n');
+    const bom = 'Part Number,Description,Spec,Qty,Reference\n' + Object.entries(boardParts).map(([ref, [, value]]) => `PN_${ref},${ref === 'C1' ? 'MLCC ' : ''}${value},${value},1,${ref}`).join('\n');
     return [file(`${label}/pstchip.dat`, chips.join('\n')), file(`${label}/pstxprt.dat`, prts.join('\n')),
       file(`${label}/pstxnet.dat`, [...nets].map(([net, nodes]) => `NET_NAME\n'${net}'\n${nodes.join('\n')}`).join('\n')),
       file(`${label}/bom.csv`, bom)];
@@ -281,6 +281,19 @@ c.save()
   assert.ok(run.result.findings.some(finding => finding.rule === 'MLCC_DERATING' && finding.status === 'NEW'));
   assert.ok(run.result.findings.some(finding => finding.status === 'CHANGE'));
   assert.ok(run.result.i2cMap.buses.length);
+  const voltageParts = { ...parts, U3: ['PAPER_REG', 'PAPER_REG', [['VIN', 'P12V'], ['VOUT', 'P3V3'], ['GND', 'GND']]] };
+  const voltage = await bridge.dispatch('run', { a: revision('PaperA', false, voltageParts), b: revision('PaperB', false, voltageParts),
+    aLabel: 'PaperA', bLabel: 'PaperB', options: { railMap: file('paper-volt.csv', 'net,voltage\nP12V,12.345\n') } });
+  assert.equal(voltage.type, 'result', voltage.message);
+  const output = key => voltage.result.artifacts.find(a => a.key === key).bytes;
+  assert.match(new TextDecoder().decode(output('ptree_html')), />12\.35 V \(rail_map\)<\/text>/);
+  python.FS.writeFile('/fixture/paper-volt.xlsx', new Uint8Array(output('xlsx')));
+  await python.runPythonAsync(`
+from openpyxl import load_workbook
+sheet = load_workbook('/fixture/paper-volt.xlsx')['Power tree 圖 (PaperB)']
+assert any(c.value == '12.35 V (rail_map)' for row in sheet for c in row)
+assert any(c.comment and '12.345 V' in c.comment.text for row in sheet for c in row)
+`);
   const single = await bridge.dispatch('single', { a: [], b: a.filter(input => input.path.endsWith('.dat')), bLabel: 'SOLO', options: {} });
   assert.equal(single.type, 'result', single.message);
   assert.equal(single.result.mode, 'single');

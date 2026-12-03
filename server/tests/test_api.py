@@ -387,6 +387,106 @@ def artifact_bytes(result, key):
     return base64.b64decode(artifact["bytes"])
 
 
+def desktop_power_diagram(monkeypatch):
+    """Load the repository's unmodified renderer in a separate module, even after the API installed its adapter."""
+    import importlib.util
+    import sys
+    path = ROOT / "public/comparison/engine"
+    monkeypatch.syspath_prepend(str(path))
+    spec = importlib.util.spec_from_file_location("autocheck.report.desktop_diagram", path / "autocheck/report/power_tree_diagram.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def box_text(html):
+    from lxml import html as parser
+    # HTML input preprocessing normalizes CRLF in files written on Windows.
+    groups = parser.fromstring(html.replace("\r\n", "\n")).xpath('//g[@class="box"]')
+    assert groups
+    return [(g.get("data-key"), g.xpath(".//text/text()"), g.xpath(".//title/text()")) for g in groups]
+
+
+def sheet_text(ws):
+    return {cell.coordinate: (cell.value, cell.comment.text if cell.comment else None) for row in ws for cell in row
+            if cell.value is not None or cell.comment}
+
+
+def test_power_tree_api_html_boxes_and_tracker_sheet_equal_direct_engine_render(client, monkeypatch):
+    from openpyxl import Workbook
+    direct = desktop_power_diagram(monkeypatch)
+    a, af = control_kit("A1", with_diagrams=True)
+    b, bf = control_kit("B1", with_diagrams=True)
+    # No schematic in this case, so every RefDes has the same plain cell value on both sides.
+    a, b = ([f for f in side if not f["path"].endswith(".pdf")] for side in [a, b])
+    parts = [p for p in af + bf if not p[1][0].endswith(".pdf")]
+    parts.append(("volt", ("paper-volt.csv", b"net,voltage\nP12V,12.345\n", "text/csv")))
+    response = post(client, "run", {"a": a, "b": b, "aLabel": "A1", "bLabel": "B1",
+                    "options": {"railMap": {"part": "volt", "path": "paper-volt.csv"}}}, parts)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    tree, old = result["powerTree"], result["powerTreeA"]
+    boxes = direct.layout(tree, old, "A1", "B1", show_internal=False)
+    all_boxes = direct.layout(tree, old, "A1", "B1", show_internal=True)
+    assert any("12.35 V" in box.lines[1] for box in boxes)
+    reference = direct.render_html(boxes, "紙板", a_label="A1", b_label="B1", boxes_all=all_boxes)
+    assert box_text(artifact_bytes(result, "ptree_html").decode()) == box_text(reference)
+    actual = load_workbook(io.BytesIO(artifact_bytes(result, "xlsx")))["Power tree 圖 (B1)"]
+    desktop = Workbook().active
+    direct.render_xlsx(desktop, boxes, "Power tree 方框圖 (B1)，顏色 = A1 -> B1 變更", a_label="A1", b_label="B1",
+                       banner=(tree.get("bom_check") or {}).get("banner", ""))
+    assert sheet_text(actual) == sheet_text(desktop)
+    html_a = artifact_bytes(result, "i2c_html_a").decode()
+    assert "這張 A 版圖只顯示 netlist 推導的結果。這次沒有使用 I²C 宣告對照檔。" in html_a
+
+
+def test_i2c_a_points_to_b_when_a_declaration_was_used(client):
+    a, af = control_kit("A1", with_diagrams=True)
+    b, bf = control_kit("B1", with_diagrams=True)
+    name = "i2c_map_declared_paper.csv"
+    declaration = b"kind,refdes,net,label\ndevice,X9,PAPER_SDA,Paper\n"
+    response = post(client, "run", {"a": a, "b": b, "aLabel": "A1", "bLabel": "B1",
+                    "options": {"i2cDeclared": {"part": "paper", "path": name}}},
+                    af + bf + [("paper", (name, declaration, "text/csv"))])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert Path(result["i2cMap"]["declared_file"]).name == name
+    assert "這張 A 版圖只顯示 netlist 推導的結果。宣告檔的逐列對照請看 B 版。" in artifact_bytes(result, "i2c_html_a").decode()
+    count = sum(row["verdict"] == "不符" for row in result["i2cMap"]["declared"])
+    assert f"{name}，{count} 列不符" in artifact_bytes(result, "i2c_html").decode()
+
+
+def test_power_tree_keeps_only_removed_and_incomplete_rail_evidence(monkeypatch):
+    import runpy
+    from openpyxl import Workbook
+    direct = desktop_power_diagram(monkeypatch)
+    from autocheck.report import power_tree_diagram as web
+    runpy.run_path(str(ROOT / "public/comparison/power_tree_compat.py"))
+    tree, old = runpy.run_path(str(FIXTURES / "diagram_reports.py"))["paper_trees"]()
+    tree["rails"]["DIODE_OUT"].pop("vapprox")
+    tree["rails"]["DIODE_OUT"].pop("vcands")
+    before = direct.layout(tree, old, "紙甲", "紙乙")
+    after = web.layout(tree, old, "紙甲", "紙乙")
+    # Enumerate the complete, deliberate differences, then compare every HTML box, hover and Excel cell/comment.
+    by_rail = {box.rail: box for box in before}
+    removed = by_rail["PREVIOUS"]
+    assert removed.kind == "removed"
+    removed.hover += ["紙甲 電壓: 2.505 V (FB)", "電壓來源: FB 2.505 V (U8.FB)"]
+    diode = by_rail["DIODE_OUT"]
+    assert diode.lines[1] == "12.35 V (diode)"
+    diode.lines[1] = "≈12.35 V (diode，未扣 Vf)"
+    diode.hover += ["電壓來源: diode", "diode 電壓為估算值，未扣 Vf"]
+    assert box_text(web.render_html(after, "紙板")) == box_text(direct.render_html(before, "紙板"))
+    actual, expected = Workbook().active, Workbook().active
+    web.render_xlsx(actual, after, "紙板")
+    direct.render_xlsx(expected, before, "紙板")
+    assert sheet_text(actual) == sheet_text(expected)
+    assert by_rail["LOAD"].lines[1] == "⚠ 1.8 V (IC 腳名)"
+    assert "電壓來源: IC 腳名 1.8 V ×2 (U2.A …)" in by_rail["LOAD"].hover
+    assert "電壓來源: IC 腳名 1.8004 V (U4.C)" in by_rail["LOAD"].hover
+
+
 @pytest.mark.parametrize("labels", [("A1", "B1"), ("A_schematic_1", "B_schematic_1")])
 def test_control_numbers_sidecar_and_workbook_all_point_to_b(client, labels):
     a, b = (control_kit(labels[0], cover=True), control_kit(labels[1]))

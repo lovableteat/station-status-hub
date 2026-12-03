@@ -1,42 +1,130 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ZoomIn, ZoomOut, Download, ExternalLink, PencilLine } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ZoomIn, ZoomOut, Download, ExternalLink, PencilLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { downloadLocal } from "./downloads";
 import type { Artifact } from "./types";
 import { readDiagramViews } from "./diagramViews";
+import { fitDiagramWidth, MAX_ZOOM, MIN_ZOOM, readDiagramZoom, saveDiagramZoom, stepZoom, type DiagramKind } from "./diagramZoom";
 
-export function ComparisonCharts({ artifact, blockArtifact, drawioArtifact, kind, pdfUrl, schematicName, canEdit = false, onEdit }: { artifact?: Artifact; blockArtifact?: Artifact; drawioArtifact?: Artifact; kind: "power" | "i2c"; pdfUrl?: string; schematicName?: string; canEdit?: boolean; onEdit?: (kind: "power" | "i2c") => void }) {
-  const [zoom, setZoom] = useState(1);
-  const [view, setView] = useState({ artifact, blockArtifact, kind, simple: false, internal: false });
-  const currentView = view.artifact === artifact && view.blockArtifact === blockArtifact && view.kind === kind
-    ? view : { artifact, blockArtifact, kind, simple: false, internal: false };
-  const simple = kind === "i2c" && Boolean(blockArtifact) && (!artifact || currentView.simple);
-  const selectedArtifact = simple ? blockArtifact : artifact;
-  const views = useMemo(() => readDiagramViews(selectedArtifact, schematicName, kind === "power"), [selectedArtifact, schematicName, kind]);
-  const internal = Boolean(views.expanded) && currentView.internal;
+interface ChartProps {
+  artifact?: Artifact;
+  drawioArtifact?: Artifact;
+  pdfUrl?: string;
+  schematicName?: string;
+  canEdit?: boolean;
+  onEdit?: (kind: "power" | "i2c") => void;
+}
+
+const headings = { power: "Power Tree", i2c: "I²C Map", "i2c-block": "I²C map 陽春版" };
+
+function originalSize(svg: SVGSVGElement) {
+  const viewBox = svg.viewBox?.baseVal;
+  const pixels = (name: string) => Number((svg.getAttribute(name) ?? "").match(/^(\d+(?:\.\d+)?)(?:px)?$/)?.[1]) || 0;
+  return { width: pixels("width") || viewBox?.width || 300, height: pixels("height") || viewBox?.height || 150 };
+}
+
+function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
+  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind), [artifact, schematicName, kind]);
+  const [expanded, setExpanded] = useState<Artifact>();
+  const internal = Boolean(views.expanded && expanded === artifact);
   const rendered = internal ? views.expanded : views.compact;
   const diagram = useRef<HTMLDivElement>(null);
+  const original = useRef<{ svg: SVGSVGElement; width: number; height: number } | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(() => readDiagramZoom(kind));
+  const hasDrawing = Boolean(rendered);
+  useLayoutEffect(() => {
+    const svg = diagram.current?.querySelector("svg");
+    if (!svg) { original.current = null; return; }
+    if (original.current?.svg !== svg) original.current = { svg, ...originalSize(svg) };
+    const { width, height } = original.current;
+    if (!svg.hasAttribute("viewBox")) svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("width", String(Math.round(width * zoom)));
+    svg.setAttribute("height", String(Math.round(height * zoom)));
+  }, [rendered, zoom]);
+  useEffect(() => { saveDiagramZoom(kind, zoom); }, [kind, zoom]);
+  useEffect(() => {
+    const container = scroll.current;
+    if (!container) return;
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      if (event.deltaY !== 0) setZoom(value => stepZoom(value, event.deltaY < 0, 1.1));
+    };
+    container.addEventListener("wheel", wheel, { passive: false });
+    return () => container.removeEventListener("wheel", wheel);
+  }, [hasDrawing]);
+  const fitWidth = () => {
+    if (original.current && scroll.current) setZoom(fitDiagramWidth(scroll.current.clientWidth, original.current.width));
+  };
+
   const [focusTarget, setFocusTarget] = useState<{ key: string; artifact?: Artifact } | null>(null);
   useEffect(() => {
-    if (!internal || !focusTarget || focusTarget.artifact !== selectedArtifact) return;
+    if (!internal || !focusTarget || focusTarget.artifact !== artifact) return;
     const box = Array.from(diagram.current?.querySelectorAll<SVGGElement>("g[data-key]") ?? [])
       .find(node => node.getAttribute("data-key") === focusTarget.key);
     box?.scrollIntoView({ block: "center", inline: "center" });
     box?.setAttribute("tabindex", "-1");
     box?.focus({ preventScroll: true });
-  }, [internal, focusTarget, rendered, selectedArtifact]);
-  const expandInternal = (target: Element) => {
-    if (!views.expanded) return false;
-    const control = target.closest?.("[data-diagram-internal]");
-    const key = control?.getAttribute("data-key");
-    if (!key) return false;
-    setView({ ...currentView, internal: true });
-    setFocusTarget({ key, artifact: selectedArtifact });
+  }, [internal, focusTarget, rendered, artifact]);
+  const activateNode = (target: Element) => {
+    const key = target.closest?.("[data-diagram-internal]")?.getAttribute("data-key");
+    if (views.expanded && key) {
+      setExpanded(artifact);
+      setFocusTarget({ key, artifact });
+      return true;
+    }
+    const page = Number(target.closest?.("[data-pdf-page]")?.getAttribute("data-pdf-page"));
+    if (!pdfUrl || !Number.isInteger(page) || page < 1 || page > 10000) return false;
+    window.open(`${pdfUrl}#page=${page}`, "_blank", "noopener,noreferrer");
     return true;
   };
-  const openPdf = (target: Element) => {
-    const page = Number(target.closest?.("[data-pdf-page]")?.getAttribute("data-pdf-page"));
-    if (pdfUrl && Number.isInteger(page) && page > 0 && page <= 10000) window.open(`${pdfUrl}#page=${page}`, "_blank", "noopener,noreferrer");
-  };
-  return <section className="comparison-section comparison-diagram"><div className="comparison-section-heading"><div><h2>{kind === "power" ? "Power Tree" : "I²C Map"}</h2><p>{kind === "power" ? "依原始 pin 與電阻網路推導電源上下游；未知來源保留在報表。" : "依 netlist 與位址庫推導 bus、mux、strap 與裝置位址。I²C 檢查沿用原版測試狀態。"}</p></div>{selectedArtifact && <Button variant="outline" onClick={() => downloadLocal(selectedArtifact.bytes, selectedArtifact.name, selectedArtifact.mime)}><Download />下載 HTML</Button>}</div>{rendered ? <><div className="comparison-diagram-tools">{kind === "i2c" && artifact && blockArtifact && <><Button variant="outline" aria-pressed={!simple} onClick={() => setView({ ...currentView, simple: false })}>詳細圖</Button><Button variant="outline" aria-pressed={simple} onClick={() => setView({ ...currentView, simple: true })}>簡圖</Button></>}{views.expanded && <Button variant="outline" aria-pressed={internal} onClick={() => setView({ ...currentView, internal: !internal })}>顯示 converter 內部 net</Button>}<Button variant="outline" size="icon" aria-label="縮小圖表" disabled={zoom <= 0.5} onClick={() => setZoom(value => Math.max(0.5, value - 0.25))}><ZoomOut /></Button><span>{Math.round(zoom * 100)}%</span><Button variant="outline" size="icon" aria-label="放大圖表" disabled={zoom >= 3} onClick={() => setZoom(value => Math.min(3, value + 0.25))}><ZoomIn /></Button><Button variant="ghost" onClick={() => setZoom(1)}>重設</Button>{drawioArtifact && <Button variant="outline" onClick={() => downloadLocal(drawioArtifact.bytes, drawioArtifact.name, drawioArtifact.mime)}><Download />下載 DRAWIO</Button>}<Button variant="outline" disabled={!canEdit || !onEdit} onClick={() => { if (canEdit) onEdit?.(kind); }}><PencilLine />編輯此圖</Button>{pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer"><ExternalLink />開啟標註線路圖</a></Button>}</div><div className="comparison-diagram-scroll" onClick={event => { if (expandInternal(event.target as Element)) event.preventDefault(); else openPdf(event.target as Element); }} onKeyDown={event => { if (event.key !== "Enter" && event.key !== " ") return; const target = event.target as Element; if (expandInternal(target)) event.preventDefault(); else if (target.closest?.("[data-pdf-page]")) { event.preventDefault(); openPdf(target); } }}><div ref={diagram} className="comparison-svg [&_[data-diagram-internal]]:cursor-pointer" style={{ zoom }} dangerouslySetInnerHTML={{ __html: rendered }} /></div><p className="comparison-help">圖表可水平捲動與縮放；有頁碼的節點可點選查看線路圖。</p></> : <div className="comparison-chart-empty"><p>{selectedArtifact ? "此結果沒有可顯示的方框圖，可下載原 HTML 查看詳細內容" : kind === "i2c" ? "這次結果未辨識到 I²C bus，請確認 SDA／SCL pin 名稱與規則設定" : "尚未產生 Power Tree，請先執行 A／B 比對"}</p></div>}</section>;
+  const heading = headings[kind];
+  return <section className="comparison-section comparison-diagram" aria-label={heading}>
+    <div className="comparison-section-heading"><div>
+      <h2>{heading}</h2>
+      {kind === "power" && <p>這張圖依照接腳與電阻網路推導電源上下游。A／B 比對的 B 版圖也在 Excel 追蹤表的「Power tree 圖」分頁。重新執行檢查就能看到新圖。</p>}
+      {kind === "i2c" && <p>I²C 檢查目前是測試狀態，規則全部 INFO。A／B 比對的 B 版資料也在 Excel 追蹤表的「I2C map」分頁，內含逐列對照。</p>}
+    </div></div>
+    {artifact && <div className="comparison-diagram-tools" role="group" aria-label={`${heading} 圖表工具`}>
+      {rendered && <>
+        <Button variant="outline" size="icon" title="將這張圖縮小為目前的 1／1.25 倍。" aria-label="縮小圖表" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(value => stepZoom(value, false))}><ZoomOut /></Button>
+        <span aria-label="目前倍率">{Math.round(zoom * 100)}%</span>
+        <Button variant="outline" size="icon" title="將這張圖放大為目前的 1.25 倍。" aria-label="放大圖表" disabled={zoom >= MAX_ZOOM} onClick={() => setZoom(value => stepZoom(value, true))}><ZoomIn /></Button>
+        <Button variant="outline" title="將這張圖還原為原始大小。" onClick={() => setZoom(1)}>100%</Button>
+        <Button variant="outline" title="依照可用寬度調整這張圖，最多放大至 150%。" onClick={fitWidth}>符合寬度</Button>
+        {views.expanded && <Button variant="outline" aria-pressed={internal} title="切換整張圖的轉換元件內部 net。" onClick={() => { setFocusTarget(null); setExpanded(internal ? undefined : artifact); }}>顯示 converter 內部 net（{views.internalCount}）</Button>}
+      </>}
+      <Button variant="outline" title={`下載${heading} 的原始 HTML 檔案。`} onClick={() => downloadLocal(artifact.bytes, artifact.name, artifact.mime)}><Download />下載 HTML</Button>
+      {drawioArtifact && <Button variant="outline" title={`下載${heading} 可編輯的 DRAWIO 檔案。`} onClick={() => downloadLocal(drawioArtifact.bytes, drawioArtifact.name, drawioArtifact.mime)}><Download />下載 DRAWIO</Button>}
+      {rendered && <>
+        <Button variant="outline" disabled={!canEdit || !onEdit} title="在圖表編輯器開啟這一版的圖稿。" onClick={() => { if (canEdit) onEdit?.(kind === "power" ? "power" : "i2c"); }}><PencilLine />編輯此圖</Button>
+        {pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title="在新分頁開啟這一版的標註線路圖。"><ExternalLink />開啟標註線路圖</a></Button>}
+      </>}
+    </div>}
+    {views.notes.map((note, i) => <p key={i} className="comparison-notice">{note}</p>)}
+    {rendered ? <>
+      <div ref={scroll} className="comparison-diagram-scroll" onClick={event => { if (activateNode(event.target as Element)) event.preventDefault(); }}
+        onKeyDown={event => { if ((event.key === "Enter" || event.key === " ") && activateNode(event.target as Element)) event.preventDefault(); }}>
+        <div ref={diagram} className="comparison-svg" dangerouslySetInnerHTML={{ __html: rendered }} />
+      </div>
+      <p className="comparison-help">圖表可以水平捲動。在圖面按住 Ctrl 並滾動滾輪即可縮放。有頁碼連結的節點可以開啟對應的線路圖。</p>
+    </> : <div className="comparison-chart-empty"><p>{artifact ? "這份結果沒有可顯示的方框圖，可以下載原始 HTML 查看內容。" : kind === "power" ? "尚未產生 Power Tree。請先執行比對或單板檢查。" : "這次沒有 I²C 詳細圖。請查看解析提示，並確認 SDA／SCL 接腳名稱與規則設定。"}</p></div>}
+    {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
+      <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
+      {views.instructions.map((line, i) => <p key={i}>{line}</p>)}
+      {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+    </details>}
+  </section>;
+}
+
+export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, ...props }: ChartProps & { kind: "power" | "i2c"; blockArtifact?: Artifact }) {
+  return <>
+    <DiagramPanel key={kind} kind={kind} {...props} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
+    {kind === "i2c" && (blockArtifact ? <DiagramPanel kind="i2c-block" {...props} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
+      : props.artifact && <section className="comparison-section" aria-label={headings["i2c-block"]}>
+        <div className="comparison-section-heading"><h2>{headings["i2c-block"]}</h2></div>
+        <p className="comparison-help">這次沒有陽春版，重新執行一次就會產生。</p>
+      </section>)}
+  </>;
 }

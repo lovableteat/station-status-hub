@@ -1,149 +1,171 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
 import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
+import React from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import createPurifier from "dompurify";
+import * as zoom from "../../src/components/comparison/diagramZoom.ts";
+import { engineReports } from "./fixtures/diagramReports.mjs";
+
+const require = createRequire(import.meta.url);
+const qa = createRequire(path.resolve(process.env.AUDIT_QA_DIR || "../qa-tools", "package.json"));
+const { JSDOM } = qa("jsdom");
+const dom = new JSDOM("<body></body>", { url: "https://paper.test/" });
+const { window } = dom;
+globalThis.window = window;
+globalThis.document = window.document;
 
 const source = await readFile(new URL("../../src/components/comparison/ComparisonCharts.tsx", import.meta.url), "utf8");
 const helperSource = await readFile(new URL("../../src/components/comparison/diagramViews.ts", import.meta.url), "utf8");
 const compile = value => ts.transpileModule(value, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const compiled = compile(source);
-
-function nodes(node) {
-  if (!node || typeof node !== "object") return [];
-  return [node, ...[node.props?.children].flat(Infinity).flatMap(nodes)];
-}
-function content(node) {
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (!node || typeof node !== "object") return "";
-  return [node.props?.children].flat(Infinity).map(content).join("");
-}
+const views = { exports: {}, DOMParser: window.DOMParser, TextDecoder, require: () => ({ default: createPurifier(window) }) };
+vm.runInNewContext(compile(helperSource), views);
+const fromHtml = (name, html) => ({ name, mime: "text/html", bytes: new TextEncoder().encode(html).buffer });
 function artifact(name, compact, expanded = "") {
-  return { name, mime: "text/html", bytes: new TextEncoder().encode(name).buffer, views: { compact, expanded } };
+  const svg = id => '<svg width="800" height="400" data-view="' + id + '"><g data-key="converter-1"></g><g data-key="converter&quot;[x]"></g></svg>';
+  return fromHtml(name, expanded ? '<label><input id="showint"> 顯示 converter 內部 net (3)</label><div id="v-c">' + svg(compact) + '</div><div id="v-e">' + svg(expanded) + '</div>' : svg(compact));
 }
 
 function chartHarness(initial) {
-  const state = [], refs = [], effects = [], opened = [], downloaded = [], scrolled = [], focused = [];
-  let cursor = 0, refCursor = 0, effectCursor = 0, tree;
-  const props = { kind: "power", pdfUrl: "/known.pdf", schematicName: "known.pdf", ...initial };
-  const hooks = {
-    useState(initialValue) {
-      const index = cursor++;
-      if (!(index in state)) state[index] = typeof initialValue === "function" ? initialValue() : initialValue;
-      return [state[index], value => { state[index] = typeof value === "function" ? value(state[index]) : value; }];
-    },
-    useRef(initialValue) { const index = refCursor++; return refs[index] ??= { current: initialValue }; },
-    useMemo(work) { return work(); },
-    useEffect(work, deps) {
-      const index = effectCursor++;
-      if (!effects[index] || deps.some((value, position) => value !== effects[index].deps[position])) effects[index] = { deps, pending: work };
-    },
-  };
-  const jsx = (type, properties) => ({ type, props: properties ?? {} });
+  const opened = [], downloaded = [], scrolled = [], focused = [], edits = [];
+  const Button = ({ asChild, children, variant, size, ...attrs }) => asChild ? children : React.createElement("button", attrs, children);
   const context = {
-    exports: {},
-    window: { open: (...args) => opened.push(args) },
+    exports: {}, window,
     require(name) {
-      if (name === "react") return hooks;
-      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
-      if (name === "./diagramViews") return { readDiagramViews: selected => selected?.views ?? { compact: "", expanded: "" } };
+      if (name === "react" || name === "react/jsx-runtime") return require(name);
+      if (name === "lucide-react") return new Proxy({}, { get: () => () => null });
+      if (name === "@/components/ui/button") return { Button };
+      if (name === "./diagramZoom") return zoom;
+      if (name === "./diagramViews") return views.exports;
       if (name === "./downloads") return { downloadLocal: (...args) => downloaded.push(args) };
-      return new Proxy({}, { get: (_, key) => String(key) });
+      throw new Error(name);
     },
   };
-  vm.runInNewContext(compiled, context);
-  const boxes = ["converter-1", 'converter"[x]'].map(key => ({
-    getAttribute: name => name === "data-key" ? key : null,
-    setAttribute() {},
-    scrollIntoView: () => scrolled.push(key),
-    focus: () => focused.push(key),
-  }));
-  const render = () => {
-    cursor = 0; refCursor = 0; effectCursor = 0;
-    tree = context.exports.ComparisonCharts(props);
-    const diagram = nodes(tree).find(node => node.props.dangerouslySetInnerHTML);
-    if (diagram?.props.ref) diagram.props.ref.current = { querySelectorAll: () => boxes };
-    for (const effect of effects) if (effect.pending) { const work = effect.pending; delete effect.pending; work(); }
-    return tree;
-  };
-  const button = label => nodes(tree).find(node => node.type === "Button" && content(node) === label);
-  const scroll = () => nodes(tree).find(node => node.props.className === "comparison-diagram-scroll");
-  const html = () => nodes(tree).find(node => node.props.dangerouslySetInnerHTML)?.props.dangerouslySetInnerHTML.__html;
-  const dispatch = (type, target, key) => {
-    const event = { target, key, prevented: false, preventDefault() { this.prevented = true; } };
-    scroll().props[type](event);
-    render();
+  vm.runInNewContext(compile(source), context);
+  const props = { kind: "power", pdfUrl: "/known.pdf", schematicName: "known.pdf", canEdit: true, onEdit: kind => edits.push(kind), ...initial };
+  const el = document.createElement("div");
+  document.body.append(el);
+  let root = createRoot(el);
+  const render = () => flushSync(() => root.render(React.createElement(context.exports.ComparisonCharts, props)));
+  const reload = () => { flushSync(() => root.unmount()); root = createRoot(el); render(); };
+  const close = () => { flushSync(() => root.unmount()); el.remove(); };
+  const button = (label, region = el) => Array.from(region.querySelectorAll("button")).find(b => (b.getAttribute("aria-label") || b.textContent) === label);
+  const click = control => flushSync(() => control.click());
+  const dispatch = (type, node, key) => {
+    el.querySelector("svg").append(node);
+    const event = key ? new window.KeyboardEvent(type, { bubbles: true, cancelable: true, key }) : new window.MouseEvent(type, { bubbles: true, cancelable: true });
+    flushSync(() => node.dispatchEvent(event));
     return event;
   };
+  window.open = (...args) => opened.push(args);
+  window.SVGElement.prototype.scrollIntoView = function () { scrolled.push(this.getAttribute("data-key")); };
+  window.SVGElement.prototype.focus = function () { focused.push(this.getAttribute("data-key")); };
   render();
-  return { render, button, html, dispatch, props, opened, downloaded, scrolled, focused };
+  return { el, render, reload, close, button, click, dispatch, props, opened, downloaded, scrolled, focused, edits,
+    html: () => el.querySelector("svg")?.getAttribute("data-view") };
 }
 
 test("legacy single-SVG reports remain visible without controls for unavailable views", () => {
-  const harness = chartHarness({ artifact: artifact("legacy.html", "legacy-svg") });
-  assert.equal(harness.html(), "legacy-svg");
-  assert.equal(harness.button("顯示 converter 內部 net"), undefined);
-  assert.equal(harness.button("簡圖"), undefined);
+  const h = chartHarness({ artifact: artifact("legacy.html", "legacy-svg") });
+  assert.equal(h.html(), "legacy-svg");
+  assert.doesNotMatch(h.el.textContent, /顯示 converter 內部 net|簡圖/);
+  h.close();
 });
 
+function internalNode(key) {
+  const link = document.createElementNS("http://www.w3.org/2000/svg", "a");
+  link.setAttribute("data-pdf-page", "7");
+  const text = document.createElementNS(link.namespaceURI, "text");
+  text.setAttribute("data-diagram-internal", "true");
+  text.setAttribute("data-key", key);
+  link.append(text);
+  return link;
+}
+
 test("power diagrams toggle the expanded SVG and internal-net links expand and locate without opening their PDF parent", () => {
-  for (const [type, key] of [["onClick"], ["onKeyDown", "Enter"], ["onKeyDown", " "]]) {
-    const harness = chartHarness({ artifact: artifact("power.html", "compact-svg", "expanded-svg") });
-    assert.equal(harness.html(), "compact-svg");
-    const target = { closest: selector => selector === "[data-diagram-internal]"
-      ? { getAttribute: () => 'converter"[x]' } : { getAttribute: () => "7" } };
-    const event = harness.dispatch(type, target, key);
-    assert.equal(event.prevented, true);
-    assert.equal(harness.html(), "expanded-svg");
-    assert.equal(harness.button("顯示 converter 內部 net").props["aria-pressed"], true);
-    assert.deepEqual(harness.scrolled, ['converter"[x]']);
-    assert.deepEqual(harness.focused, ['converter"[x]']);
-    assert.deepEqual(harness.opened, []);
-    harness.button("顯示 converter 內部 net").props.onClick(); harness.render();
-    assert.equal(harness.html(), "compact-svg");
+  for (const [type, key] of [["click"], ["keydown", "Enter"], ["keydown", " "]]) {
+    const h = chartHarness({ artifact: artifact("power.html", "compact-svg", "expanded-svg") });
+    assert.equal(h.html(), "compact-svg");
+    const link = internalNode('converter"[x]');
+    h.el.querySelector("svg").append(link);
+    const event = key ? new window.KeyboardEvent(type, { key, cancelable: true, bubbles: true }) : new window.MouseEvent(type, { cancelable: true, bubbles: true });
+    flushSync(() => link.firstChild.dispatchEvent(event));
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(h.html(), "expanded-svg");
+    const toggle = h.button("顯示 converter 內部 net（3）");
+    assert.equal(toggle.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(h.scrolled, ['converter"[x]']);
+    assert.deepEqual(h.focused, ['converter"[x]']);
+    assert.deepEqual(h.opened, []);
+    h.click(toggle);
+    assert.equal(h.html(), "compact-svg");
+    h.close();
   }
 });
 
-test("I2C defaults to detailed view, downloads the chosen diagram, and resets the choice for a different report", () => {
+test("I2C keeps the detail above the block, scopes downloads and editing, and handles every missing-artifact combination", () => {
   const detail = artifact("detail.html", "detailed-svg"), block = artifact("block.html", "simple-svg");
-  const harness = chartHarness({ kind: "i2c", artifact: detail, blockArtifact: block });
-  assert.equal(harness.html(), "detailed-svg");
-  assert.equal(harness.button("詳細圖").props["aria-pressed"], true);
-  harness.button("簡圖").props.onClick(); harness.render();
-  assert.equal(harness.html(), "simple-svg");
-  assert.equal(harness.button("簡圖").props["aria-pressed"], true);
-  harness.button("下載 HTML").props.onClick();
-  assert.equal(harness.downloaded[0][1], "block.html");
-  harness.props.artifact = artifact("detail.html", "new-detailed-svg"); harness.render();
-  assert.equal(harness.html(), "new-detailed-svg");
-  harness.props.artifact = undefined; harness.render();
-  assert.equal(harness.html(), "simple-svg", "a surviving simple report remains usable when detailed drawing is unavailable");
+  const h = chartHarness({ kind: "i2c", artifact: detail, blockArtifact: block, drawioArtifact: artifact("simple.drawio", "") });
+  const regions = () => [...h.el.querySelectorAll("section")];
+  const ids = () => [...h.el.querySelectorAll("svg")].map(node => node.getAttribute("data-view"));
+  assert.deepEqual(ids(), ["detailed-svg", "simple-svg"]);
+  assert.deepEqual(regions().map(r => r.getAttribute("aria-label")), ["I²C Map", "I²C map 陽春版"]);
+  for (const region of regions()) { h.click(h.button("下載 HTML", region)); h.click(h.button("編輯此圖", region)); }
+  assert.equal(h.button("下載 DRAWIO", regions()[0]), undefined);
+  h.click(h.button("下載 DRAWIO", regions()[1]));
+  assert.deepEqual(h.downloaded.map(args => args[1]), ["detail.html", "block.html", "simple.drawio"]);
+  assert.deepEqual(h.edits, ["i2c", "i2c"]);
+  h.props.artifact = artifact("detail.html", "new-detailed-svg"); h.render();
+  assert.deepEqual(ids(), ["new-detailed-svg", "simple-svg"]);
+  h.props.blockArtifact = undefined; h.render();
+  assert.deepEqual(ids(), ["new-detailed-svg"]);
+  assert.match(regions()[1].textContent, /這次沒有陽春版，重新執行一次就會產生。/);
+  assert.equal(h.button("下載 DRAWIO"), undefined);
+  h.props.artifact = undefined; h.props.blockArtifact = block; h.render();
+  assert.deepEqual(ids(), ["simple-svg"]);
+  assert.match(regions()[0].textContent, /沒有 I²C 詳細圖/);
+  assert.ok(h.button("下載 DRAWIO", regions()[1]));
+  h.props.blockArtifact = undefined; h.render();
+  assert.deepEqual(ids(), []);
+  assert.equal(h.el.querySelectorAll(".comparison-diagram-tools").length, 0);
+  assert.match(h.el.textContent, /沒有 I²C 詳細圖/);
+  h.close();
 });
 
 test("a different power report starts compact and does not inherit a previous report's focus target", () => {
-  const harness = chartHarness({ artifact: artifact("power.html", "first-compact", "first-expanded") });
-  const target = { closest: selector => selector === "[data-diagram-internal]" ? { getAttribute: () => "converter-1" } : null };
-  harness.dispatch("onClick", target);
-  assert.equal(harness.scrolled.length, 1);
-  harness.props.artifact = artifact("power.html", "new-compact", "new-expanded");
-  harness.render();
-  assert.equal(harness.html(), "new-compact");
-  harness.button("顯示 converter 內部 net").props.onClick(); harness.render();
-  assert.equal(harness.html(), "new-expanded");
-  assert.equal(harness.scrolled.length, 1, "manual toggle must not scroll to a stale report's converter");
+  const h = chartHarness({ artifact: artifact("power.html", "first-compact", "first-expanded") });
+  h.dispatch("click", internalNode("converter-1").firstChild);
+  assert.equal(h.scrolled.length, 1);
+  h.props.artifact = artifact("power.html", "new-compact", "new-expanded");
+  h.render();
+  assert.equal(h.html(), "new-compact");
+  h.click(h.button("顯示 converter 內部 net（3）"));
+  assert.equal(h.html(), "new-expanded");
+  assert.equal(h.scrolled.length, 1, "manual toggle must not scroll to a stale report's converter");
+  h.close();
 });
 
 test("diagram keyboard navigation opens only bounded integer pages of the known local PDF", () => {
-  const harness = chartHarness({ artifact: artifact("power.html", "svg") });
-  const target = page => ({ closest: selector => selector === "[data-pdf-page]" ? { getAttribute: () => page } : null });
-  for (const page of [null, "", "0", "-1", "1.5", "10001", "Infinity", "javascript:alert(1)"]) harness.dispatch("onClick", target(page));
-  assert.equal(harness.opened.length, 0);
-  for (const key of ["Enter", " "]) assert.equal(harness.dispatch("onKeyDown", target("2"), key).prevented, true);
-  assert.deepEqual(harness.opened, [["/known.pdf#page=2", "_blank", "noopener,noreferrer"], ["/known.pdf#page=2", "_blank", "noopener,noreferrer"]]);
-  assert.equal(harness.dispatch("onKeyDown", target("2"), "Escape").prevented, false);
-  assert.equal(harness.opened.length, 2);
+  const h = chartHarness({ artifact: artifact("power.html", "svg") });
+  const target = page => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", "a");
+    if (page !== null) node.setAttribute("data-pdf-page", page);
+    return node;
+  };
+  for (const page of [null, "", "0", "-1", "1.5", "10001", "Infinity", "javascript:alert(1)"]) h.dispatch("click", target(page));
+  assert.equal(h.opened.length, 0);
+  for (const key of ["Enter", " "]) assert.equal(h.dispatch("keydown", target("2"), key).defaultPrevented, true);
+  assert.deepEqual(h.opened, [["/known.pdf#page=2", "_blank", "noopener,noreferrer"], ["/known.pdf#page=2", "_blank", "noopener,noreferrer"]]);
+  assert.equal(h.dispatch("keydown", target("2"), "Escape").defaultPrevented, false);
+  assert.equal(h.opened.length, 2);
+  h.close();
 });
 
 class SvgNode {
@@ -169,9 +191,9 @@ function extractionHarness({ compact, expanded, legacy } = {}) {
     DOMParser: class {
       parseFromString(_html, type) {
         assert.equal(type, "text/html");
-        return { querySelector(selector) {
+        return { querySelectorAll: () => [], querySelector(selector) {
           selectors.push(selector);
-          return selector === "#v-c svg" ? compact : selector === "#v-e svg" ? expanded : legacy;
+          return selector === "#v-c svg" ? compact : selector === "#v-e svg" ? expanded : selector === "svg" ? legacy : null;
         } };
       }
     },
@@ -196,7 +218,7 @@ test("new report extraction sanitizes each SVG independently and converts only e
   compact.setAttribute("data-diagram-internal", "true");
   const expanded = new SvgFixture("expanded");
   const harness = extractionHarness({ compact, expanded });
-  const result = harness.extract(artifact("power.html", ""), "known.pdf", true);
+  const result = harness.extract(artifact("power.html", ""), "known.pdf", "power");
   assert.equal(result.compact, "sanitized-compact");
   assert.equal(result.expanded, "sanitized-expanded");
   assert.equal(valid.getAttribute("data-pdf-page"), "2");
@@ -220,7 +242,7 @@ test("new report extraction sanitizes each SVG independently and converts only e
 test("old report extraction falls back to one SVG and does not invent an expanded view", () => {
   const legacy = new SvgFixture("legacy", [new SvgNode("text", { class: "intl", "data-key": "converter-1" })]);
   const harness = extractionHarness({ legacy });
-  const result = harness.extract(artifact("legacy.html", ""), undefined, true);
+  const result = harness.extract(artifact("legacy.html", ""), undefined, "power");
   assert.equal(result.compact, "sanitized-legacy");
   assert.equal(result.expanded, "");
   assert.equal(legacy.children[0].getAttribute("data-diagram-internal"), null);
@@ -235,4 +257,148 @@ test("special characters in a local schematic filename still select its exact PD
   const harness = extractionHarness({ compact: new SvgFixture("compact", [literal, encoded, other]) });
   harness.extract(artifact("power.html", ""), name);
   assert.deepEqual([literal, encoded, other].map(node => node.getAttribute("data-pdf-page")), ["2", "3", null]);
+});
+
+test("zoom sequences, limits and fit width follow the desktop formula", () => {
+  let value = 1;
+  for (const expected of [1.25, 1.5625, 1.953125, 2.44140625, 3.0517578125, 3.814697265625, 4, 4]) {
+    value = zoom.stepZoom(value, true);
+    assert.equal(value, expected);
+  }
+  value = 1;
+  for (const expected of [.8, .64, .512, .4096, .32768, .262144, .2097152, .2, .2]) {
+    value = zoom.stepZoom(value, false);
+    assert.ok(Math.abs(value - expected) < 1e-12);
+  }
+  assert.equal(zoom.fitDiagramWidth(808, 1000), .8);
+  assert.equal(zoom.fitDiagramWidth(1358, 1000), 1.35);
+  assert.equal(zoom.fitDiagramWidth(4, 800), .2);
+  assert.equal(zoom.fitDiagramWidth(2000, 300), 1.5);
+});
+
+test("fit measures the current compact or expanded SVG at its original size and scales both dimensions", () => {
+  window.localStorage.clear();
+  const html = '<label><input id="showint"> 顯示 converter 內部 net (1)</label>' +
+    '<div id="v-c"><svg width="800" height="400"></svg></div>' +
+    '<div id="v-e"><svg width="1000" height="800"></svg></div>';
+  const h = chartHarness({ artifact: fromHtml("paper.html", html) });
+  Object.defineProperty(h.el.querySelector(".comparison-diagram-scroll"), "clientWidth", { value: 408 });
+  const size = () => {
+    const svg = h.el.querySelector("svg");
+    return [svg.getAttribute("width"), svg.getAttribute("height"), svg.getAttribute("viewBox")];
+  };
+  h.click(h.button("放大圖表"));
+  h.click(h.button("符合寬度"));
+  assert.deepEqual(size(), ["400", "200", "0 0 800 400"]);
+  h.click(h.button("顯示 converter 內部 net（1）"));
+  assert.deepEqual(size(), ["500", "400", "0 0 1000 800"]);
+  h.click(h.button("符合寬度"));
+  assert.deepEqual(size(), ["400", "320", "0 0 1000 800"]);
+  h.click(h.button("100%"));
+  assert.deepEqual(size(), ["1000", "800", "0 0 1000 800"]);
+  h.close();
+});
+
+test("three diagrams remember distinct zooms after reload and cancel only Ctrl-wheel inside the drawing", () => {
+  window.localStorage.clear();
+  const h = chartHarness({ artifact: artifact("power.html", "power") });
+  const percentages = () => [...h.el.querySelectorAll('[aria-label="目前倍率"]')].map(n => n.textContent);
+  h.click(h.button("放大圖表"));
+  assert.deepEqual(percentages(), ["125%"]);
+  h.props.kind = "i2c"; h.props.artifact = artifact("detail.html", "detail"); h.props.blockArtifact = artifact("block.html", "block"); h.render();
+  const [detail, block] = h.el.querySelectorAll("section");
+  h.click(h.button("縮小圖表", detail));
+  const wheel = (target, ctrlKey, deltaY) => {
+    const event = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey, deltaY });
+    flushSync(() => target.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  assert.equal(wheel(block.querySelector("svg"), true, -120), true);
+  assert.deepEqual(percentages(), ["80%", "110%"]);
+  assert.equal(wheel(block.querySelector("h2"), true, -1), false);
+  assert.equal(wheel(block.querySelector("svg"), false, -1), false);
+  assert.deepEqual(percentages(), ["80%", "110%"]);
+  assert.equal(wheel(block.querySelector("svg"), true, 1), true);
+  assert.deepEqual(percentages(), ["80%", "100%"]);
+  wheel(block.querySelector("svg"), true, -1);
+  h.reload();
+  assert.deepEqual(percentages(), ["80%", "110%"]);
+  h.props.kind = "power"; h.render(); h.reload();
+  assert.deepEqual(percentages(), ["125%"]);
+  h.click(h.button("100%"));
+  assert.deepEqual(percentages(), ["100%"]);
+  h.close();
+});
+
+test("storage failures and invalid saved zooms still leave a usable chart", () => {
+  for (const broken of ["NaN", "Infinity", "-1", ""]) {
+    window.localStorage.setItem("autocheck_pt_zoom", broken);
+    assert.equal(zoom.readDiagramZoom("power"), 1);
+  }
+  const desc = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new Error("storage blocked"); } });
+  try {
+    const h = chartHarness({ artifact: artifact("power.html", "power") });
+    assert.equal(h.el.querySelector('[aria-label="目前倍率"]').textContent, "100%");
+    h.click(h.button("放大圖表"));
+    assert.equal(h.el.querySelector('[aria-label="目前倍率"]').textContent, "125%");
+    h.close();
+  } finally { Object.defineProperty(window, "localStorage", desc); }
+});
+
+test("only sanitized SVG and plain guide text reach the DOM", () => {
+  const html = '<p onclick="PAPER_HANDLER">讀取<b>紙板</b><script>PAPER_SCRIPT</script></p>' +
+    '<div><span class="lg" onclick="PAPER_HANDLER"><i>標記</i></span></div>' +
+    '<p class="warn"><a href="#paper" onmouseover="PAPER_HANDLER">紙板條件</a></p>' +
+    '<div id="v-c"><svg width="400" height="200" onload="PAPER_HANDLER"><g onclick="PAPER_HANDLER"><text>紙板電壓</text>' +
+    '<script>PAPER_SCRIPT</script><foreignObject><button>未授權控制項</button></foreignObject></g></svg></div>';
+  const h = chartHarness({ artifact: fromHtml("paper.html", html), pdfUrl: undefined });
+  assert.deepEqual([...h.el.querySelectorAll("details p, details li")].map(n => n.textContent), ["讀取紙板", "標記"]);
+  assert.equal(h.el.querySelector(".comparison-notice").textContent, "紙板條件");
+  assert.equal(h.el.querySelectorAll("details p *, details li *, .comparison-notice *, script, iframe, foreignObject, [onclick], [onload], [onmouseover]").length, 0);
+  assert.equal(h.el.querySelector("svg text").textContent, "紙板電壓");
+  assert.doesNotMatch(h.el.innerHTML, /PAPER_SCRIPT|PAPER_HANDLER|未授權控制項/);
+  h.close();
+});
+
+test("real engine reports retain every legend and paragraph in its own panel, with conditions above the SVG", { skip: !process.env.AUTOCHECK_PYTHON }, () => {
+  const reports = engineReports();
+  for (const [name, report] of Object.entries(reports)) {
+    const h = chartHarness({ artifact: fromHtml("power.html", report.ptree_html) });
+    const verify = (panel, html, declared) => {
+      const source = new window.DOMParser().parseFromString(html, "text/html");
+      const guide = panel.querySelector("details"), drawing = panel.querySelector(".comparison-diagram-scroll"), tools = panel.querySelector('[role="group"]');
+      assert.equal(guide.open, true);
+      assert.equal(guide.querySelector("summary").textContent, "圖例與讀圖說明");
+      assert.ok(drawing.compareDocumentPosition(guide) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+      assert.deepEqual([...guide.querySelectorAll("li")].map(n => n.textContent), [...source.querySelectorAll(".lg")].map(n => n.textContent));
+      for (const [index, p] of [...source.querySelectorAll("body > p")].entries()) {
+        const expected = p.textContent.trim();
+        if (p.matches(".warn") || declared && index === 1) {
+          const note = [...panel.querySelectorAll(".comparison-notice")].find(n => n.textContent === expected);
+          assert.ok(note, expected);
+          assert.ok(tools.compareDocumentPosition(note) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+          assert.ok(note.compareDocumentPosition(drawing) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+        } else assert.ok([...guide.querySelectorAll("p")].some(n => n.textContent === expected), expected);
+      }
+    };
+    verify(h.el.querySelector("section"), report.ptree_html, false);
+    const toggle = h.button("顯示 converter 內部 net（3）");
+    if (name === "compare") {
+      assert.ok(toggle);
+      assert.deepEqual([...h.el.querySelectorAll("svg .intl")].map(n => n.textContent).sort(), ["內部 net ×1  (點開)", "內部 net ×2  (點開)"]);
+      h.click(toggle);
+      assert.ok(h.el.querySelector("svg").textContent.includes("BIAS2"));
+    } else assert.doesNotMatch(h.el.querySelector('[role="group"]').textContent, /內部 net/);
+    assert.match(h.el.querySelector(".comparison-notice").textContent, name === "compare" ? /紙板甲 的 power tree 沒有算出來/ : /單板圖 \(沒有比對對象\)/);
+    assert.match(h.el.textContent, /Excel 追蹤表的「Power tree 圖」分頁/);
+    h.props.kind = "i2c"; h.props.artifact = fromHtml("detail.html", report.i2c_html); h.props.blockArtifact = fromHtml("block.html", report.i2c_block_html); h.render();
+    const [detail, block] = h.el.querySelectorAll("section");
+    verify(detail, report.i2c_html, true); verify(block, report.i2c_block_html, false);
+    assert.match(detail.textContent, /測試狀態，規則全部 INFO/);
+    assert.match(detail.textContent, /「I2C map」分頁，內含逐列對照/);
+    const conditions = [...detail.querySelectorAll(".comparison-notice")].map(n => n.textContent).join(" ");
+    assert.match(conditions, name === "compare" ? /paper-declared.csv，2 列不符/ : /單板圖.*沒有比對對象.*只顯示 netlist 推出的 map/);
+    h.close();
+  }
 });

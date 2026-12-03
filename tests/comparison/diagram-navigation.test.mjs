@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as files from "../../src/components/comparison/files.ts";
+import * as diagramZoom from "../../src/components/comparison/diagramZoom.ts";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
 import vm from "node:vm";
 import ts from "typescript";
@@ -23,6 +24,7 @@ function hooks() {
     useMemo(make, dependencies) { const index = memoIndex++; if (!memos[index] || changed(memos[index].dependencies, dependencies)) memos[index] = { value: make(), dependencies }; return memos[index].value; },
     useCallback(callback, dependencies) { return react.useMemo(() => callback, dependencies); },
     useEffect(setup, dependencies) { const index = effectIndex++; if (!effects[index] || changed(effects[index].dependencies, dependencies)) { effects[index]?.cleanup?.(); effects[index] = { setup, dependencies, pending: true }; } },
+    useLayoutEffect(setup, deps) { react.useEffect(setup, deps); },
   };
   return {
     react,
@@ -60,17 +62,23 @@ function workspace(tab = "diagram", stored = []) {
   let editable = true;
   const filters = { tab };
   const updates = [];
+  const requests = [];
+  const saved = [];
   const harness = component("ComparisonWorkspace.tsx", "default", {
     "@/components/auth/UserContext": { useUser: () => ({ user: { userId: currentAccount, displayName: "QA" } }) },
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },
-    "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({}) },
+    "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
     "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, clear() {} }) },
-    "./runtime": { ComparisonRuntime: class { cancel() {} }, createRuntime: () => ({ generation: 0, cancel() {}, async request() { return {}; } }) },
+    "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
+      requests.push({ type, payload });
+      return { ...session().result, mode: type === "single" ? "single" : "compare", meta: { a: { label: payload.aLabel }, b: { label: payload.bLabel } },
+        ctrlPull: { tables: { warn: [{ Net: "PAPER_EN" }, { Net: "PAPER_RST" }] } } };
+    } }) },
     "./engineSettings": { readEngineSettings: () => ({ mode: "browser", url: "", token: "" }), writeEngineSettings() {}, engineHost: url => url },
-    "./storage": { async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; } },
+    "./storage": { async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); } },
     "./files": files,
-    "./datasheetSelection": {},
+    "./datasheetSelection": { DATASHEET_COUNT_LIMIT: 1000, DATASHEET_BATCH_LIMIT: 128 * 1024 * 1024 },
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
     "./controlSignals": { missingAddressSummary },
     // 失敗紀錄 (2026-11-19): the page holds the backend adapter it records failures through; nothing is sent here.
@@ -85,7 +93,7 @@ function workspace(tab = "diagram", stored = []) {
     editor() { return children(tree).find(node => node.type === "LazyDiagramEditor"); },
     chart() { return children(tree).find(node => node.type === "ComparisonCharts"); },
     setAccount(value) { currentAccount = value; }, setEditable(value) { editable = value; },
-    updates, dispose: harness.dispose,
+    updates, requests, saved, dispose: harness.dispose,
   };
 }
 
@@ -161,18 +169,72 @@ test("read-only accounts cannot request chart imports and receive a read-only bl
 test("chart toolbar sends its own chart kind and disables editing when not authorized", () => {
   const edits = [];
   const harness = component("ComparisonCharts.tsx", "ComparisonCharts", {
-    "./diagramViews": { readDiagramViews: () => ({ compact: "<svg></svg>", expanded: "" }) },
+    "./diagramViews": { readDiagramViews: () => ({ compact: "<svg></svg>", expanded: "", instructions: [], legend: [], notes: [] }) },
+    "./diagramZoom": diagramZoom,
   });
+  const render = props => {
+    const tree = harness.render({ artifact: { name: "paper.html" }, ...props });
+    const panel = children(tree).find(node => typeof node.type === "function");
+    return panel.type(panel.props);
+  };
   for (const kind of ["power", "i2c"]) {
-    const tree = harness.render({ kind, canEdit: true, onEdit: value => edits.push(value) });
+    const tree = render({ kind, canEdit: true, onEdit: value => edits.push(value) });
     const edit = children(tree).find(node => node.type === "Button" && text(node) === "編輯此圖");
     assert.equal(edit.props.disabled, false);
     edit.props.onClick();
   }
   assert.deepEqual(edits, ["power", "i2c"]);
-  const tree = harness.render({ kind: "power", canEdit: false, onEdit: value => edits.push(value) });
+  const tree = render({ kind: "power", canEdit: false, onEdit: value => edits.push(value) });
   const edit = children(tree).find(node => node.type === "Button" && text(node) === "編輯此圖");
   assert.equal(edit.props.disabled, true);
   edit.props.onClick();
   assert.deepEqual(edits, ["power", "i2c"]);
+});
+
+test("graph-initiated single runs return to their own page, open that board's control rows and preserve compare-only files", async () => {
+  const board = paths => ({ selected: {}, files: ["pstchip.dat", "pstxnet.dat", "pstxprt.dat"].map(name => {
+    const file = new File(["paper"], name);
+    if (paths) Object.defineProperty(file, "webkitRelativePath", { value: paths + "/Netlist/" + name });
+    return file;
+  }) });
+  for (const [origin, page, folder] of [["power", "Power Tree", ""], ["i2c", "I²C Map", "紙板乙"]]) {
+    const h = workspace("compare");
+    h.render(); await h.settle();
+    const btn = label => children(h.tree).find(n => n.type === "Button" && text(n) === label);
+    const field = () => children(h.tree).find(n => n.props.id === "comparison-option-railDomain");
+    const input = side => children(h.tree).find(n => n.type === "ComparisonInputs" && n.props.side === side);
+    const csv = new File(["rail,domain\nPAPER,TEST"], "paper-domain.csv");
+    field().props.onChange(csv);
+    input("A").props.onChange(board("FolderA")); input("B").props.onChange(board("FolderB")); h.render();
+    btn(page).props.onClick(); h.render();
+    btn("只畫單板圖").props.onClick(); h.render();
+    assert.deepEqual(h.updates.at(-1), ["tab", "compare"]);
+    assert.equal(field(), undefined);
+    const single = input("B");
+    assert.equal(single.props.single, true);
+    single.props.onChange(board(folder)); single.props.onLabel(""); h.render();
+    const run = () => children(h.tree).find(n => n.props["data-testid"] === "comparison-run");
+    assert.equal(run().props.disabled, false);
+    run().props.onClick(); await h.settle();
+    assert.equal(h.requests.length, 1);
+    const { type, payload } = h.requests[0];
+    assert.equal(type, "single");
+    assert.equal(payload.aLabel, folder || "BOARD");
+    assert.equal(payload.bLabel, folder || "BOARD");
+    assert.equal("railDomain" in payload.options, false);
+    assert.equal(h.saved[0][1].projectName, folder || "BOARD");
+    assert.deepEqual(h.updates.at(-1), ["tab", origin]);
+    btn("控制訊號 PU／PD · 待確認 2 筆").props.onClick(); h.render();
+    const control = children(h.tree).find(n => n.type === "ComparisonControlSignals");
+    assert.equal(control.props.session, h.saved[0][1]);
+    assert.deepEqual(h.updates.at(-1), ["tab", "control"]);
+    btn("比對檢查").props.onClick(); h.render();
+    btn("A／B 版本比對").props.onClick(); h.render();
+    assert.equal(field().props.file, csv);
+    run().props.onClick(); await h.settle();
+    assert.equal(h.requests[1].type, "run");
+    assert.equal(h.requests[1].payload.options.railDomain.path, csv.name);
+    assert.equal(new TextDecoder().decode(h.requests[1].payload.options.railDomain.bytes), await csv.text());
+    h.dispose();
+  }
 });

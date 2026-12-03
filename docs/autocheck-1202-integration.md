@@ -131,6 +131,56 @@ Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸
 
 在這個 Windows 沙箱直接跑全套時，既有 Router 測試的 esbuild 讀取儲存庫上層目錄遇到權限限制。實測先用 `subst.exe V: (Get-Location).Path` 將同一個工作區映射到空閒的 `V:`，在 `V:\` 執行原指令 `node scripts/run-unit-tests.mjs`，保留 `AUDIT_QA_DIR` 的實際絕對路徑。回到原目錄後以 `subst.exe V: /D` 移除映射。
 
+## 2026-12-03 Power Tree 與 I²C Map 圖頁
+
+| 稽核項次 | 改動位置 | 可重現的驗收 |
+| --- | --- | --- |
+| P3、P缺2–P缺4 | `diagramZoom.ts`、`ComparisonCharts.tsx`、`comparison.css` | `chart.test.mjs` 逐步核對乘除 1.25、20% 與 400% 邊界、符合寬度、圖面內外的 Ctrl＋滾輪、三種倍率重新載入，以及瀏覽器拒絕儲存的情況。`controlReview.ui.mjs` 在 Chrome 點按工具並量測縮放後的圖寬。 |
+| P4 | `diagramViews.ts`、`ComparisonCharts.tsx` | `fixtures/diagram_reports.py` 以兩個轉換元件生成內部 net 各 2 個與 1 個的圖，也生成零個的圖。`chart.test.mjs` 核對全圖總數 3、展開定位及零個時沒有開關。總數採引擎總開關的數字，較舊的雙圖檔若沒有總數才加總收合圖的標記。 |
+| P5 | `power_tree_compat.py`、`server/tests/test_api.py`、`python-runtime.test.mjs` | API 測試把紙板的 `P12V` 指定為 12.345，從實際回應取 HTML 與追蹤表，對照獨立載入的原版 renderer。另一個測試逐一列出下表的相容差異，再比較每個方框的每行文字、SVG 提示、Excel 儲存格及註解。真實 Pyodide 也會產生兩份檔案，分別核對框內與儲存格顯示 12.35 V，註解保有原始 12.345 V。 |
+| P缺5、P缺6、I缺2–I缺4 | `diagramViews.ts`、`ComparisonCharts.tsx`、`browser_bridge.py` | `chart.test.mjs` 將引擎每段說明和每項圖例逐字對到所屬圖，包括缺 A、單板、宣告檔兩列不符、沒有宣告檔與 strap 說明。另測含 script、事件屬性與 foreignObject 的假圖。A 版依 netlist 推導。有宣告檔時，A 版提示到 B 版查看逐列對照，沒有時直接說明。兩種情境都由 API 測試核對。舊圖檔有附文字就讀出原文。 |
+| I2、I3、I缺1 | `ComparisonCharts.tsx`、`comparison.css` | `chart.test.mjs` 核對兩張都有、只剩詳細圖、只剩陽春版與整組都沒有。兩張都有時核對畫面順序與各自的 HTML。陽春版有檔時才在其工具列提供 DRAWIO。`controlReview.ui.mjs` 讀回每份下載的完整內容，並從各圖實際開啟編輯器再返回。 |
+| P1、P缺1、I1 | `ComparisonWorkspace.tsx`、`ComparisonInputs.tsx`、`files.ts` | `diagram-navigation.test.mjs` 從兩個圖頁各執行單板檢查，核對引擎收到的名稱、儲存結果、返回分頁、待確認筆數及進入控制訊號的結果身分。選好的電源域 CSV 在單板不列入容量、讀取或請求；切回比對後再執行，逐位元組核對原檔。 |
+| 使用說明 | `ComparisonGuide.tsx`、`系統功能與使用手冊.md` 4.3、`public/comparison/README.md` | 說明兩圖的位置、可下載的檔案、圖例、Excel 對應分頁與單板回程。 |
+
+### 電壓轉接層的逐項調查
+
+比對基準為 12 月 2 日的 `checks/power_tree.py`、`report/power_tree_diagram.py` 和 `report/xlsx_tracker.py`。瀏覽器 worker 與伺服器都載入同一份轉接層。
+
+| 舊轉接行為 | 引擎提供的內容與本輪處理 |
+| --- | --- |
+| 最多三位小數，並用方框物件上的電壓重寫第二行 | 引擎從 rail 決定框內電壓，以四位有效數字顯示，缺值顯示 `? V`。現行方框全部交回引擎。例如 `12.345` 顯示為 `12.35 V`，候選來源仍保有自己的數值。 |
+| 自訂中文來源名稱、隱藏「名稱」後綴、二極體估值與衝突警示 | 引擎的 `V_LABEL`、`_vline` 及電壓判定已有來源、`≈`、未扣 Vf、`⚠`。引擎也會把二極體經過的路徑與未扣 Vf 記入候選來源。移除重複的全域改寫與重複提示。 |
+| 先將候選電壓四捨五入再分組，另行拼接次數、首筆來源與衝突文字 | 引擎的 `_vhover` 依原始來源與數值分組，保留次數、首筆細節與衝突原文。網站沿用相同順序與精度。測試涵蓋兩筆 1.8 V 與另筆 1.8004 V，不會合成三筆。 |
+| A 版已移除的方框 | **保留**。引擎只列原轉換元件、上下游與可用的頁碼。網站另從 A 版的同一條 rail 取得原電壓、候選來源與衝突，交由引擎格式化，加在 SVG 提示與 Excel 註解。框內各行與桌面版一致。 |
+| 舊 rail 只有來源，或只在來源字串記錄估算 | **保留**。缺少候選清單時，原版提示沒有該來源，網站仍顯示已知來源。舊資料只記 `≈diode` 時，用同一個引擎格式還原估值標記。缺候選時，提示亦保留估算與未扣 Vf 說明。已有完整旗標與候選的現行圖使用引擎原文。 |
+
+舊轉接層也曾略過格式錯誤的候選項、替無效電壓輸出問號，並另補衝突訊息的前綴。現行引擎的 `add` 用數值、來源及細節建立候選，已有完整的衝突訊息。網站直接使用引擎的缺值表示與衝突原文。開啟舊結果時讀取已經存好的 HTML 與 Excel，不會重新計算它們。
+
+圖頁直接從所選結果的 HTML 讀取圖例與條件訊息，以 React 文字節點顯示。只有經 SVG 清理的圖形進入圖面。倍率是這個瀏覽器的偏好，單板回程是這次操作的狀態，兩者都不需要修改結果或備份格式。
+
+### 本輪調整的既有斷言
+
+- `chart.test.mjs` 原先逐次檢查「詳細圖／簡圖」的按下狀態與切換後的 SVG。現在檢查同時存在的兩張 SVG、上下順序、各區的 HTML 內容、新結果替換詳細圖，以及缺圖的四種組合。原先切到簡圖再下載的斷言改為分別操作兩個工具列，另檢查 DRAWIO 的唯一位置。
+- 同檔原先以完整按鈕名稱「顯示 converter 內部 net」檢查開關。現在完整名稱須含總數，另驗證實際引擎圖的兩處標記，以及零個時整個開關消失。點按、Enter、空白鍵、焦點、捲動、舊圖與 PDF 頁碼界限仍有原驗收。
+- `diagram-navigation.test.mjs` 的工具列測試改掛載新的單圖元件，沿用原本對圖種、唯讀權限和編輯回呼的斷言。`chart.test.mjs` 的互動改用 React DOM 配合 jsdom 實際派發事件。兩者的測試範圍均保留。
+
+### 本輪離線複驗
+
+以下指令從儲存庫根目錄執行。使用本機 Python 3.12、已備妥的引擎與伺服器套件、Pyodide runtime 和 wheels。`AUTOCHECK_PYTHON` 指向這個 Python，`AUTOCHECK_PYODIDE_WHEELS` 指向本機 wheel 目錄。`AUDIT_QA_DIR` 設為 `C:\Users\銘三\Desktop\qa-tools`，`AUTOCHECK_PYODIDE=1` 與 `AUTOCHECK_TEST_238902AD=1` 均啟用。Windows 的 `npx.cmd` 使用離線模式。下列 `@lintFiles` 依上節 PowerShell 指令從已改動與新增的檔案產生，本次共 12 個 JS／TS 檔。
+
+| 實際指令 | 結果 |
+| --- | --- |
+| `npx.cmd tsc --noEmit -p tsconfig.app.json` | 通過。 |
+| `npx.cmd eslint @lintFiles` | 通過，零警告。 |
+| `node --test tests/comparison/*.test.ts tests/comparison/*.test.mjs tests/comparisonWorkspaceNavigation.test.mjs tests/auditComparisonResultsCards.integration.cjs` | 246／246 通過。 |
+| `& $env:AUTOCHECK_PYTHON -m pytest -q -p no:cacheprovider server/tests --basetemp (Join-Path $env:TEMP ('diagram-pytest-'+[guid]::NewGuid()))` | 29／29 通過。Starlette 的測試客戶端回報一則既有的 httpx 棄用提示。 |
+| `node --test tests/comparison/python-runtime.test.mjs` | 真實 Pyodide 7／7 通過，並成功開啟、匯出及還原 `238902ad` 的假板結果。 |
+| `node --test tests/comparison/controlReview.ui.mjs` | 離線 Chrome 9／9 通過。 |
+| `node scripts/run-unit-tests.mjs` | 3265／3265 通過。直接從桌面路徑執行時，既有 Router 測試的 esbuild 無權列出工作區的上層目錄。依上節方法把同一工作區暫時映射為 `V:\`，保留所有斷言重跑成功。 |
+
+本輪圖頁驗收全部使用自編假板，以上各組均無略過。`fixtures/diagramReports.mjs` 呼叫 `fixtures/diagram_reports.py`，以 12 月 2 日引擎產生實際 HTML 與 DRAWIO。Chrome 以 1440 × 900 與 390 × 844 驗證點按、返回、圖例、下載檔內容及縮放後的實際 SVG 尺寸。手機輸入版本名稱時另將可視高度縮至 500 像素。手機尺寸由瀏覽器模擬，沒有使用實體裝置。編輯器測到頁面與 iframe 開啟及返回，外部 draw.io 服務全程由離線測試頁替代。
+
 ## 初次整合的驗證紀錄
 
 - 壓縮檔自己的 Python 測試（`uv sync --frozen --python 3.12` 後 pytest）：399 通過、30 略過（略過的需要公司實板資料或另外設定）。

@@ -9,6 +9,7 @@ import test from "node:test";
 import { build } from "vite";
 import { exportBackup } from "../../src/components/comparison/backup.ts";
 import { reviewSession, shortKey } from "./fixtures/controlReview.mjs";
+import { engineReports } from "./fixtures/diagramReports.mjs";
 
 const qa = createRequire(path.resolve(process.env.AUDIT_QA_DIR || "../qa-tools", "package.json"));
 const { chromium } = qa("playwright");
@@ -180,6 +181,175 @@ test("offline workspace review and single-board controls on desktop and phone", 
       } finally { await context.close(); }
     });
     t.diagnostic("Screenshots: " + evidence);
+  } finally { await browser.close(); }
+});
+
+
+test("offline chart tools, downloads, edit links and single-board return on desktop and phone", { timeout: 180000 }, async t => {
+  const assets = await buildFixture();
+  const reports = engineReports().compare;
+  const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-diagrams-"));
+  const folder = path.join(evidence, "PaperBoard");
+  await mkdir(folder);
+  for (const role of ["pstchip", "pstxnet", "pstxprt"]) await writeFile(path.join(folder, role + ".dat"), "PAPER");
+  const stored = reviewSession();
+  for (const [key, file, source] of [
+    ["ptree_html", "power.html", "ptree_html"], ["i2c_html", "detail.html", "i2c_html"],
+    ["i2c_block_html", "block.html", "i2c_block_html"], ["power_drawio_b", "power.drawio", "ptree_drawio"],
+    ["i2c_drawio_b", "block.drawio", "i2c_block_drawio"],
+  ]) stored.result.artifacts.push({ key, name: file, mime: file.endsWith(".html") ? "text/html" : "application/vnd.jgraph.mxfile",
+    bytes: new TextEncoder().encode(reports[source]).buffer });
+  const singleResult = reviewSession(true).result;
+  singleResult.artifacts = [];
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    for (const width of [1440, 390]) await t.test(String(width), async () => {
+      const phone = width === 390;
+      const size = { width, height: phone ? 844 : 900 };
+      const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone, reducedMotion: "reduce", serviceWorkers: "block" });
+      const errors = [], unexpected = [];
+      try {
+        await context.route("**/*", async route => {
+          const url = new URL(route.request().url());
+          if (url.origin === origin && assets.has(url.pathname)) return route.fulfill(assets.get(url.pathname));
+          // Verify entering the real editor with its local document, with the external frame served in memory.
+          if (url.hostname === "embed.diagrams.net") return route.fulfill({ contentType: "text/html", body: "<title>Offline editor fixture</title>" });
+          unexpected.push(url.href);
+          return route.abort();
+        });
+        const page = await context.newPage();
+        page.setDefaultTimeout(12000);
+        page.on("pageerror", error => errors.push(error.message));
+        page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+        await page.addInitScript(single => {
+          window.singleJobs = [];
+          window.Worker = class {
+            postMessage({ type, id, payload }) {
+              const send = result => queueMicrotask(() => this.onmessage({ data: { id, type: "result", result } }));
+              if (type === "classify") return send({ selected: Object.fromEntries(payload.files.map(f => [f.path.split("/").pop().split(".")[0], f.path])), reasons: {}, bomParents: [] });
+              if (type !== "single") throw new Error("unexpected fixture job " + type);
+              window.singleJobs.push({ label: payload.bLabel, options: Object.keys(payload.options) });
+              send({ ...single, meta: { ...single.meta, a: { label: payload.aLabel, sources: [] }, b: { label: payload.bLabel, sources: [] } },
+                ctrlPull: { ...single.ctrlPull, label: payload.bLabel } });
+            }
+            terminate() {}
+          };
+        }, singleResult);
+        const nav = label => page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
+        await page.goto(origin + "/?workspace=comparison&module=comparison&comparisonTab=power");
+        await importSession(page, stored);
+        assert.equal(await page.title(), "AutoCheck");
+        const download = async (button, filename, contents) => {
+          const pending = page.waitForEvent("download");
+          await button.click();
+          const file = await pending;
+          assert.equal(file.suggestedFilename(), filename);
+          assert.equal(await readFile(await file.path(), "utf8"), contents);
+        };
+        for (const [tab, heading, html, drawio, stem, svgHtml] of [
+          ["Power Tree", "Power Tree", "ptree_html", "ptree_drawio", "power", "power"],
+          ["I²C Map", "I²C Map", "i2c_html", "", "", "detail"],
+          ["I²C Map", "I²C map 陽春版", "i2c_block_html", "i2c_block_drawio", "block", "block"],
+        ]) {
+          await nav(tab);
+          const region = page.getByRole("region", { name: heading, exact: true });
+          const btn = name => region.getByRole("button", { name, exact: true });
+          const pct = region.locator('[aria-label="目前倍率"]');
+          await region.getByRole("heading", { name: heading, exact: true }).waitFor();
+          assert.equal(await pct.textContent(), "100%");
+          if (phone) {
+            const heights = await region.locator(".comparison-diagram-tools :is(button,a), summary").evaluateAll(nodes => nodes.map(n => [n.title, n.getBoundingClientRect().height]));
+            assert.ok(heights.length >= 7 && heights.every(([title, h]) => title && h >= 44), JSON.stringify(heights));
+          }
+          await btn("放大圖表").click();
+          assert.equal(await pct.textContent(), "125%");
+          await btn("縮小圖表").click();
+          assert.equal(await pct.textContent(), "100%");
+          const scroll = region.locator(".comparison-diagram-scroll");
+          const original = Number(await scroll.locator("svg").getAttribute("width"));
+          const ratio = await scroll.evaluate((node, w) => Math.max(.2, Math.min(1.5, (node.clientWidth - 8) / w)), original);
+          await btn("符合寬度").click();
+          assert.equal(await pct.textContent(), Math.round(100 * ratio) + "%");
+          await scroll.scrollIntoViewIfNeeded();
+          const fit = await scroll.evaluate(async n => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const svg = n.querySelector("svg");
+            return { scroll: n.scrollWidth, client: n.clientWidth, svg: svg.getBoundingClientRect().width,
+              attribute: svg.getAttribute("width"), computed: getComputedStyle(svg).width };
+          });
+          const expectedWidth = Math.round(original * ratio);
+          assert.ok(fit.scroll <= fit.client + 1 && Math.abs(fit.svg - expectedWidth) <= 1, JSON.stringify({ fit, original, ratio, expectedWidth }));
+          await btn("100%").click();
+          await scroll.hover({ position: { x: 45, y: 70 } });
+          await page.keyboard.down("Control"); await page.mouse.wheel(0, -80); await page.keyboard.up("Control");
+          await region.getByText("110%", { exact: true }).waitFor();
+          await page.reload();
+          await region.getByText("110%", { exact: true }).waitFor();
+          const guide = region.locator("details");
+          assert.equal(await guide.evaluate(n => n.open), true);
+          await guide.locator("summary").click();
+          assert.equal(await guide.evaluate(n => n.open), false);
+          await guide.locator("summary").click();
+          assert.equal(await guide.evaluate(n => n.open), true);
+          if (tab === "Power Tree") {
+            const inside = btn("顯示 converter 內部 net（3）");
+            await inside.click();
+            await scroll.getByText("BIAS2", { exact: true }).waitFor();
+            await inside.click();
+            await scroll.locator(".intl").first().click();
+            assert.equal(await inside.getAttribute("aria-pressed"), "true");
+            assert.ok(await scroll.evaluate(n => n.contains(document.activeElement)));
+            await inside.click();
+          }
+          await download(btn("下載 HTML"), svgHtml + ".html", reports[html]);
+          if (drawio) await download(btn("下載 DRAWIO"), stem + ".drawio", reports[drawio]);
+          else assert.equal(await btn("下載 DRAWIO").count(), 0);
+          const popup = context.waitForEvent("page");
+          await region.getByRole("link", { name: "開啟標註線路圖" }).click();
+          await (await popup).close();
+          await btn("符合寬度").click();
+          const panelHeading = region.getByRole("heading", { name: heading, exact: true });
+          if (phone) await panelHeading.evaluate(node => node.scrollIntoView({ block: "start", behavior: "instant" }));
+          else await panelHeading.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(evidence, width + "-" + svgHtml + ".png") });
+          await btn("編輯此圖").click();
+          await page.locator('iframe[title="draw.io 完整圖形編輯器"]').waitFor();
+          assert.equal(new URL(page.url()).searchParams.get("comparisonTab"), "diagram");
+          await nav(tab);
+          await region.getByRole("heading", { name: heading, exact: true }).waitFor();
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
+        for (const tab of ["I²C Map", "Power Tree"]) {
+          await nav(tab);
+          await page.getByRole("button", { name: "只畫單板圖" }).click();
+          assert.equal(await page.getByText("電源域 CSV", { exact: true }).count(), 0);
+          const picker = page.waitForEvent("filechooser");
+          await page.getByRole("button", { name: "選擇資料夾" }).click();
+          await (await picker).setFiles(folder);
+          const label = page.getByLabel("單板版本名稱");
+          await label.fill("");
+          if (phone) await page.setViewportSize({ width, height: 500 });
+          assert.equal(await label.getAttribute("placeholder"), "PaperBoard");
+          await label.press("Tab");
+          if (phone) await page.setViewportSize(size);
+          await page.getByTestId("comparison-run").click();
+          const link = page.locator(".comparison-chart-source").getByRole("button", { name: "控制訊號 PU／PD · 待確認 3 筆" });
+          await link.waitFor();
+          assert.equal(new URL(page.url()).searchParams.get("comparisonTab"), tab === "Power Tree" ? "power" : "i2c");
+          assert.ok(await page.evaluate(() => window.singleJobs.at(-1).label === "PaperBoard" && !window.singleJobs.at(-1).options.includes("railDomain")));
+          if (phone) assert.ok((await link.boundingBox()).height >= 44);
+          await link.click();
+          await page.getByRole("heading", { name: "控制訊號 PU／PD 審查" }).waitFor();
+          assert.equal(new URL(page.url()).searchParams.get("comparisonTab"), "control");
+          await nav(tab);
+          await link.waitFor();
+        }
+        assert.equal(await page.locator("vite-error-overlay").count(), 0);
+        assert.deepEqual(errors, []);
+        assert.deepEqual(unexpected, []);
+      } finally { await context.close(); }
+    });
+    t.diagnostic("Chart screenshots: " + evidence);
   } finally { await browser.close(); }
 });
 

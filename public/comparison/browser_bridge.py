@@ -258,7 +258,11 @@ def _drawio_outputs(result, out, paths):
         write_a('i2c_drawio_a', f'i2c_block_{result.a.label}_A.drawio', i2c_diagram)
         def i2c_html():
             from autocheck.report.i2c_map_diagram import render_html
-            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', a_label='')
+            declared = (getattr(result, 'i2c_map', None) or {}).get('declared_file')
+            note = '這張 A 版圖只顯示 netlist 推導的結果。' + (
+                '宣告檔的逐列對照請看 B 版。' if declared else '這次沒有使用 I²C 宣告對照檔。')
+            return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', a_label='',
+                               declared_note=note)
         def i2c_block_html():
             from autocheck.report.i2c_block_diagram import render_html
             return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}')
