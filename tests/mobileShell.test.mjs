@@ -87,7 +87,7 @@ test("AutoCheck on phones uses the tools sheet and result cards with the same em
   assert.doesNotMatch(workspace, /<Popover>/, "header tools are a bottom sheet, not a popover");
   assert.match(workspace, /data-testid="comparison-mobile-tools-trigger"/);
   assert.match(workspace, /<MobileToolsSheet testId="comparison-mobile-tools"/);
-  assert.match(workspace, /<ComparisonGuide \/><ComparisonFeedback/, "guide, feedback, backups and engine settings keep their handlers inside the sheet");
+  assert.match(workspace, /<ComparisonGuide processing=\{datasheetProcessing\} \/><ComparisonFeedback/, "the mobile guide receives the current processing location and keeps the feedback and backup controls");
   assert.match(results, /const showCards = compact && mobileView === "cards";/);
   assert.match(results, /data-testid="comparison-result-cards"/);
   assert.match(results, /aria-label="結果呈現方式"/);

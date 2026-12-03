@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as reviewTools from "../../src/components/comparison/reviewTools.ts";
 import * as files from "../../src/components/comparison/files.ts";
+import * as datasheetSelection from "../../src/components/comparison/datasheetSelection.ts";
 import * as diagramZoom from "../../src/components/comparison/diagramZoom.ts";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
 import vm from "node:vm";
@@ -58,7 +59,7 @@ function session() {
   return { version: 1, id: '["QA","EVT","DVT"]', projectName: "QA", replies: {}, history: [], savedAt: "2026-10-15T00:00:00Z", result: { powerTree: {}, powerTreeA: {}, findings: [], capRows: [], rows: [], inputIssues: [], warnings: [], library: [], artifacts: [], meta: { a: { label: "EVT" }, b: { label: "DVT" }, tool_version: "QA" } } };
 }
 
-function workspace(tab = "diagram", stored = []) {
+function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url: "", token: "" }) {
   let currentAccount = accountA;
   let editable = true;
   const filters = { tab };
@@ -76,11 +77,11 @@ function workspace(tab = "diagram", stored = []) {
       return { ...session().result, mode: type === "single" ? "single" : "compare", meta: { a: { label: payload.aLabel }, b: { label: payload.bLabel } },
         ctrlPull: { tables: { warn: [{ Net: "PAPER_EN" }, { Net: "PAPER_RST" }] } } };
     } }) },
-    "./engineSettings": { readEngineSettings: () => ({ mode: "browser", url: "", token: "" }), writeEngineSettings() {}, engineHost: url => url },
+    "./engineSettings": { readEngineSettings: () => engine, writeEngineSettings() {}, engineHost: url => new URL(url).host },
     "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
     "./files": files,
     "./reviewTools": reviewTools,
-    "./datasheetSelection": { DATASHEET_COUNT_LIMIT: 1000, DATASHEET_BATCH_LIMIT: 128 * 1024 * 1024 },
+    "./datasheetSelection": datasheetSelection,
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
     "./controlSignals": { missingAddressSummary },
     // 失敗紀錄 (2026-11-19): the page holds the backend adapter it records failures through; nothing is sent here.
@@ -237,6 +238,54 @@ test("graph-initiated single runs return to their own page, open that board's co
     assert.equal(h.requests[1].type, "run");
     assert.equal(h.requests[1].payload.options.railDomain.path, csv.name);
     assert.equal(new TextDecoder().decode(h.requests[1].payload.options.railDomain.bytes), await csv.text());
+    h.dispose();
+  }
+});
+
+test("the input and library share files across navigation, reset on account change, and report the active PDF destination", async () => {
+  for (const mode of ["browser", "server"]) {
+    const h = workspace("compare", [], { mode, url: "https://engine.test:8042/service", token: "" });
+    h.render(); await h.settle();
+    const view = type => children(h.tree).find(n => n.type === type);
+    const click = label => { children(h.tree).find(n => n.type === "Button" && text(n) === label).props.onClick(); h.render(); };
+    const fields = () => children(h.tree).filter(n => n.props.id?.startsWith("comparison-option-")).map(n => n.props.label);
+    const all = ["Net 電壓對照 CSV", "電源域 CSV", "I²C Block Diagram 對照 CSV", "規則設定 YAML"];
+    assert.deepEqual(fields(), all);
+    click("單板檢查"); assert.deepEqual(fields(), [all[0], all[2], all[3]]);
+    click("A／B 版本比對");
+    const sheets = ["ZZ9002.pdf", "ZZ9000.pdf", "tmp9999.PDF"].map(name => ({ name, webkitRelativePath: "folder/" + name }));
+    view("DatasheetFiles").props.onChange(sheets); h.render();
+    click("前往位址庫");
+    let library = view("ComparisonLibrary").props;
+    assert.equal(library.selection.files, sheets);
+    assert.equal(library.selection.activePath, "folder/tmp9999.PDF");
+    const guide = children(view("MaintenancePageHeader").props.actions).find(n => n.type === "ComparisonGuide");
+    assert.equal(guide.props.processing, library.processing);
+    assert.match(library.processing, mode === "server" ? /所選的 PDF 會送到設定的伺服器 engine\.test:8042 處理/ : /只在這台電腦的瀏覽器處理/);
+    library.onFiles(sheets.slice(1)); h.render();
+    click("審查追蹤"); click("比對檢查"); assert.deepEqual(view("DatasheetFiles").props.value, sheets.slice(1));
+    click("前往位址庫"); h.setAccount(accountB); h.render(); await h.settle();
+    library = view("ComparisonLibrary").props;
+    assert.equal(library.selection.files.length, 0);
+    assert.equal(Object.keys(library.selection.work).length, 0);
+    h.dispose();
+  }
+});
+
+test("single-board and comparison results show each skipped library rule in the open report hints", async () => {
+  const warnings = ["使用者位址庫第 2 筆（ZZ9999）已略過：位址 0xFF 超過 7-bit"];
+  for (const mode of ["compare", "single"]) {
+    const stored = session();
+    stored.result.mode = mode;
+    stored.result.warnings = warnings;
+    const h = workspace("compare", [stored]);
+    h.render(); await h.settle();
+    const reports = children(h.tree).find(node => node.type === "details" && node.props.className?.includes("comparison-reports"));
+    assert.equal(reports?.props.open, true);
+    const hints = children(reports).find(node => node.type === "details" && node.props.className === "comparison-report-hints");
+    assert.equal(hints?.props.open, true);
+    assert.equal(text(children(hints).find(node => node.type === "summary")), "解析與輸出提示 · 1");
+    assert.deepEqual(children(hints).filter(node => node.type === "p").map(text), warnings);
     h.dispose();
   }
 });

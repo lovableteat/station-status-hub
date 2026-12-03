@@ -37,7 +37,7 @@ import { ComparisonFailureNotice, type ComparisonFailureState } from "./Comparis
 import { buildFailureLog, cleanLogText, clipLogText, filesNamedIn, previewInputFile, previewSheetRows, settlePreviews, shouldRecordFailure, summarizeEngineError, type InputFilePreview } from "./failureLog";
 import { flushFailureQueue, queueFailureRecord, sendFailureRecord, type FailureFlushResult, type FailureRecord } from "./failureLogStore";
 import { createSupabaseFeedbackAdapter } from "./feedback/supabaseAdapter";
-import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, mergeDatasheetFiles } from "./datasheetSelection";
+import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "./datasheetSelection";
 import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from "./types";
 import "./comparison.css";
 import { applyReplyPatches, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
@@ -60,7 +60,7 @@ const tabTitles: Partial<Record<keyof typeof tabLabels, string>> = { control: "�
 const feedbackTabNames: Partial<Record<keyof typeof tabLabels, string>> = { diagram: "圖表編輯器", control: "控制訊號 PU／PD" };
 type DiagramSource = { accountId: string; sessionId: string; kind: "power" | "i2c"; revision: "a" | "b" };
 type OptionalKey = "config" | "railMap" | "railDomain" | "i2cDeclared";
-const optionalInputs: Array<{ key: OptionalKey; label: string; accept: string }> = [{ key: "config", label: "規則設定 YAML", accept: ".yaml,.yml" }, { key: "railMap", label: "Net 電壓對照 CSV", accept: ".csv" }, { key: "railDomain", label: "電源域 CSV", accept: ".csv" }, { key: "i2cDeclared", label: "I²C Block Diagram 對照 CSV", accept: ".csv" }];
+const optionalInputs: Array<{ key: OptionalKey; label: string; accept: string }> = [{ key: "railMap", label: "Net 電壓對照 CSV", accept: ".csv" }, { key: "railDomain", label: "電源域 CSV", accept: ".csv" }, { key: "i2cDeclared", label: "I²C Block Diagram 對照 CSV", accept: ".csv" }, { key: "config", label: "規則設定 YAML", accept: ".yaml,.yml" }];
 const blankRevision = (): RevisionInput => ({ files: [], selected: {} });
 /** This computer's storage, or null where the browser blocks it. */
 const localStore = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
@@ -76,9 +76,9 @@ function OptionalFileField({ id, label, accept, file, disabled, onChange }: { id
     <Label htmlFor={id}>{label}</Label>
     <div className="comparison-optional-picker" data-has-file={Boolean(file)}>
       <input id={id} ref={input} type="file" accept={accept} className="sr-only" disabled={disabled} onChange={event => onChange(event.target.files?.[0])} />
-      <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => input.current?.click()}><FilePlus2 />{file ? "重新選擇" : "選擇檔案"}</Button>
+      <Button type="button" variant="outline" size="sm" title={`選擇本次使用的${label}。`} disabled={disabled} onClick={() => input.current?.click()}><FilePlus2 />{file ? "重新選擇" : "選擇檔案"}</Button>
       <span className="comparison-optional-file" title={file?.name}>{file ? `${file.name} · ${formatBytes(file.size)}` : "未選擇，沿用內建設定"}</span>
-      {file && <Button type="button" variant="ghost" size="icon" disabled={disabled} aria-label={`移除${label}`} onClick={() => { if (input.current) input.current.value = ""; onChange(undefined); }}><X /></Button>}
+      {file && <Button type="button" variant="ghost" size="icon" disabled={disabled} title={`移除本次選取的${label}。`} aria-label={`移除${label}`} onClick={() => { if (input.current) input.current.value = ""; onChange(undefined); }}><X /></Button>}
     </div>
   </div>;
 }
@@ -109,7 +109,9 @@ export default function ComparisonWorkspace() {
   const sourceBLabel = bLabel.trim() || "B";
   const [optional, setOptional] = useState<Partial<Record<OptionalKey, File>>>({});
   const applicableOptions = mode === "single" ? optionalInputs.filter(option => option.key !== "railDomain") : optionalInputs;
-  const [datasheets, setDatasheets] = useState<File[]>([]);
+  const [sheetSession, setSheetSession] = useState<DatasheetSession>({ files: [], activePath: "", work: {} });
+  const datasheets = sheetSession.files;
+  const setDatasheets = useCallback((files: File[]) => setSheetSession(previous => selectDatasheets(previous, files)), []);
   const [sessions, setSessions] = useState<ComparisonSession[]>([]);
   const [session, setSession] = useState<ComparisonSession | null>(null);
   // Counts finished comparisons, so the report list shows open again after each of them (see the list below).
@@ -138,6 +140,9 @@ export default function ComparisonWorkspace() {
   const [notice, setNotice] = useState<{ message: string; tone: "info" | "success"; shownInToast?: boolean } | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [engine, setEngine] = useState<EngineSettings>(() => readEngineSettings());
+  const datasheetProcessing = engine.mode === "server"
+    ? `執行比對或辨識時，所選的 PDF 會送到設定的伺服器 ${engineHost(engine.url)} 處理。`
+    : "所選的 PDF 只在這台電腦的瀏覽器處理。";
   const runtimeRef = useRef<EngineRuntime>(createRuntime(engine));
   const epoch = useRef(0);
   const importInput = useRef<HTMLInputElement>(null);
@@ -168,7 +173,7 @@ export default function ComparisonWorkspace() {
       if (initial) { setCurrent(initial); setProjectName(initial.projectName); setALabel(initial.result.meta.a.label); setBLabel(initial.result.meta.b.label); setLibraryEntries(initial.result.library); setMode(initial.result.mode === "single" ? "single" : "compare"); setSingleLabel(initial.result.mode === "single" ? initial.result.meta.b.label : ""); }
     }).catch(error => { if (epoch.current === currentEpoch) setError(error instanceof Error ? error.message : String(error)); }).finally(() => { if (epoch.current === currentEpoch) setRestoring(false); });
     return invalidateRuntime;
-  }, [accountId, canEdit, setCurrent, invalidateRuntime]);
+  }, [accountId, canEdit, setCurrent, invalidateRuntime, setDatasheets]);
 
   useEffect(() => {
     const next: Record<string, string> = {};
@@ -427,7 +432,7 @@ export default function ComparisonWorkspace() {
       return true;
     }, "匯出備份");
   };
-  const showSession = useCallback((current: ComparisonSession) => { setError(""); setCurrent(current); setMode(current.result.mode === "single" ? "single" : "compare"); setSingleLabel(current.result.mode === "single" ? current.result.meta.b.label : ""); setChartSide("b"); setProjectName(current.projectName); setALabel(current.result.meta.a.label); setBLabel(current.result.meta.b.label); setLibraryEntries(current.result.library); setA(blankRevision()); setB(blankRevision()); setOptional({}); setDatasheets([]); setNotice(null); }, [setCurrent]);
+  const showSession = useCallback((current: ComparisonSession) => { setError(""); setCurrent(current); setMode(current.result.mode === "single" ? "single" : "compare"); setSingleLabel(current.result.mode === "single" ? current.result.meta.b.label : ""); setChartSide("b"); setProjectName(current.projectName); setALabel(current.result.meta.a.label); setBLabel(current.result.meta.b.label); setLibraryEntries(current.result.library); setA(blankRevision()); setB(blankRevision()); setOptional({}); setNotice(null); }, [setCurrent]);
   const chooseSession = (id: string) => {
     const current = sessions.find(item => item.id === id);
     if (current) { selectRun(id); showSession(current); }
@@ -452,7 +457,7 @@ export default function ComparisonWorkspace() {
         restored.projectName = `${restored.projectName.slice(0, 120 - suffix.length)}${suffix}`;
         restored.id = JSON.stringify([restored.projectName, restored.result.meta.a.label, restored.result.meta.b.label]);
       }
-      await persist(restored, token, true); selectRun(restored.id); setMode(restored.result.mode === "single" ? "single" : "compare"); setSingleLabel(restored.result.mode === "single" ? restored.result.meta.b.label : ""); setChartSide("b"); setProjectName(restored.projectName); setALabel(restored.result.meta.a.label); setBLabel(restored.result.meta.b.label); setLibraryEntries(restored.result.library); setA(blankRevision()); setB(blankRevision()); setOptional({}); setDatasheets([]); setNotice({ tone: "success", message: "備份已匯入；同名比對保留為另一份，原資料未被覆寫" }); return true;
+      await persist(restored, token, true); selectRun(restored.id); setMode(restored.result.mode === "single" ? "single" : "compare"); setSingleLabel(restored.result.mode === "single" ? restored.result.meta.b.label : ""); setChartSide("b"); setProjectName(restored.projectName); setALabel(restored.result.meta.a.label); setBLabel(restored.result.meta.b.label); setLibraryEntries(restored.result.library); setA(blankRevision()); setB(blankRevision()); setOptional({}); setNotice({ tone: "success", message: "備份已匯入；同名比對保留為另一份，原資料未被覆寫" }); return true;
     }, "匯入備份");
   };
   const saveUserLibrary = async (yaml: string) => { const token = scope.capture(); await saveLibrary(token.accountId, yaml); scope.assertCurrent(token); setLibraryYaml(yaml); };
@@ -513,10 +518,10 @@ export default function ComparisonWorkspace() {
 
   return <div ref={workspace} className="comparison-workspace" data-comparison-workspace="true" onDragOver={guardFileDrag} onDrop={guardFileDrag}>
     <div className="comparison-topbar">
-    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={<><ComparisonEngineVersion />{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonGuide /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title="匯出備份：下載這份比對的 .autocheck.zip" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); setSingleInput(blankRevision()); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setA(blankRevision()); setB(blankRevision()); setOptional({}); setDatasheets([]); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
+    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={<><ComparisonEngineVersion />{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title="匯出備份：下載這份比對的 .autocheck.zip" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); setSingleInput(blankRevision()); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setA(blankRevision()); setB(blankRevision()); setOptional({}); setDatasheets([]); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
     <div className="comparison-workspace-nav"><nav aria-label="比對系統頁面">{Object.entries(tabLabels).map(([key, label]) => <Button key={key} variant={filters.tab === key ? "secondary" : "ghost"} aria-current={filters.tab === key ? "page" : undefined} title={tabTitles[key as keyof typeof tabLabels]} onClick={() => { update("tab", key as keyof typeof tabLabels); if (key === "review" && session && session.result.mode !== "single") requestAnimationFrame(() => workspace.current?.querySelector(".comparison-review-anchor:not([hidden])")?.scrollIntoView({ block: "start" })); }}>{label}</Button>)}</nav></div>
     </div>
-    {compact && <MobileToolsSheet testId="comparison-mobile-tools" open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} title="AutoCheck 工具" description="說明、意見回報、備份與比對處理位置" sections={[{ key: "tools", content: <div className="comparison-mobile-tools"><div><ComparisonGuide /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button><EngineSettingsControl settings={engine} onChange={changeEngine} disabled={busy || !canEdit} /></div></div> }]} />}
+    {compact && <MobileToolsSheet testId="comparison-mobile-tools" open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} title="AutoCheck 工具" description="說明、意見回報、備份與比對處理位置" sections={[{ key: "tools", content: <div className="comparison-mobile-tools"><div><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button><EngineSettingsControl settings={engine} onChange={changeEngine} disabled={busy || !canEdit} /></div></div> }]} />}
     <input ref={importInput} type="file" accept=".zip" className="sr-only" aria-label="匯入 AutoCheck 備份" onChange={event => { const file = event.target.files?.[0]; if (file) void importSession(file); event.target.value = ""; }} />
     {!!sessions.length && <div className="comparison-session-picker"><Label>已儲存的比對</Label><Select value={session?.id ?? "new"} disabled={busy} onValueChange={chooseSession}><SelectTrigger aria-label="已儲存的比對" title="依檢查時間選擇已儲存的結果。"><SelectValue placeholder="選擇比對" /></SelectTrigger><SelectContent>{!session && <SelectItem value="new" disabled>新比對</SelectItem>}{sessions.map(item => <SelectItem className="comparison-filter-option" key={item.id} value={item.id} title={`開啟 ${sessionTitle(item)} 的比對結果。`}>{sessionTitle(item)}</SelectItem>)}</SelectContent></Select><span>儲存於目前帳號與瀏覽器</span></div>}
     {error && <div className="comparison-alert" role="alert"><TriangleAlert /><p>{error}</p><Button variant="ghost" size="icon" aria-label="關閉錯誤訊息" onClick={() => setError("")}>×</Button></div>}
@@ -537,7 +542,7 @@ export default function ComparisonWorkspace() {
         {compact && runActions}
         {/* Open by default (2026-11-19, the same request as the report list: folded parts are not found). The
             tools stay optional; the heading folds them away by hand. */}
-        <details open className="comparison-optional"><summary title="這裡的 IC Datasheet 與進階設定都是選用的，不放也能比對；點標題可以收合或再展開">選用工具：IC Datasheet 與進階設定<ChevronDown /></summary><div className="comparison-optional-grid">{applicableOptions.map(option => <OptionalFileField key={option.key} id={`comparison-option-${option.key}`} label={option.label} accept={option.accept} file={optional[option.key]} disabled={!canEdit || busy} onChange={file => setOptional(current => ({ ...current, [option.key]: file }))} />)}<div className="comparison-datasheets-run"><div className="flex items-center gap-2"><Label>IC Datasheet 規格書 PDF（選用）</Label><Button type="button" variant="ghost" size="sm" title="前往位址庫，核對或補上 IC Datasheet 的位址規則。" onClick={() => update("tab", "library")}>前往位址庫</Button></div><DatasheetFiles value={datasheets} onChange={setDatasheets} disabled={!canEdit || busy} inputPrefix="comparison-run-datasheets" /></div></div><p>已保存的使用者位址庫會自動套用；可在「位址庫」核對與管理。</p></details>
+        <details open className="comparison-optional"><summary title="這裡的 IC Datasheet 與進階設定都是選用的，不放也能比對；點標題可以收合或再展開">選用工具：IC Datasheet 與進階設定<ChevronDown /></summary><div className="comparison-optional-grid">{applicableOptions.map(option => <OptionalFileField key={option.key} id={`comparison-option-${option.key}`} label={option.label} accept={option.accept} file={optional[option.key]} disabled={!canEdit || busy} onChange={file => setOptional(current => ({ ...current, [option.key]: file }))} />)}<div className="comparison-datasheets-run"><div className="flex items-center gap-2"><Label>IC Datasheet 規格書 PDF（選用）</Label><Button type="button" variant="ghost" size="sm" title="前往位址庫，核對或補上 IC Datasheet 的位址規則。" onClick={() => update("tab", "library")}>前往位址庫</Button></div><p className="comparison-help">{datasheetProcessing} 這批規格書與「位址庫」共用。</p><DatasheetFiles value={datasheets} onChange={setDatasheets} disabled={!canEdit || busy} inputPrefix="comparison-run-datasheets" /></div></div><p>已保存的使用者位址庫會自動套用；可在「位址庫」核對與管理。</p></details>
         </section>
       </details>}
       {(filters.tab === "power" || filters.tab === "i2c") && <section className="comparison-chart-source"><div><strong>{session?.result.mode === "single" ? `單板：${session.result.meta.b.label}` : "圖表來源"}</strong>{session && session.result.mode !== "single" && <><Button variant={chartSide === "a" ? "secondary" : "outline"} aria-pressed={chartSide === "a"} onClick={() => setChartSide("a")}>A · {session.result.meta.a.label}</Button><Button variant={chartSide === "b" ? "secondary" : "outline"} aria-pressed={chartSide === "b"} onClick={() => setChartSide("b")}>B · {session.result.meta.b.label}</Button></>}</div>
@@ -564,7 +569,7 @@ export default function ComparisonWorkspace() {
       </>}
       {!session && filters.tab === "control" && <ControlSignalsStart disabled={!canEdit || busy} onSingle={() => startSingle("control")} />}
       {!session && filters.tab !== "control" && filters.tab !== "compare" && filters.tab !== "library" && filters.tab !== "diagram" && <section className="comparison-section comparison-start-empty"><GitCompareArrows /><h2>先建立一份比對</h2><p>選擇 A／B 資料後執行檢查，結果會出現在審查表與圖表中。也可以匯入之前的備份。</p><Button onClick={() => update("tab", "compare")}>前往比對檢查</Button></section>}
-      {filters.tab === "library" && <ComparisonLibrary key={accountId} missing={missingAddresses} missingSource={session ? `${session.projectName} · ${session.result.mode === "single" ? `單板 ${session.result.meta.b.label}` : `${session.result.meta.a.label} → ${session.result.meta.b.label}`}` : ""} runtime={runtimeRef.current} yaml={libraryYaml} entries={libraryEntries} onEntries={setLibraryEntries} onSave={saveUserLibrary} canEdit={canEdit} signedBy={user?.displayName ?? ""} busy={busy} runJob={runJob} />}
+      {filters.tab === "library" && <ComparisonLibrary key={accountId} selection={sheetSession} setSelection={setSheetSession} onFiles={setDatasheets} processing={datasheetProcessing} missing={missingAddresses} missingSource={session ? `${session.projectName} · ${session.result.mode === "single" ? `單板 ${session.result.meta.b.label}` : `${session.result.meta.a.label} → ${session.result.meta.b.label}`}` : ""} runtime={runtimeRef.current} yaml={libraryYaml} entries={libraryEntries} onEntries={setLibraryEntries} onSave={saveUserLibrary} canEdit={canEdit} signedBy={user?.displayName ?? ""} busy={busy} runJob={runJob} />}
     </>}
     {/* Keep the same account's draft mounted while permission changes refresh comparison records. */}
     {filters.tab === "diagram" && (accountId ? <Suspense fallback={<div className="comparison-loading" role="status"><span className="comparison-progress-indicator" aria-hidden="true" />正在載入圖表編輯器…</div>}><ComparisonDiagramEditor key={accountId} accountId={accountId} session={editorSession} canEdit={canEdit && !busy} pdfUrl={editorSession ? urls.schematic : undefined} initialSource={editorInitialSource} onSourceConsumed={consumeDiagramSource} capturePersistence={captureDiagramPersistence} /></Suspense> : <section className="comparison-section"><p>請先登入後使用圖表編輯器。</p></section>)}

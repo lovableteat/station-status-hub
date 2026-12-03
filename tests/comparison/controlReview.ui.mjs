@@ -1,11 +1,13 @@
 // Run from the repository root with node --test tests/comparison/controlReview.ui.mjs.
 // The real workspace reads its backups from IndexedDB. All HTTP requests are fulfilled in memory.
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { build } from "vite";
 import * as XLSX from "xlsx";
 import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
@@ -840,5 +842,250 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
       } finally { await context.close(); }
     });
     t.diagnostic("Finding and review screenshots under TEMP: " + path.basename(evidence));
+  } finally { await browser.close(); }
+});
+
+const runLibraryFixture = promisify(execFile);
+async function libraryJob(request) {
+  const job = runLibraryFixture(process.env.AUTOCHECK_PYTHON || "python", ["tests/comparison/fixtures/library_datasheets.py"], {
+    encoding: "utf8", env: { ...process.env, PYTHONUTF8: "1" },
+  });
+  job.child.stdin.end(JSON.stringify(request));
+  const { stdout } = await job;
+  return JSON.parse(stdout);
+}
+
+test("shared datasheets and manual signoff with the native bridge in offline Chrome", { timeout: 240000 }, async t => {
+  const assets = await buildFixture();
+  for (const name of ["revision-folders.svg", "netlist-files.svg"]) {
+    assets.set("/comparison/guides/" + name, { contentType: "image/svg+xml", body: await readFile("public/comparison/guides/" + name) });
+  }
+  const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-library-ui-"));
+  const sheets = await libraryJob("fixtures");
+  const folder = path.join(evidence, "sheets");
+  await mkdir(folder);
+  for (const [name, bytes] of Object.entries(sheets)) {
+    const file = path.join(folder, name);
+    await writeFile(file, Buffer.from(bytes, "base64"));
+    await utimes(file, new Date("2026-01-02T03:04:05Z"), new Date("2026-01-02T03:04:05Z"));
+  }
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    for (const [width, mode] of [[1440, "browser"], [390, "server"]]) await t.test(mode, async () => {
+      const mobile = width === 390;
+      const context = await browser.newContext({ viewport: { width, height: mobile ? 844 : 900 },
+        isMobile: mobile, hasTouch: mobile, timezoneId: "Asia/Taipei", serviceWorkers: "block" });
+      const errors = [], unexpected = [], requests = [];
+      let failNextLibraryRead = false;
+      const invoke = (type, payload, parts = {}) => {
+        requests.push({ type, payload });
+        if (type === "library" && failNextLibraryRead) {
+          failNextLibraryRead = false;
+          return libraryJob({ type, payload: { yaml: "devices: [" }, parts });
+        }
+        return libraryJob({ type, payload, parts });
+      };
+      const host = "engine.test:8042";
+      try {
+        await context.route("**/*", async route => {
+          const url = new URL(route.request().url());
+          const asset = url.origin === origin && assets.get(url.pathname);
+          if (asset) return route.fulfill(asset);
+          if (mode === "server" && url.host === host && url.pathname.startsWith("/api/autocheck/")) {
+            const request = route.request();
+            const form = await new Response(request.postDataBuffer(), { headers: { "content-type": request.headers()["content-type"] } }).formData();
+            const parts = {};
+            for (const [key, file] of form) if (key !== "request") parts[key] = Buffer.from(await file.arrayBuffer()).toString("base64");
+            return route.fulfill({ json: await invoke(url.pathname.split("/").at(-1), JSON.parse(form.get("request")), parts) });
+          }
+          unexpected.push(url.href); return route.abort();
+        });
+        await context.exposeBinding("localLibraryJob", (_, ...args) => invoke(...args));
+        await context.addInitScript(({ mode, host }) => {
+          localStorage.setItem("comparison.engine.v1", JSON.stringify({ mode, url: "https://" + host, token: "" }));
+          if (mode !== "browser") return;
+          const NativeWorker = window.Worker;
+          window.Worker = class extends NativeWorker {
+            constructor(url, ...args) {
+              if (!String(url).includes("autocheck.worker.js")) return super(url, ...args);
+              return {
+                terminate() {},
+                async postMessage({ id, type, payload }) {
+                  const parts = {};
+                  if (payload.file) {
+                    parts.pdf = btoa(String.fromCharCode(...new Uint8Array(payload.file.bytes)));
+                    payload = { ...payload, file: { path: payload.file.path, part: "pdf" } };
+                  }
+                  const result = await window.localLibraryJob(type, payload, parts);
+                  this.onmessage({ data: { id, type: "result", result } });
+                },
+              };
+            }
+          };
+        }, { mode, host });
+        const page = await context.newPage();
+        page.setDefaultTimeout(15000);
+        page.on("pageerror", e => errors.push(e.message));
+        page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+        await page.goto(origin + "/?workspace=comparison");
+        assert.equal(await page.title(), "AutoCheck");
+        const nav = label => page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
+        const processing = mode === "browser" ? "所選的 PDF 只在這台電腦的瀏覽器處理。" : "所選的 PDF 會送到設定的伺服器 " + host + " 處理。";
+        const optionLabels = ["Net 電壓對照 CSV", "電源域 CSV", "I²C Block Diagram 對照 CSV", "規則設定 YAML"];
+        await page.locator(".comparison-optional").waitFor();
+        assert.deepEqual(await page.locator(".comparison-optional-field > label").allTextContents(), optionLabels);
+        for (const field of await page.locator(".comparison-optional-field").all()) {
+          const label = await field.locator("label").innerText();
+          const [picker] = await Promise.all([page.waitForEvent("filechooser"), field.getByRole("button", { name: "選擇檔案" }).click()]);
+          const name = label.endsWith("YAML") ? "settings.yaml" : "list.csv";
+          await picker.setFiles({ name, mimeType: "text/plain", buffer: Buffer.from(label.endsWith("YAML") ? "{}" : "net,value") });
+          assert.ok((await field.innerText()).includes(name));
+          await field.getByRole("button", { name: "移除" + label }).click();
+          assert.ok((await field.innerText()).includes("未選擇"));
+        }
+        await page.getByRole("button", { name: "單板檢查", exact: true }).click();
+        assert.deepEqual(await page.locator(".comparison-optional-field > label").allTextContents(), optionLabels.filter(label => label !== "電源域 CSV"));
+        await page.getByRole("button", { name: "A／B 版本比對" }).click();
+        if (mobile) await page.getByRole("button", { name: "AutoCheck 工具" }).click();
+        await page.getByRole("button", { name: "使用說明" }).click();
+        const guide = page.getByRole("dialog", { name: "AutoCheck 使用說明" });
+        assert.ok((await guide.innerText()).includes(processing));
+        await guide.getByRole("button", { name: "Close" }).click();
+        await guide.waitFor({ state: "hidden" });
+        if (mobile) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+        const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "選擇 Datasheet 資料夾" }).click()]);
+        await chooser.setFiles(folder);
+        const names = ["tmp9999", "ZZ9000GF", "ZZ9100"];
+        const checkFiles = async () => {
+          const rows = page.locator(".comparison-datasheets-file");
+          assert.deepEqual(await rows.locator("strong").allTextContents(), names);
+          for (const row of await rows.all()) {
+            const text = await row.textContent();
+            assert.match(text, /修改時間：2026-01-02 11:04/);
+            assert.match(text, /大小：[0-9.]+ (B|KiB)/);
+            assert.match(text, /路徑：sheets\/.+\.pdf/i);
+          }
+        };
+        await checkFiles();
+        await page.getByRole("button", { name: "前往位址庫", exact: true }).click();
+        const panel = page.locator(".comparison-library-candidates");
+        const open = async () => { await panel.locator(":scope > summary").click(); await panel.getByRole("button", { name: "批次產生候選規則" }).waitFor(); };
+        await open();
+        await panel.locator(".comparison-datasheets-selected > summary").click();
+        await checkFiles();
+        assert.ok((await panel.innerText()).includes(processing));
+        const name = page.getByLabel("這份規則名稱"), mpn = page.getByLabel("適用 IC 料號規則");
+        assert.equal(await name.inputValue(), "tmp9999");
+        assert.equal(await mpn.inputValue(), "");
+        const pick = page.getByRole("combobox", { name: "要核對的 Datasheet" });
+        await pick.click();
+        assert.deepEqual((await page.getByRole("option").allTextContents()).map(value => value.split(" · ")[0]), ["sheets/tmp9999.PDF", "sheets/ZZ9000GF.pdf", "sheets/ZZ9100.pdf"]);
+        await page.keyboard.press("Escape");
+        await mpn.fill("^TMP9999$");
+        await panel.getByRole("button", { name: "產生這份候選規則" }).click();
+        await panel.getByText(/抓不到位址腳名/).first().waitFor();
+        assert.ok((await page.getByLabel("候選規則 YAML").inputValue()).includes("^TMP9999$"));
+        await panel.getByRole("button", { name: "批次產生候選規則" }).click();
+        await panel.getByText(/抓不到位址腳名/).first().waitFor();
+        assert.ok((await panel.innerText()).includes("可能是 8-bit"));
+        const select = async stem => { await pick.click(); await page.getByRole("option", { name: new RegExp(stem, "i") }).click(); };
+        await select("ZZ9100");
+        await panel.getByText(/沒找到「狀態 \+ 位址」成對的列/).waitFor();
+        await panel.getByRole("heading", { name: "PDF 原文（第 ? 頁，請逐列對照）" }).waitFor();
+        await select("ZZ9000GF");
+        await panel.getByText(/同一組狀態讀到不同位址/).waitFor();
+        await panel.getByRole("heading", { name: "PDF 原文（第 3、7、12、15、20 頁，請逐列對照）" }).waitFor();
+        assert.deepEqual(await panel.locator(".comparison-datasheet-text details[open] > summary").allTextContents(), [3,7,12,15].map(n => "第 " + n + " 頁"));
+        const firstPage = panel.locator(".comparison-datasheet-text details").first();
+        await firstPage.locator("summary").click();
+        assert.equal(await firstPage.getAttribute("open"), null);
+        await firstPage.locator("summary").click();
+        assert.ok(await firstPage.locator("pre").isVisible());
+        const yaml = page.getByLabel("候選規則 YAML"), who = page.getByRole("textbox", { name: "位址規則簽核人" });
+        const sign = panel.getByRole("button", { name: "簽核並儲存" });
+        const original = await yaml.inputValue();
+        assert.ok(original.includes("(?<![A-Z0-9])ZZ9000(?![0-9])"));
+        await yaml.fill("name: [");
+        await panel.getByText(/YAML 格式錯誤/).waitFor();
+        assert.ok(await sign.isDisabled());
+        await yaml.fill("name: ZZ9000GF"); await yaml.press("Tab");
+        await panel.getByText("缺 mpn", { exact: true }).waitFor();
+        await panel.getByText("缺 src", { exact: true }).waitFor();
+        await nav("審查追蹤"); await nav("位址庫"); await open();
+        assert.equal(await yaml.inputValue(), "name: ZZ9000GF");
+        await yaml.fill(original);
+        await who.fill(""); await panel.getByText(/請填寫簽核人/).waitFor();
+        const confirm = panel.getByRole("checkbox", { name: /我已對照 PDF 核對/ });
+        assert.ok(await sign.isDisabled());
+        if (mobile) await page.setViewportSize({ width, height: 500 });
+        await who.fill("研發組"); await who.press("Tab"); await confirm.click();
+        await page.waitForFunction(() => !document.querySelector(".comparison-signoff button:last-of-type").disabled);
+        assert.ok(!requests.some(r => r.type === "library" && r.payload.signedBy));
+        if (mobile) {
+          for (const locator of [pick, yaml, who, confirm, sign, panel.locator(":scope > summary")]) assert.ok((await locator.boundingBox()).height >= 44);
+          const box = await sign.boundingBox();
+          assert.ok(box.width > 0 && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
+        await sign.click();
+        await page.getByText(/已簽核並儲存「ZZ9000GF」。簽核人為 研發組，日期為 \d{4}-\d{2}-\d{2}。回到「比對檢查」重新執行後生效。/).waitFor();
+        assert.equal(requests.filter(r => r.type === "library" && r.payload.signedBy).length, 1);
+        const headers = page.locator(".comparison-library-main th");
+        assert.deepEqual(await headers.allTextContents(), ["來源", "名稱", "料號規則", "位址", "已驗證", "簽核", "出處"]);
+        assert.match(await page.locator(".comparison-library-main tbody tr").first().innerText(), /使用者簽核.*ZZ9000GF.*對照表 2 列/s);
+        await yaml.fill(original + "\n# 再次核對"); await yaml.press("Tab");
+        await panel.getByText(/會覆蓋現有規則/).waitFor();
+        if (mobile) await page.setViewportSize({ width, height: 844 });
+        await yaml.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(evidence, mode + "-draft.png") });
+        await panel.locator(".comparison-datasheets-selected > summary").click();
+        await panel.getByRole("button", { name: "移除 sheets/ZZ9100.pdf" }).click();
+        await nav("比對檢查");
+        assert.deepEqual(await page.locator(".comparison-datasheets-file strong").allTextContents(), ["tmp9999", "ZZ9000GF"]);
+        await nav("位址庫"); await open();
+        assert.equal(await yaml.inputValue(), original + "\n# 再次核對");
+        const [extra] = await Promise.all([page.waitForEvent("filechooser"), panel.getByRole("button", { name: "選擇 PDF 檔案" }).click()]);
+        await extra.setFiles(path.join(folder, "ZZ9100.pdf"));
+        await nav("比對檢查");
+        assert.deepEqual(await page.locator(".comparison-datasheets-file strong").allTextContents(), names);
+        await nav("位址庫");
+        await page.reload(); await open();
+        await panel.getByText("0 份 PDF", { exact: true }).waitFor();
+        assert.equal(await yaml.count(), 0);
+        await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor();
+        const search = page.getByRole("textbox", { name: "搜尋位址庫" });
+        failNextLibraryRead = true;
+        await page.getByRole("button", { name: "重新整理", exact: true }).click();
+        await page.locator(".comparison-library-main").getByText(/YAML 格式錯誤/).waitFor();
+        await page.getByRole("button", { name: "重新載入", exact: true }).click();
+        await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor();
+        await search.fill("ZZ9000GF");
+        await page.getByRole("combobox", { name: "位址規則驗證狀態" }).click();
+        await page.getByRole("option", { name: "待核對" }).click();
+        await page.getByText("目前篩選條件沒有符合的位址規則", { exact: true }).waitFor();
+        assert.equal(await headers.count(), 7);
+        assert.equal(new URL(page.url()).searchParams.get("librarySigned"), "unsigned");
+        await page.reload();
+        await page.getByRole("button", { name: "清除位址庫驗證條件" }).click();
+        await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor();
+        assert.equal(new URL(page.url()).searchParams.get("librarySearch"), "ZZ9000GF");
+        await page.getByRole("button", { name: "清除位址庫搜尋條件" }).click();
+        assert.equal(new URL(page.url()).searchParams.has("librarySearch"), false);
+        await search.fill("ZZ9000GF");
+        await page.getByRole("button", { name: "全部清除", exact: true }).click();
+        const query = new URL(page.url()).searchParams;
+        assert.ok(!query.has("librarySearch") && !query.has("librarySigned"));
+        assert.equal(query.get("workspace"), "comparison");
+        assert.equal(query.get("comparisonTab"), "library");
+        await open();
+        const [again] = await Promise.all([page.waitForEvent("filechooser"), panel.getByRole("button", { name: "選擇 PDF 檔案" }).click()]);
+        await again.setFiles(path.join(folder, "ZZ9100.pdf"));
+        await panel.getByRole("button", { name: "清空選取" }).click();
+        await nav("比對檢查");
+        await page.getByText("0 份 PDF", { exact: true }).waitFor();
+        assert.equal(await page.locator("vite-error-overlay").count(), 0);
+        assert.deepEqual(errors, []); assert.deepEqual(unexpected, []);
+      } finally { await context.close(); }
+    });
+    t.diagnostic("Library screenshots under TEMP: " + path.basename(evidence));
   } finally { await browser.close(); }
 });

@@ -691,3 +691,121 @@ def test_output_path_chosen_by_writer_and_failed_b_with_a_still_available(client
     assert "schematic" not in keys and "annotations" not in keys
     assert run["ctrlPull"]["hasPdf"] is True and run["ctrlPull"]["tables"]["warn"][0]["#"] == ""
     assert not load_workbook(io.BytesIO(artifact_bytes(run, "xlsx")))["版本資訊"]["B5"].value
+
+
+@pytest.mark.parametrize(("kind", "notes", "pages"), [
+    ("conflict", ["同一組狀態讀到不同位址"], [3, 7, 12, 15, 20]),
+    ("eight", ["可能是 8-bit", "抓不到位址腳名"], [1]),
+    ("empty", ["沒找到「狀態 + 位址」成對的列"], []),
+])
+def test_datasheet_matches_desktop_draft(client, tmp_path, monkeypatch, kind, notes, pages):
+    import re
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    from library_datasheets import datasheet_pdf
+
+    path = tmp_path / "ZZ9000GF.pdf"
+    path.write_bytes(datasheet_pdf(kind))
+    upload = [("pdf", (path.name, path.read_bytes(), "application/pdf"))]
+    payload = {"file": {"path": "sheets/" + path.name, "part": "pdf"}, "name": path.stem, "mpn": ""}
+    response = post(client, "datasheet", payload, upload)
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    from autocheck.i2c_lib import draft_from_pdf, page_text
+    desktop = draft_from_pdf(path, name=path.stem, mpn="")
+    assert draft["entry"] == desktop["entry"] and draft["notes"] == desktop["notes"]
+    assert len(draft["notes"]) == len(notes) and all(any(part in note for note in draft["notes"]) for part in notes)
+    assert draft["pages"] == pages and draft["pageTexts"] == [{"page": p, "text": page_text(path, p)} for p in pages[:4]]
+    assert re.search(draft["entry"]["mpn"], "ZZ9000GQV")
+    assert not re.search(draft["entry"]["mpn"], "AZZ9000GF") and not re.search(draft["entry"]["mpn"], "ZZ90001")
+    if kind == "eight":
+        assert draft["entry"]["table"] == {"0": "0x48", "1": "0x49"}
+        assert post(client, "datasheet", dict(payload, mpn="ZZ9000GF$"), upload).json()["entry"]["mpn"] == "ZZ9000GF$"
+
+
+def test_library_preview_never_writes_and_signature_has_receipt(client, tmp_path, monkeypatch):
+    import yaml
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison"))
+    from browser_bridge import _library
+    rule = {"name": "ZZ9000", "mpn": "ZZ9000", "src": "ZZ9000.pdf", "fixed": "0x4C"}
+    source = yaml.safe_dump({"devices": [dict(rule, fixed="0x4A")]})
+    path = tmp_path / "i2c_devices_user.yaml"
+    path.write_text(source, encoding="utf-8")
+    payload = {"yaml": source, "signedBy": "研發組", "validateOnly": True}
+    for candidate, expected in [("name: [", "YAML 格式錯誤"), ("name: ZZ9000", "缺 mpn"), (yaml.safe_dump(rule), "")]:
+        request = dict(payload, entryYaml=candidate)
+        preview = post(client, "library", request).json()
+        assert _library(request, tmp_path) == preview
+        assert set(preview) == {"errors", "warnings"}
+        if expected:
+            assert any(expected in issue for issue in preview["errors"])
+        else:
+            assert preview["errors"] == []
+            assert any("同名 'ZZ9000'" in issue for issue in preview["warnings"])
+        assert path.read_text(encoding="utf-8") == source
+    invalid_library = yaml.safe_dump({"devices": [rule, {"name": "ZZ9999"}]})
+    rejected = _library({"yaml": invalid_library}, tmp_path)
+    assert rejected["errors"] and rejected["yaml"] == invalid_library
+    assert path.read_text(encoding="utf-8") == source
+    request = {"yaml": source, "entryYaml": yaml.safe_dump(rule)}
+    assert post(client, "library", dict(request, signedBy=" ")).json()["errors"]
+    signed = post(client, "library", dict(request, signedBy=" 研發組 ")).json()
+    saved, = yaml.safe_load(signed["yaml"])["devices"]
+    receipt = signed["signed"]
+    assert signed["errors"] == [] and saved["fixed"] == "0x4C"
+    assert receipt == {key: saved[key] for key in ("name", "signed_by", "signed_date")}
+    assert receipt["name"] == "ZZ9000" and receipt["signed_by"] == "研發組"
+    assert datetime.date.fromisoformat(receipt["signed_date"])
+
+
+def test_library_five_address_formats_and_lookup_priority(client, monkeypatch, tmp_path):
+    import yaml
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck.checks import i2c_map
+    def rule(name, **fields):
+        return dict(name=name, mpn=name, src=name + ".pdf", **fields)
+    builtin = tmp_path / "catalog.yaml"
+    builtin.write_text(yaml.safe_dump({"devices": [rule("ZZ9002", base=72, addr_pins=[["A2", "ALIAS"], "A1", "A0"]),
+                                                  rule("ZZ9003", table={"0": "0x0A"}, addr_pins=["A0"]),
+                                                  rule("ZZ9004", kind="buffer"), rule("ZZ9005")]}), encoding="utf-8")
+    paths = i2c_map.lib_paths
+    monkeypatch.setattr(i2c_map, "lib_paths", lambda cfg: (builtin, paths(cfg)[1]))
+    source = [rule("ZZ9006", fixed=10), rule("ZZ9001", fixed=76, signed_by="研發組", signed_date="2026-01-01")]
+    result = post(client, "library", {"yaml": yaml.safe_dump({"devices": source})}).json()
+    assert result["errors"] == []
+    assert [(e["name"], e["addressText"]) for e in result["entries"]] == [
+        ("ZZ9001", "固定 0x4C"), ("ZZ9002", "0x48 + A2A1A0"), ("ZZ9003", "對照表 1 列"),
+        ("ZZ9004", "無位址 (repeater)"), ("ZZ9005", "缺位址表"), ("ZZ9006", "固定 0x0A")]
+    assert [e["verified"] for e in result["entries"]] == [True, True, True, True, True, False]
+
+
+@pytest.mark.parametrize("kind", ["run", "single"])
+def test_library_skips_only_bad_rows_during_analysis(client, kind):
+    import yaml
+    def kit(label):
+        refs, uploads = control_kit(label, with_diagrams=True)
+        files = [(part, (name, data.replace(b"MCU8", b"ZZ9000"), mime)) for part, (name, data, mime) in uploads
+                 if name.endswith((".dat", ".csv"))]
+        return [r for r in refs if r["path"].endswith((".dat", ".csv"))], files
+    a, a_files = kit("PaperA")
+    b, b_files = kit("PaperB")
+    good = dict(name="ZZ9000", mpn="ZZ9000", src="ZZ9000.pdf", fixed="0x4C", signed_by="研發組", signed_date="2026-01-01")
+    bad = [dict(good, name="ZZ9999", fixed="0xFF"), dict(good, name="ZZ9998", fmax_khz="bad"),
+           dict(good, name="ZZ9997", note=float("nan"))]
+    source = yaml.safe_dump({"devices": [good, *bad]})
+    strict = post(client, "library", {"yaml": source}).json()
+    assert len(strict["errors"]) == len(bad) and strict["yaml"] == source
+    def run_library(text):
+        return post(client, kind, {"a": a if kind == "run" else [], "b": b, "options": {"library": text}},
+                    (a_files if kind == "run" else []) + b_files)
+    response = run_library(source)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    device = result["i2cMap"]["devices"]["U1"]
+    assert device["lib"] == "ZZ9000" and device["addr"] == 0x4C and device["verified"]
+    assert any(row["origin"] == "內建" for row in result["library"])
+    for index, rule in enumerate(bad, 2):
+        assert not any(row["name"] == rule["name"] for row in result["library"])
+        assert any(f"第 {index} 筆（{rule['name']}）已略過" in warning for warning in result["warnings"])
+    for invalid in ("devices: [", "devices: " + "[" * 66 + "]" * 66, "devices: &loop [*loop]", "devices: !!python/name:example ''", "x" * (2 * 1024**2 + 1)):
+        assert run_library(invalid).status_code == 400

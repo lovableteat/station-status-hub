@@ -20,7 +20,7 @@ function libraryHarness(request) {
   const context = { exports: {}, URL, URLSearchParams, window: { location: { search: "", href: "https://example.test/?workspace=comparison&comparisonTab=library" }, addEventListener() {}, removeEventListener() {} }, require(name) { if (name === "react") return hooks; if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }; return new Proxy({}, { get: (_, key) => key === "replaceWorkspaceHistory" ? () => {} : String(key) }); } };
   vm.runInNewContext(source, context);
   const entries = [], saves = [];
-  const props = { runtime: { request }, yaml: "devices: []\n", entries, onEntries(next) { entries.splice(0, entries.length, ...next); }, onSave: async yaml => saves.push(yaml), canEdit: true, signedBy: "Tester", busy: false, runJob: async work => { try { return await work(); } catch { return undefined; } } };
+  const props = { selection: { files: [], activePath: "", work: {} }, runtime: { request }, yaml: "devices: []\n", entries, onEntries(next) { entries.splice(0, entries.length, ...next); }, onSave: async yaml => saves.push(yaml), canEdit: true, signedBy: "Tester", busy: false, runJob: async work => { try { return await work(); } catch { return undefined; } } };
   const render = () => { cursor = 0; effectCursor = 0; refCursor = 0; tree = context.exports.ComparisonLibrary(props); return tree; };
   const flush = async () => { for (const effect of effects) if (effect.pending) { const pending = effect.pending; delete effect.pending; effect.cleanup = pending(); } await new Promise(resolve => setImmediate(resolve)); return render(); };
   const unmount = () => effects.forEach(effect => effect.cleanup?.());
@@ -49,7 +49,7 @@ test("library failure keeps the table headings and offers a working retry", asyn
   const harness = libraryHarness(async () => { if (++attempts === 1) throw new Error("網路中斷"); return result; });
   harness.render(); await harness.flush();
   assert.match(content(harness.tree), /網路中斷/);
-  for (const heading of ["名稱", "料號規則", "位址／類型", "驗證", "簽核／出處"]) assert.match(content(harness.tree), new RegExp(heading));
+  assert.deepEqual(nodes(harness.tree).filter(node => node.type === "TableHead").map(content), ["來源", "名稱", "料號規則", "位址", "已驗證", "簽核", "出處"]);
   const retry = nodes(harness.tree).find(node => node.type === "Button" && content(node) === "重新載入");
   assert.ok(retry, "retry must be reachable in the empty table");
   await retry.props.onClick(); await harness.flush();
@@ -254,4 +254,18 @@ test("the input page reads as a checklist: one tool row, numbered steps and a pi
     assert.ok(desktop.includes(rule), rule);
     assert.equal(flow.split(rule).length, 2, `${rule} must only exist inside the desktop block`);
   }
+});
+
+test("desktop parity register accounts for every numbered finding and the four unnumbered platform exceptions", async () => {
+  const integration = await read("docs/autocheck-1202-integration.md");
+  const register = integration.split("### 與桌面版的差異總表")[1];
+  const expected = [];
+  for (const [prefix, differences, missing] of [["A",18,6], ["R",23,1], ["P",6,6], ["I",3,4], ["L",11,1], ["C",8,0]]) {
+    for (let index = 1; index <= differences; index++) expected.push(prefix + index);
+    for (let index = 1; index <= missing; index++) expected.push(prefix + "缺" + index);
+  }
+  const actual = [...register.matchAll(/^\| ([ARPILC]缺?\d+) \| (?:保留差異|已對齊|刻意不做|不適用) \| (.+) \|$/gm)];
+  assert.deepEqual(actual.map(match => match[1]).sort(), expected.sort());
+  assert.ok(actual.every(match => match[2].trim().length > 10));
+  for (const entry of ["A／B 原生路徑", "發布網址", "審查頁本機", "位址庫建立預設資料夾"]) assert.ok(register.includes("| " + entry));
 });

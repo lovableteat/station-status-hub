@@ -99,40 +99,87 @@ def _option_text(value):
     return Path(value['file']).read_text(encoding='utf-8-sig') if isinstance(value, dict) else value
 
 
-def _library(payload, root):
+def _check_entry(item, existing=None):
+    if not isinstance(item, dict):
+        return ['位址規則必須是一筆欄位對照。'], []
+    pins = item.get('addr_pins')
+    if isinstance(pins, list):
+        if item.get('base') is not None and len(pins) > 7:
+            return ['base 加上這些位址腳的組合會超過 7-bit。'], []
+        if any(pin == [] for pin in pins):
+            return ['每支位址腳至少要有一個名稱。'], []
+    try:
+        errors, warnings = validate_entry(item, existing)
+        if not errors:
+            # The loader also converts fields such as fmax_khz when making a lookup entry.
+            i2c._entry(item, '使用者簽核')
+            json.dumps(_plain(item), allow_nan=False)
+        return errors, warnings
+    except (ValueError, TypeError, AttributeError, OverflowError) as error:
+        return [f'規則內容無法讀取：{error}'], []
+
+
+def _address_text(entry):
+    if entry.fixed is not None:
+        return f'固定 0x{entry.fixed:02X}'
+    if entry.base is not None:
+        return f"0x{entry.base:02X} + {''.join(pin[0] for pin in entry.addr_pins)}"
+    if entry.table:
+        return f'對照表 {len(entry.table)} 列'
+    return '無位址 (repeater)' if entry.kind == 'buffer' else '缺位址表'
+
+
+def _library(payload, root, *, for_comparison=False):
     path = root / 'i2c_devices_user.yaml'
     text = payload.get('yaml')
     text = 'devices: []\n' if text is None else text
     errors, warnings = [], []
+    preview = payload.get('validateOnly') is True
+    receipt = None
     try:
         doc = _yaml_doc(text)
         items = doc.get('devices')
         if not isinstance(items, list):
             raise ValueError('使用者位址庫必須包含 devices 清單')
+        valid = []
         for n, item in enumerate(items, 1):
-            if not isinstance(item, dict):
-                errors.append(f'第 {n} 筆位址規則格式無效')
-                continue
-            err, warn = validate_entry(item)
-            errors.extend(f'第 {n} 筆：{value}' for value in err)
-            warnings.extend(f'第 {n} 筆：{value}' for value in warn)
-        if not errors:
-            path.write_text(text, encoding='utf-8')
-            candidate = _yaml_doc(payload['entryYaml']) if payload.get('entryYaml') is not None else payload.get('entry')
-            if candidate is not None:
-                if not isinstance(candidate, dict):
-                    raise ValueError('候選規則格式無效')
-                _, warn = validate_entry(candidate, items)
-                warnings.extend(warn)
-                accept_entry(candidate, payload.get('signedBy'), path)
+            name = item.get('name') if isinstance(item, dict) else None
+            label = f"使用者位址庫第 {n} 筆（{name or '未命名'}）"
+            err, warn = _check_entry(item)
+            if err:
+                reason = '、'.join(err)
+                if for_comparison:
+                    warnings.append(f'{label}已略過：{reason}')
+                else:
+                    errors.append(f'{label}：{reason}')
+            else:
+                valid.append(item)
+            warnings.extend(f'{label}：{value}' for value in warn)
+        candidate = _yaml_doc(payload['entryYaml']) if payload.get('entryYaml') is not None else payload.get('entry')
+        if candidate is not None:
+            err, warn = _check_entry(candidate, valid)
+            errors.extend(err)
+            warnings.extend(warn)
+        if not preview and not errors:
+            # Only the job's temporary lookup file omits rejected rows. Keep the source YAML intact.
+            lookup = text if len(valid) == len(items) else yaml.safe_dump(dict(doc, devices=valid), allow_unicode=True, sort_keys=False)
+            path.write_text(lookup, encoding='utf-8')
+            if candidate is not None and not errors:
+                signed = accept_entry(candidate, payload.get('signedBy'), path)
+                receipt = {key: signed[key] for key in ('name', 'signed_by', 'signed_date')}
                 text = path.read_text(encoding='utf-8')
-    except (ValueError, TypeError, yaml.YAMLError) as error:
+    except yaml.YAMLError as error:
+        errors.append(f'YAML 格式錯誤：{error}')
+    except (ValueError, TypeError, RecursionError) as error:
         errors.append(str(error))
+    if preview:
+        return {'errors': errors, 'warnings': warnings}
     cfg = load_config()
     cfg.setdefault('i2c', {})['user_library'] = str(path)
-    entries = [dict(item.raw, origin=item.origin, verified=item.verified) for item in i2c.load_library(cfg)]
+    entries = [dict(item.raw, origin=item.origin, verified=item.verified, addressText=_address_text(item))
+               for item in i2c.load_library(cfg)]
     warnings.extend(i2c.LIB_WARNINGS)
-    return {'entries': entries, 'yaml': text, 'errors': errors, 'warnings': warnings}
+    return {'entries': entries, 'yaml': text, 'errors': errors, 'warnings': warnings, 'signed': receipt}
 
 
 _ROLE_SUFFIX = {'.xls': 'bom', '.xlsx': 'bom', '.htm': 'bom', '.html': 'bom', '.csv': 'bom', '.bom': 'bom', '.txt': 'bom', '.dsn': 'dsn', '.pdf': 'pdf'}
@@ -417,7 +464,7 @@ def _ctrl_pull(result, label, schematic, single):
 def _prepare_context(payload, root):
     options = payload.get('options') or {}
     custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
-    library = _library({'yaml': _option_text(options['library'])} if options.get('library') is not None else {}, root)
+    library = _library({'yaml': _option_text(options.get('library'))}, root, for_comparison=True)
     if library['errors']:
         raise ValueError('使用者位址庫：' + '；'.join(library['errors']))
     custom.setdefault('i2c', {})

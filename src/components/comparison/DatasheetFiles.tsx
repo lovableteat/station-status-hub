@@ -1,8 +1,8 @@
 import { useId, useRef, useState, type DragEvent, type InputHTMLAttributes } from "react";
 import { ChevronDown, FilePlus2, FolderOpen, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { filePath, formatBytes } from "./files";
-import { DATASHEET_BATCH_LIMIT, mergeDatasheetFiles } from "./datasheetSelection";
+import { fileModifiedMinute, filePath, formatBytes } from "./files";
+import { DATASHEET_BATCH_LIMIT, mergeDatasheetFiles, sortedDatasheets } from "./datasheetSelection";
 import { isFileDrag, readDroppedFiles } from "@/lib/droppedFiles";
 
 export interface DatasheetFilesProps {
@@ -66,18 +66,22 @@ export function DatasheetFiles({ value, onChange, disabled, inputPrefix, maxTota
 
   return <section className="comparison-datasheets-picker" aria-label="Datasheet PDF 選取" data-dragging={dragging || undefined} onDragOver={event => { if (disabled || !isFileDrag(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; if (!dragging) setDragging(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={handleDrop}>
     <div className="comparison-datasheets-actions">
-      <Button type="button" variant="outline" className="comparison-datasheets-folder" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇 Datasheet 資料夾</Button>
-      <Button type="button" variant="ghost" disabled={disabled} onClick={() => files.current?.click()}><FilePlus2 />選擇 PDF 檔案</Button>
+      <Button type="button" variant="outline" className="comparison-datasheets-folder" title="加入所選資料夾及子資料夾內的 PDF。" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇 Datasheet 資料夾</Button>
+      <Button type="button" variant="ghost" title="加入一份或多份 PDF 規格書。" disabled={disabled} onClick={() => files.current?.click()}><FilePlus2 />選擇 PDF 檔案</Button>
     </div>
     <input id={`${id}-folder`} ref={folder} {...directoryProps} type="file" multiple className="sr-only" aria-label="選取 Datasheet 資料夾" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
     <input id={`${id}-files`} ref={files} type="file" multiple accept=".pdf,application/pdf" className="sr-only" aria-label="選取 Datasheet PDF 檔案" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
     <p id={`${id}-help`} className="comparison-datasheets-help">一次選取整個資料夾，會包含子資料夾的 PDF；直接把資料夾拖到這裡不會跳確認視窗；可繼續加入其他資料夾，其他格式自動略過。{maxTotalBytes !== undefined && maxTotalBytes > DATASHEET_BATCH_LIMIT ? "最多 1000 份、每份 64 MiB，批次逐份處理。" : "單檔上限 64 MiB，合計 128 MiB／1000 份。"}</p>
-    <div className="comparison-datasheets-summary"><p><strong>{value.length} 份 PDF</strong><span> · {formatBytes(totalBytes)}</span></p>{value.length > 0 ? <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => { setError(""); setNotice("已清空選取的 Datasheet PDF"); onChange([]); }}><Trash2 />清空選取</Button> : null}</div>
+    <div className="comparison-datasheets-summary"><p><strong>{value.length} 份 PDF</strong><span> · {formatBytes(totalBytes)}</span></p>{value.length > 0 ? <Button type="button" variant="ghost" size="sm" title="移除這批規格書及對應的暫存草稿。" disabled={disabled} onClick={() => { setError(""); setNotice("已清空選取的 Datasheet PDF"); onChange([]); }}><Trash2 />清空選取</Button> : null}</div>
     {notice ? <p className="comparison-datasheets-notice" role="status">{notice}</p> : null}
     {error ? <p id={`${id}-error`} className="comparison-datasheets-error" role="alert">{error}</p> : null}
     {value.length > 0 ? <details className="comparison-datasheets-selected" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary><ChevronDown aria-hidden="true" /><span>{expanded ? "收合" : "查看"}已選取的 {value.length} 份 PDF</span></summary>
-      <ul className="comparison-datasheets-list">{value.map(file => <li className="comparison-datasheets-file" key={filePath(file).toLowerCase()}><span className="comparison-datasheets-path" title={filePath(file)}>{filePath(file)}</span><span className="comparison-datasheets-size">{formatBytes(file.size)}</span><Button type="button" variant="ghost" size="icon" disabled={disabled} aria-label={`移除 ${filePath(file)}`} onClick={() => remove(file)}><X /></Button></li>)}</ul>
+      <summary title="查看或收合已選規格書的料號、修改時間、大小與路徑。"><ChevronDown aria-hidden="true" /><span>{expanded ? "收合" : "查看"}已選取的 {value.length} 份 PDF</span></summary>
+      <ul className="comparison-datasheets-list">{sortedDatasheets(value).map(file => <li className="comparison-datasheets-file" key={filePath(file).toLowerCase()}>
+        <div className="comparison-datasheets-path"><strong>{file.name.replace(/\.pdf$/i, "")}</strong><small>路徑：{filePath(file)}</small></div>
+        <div className="comparison-datasheets-size">修改時間：{fileModifiedMinute(file)}<small>大小：{formatBytes(file.size)}</small></div>
+        <Button type="button" variant="ghost" size="icon" title={`從這批規格書移除 ${filePath(file)}。`} disabled={disabled} aria-label={`移除 ${filePath(file)}`} onClick={() => remove(file)}><X /></Button>
+      </li>)}</ul>
     </details> : null}
   </section>;
 }

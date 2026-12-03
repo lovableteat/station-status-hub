@@ -263,11 +263,14 @@ export async function readClassificationFiles(files: File[]) {
   return result;
 }
 
-export function fileMetadata(file: File): string {
+export function fileModifiedMinute(file: File): string {
   const d = new Date(file.lastModified);
   const pad = (n: number) => String(n).padStart(2, "0");
-  const time = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return `${time} · ${(file.size / 1024).toFixed(1)} KB`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function fileMetadata(file: File): string {
+  return `${fileModifiedMinute(file)} · ${(file.size / 1024).toFixed(1)} KB`;
 }
 
 export function singleBoardFolder(files: File[]) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, DATASHEET_FILE_LIMIT, mergeDatasheetFiles } from "../../src/components/comparison/datasheetSelection.ts";
+import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, DATASHEET_FILE_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "../../src/components/comparison/datasheetSelection.ts";
 
 function pdf(path: string, size = 32, lastModified = 100): File {
   return { name: path.split("/").at(-1), webkitRelativePath: path, size, lastModified, arrayBuffer: () => { throw new Error("Selection must not read file bytes"); } } as unknown as File;
@@ -99,4 +99,22 @@ test("sequential library batches can hold a large folder without lifting per-fil
   for (const maxTotalBytes of [0, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => mergeDatasheetFiles([], [pdf("one.pdf")], { maxTotalBytes }), /批次大小上限無效/);
   }
+});
+
+test("adding and removing a namesake updates only ungenerated default names and discards removed file drafts", () => {
+  const first = pdf("left/ZZ9000.pdf"), second = pdf("right/ZZ9000.PDF");
+  const a = first.webkitRelativePath, b = second.webkitRelativePath;
+  const item = { name: "ZZ9000", mpn: "ZZ9000$", state: "new" as const, candidate: "", draft: null, error: "" };
+  const initial: DatasheetSession = { files: [first], activePath: a, work: { [a]: item } };
+  const both = selectDatasheets(initial, [first, second]);
+  assert.equal(both.work[a].name, "left/ZZ9000");
+  assert.equal(both.work[a].mpn, item.mpn);
+  assert.equal(selectDatasheets(both, [first]).work[a].name, "ZZ9000");
+  const edited = { ...initial, work: { [a]: { ...item, name: "ZZ9000", customName: true } } };
+  assert.deepEqual(selectDatasheets(edited, [first, second]).work, edited.work);
+  const drafted = { ...item, state: "ready" as const, draft: { entry_yaml: "name: ZZ9000", notes: [], pages: [] }, candidate: "name: ZZ9001" };
+  assert.deepEqual(selectDatasheets({ ...initial, work: { [a]: drafted } }, [first, second]).work[a], drafted);
+  const replacement = selectDatasheets(both, [second]);
+  assert.equal(replacement.activePath, b);
+  assert.deepEqual(replacement.work, {});
 });

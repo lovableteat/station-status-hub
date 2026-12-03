@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import * as selection from "../../src/components/comparison/datasheetSelection.ts";
 
 const source = await readFile(new URL("../../src/components/comparison/ComparisonLibrary.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -43,6 +44,7 @@ async function libraryHarness({ datasheet = async payload => draft(payload), lib
   const state = [], refs = [], effects = [], jobs = new Set();
   const calls = [], saves = [], published = [], entries = [];
   let cursor = 0, refCursor = 0, effectCursor = 0, tree, unmounted = false;
+  const timers = new Set();
   let activeRequests = 0, maximumRequests = 0, writesAfterUnmount = 0;
   const hooks = {
     useState(initial) {
@@ -65,12 +67,14 @@ async function libraryHarness({ datasheet = async payload => draft(payload), lib
   const jsx = (type, props) => ({ type, props: props ?? {} });
   const context = {
     exports: {}, URL, URLSearchParams,
+    setTimeout(callback, delay) { assert.equal(delay, 500); timers.add(callback); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
     window: { location: { search: "", href: "https://example.test/?workspace=comparison&comparisonTab=library" }, addEventListener() {}, removeEventListener() {} },
     require(name) {
       if (name === "react") return hooks;
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "./files") return { filePath: file => file.webkitRelativePath || file.name };
-      if (name === "./datasheetSelection") return { DATASHEET_FILE_LIMIT: 64 * 1024 * 1024, DATASHEET_COUNT_LIMIT: 1000 };
+      if (name === "./datasheetSelection") return selection;
       return new Proxy({}, { get: (_, key) => key === "replaceWorkspaceHistory" ? () => {} : String(key) });
     },
   };
@@ -88,6 +92,9 @@ async function libraryHarness({ datasheet = async payload => draft(payload), lib
     },
   };
   const props = {
+    selection: { files: [], work: {}, activePath: "" },
+    setSelection(update) { if (unmounted) writesAfterUnmount++; props.selection = update(props.selection); },
+    onFiles(files) { props.selection = selection.selectDatasheets(props.selection, files); },
     runtime, yaml: emptyLibrary.yaml, entries, canEdit: true, signedBy: "Reviewer", busy: false,
     onEntries(next) { published.push(next); entries.splice(0, entries.length, ...next); },
     onSave: async yaml => { saves.push(yaml); },
@@ -101,12 +108,19 @@ async function libraryHarness({ datasheet = async payload => draft(payload), lib
   const render = () => {
     cursor = 0; refCursor = 0; effectCursor = 0;
     tree = context.exports.ComparisonLibrary(props);
+    for (const effect of effects) {
+      if (effect.pending) { const pending = effect.pending; delete effect.pending; effect.cleanup = pending(); }
+    }
     return tree;
   };
   const settle = async () => {
     while (jobs.size) await Promise.all([...jobs]);
     await turn();
-    if (!unmounted) render();
+    if (!unmounted) {
+      render();
+      for (const check of timers) { timers.delete(check); await check(); }
+      render();
+    }
   };
   const button = label => nodes(tree).find(node => node.type === "Button" && content(node) === label);
   const picker = () => nodes(tree).find(node => node.type === "Select" && nodes(node).some(child => child.props["aria-label"] === "要核對的 Datasheet"));
@@ -138,6 +152,7 @@ test("batch extraction is sequential, retains successful PDFs around a failure, 
   harness.choose([pdf("IC/first.pdf"), pdf("IC/bad.pdf"), pdf("IC/last.pdf")]);
   harness.start();
   await harness.settle();
+  harness.select("IC/first.pdf");
   assert.deepEqual(harness.datasheetCalls.map(call => call.payload.file.path), ["IC/first.pdf", "IC/bad.pdf", "IC/last.pdf"]);
   assert.equal(harness.maximumRequests, 1);
   assert.match(content(harness.tree), /待核對 2 份.*失敗 1 份/);
@@ -230,12 +245,13 @@ test("a cancelled worker rejection stops the queue instead of being treated as a
   await harness.settle();
   assert.equal(harness.datasheetCalls.length, 1);
   assert.equal(next.reads, 0);
+  harness.select("pending.pdf");
   assert.match(content(harness.tree), /辨識已中斷/);
   assert.deepEqual(harness.saves, []);
 });
 
 test("switching candidates resets confirmation and individual signoff saves only the selected candidate against current YAML", async () => {
-  const harness = await libraryHarness({ library: async payload => payload.entryYaml ? { ...emptyLibrary, yaml: "signed-selected-rule", entries: [{ name: "VendorB/part", verified: true }] } : emptyLibrary });
+  const harness = await libraryHarness({ library: async payload => !payload.validateOnly && payload.entryYaml ? { ...emptyLibrary, signed: { name: "VendorB/part", signed_by: "研發組", signed_date: "2026-01-01" }, yaml: "signed-selected-rule", entries: [{ name: "VendorB/part", verified: true }] } : emptyLibrary });
   harness.choose([pdf("VendorA/part.pdf"), pdf("VendorB/part.pdf")]); harness.start();
   await harness.settle();
   nodes(harness.tree).find(node => node.type === "Checkbox").props.onCheckedChange(true);
@@ -247,16 +263,118 @@ test("switching candidates resets confirmation and individual signoff saves only
   editor.props.onChange({ target: { value: "latest-user-library" } });
   nodes(harness.tree).find(node => node.type === "Checkbox").props.onCheckedChange(true);
   harness.render();
+  await harness.settle();
+  assert.equal(harness.button("簽核並儲存").props.disabled, false);
   harness.button("簽核並儲存").props.onClick();
   await harness.settle();
-  const signoffs = harness.calls.filter(call => call.type === "library" && call.payload.entryYaml);
+  const signoffs = harness.calls.filter(call => call.type === "library" && call.payload.entryYaml && !call.payload.validateOnly);
   assert.equal(signoffs.length, 1);
   assert.equal(signoffs[0].payload.yaml, "latest-user-library");
   assert.match(signoffs[0].payload.entryYaml, /VendorB\/part/);
   assert.doesNotMatch(signoffs[0].payload.entryYaml, /VendorA/);
   assert.deepEqual(harness.saves, ["signed-selected-rule"]);
+  assert.match(content(harness.tree), /VendorB\/part.*簽核人為 研發組，日期為 2026-01-01.*重新執行後生效/);
   assert.match(content(harness.tree), /待核對 1 份.*已簽核 1 份/);
   harness.select("VendorA/part.pdf");
   assert.match(harness.candidate(), /VendorA\/part/);
   assert.equal(harness.button("簽核並儲存").props.disabled, true);
+});
+
+test("review starts at the first filename without case sensitivity, uses folder names only for duplicates and passes typed rules verbatim", async () => {
+  const harness = await libraryHarness();
+  harness.choose([pdf("A/ZZ9000GF.pdf"), pdf("C/Tmp9999.PDF"), pdf("B/tmp9999.pdf")]);
+  const field = id => nodes(harness.tree).find(node => node.props.id === id);
+  const options = nodes(harness.tree).filter(node => node.type === "SelectItem" && /\.pdf$/i.test(node.props.value));
+  assert.deepEqual(options.map(node => node.props.value), ["B/tmp9999.pdf", "C/Tmp9999.PDF", "A/ZZ9000GF.pdf"]);
+  assert.equal(field("compare-library-name").props.value, "B/tmp9999");
+  assert.equal(field("compare-library-mpn").props.value, "");
+  harness.select("A/ZZ9000GF.pdf");
+  assert.equal(field("compare-library-name").props.value, "ZZ9000GF");
+  assert.match(field("compare-library-mpn").props.placeholder, /留空.*自動產生.*自行填寫/);
+  field("compare-library-mpn").props.onChange({ target: { value: "^ZZ9000GF$" } });
+  harness.render();
+  harness.start(); await harness.settle();
+  assert.deepEqual(harness.datasheetCalls.map(({ payload }) => [payload.name, payload.mpn]),
+    [["ZZ9000GF", "^ZZ9000GF$"], ["C/Tmp9999", ""], ["B/tmp9999", ""]]);
+});
+
+test("every engine note precedes the YAML, the heading lists all hits, and only four expanded excerpts appear", async () => {
+  const notes = ["同一組狀態讀到不同位址", "疑似 8-bit，已換算成 7-bit", "抓不到位址腳名"];
+  const pages = [3, 7, 12, 15, 20];
+  const harness = await libraryHarness({ datasheet: async payload => ({ ...draft(payload), notes, pages,
+    pageTexts: pages.slice(0, 4).map(page => ({ page, text: "PDF " + page })) }) });
+  harness.choose([pdf("ZZ9000GF.pdf")]); harness.start(); await harness.settle();
+  const all = nodes(harness.tree);
+  const warnings = all.filter(node => node.type === "p" && node.props.role === "alert");
+  assert.deepEqual(warnings.map(content), notes);
+  assert.ok(warnings.every(node => node.props.className === "comparison-datasheets-error" && all.indexOf(node) < all.findIndex(n => n.props.id === "compare-entry-yaml")));
+  assert.equal(content(all.find(node => node.type === "h3")), "PDF 原文（第 3、7、12、15、20 頁，請逐列對照）");
+  assert.deepEqual(all.filter(node => node.type === "details" && node.props.open).map(content),
+    pages.slice(0, 4).map(page => "第 " + page + " 頁PDF " + page));
+  const empty = await libraryHarness({ datasheet: async payload => ({ ...draft(payload), notes: ["沒找到「狀態 + 位址」成對的列"], pages: [], pageTexts: [] }) });
+  empty.choose([pdf("ZZ9100.pdf")]); empty.start(); await empty.settle();
+  assert.match(content(empty.tree), /沒找到「狀態 \+ 位址」成對的列.*PDF 原文（第 \? 頁/);
+});
+
+test("debounced edits and blur validate the current draft only; stale replies cannot enable signing", async () => {
+  const slow = deferred();
+  const harness = await libraryHarness({ library: async payload => {
+    if (!payload.validateOnly) return emptyLibrary;
+    if (payload.entryYaml === "name: [") return slow.promise;
+    if (payload.entryYaml === "name: ZZ9000") return { errors: ["缺 mpn", "缺 src"], warnings: [] };
+    return { errors: [], warnings: ["使用者庫已有同名 'ZZ9000'，簽核會取代舊的"] };
+  } });
+  harness.choose([pdf("ZZ9000.pdf")]); harness.start(); await harness.settle();
+  const field = id => nodes(harness.tree).find(node => node.props.id === id);
+  const button = () => harness.button("簽核並儲存");
+  const change = (node, value) => { node.props.onChange({ target: { value } }); harness.render(); };
+  const edit = value => change(field("compare-entry-yaml"), value);
+  const confirm = () => { nodes(harness.tree).find(node => node.type === "Checkbox").props.onCheckedChange(true); harness.render(); };
+  const previews = () => harness.calls.filter(call => call.payload.validateOnly);
+  assert.equal(previews().length, 1);
+  assert.match(content(harness.tree), /會覆蓋現有規則。使用者庫已有同名 'ZZ9000'/);
+  assert.equal(nodes(harness.tree).filter(node => node.props.role === "alert").length, 0);
+  confirm(); assert.equal(button().props.disabled, false);
+  change(nodes(harness.tree).find(node => node.props["aria-label"] === "位址規則簽核人"), "  ");
+  assert.equal(button().props.disabled, true);
+  assert.match(content(harness.tree), /請填寫簽核人/);
+  edit("name: ["); confirm();
+  assert.equal(previews().length, 1);
+  assert.equal(button().props.disabled, true);
+  field("compare-entry-yaml").props.onBlur();
+  assert.equal(previews().length, 2);
+  edit("name: ZZ9000"); await harness.settle();
+  assert.equal(previews().length, 3);
+  slow.resolve({ errors: [], warnings: [] }); await turn(); harness.render();
+  assert.equal(field("compare-entry-yaml").props["aria-invalid"], true);
+  assert.match(content(harness.tree), /缺 mpn缺 src/);
+  assert.equal(button().props.disabled, true);
+  assert.deepEqual(harness.saves, []);
+  assert.equal(harness.published.length, 1);
+});
+
+test("an unsaved bulk edit cannot hide a saved name collision, and a missing signature receipt cannot save", async () => {
+  const savedYaml = "devices:\n  - name: ZZ9000\n";
+  const collision = "使用者庫已有同名 'ZZ9000'，簽核會取代舊的";
+  const harness = await libraryHarness({ library: async payload => {
+    if (payload.validateOnly) return { errors: [], warnings: payload.yaml === savedYaml ? [collision] : [] };
+    return emptyLibrary;
+  } });
+  harness.props.yaml = savedYaml;
+  harness.render(); await harness.settle();
+  harness.choose([pdf("ZZ9000.pdf")]); harness.start(); await harness.settle();
+  const editor = nodes(harness.tree).find(node => node.props["aria-label"] === "使用者位址庫 YAML");
+  editor.props.onChange({ target: { value: emptyLibrary.yaml } });
+  harness.render(); await harness.settle();
+  assert.deepEqual(harness.calls.filter(call => call.payload.validateOnly).slice(-2).map(call => call.payload.yaml), [emptyLibrary.yaml, savedYaml]);
+  assert.ok(content(harness.tree).includes("會覆蓋現有規則。" + collision));
+  assert.deepEqual(harness.saves, []);
+  nodes(harness.tree).find(node => node.type === "Checkbox").props.onCheckedChange(true);
+  harness.render();
+  const sign = harness.button("簽核並儲存");
+  assert.equal(sign.props.disabled, false);
+  sign.props.onClick(); await harness.settle();
+  assert.match(content(harness.tree), /引擎未回傳簽核紀錄/);
+  assert.deepEqual(harness.saves, []);
+  assert.equal(harness.published.length, 1);
 });

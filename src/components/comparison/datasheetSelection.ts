@@ -5,6 +5,58 @@ export const DATASHEET_FILE_LIMIT = 64 * MiB;
 export const DATASHEET_BATCH_LIMIT = 128 * MiB;
 export const DATASHEET_COUNT_LIMIT = 1000;
 
+export interface DatasheetDraft {
+  entry_yaml: string;
+  pages: number[];
+  notes: string[];
+  pageTexts?: { page: number; text: string }[];
+}
+
+export interface DraftWork {
+  name: string;
+  customName?: boolean;
+  mpn: string;
+  draft: DatasheetDraft | null;
+  candidate: string;
+  state: "new" | "ready" | "error" | "signed";
+  error: string;
+}
+
+export interface DatasheetSession {
+  files: File[];
+  activePath: string;
+  work: Record<string, DraftWork>;
+}
+
+export function sortedDatasheets(files: readonly File[]): File[] {
+  const compare = (left: string, right: string) => {
+    const a = left.toLowerCase(), b = right.toLowerCase();
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  return [...files].sort((a, b) => compare(a.name, b.name) || compare(filePath(a), filePath(b)));
+}
+
+export function datasheetName(file: File, files: File[]): string {
+  const duplicate = files.some(other => other !== file && other.name.toLowerCase() === file.name.toLowerCase());
+  return (duplicate ? filePath(file) : file.name).replace(/\.pdf$/i, "");
+}
+
+export function selectDatasheets(current: DatasheetSession, files: File[]): DatasheetSession {
+  const retained = new Set(files);
+  const paths = new Map(current.files.filter(file => retained.has(file)).map(file => [filePath(file), file]));
+  const first = sortedDatasheets(files)[0];
+  const work: DatasheetSession["work"] = {};
+  for (const [path, item] of Object.entries(current.work)) {
+    const file = paths.get(path);
+    if (file) work[path] = item.customName || item.draft ? item : { ...item, name: datasheetName(file, files) };
+  }
+  return {
+    files,
+    activePath: paths.has(current.activePath) ? current.activePath : first ? filePath(first) : "",
+    work,
+  };
+}
+
 export interface DatasheetFileSelection {
   files: File[];
   added: number;

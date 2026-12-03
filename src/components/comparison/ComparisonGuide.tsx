@@ -62,7 +62,7 @@ const TABS: Array<[string, string]> = [
   ["比對檢查／審查追蹤", "先看每個發現，再按「審查」查看該發現的追蹤列。可選並排瀏覽、批次填寫或結果清單。"],
   ["Power Tree", "沿著方框查看電源上下游。內部 net 開關旁會顯示全圖總數。點框內的數字可展開並定位該轉換元件。B 版圖也收在 Excel「Power tree 圖」分頁。"],
   ["I²C Map", "上方是詳細圖，可查看 strap、位址及宣告檔的對照結果。下方的陽春版用來看 bus、裝置與電阻。兩張圖可分別縮放及下載，陽春版也可下載 DRAWIO。I²C 目前是測試狀態，規則全部 INFO。Excel「I2C map」分頁可逐列核對。"],
-  ["位址庫", "I²C 裝置的位址規則。可選取整個 Datasheet 資料夾，批次產生候選規則；每份要對過 PDF、簽核之後才會生效。"],
+  ["位址庫", "與比對檢查共用所選的規格書。逐份核對 PDF、修正候選規則，再簽核並重新比對。"],
 ];
 
 const FAQ: Array<[string, string]> = [
@@ -101,7 +101,7 @@ function FlowRow({ step, number }: { step: FlowStep; number: number }) {
   </li>;
 }
 
-export function ComparisonGuide() {
+export function ComparisonGuide({ processing }: { processing: string }) {
   const [open, setOpen] = useState(false);
   return <>
     <Button variant="outline" className="comparison-guide-trigger" title="使用說明：怎麼準備檔案、怎麼看結果" onClick={() => setOpen(true)}><CircleHelp />使用說明</Button>
@@ -116,6 +116,9 @@ export function ComparisonGuide() {
           <h3>單板檢查與審查</h3>
           <p><strong>單板檢查</strong>：在比對檢查選「單板檢查」，選三份 Netlist .dat 後按「開始單板檢查」，會畫出 Power Tree、I²C Map，並列出控制訊號的上下拉現況。BOM、DSN 與 PDF 選用；沒有 BOM 的結果會保留輸入提醒。可沿用已選 A／B 資料，不必先完成兩版比對。</p>
           <p><strong>控制訊號 PU／PD</strong>：「控制訊號」分頁列出名稱像 PRSNT、EN、RST、PG、ALERT、INT 的訊號在板子上有沒有上件的上下拉。「待確認」是經 connector 出板、而本板沒有上件上下拉的訊號，是請人確認的候選，不是判定設計錯誤；另有「無法判定」「GPIO」「全部」三張清單。單板檢查放了電路圖 PDF，會另出只框待確認訊號的線路圖；A／B 比對顯示 B 版的結果，有追蹤 Key 的列可以按「審查」前往同一筆項目填寫處置。</p>
+          <p><strong>I²C 位址庫</strong>與「比對檢查」共用規格書。{processing} 清單按檔名排序，顯示料號、修改時間、大小及路徑。規則名稱預設用檔名，同名時才加上資料夾。料號規則留空會依檔名產生家族規則，也可自行填寫。</p>
+          <p>產生候選後，先讀 YAML 上方的辨識警告。標題列出全部命中頁，前四頁原文會展開。修改 YAML 會自動驗證，錯誤及同名覆蓋提醒列在下方。核對 PDF、勾選確認並填寫簽核人，再按「簽核並儲存」。回執會列出規則名稱、簽核人與日期，回到比對重新執行後生效。切換分頁會保留草稿，重新整理網頁會清除草稿。</p>
+          <p>比對遇到個別壞規則會略過，筆次及名稱列在「解析與輸出提示」。整份 YAML 無法解析或超出限制時會停止。位址庫的「驗證並儲存」要求每筆合格。</p>
           <p><strong>檢查結果</strong>每個發現一列，最多列出前 8 個 RefDes。預設顯示 ERROR、WARN 的新增問題與改版差異。按「審查」後，可用「發現」標籤確認目前追蹤哪一組。審查預設顯示 ERROR 和 WARN 的全部狀態。「全部清除」會從網址同步移除限制，重新整理也能看見全部。</p>
           <p><strong>已儲存的比對</strong>依檢查時間排序。開啟舊結果時可核對提醒中的時間。以原名稱和版本重新比對，已填的回覆與修改紀錄會保留。</p>
           <p><strong>並排瀏覽</strong>：A／B 依相同追蹤項次跳到標註位置，預設 300%。可切換高度、縮放、上一筆／下一筆、相同 RefDes、上次審查位置。某側第一次沒有定位時會顯示說明，之前定位過則保留上一次的圖面。差異詳情預設展開，存到最後一筆會停在原位。可以各自翻頁、查看標註索引或另開完整 PDF。</p>
@@ -208,7 +211,7 @@ export function ComparisonGuide() {
             <p><strong>電路符號與 Net Name</strong>：圖形庫可直接放置電阻、電容、接地與 Net Name 標籤。電阻與電容可在「名稱／說明」填 R1、10k 等資訊；「符號方向」可轉 90°，接線會跟著轉。Net Name 可改成 VCC_3V3 等名稱，也能在連線文字中標記。選取圖形或連線後，可用色盤或 #RRGGBB 色碼改線條／框線顏色；方框與標籤的填色可分開選，或恢復自動填色。</p>
             <p><strong>雙箭頭與跨線</strong>：工具列「雙箭頭」可直接畫雙向箭頭。繪製時可先選路徑、箭頭方向、線色與跨線方式；新連線預設顯示拱橋，既有連線可在屬性面板切換。拱橋表示兩條線交叉而沒有相連，共用端點不加拱橋。畫布與 SVG／PNG／PDF 匯出會保留相同的跨線表示。</p>
             <p><strong>圖稿存檔與匯出</strong>：可匯出 SVG、PNG、PDF，皆使用白底方便閱讀與列印；要保留編輯能力，請另存可編輯圖稿 JSON。圖稿會依帳號自動存於目前瀏覽器。換電腦或分享時，請另外匯出「可編輯圖稿 JSON」，再從「檔案 → 開啟圖稿檔」讀回；圖稿不包含在上方的 .autocheck.zip 備份中。改圖會保留原始比對結果。</p>
-            <p><strong>選用工具：IC Datasheet 與進階設定</strong>：在「開始比對」按鈕下面，可按「選擇 Datasheet 資料夾」一次加入整批 PDF，包含子資料夾；也能繼續加入其他資料夾，非 PDF 會略過。本次比對的 A、B、選用工具與 Datasheet 合計上限 128 MiB／1000 份。較大的資料夾可到位址庫按「批次產生候選規則」，逐份處理、核對與簽核。可從規格書旁的「前往位址庫」核對位址規則。規則設定 YAML、電壓對照、電源域與 I²C 對照 CSV 仍可在這裡加入。</p>
+            <p><strong>選用工具：IC Datasheet 與進階設定</strong>：在「開始比對」按鈕下面，可按「選擇 Datasheet 資料夾」一次加入整批 PDF，包含子資料夾；也能繼續加入其他資料夾，非 PDF 會略過。本次比對的 A、B、選用工具與 Datasheet 合計上限 128 MiB／1000 份。較大的資料夾可到位址庫按「批次產生候選規則」，逐份處理、核對與簽核。可從規格書旁的「前往位址庫」核對位址規則。四欄依序為 Net 電壓對照 CSV、電源域 CSV、I²C Block Diagram 對照 CSV 與規則設定 YAML。單板檢查只顯示適用的三欄。</p>
             <p><strong>意見收集</strong>：回報問題或建議，可以截圖、選圖片或直接貼上，最多 5 張。這個會上傳到伺服器給管理員看，送出後自己刪不掉，截圖前確認畫面上沒有不能外流的線路圖。</p>
           </section>
         </details>

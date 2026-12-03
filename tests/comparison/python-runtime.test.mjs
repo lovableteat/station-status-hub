@@ -231,7 +231,19 @@ await micropip.install(['emfs:' + str(p) for p in Path('/test-wheels').glob('*.w
   const acceptedYaml = await bridge.dispatch('library', { yaml: accepted.result.yaml, entryYaml: 'name: TMP9999\nmpn: TMP9999\nfixed: 0x4D\nsrc: TMP9999.pdf p.1', signedBy: 'Synthetic RD 2' });
   assert.deepEqual(acceptedYaml.result.errors, []);
   assert.match(acceptedYaml.result.yaml, /0x4D/);
-
+  assert.equal(acceptedYaml.result.signed.name, 'TMP9999');
+  assert.equal(acceptedYaml.result.signed.signed_by, 'Synthetic RD 2');
+  assert.match(acceptedYaml.result.signed.signed_date, /^\d{4}-\d{2}-\d{2}$/);
+  const previewPayload = { yaml: accepted.result.yaml, validateOnly: true };
+  for (const [entryYaml, issue] of [['name: [', 'YAML 格式錯誤'], ['name: TMP9999', '缺 mpn']]) {
+    const preview = await bridge.dispatch('library', { ...previewPayload, entryYaml });
+    assert.ok(preview.result.errors.some(text => text.includes(issue)));
+    assert.deepEqual(Object.keys(preview.result).sort(), ['errors', 'warnings']);
+  }
+  const overwrite = await bridge.dispatch('library', { ...previewPayload, entry, signedBy: '研發組' });
+  assert.deepEqual(overwrite.result.errors, []);
+  assert.ok(overwrite.result.warnings.some(text => text.includes("同名 'TMP9999'")));
+  assert.deepEqual(Object.keys(overwrite.result).sort(), ['errors', 'warnings']);
   await python.runPythonAsync(`
 from pathlib import Path
 from autocheck.fakeschem import make_fake_schematic
@@ -273,6 +285,15 @@ c.save()
       file(`${label}/pstxnet.dat`, [...nets].map(([net, nodes]) => `NET_NAME\n'${net}'\n${nodes.join('\n')}`).join('\n')),
       file(`${label}/bom.csv`, bom)];
   }
+  const faultLibrary = accepted.result.yaml + '\n- {name: ZZ9999, mpn: ZZ9999, fixed: 0x80, src: ZZ9999.pdf}\n';
+  const inventedParts = { ...parts, U1: ['TMP9999', 'TMP9999', parts.U1[2]] };
+  const mixed = await bridge.dispatch('run', { a: revision('PaperA', false, inventedParts), b: revision('PaperB', false, inventedParts),
+    aLabel: 'PaperA', bLabel: 'PaperB', options: { library: faultLibrary } });
+  assert.equal(mixed.type, 'result', mixed.message);
+  assert.ok(mixed.result.warnings.some(text => text.includes('第 2 筆（ZZ9999）已略過')));
+  assert.equal(mixed.result.i2cMap.devices.U1.addr, 0x4C);
+  assert.equal(mixed.result.library.find(row => row.name === 'TMP9999').addressText, '固定 0x4C');
+
   const a = revision('EVT', false);
   const b = revision('DVT', true);
   b.push({ path: 'DVT/schematic.pdf', bytes: python.FS.readFile('/fixture/schematic.pdf').slice().buffer });
@@ -457,6 +478,10 @@ True`), true);
   assert.match(datasheet.result.entry_yaml, /0x48/);
   assert.equal(datasheet.result.pageTexts[0].page, 1);
   assert.match(datasheet.result.pageTexts[0].text, /I2C Slave Address/);
+  const family = await bridge.dispatch('datasheet', { file: { path: 'folder/ZZ9000GF.pdf', bytes: python.FS.readFile('/fixture/datasheet.pdf').slice().buffer }, name: 'ZZ9000GF', mpn: '' });
+  assert.equal(family.type, 'result', family.message);
+  assert.equal(family.result.entry.name, 'ZZ9000GF');
+  assert.equal(family.result.entry.mpn, '(?<![A-Z0-9])ZZ9000(?![0-9])');
   const repeated = await bridge.dispatch('run', { a, b, aLabel: 'EVT', bLabel: 'DVT', options: {} });
   assert.deepEqual(repeated.result.rows.map(row => row.key), run.result.rows.map(row => row.key));
   await python.runPythonAsync(`
