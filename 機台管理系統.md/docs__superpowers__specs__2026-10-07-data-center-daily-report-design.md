@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-10-07-data-center-daily-report-design.md`；程式參考基準：`be4171d1f4acf1a3a851118e096a1dd5c9a34f21`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-10-07-data-center-daily-report-design.md`；程式參考基準：`9d8005d05a7bdfc14a5abb7d41f7934e3d356af1`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Data Center 每日回報與操作介面
 
