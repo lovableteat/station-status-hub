@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-03-maintenance-rag-source-design.md`；程式參考基準：`47dad59d94a81d7eb3f0408c3ec514554a92249f`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-03-maintenance-rag-source-design.md`；程式參考基準：`238902adb0a65f7d55bb37a9d33d88501ede608b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 機台維修資料查詢來源設計
 
