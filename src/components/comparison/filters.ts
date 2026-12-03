@@ -178,8 +178,9 @@ export function filterFindings(rows: Finding[], filters: ComparisonFilters, name
   return rows.filter(row => matchesRow(row, filters) && matchesQuery(row, query, names));
 }
 
-export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters): TrackRow[] {
-  const query = filters.query.trim().toLocaleLowerCase();
+export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters, mode: ReviewMode = "side"): TrackRow[] {
+  const search = filters.query.trim();
+  const query = mode === "list" ? search.toLocaleLowerCase() : search.toUpperCase();
   return rows.filter(row => {
     if ((filters.key && row.key !== filters.key) || (filters.group && row.gid !== filters.group) || !matchesRow(row, filters)) return false;
     const reply = replies[row.key];
@@ -188,7 +189,11 @@ export function filterTrackingRows(rows: TrackRow[], replies: Record<string, Rev
     if (!["all", "filled", "unfilled"].includes(filters.disposition) && filters.disposition !== disp) return false;
     if (filters.owner === "unassigned" && reply?.owner) return false;
     if (!["all", "unassigned"].includes(filters.owner) && reply?.owner !== filters.owner) return false;
-    return !query || [row.refdes.join(", "), row.nets.join(", "), row.rule, reply?.owner, row.title, row.key,
-      row.wording?.title, row.wording?.detail].join(" ").toLocaleLowerCase().includes(query);
+    if (!query) return true;
+    const fields = [row.refdes.join(", "), row.nets.join(", "), row.rule, reply?.owner];
+    if (mode === "list") {
+      return [...fields, row.title, row.key, row.wording?.title, row.wording?.detail].join(" ").toLocaleLowerCase().includes(query);
+    }
+    return [...fields, (row.wording ?? row).title, row.key].join(" ").toUpperCase().includes(query);
   });
 }

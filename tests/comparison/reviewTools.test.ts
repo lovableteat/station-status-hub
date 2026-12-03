@@ -173,11 +173,25 @@ test("an old BOM reply ending in a bar stays unmatched when the same rule has ot
   assert.deepEqual(Object.keys(parseSessionSnapshot(item).replies).sort(), [key, "BOM_REF_UNRESOLVED|#1"]);
 });
 
-test("review search uses desktop fields and excludes reply notes, target revisions and pin details", () => {
+test("parallel and batch search use the desktop fields and the displayed description", () => {
+  const entries = rows.map(row => row.key === "child" ? {
+    ...row, title: "raw-title-only", detail: "raw-detail-only",
+    wording: { tag: "請確認", title: "【請確認】核對測試接腳", detail: "new super-net" },
+  } : row);
   const replies = { child: { disp: "修改", owner: "測試組", target_rev: "only-revision", note: "only-note", filled: "2026-10-01" } };
-  const filters = readComparisonFilters("?comparisonTab=review&compareSeverity=all");
-  for (const query of ["only-revision", "only-note", "U1.1", "2026-10-01"]) {
-    assert.deepEqual(filterTrackingRows(rows, replies, { ...filters, query }), []);
+  const cases: [string, string[]][] = [
+    ["new super-net", []], ["only-note", []], ["核對測試接腳", ["child"]],
+    ["raw-title-only", []], ["raw-detail-only", []], ["only-revision", []], ["U1.1", []],
+    ["2026-10-01", []], ["測試組", ["child"]], ["  cHiLd  ", ["child", "boxed-child"]],
+  ];
+  for (const [mode, search] of [["side", "compareReviewSearch"], ["batch", "compareBatchSearch"]] as const) {
+    const matches = (query: string, tracking = entries) => {
+      const filters = readComparisonFilters(new URLSearchParams({
+        comparisonTab: "review", compareReviewMode: mode, [search]: query,
+      }).toString());
+      return filterTrackingRows(tracking, replies, filters, mode).map(row => row.key);
+    };
+    for (const [query, expected] of cases) assert.deepEqual(matches(query), expected, `${mode}: ${query}`);
+    assert.deepEqual(matches("raw-title-only", entries.map(row => ({ ...row, wording: undefined }))), ["child"]);
   }
-  assert.deepEqual(filterTrackingRows(rows, replies, { ...filters, query: "測試組" }).map(row => row.key), ["child"]);
 });

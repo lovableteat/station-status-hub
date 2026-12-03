@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 import { deflateRawSync } from "node:zlib";
 import JSZip from "jszip";
 import { addRevisionFiles, filePath, inspectRevision, readRevision, removeRevisionFile, revisionProgress, roleMismatch, sameRevisionSources, selectedRevisionFiles, validateRevision } from "../../src/components/comparison/files.ts";
@@ -277,6 +278,75 @@ test("backup round trip retains reports, replies, history and project identity",
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
   assert.ok(zip.file("session.json"));
   assert.ok(Object.keys(zip.files).some(path => path.startsWith("reports/") && path.endsWith(".pdf")));
+});
+
+test("re-exporting a legacy backup shortens source paths in the metadata and text reports", async t => {
+  const old = session();
+  const marker = "synthetic-backup-source";
+  const aPath = ["Q:", marker, "Design Folder", "pstxnet.dat"].join("\\");
+  const bPath = ["", "", "fixture-host", marker, "rev-b", "schematic.pdf"].join("\\");
+  const folder = ["", marker, "work", "datasheets"].join("/");
+  const declared = ["", marker, "options", "declared.csv"].join("/");
+  const attachmentOnly = ["", marker, "reports", "notes.txt"].join("/");
+  const remote = "https://example.invalid/reports/notes.txt";
+  const relative = "board/Netlist/pstxnet.dat";
+  old.result.meta.a.sources = [{ path: aPath }, { path: relative }];
+  old.result.meta.b.sources = [{ path: bPath }];
+  old.result.i2cMap.declared_file = declared;
+  old.result.warnings = [`Read ${folder} for suggestions`];
+  old.result.rows[0].detail = `Read "${aPath}"`;
+  old.lastReviewKey = old.result.rows[0].key;
+
+  const binary = Uint8Array.from(await readFile(new URL("fixtures/B/schematic.pdf", import.meta.url))).buffer;
+  old.result.artifacts[0].bytes = binary;
+  const textReports = [
+    ["json", "application/json", JSON.stringify({ path: aPath, other: bPath, folder, remote, relative }),
+      JSON.stringify({ path: "pstxnet.dat", other: "schematic.pdf", folder: "datasheets", remote, relative })],
+    ["txt", "text/plain", `Source: ${attachmentOnly}\n${relative}\n`, `Source: notes.txt\n${relative}\n`],
+    ["csv", "text/csv", `\uFEFFSource,Link\r\n"${aPath}",${remote}\r\n`, `\uFEFFSource,Link\r\n"pstxnet.dat",${remote}\r\n`],
+    ["html", "text/html", `<p>From ${folder}</p><a href="${bPath}#page=2">PDF</a><a href="${remote}">External</a>`,
+      `<p>From datasheets</p><a href="schematic.pdf#page=2">PDF</a><a href="${remote}">External</a>`],
+    ["drawio", "application/vnd.jgraph.mxfile", `<mxfile><diagram><mxGraphModel><root><object id="a" link="${declared}" /></root></mxGraphModel></diagram></mxfile>`,
+      '<mxfile><diagram><mxGraphModel><root><object id="a" link="declared.csv" /></root></mxGraphModel></diagram></mxfile>'],
+  ] as const;
+  for (const [extension, mime, text] of textReports) {
+    old.result.artifacts.push({ key: extension, name: `test.${extension}`, mime, bytes: new TextEncoder().encode(text).buffer });
+  }
+
+  // Build the old ZIP directly so the export function under test cannot sanitize the fixture.
+  const legacy = new JSZip();
+  const artifacts = old.result.artifacts.map(({ bytes, ...entry }, index) => {
+    const path = `reports/${index}${entry.name.slice(entry.name.lastIndexOf("."))}`;
+    legacy.file(path, bytes, { createFolders: false });
+    return { ...entry, path };
+  });
+  legacy.file("session.json", JSON.stringify({ ...old, result: { ...old.result, artifacts } }));
+  const imported = await importBackup(new File([await legacy.generateAsync({ type: "arraybuffer" })], "legacy.zip"));
+  assert.deepEqual(imported, old);
+
+  const exported = await exportBackup(imported);
+  assert.deepEqual(imported, old, "export leaves the loaded snapshot intact");
+  const archive = await JSZip.loadAsync(await exported.arrayBuffer());
+  assert.ok(!(await archive.file("session.json")!.async("string")).includes(marker));
+  const restored = await importBackup(new File([exported], "restored.zip"));
+  assert.deepEqual(restored.result.meta.a.sources, [{ path: "pstxnet.dat" }, { path: relative }]);
+  assert.deepEqual(restored.result.meta.b.sources, [{ path: "schematic.pdf" }]);
+  assert.equal(restored.result.i2cMap.declared_file, "declared.csv");
+  assert.deepEqual(restored.result.warnings, ["Read datasheets for suggestions"]);
+  assert.equal(restored.result.rows[0].detail, 'Read "pstxnet.dat"');
+  assert.deepEqual(restored.result.rows.map(row => row.key), imported.result.rows.map(row => row.key));
+  assert.equal(restored.lastReviewKey, imported.lastReviewKey);
+  assert.deepEqual(restored.replies, imported.replies);
+  assert.deepEqual(restored.history, imported.history);
+  assert.deepEqual(restored.result.artifacts.map(entry => entry.name), imported.result.artifacts.map(entry => entry.name));
+  assert.deepEqual(restored.result.artifacts[0].bytes, binary);
+  for (const [extension, , , expected] of textReports) {
+    const { path } = artifacts.find(entry => entry.key === extension)!;
+    const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await archive.file(path)!.async("uint8array"));
+    assert.equal(content, expected, extension);
+    assert.ok(!content.includes(marker));
+  }
+  t.diagnostic(`${restored.result.rows.length} tracking key, ${Object.keys(restored.replies).length} reply, ${restored.result.artifacts.length} reports through both imports`);
 });
 
 test("backup preserves all native DRAWIO comparison pages byte-for-byte alongside legacy reports and rejects altered MIME metadata", async () => {

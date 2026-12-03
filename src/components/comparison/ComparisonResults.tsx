@@ -109,7 +109,7 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   }, [findings]);
   const source = review ? tracking : findings;
   const group = filters.group;
-  const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters) : [], [review, tracking, session.replies, filters]);
+  const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters, reviewMode) : [], [review, tracking, session.replies, filters, reviewMode]);
   useEffect(() => { if (filters.key) setReviewKey(filters.key); }, [filters.key]);
   const wanted = reviewKey;
   const rows = useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]);

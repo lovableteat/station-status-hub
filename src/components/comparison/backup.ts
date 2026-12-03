@@ -93,18 +93,78 @@ function readEntry(zip: JSZip, path: string, entry: ArchiveEntry): Promise<Array
   });
 }
 
+const absoluteRoot = String.raw`(?:[a-z]:[\\/]|\\\\|file:\/\/(?:\/[a-z]:[\\/]|\/|[^/\s"'<>]+\/))`;
+const pathText = String.raw`[^\r\n"'<>:#?|]+`;
+const pathPart = String.raw`[^\s\\/:"'<>|?*#,;+=&()[\]{}，。；、（）]+`;
+const directoryPart = String.raw`${pathPart}(?:[ \t]+${pathPart})*`;
+const standalonePath = new RegExp(`^(?:${absoluteRoot}|/(?!/))${pathText}`, "i");
+const quotedPath = new RegExp(String.raw`(["'])((?:${absoluteRoot}|/(?!/))${pathText})(?=(?:[#?][^"'\r\n]*)?\1)`, "gi");
+const inlinePath = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_:/\\.<|%])(?:${absoluteRoot}(?:${directoryPart}[\\/])*|/(?:${directoryPart}/)+)${pathPart}[\\/]?`, "giu",
+);
+
+function pathName(path: string) {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || ".";
+}
+
+function portableText(text: string, standalone: boolean) {
+  if (!/[\\/]/.test(text)) return text;
+  if (standalone && standalonePath.test(text)) return text.replace(standalonePath, pathName);
+  return text.replace(quotedPath, (_, quote: string, path: string) => quote + pathName(path)).replace(inlinePath, pathName);
+}
+
+// These values identify review rows, annotations, or the saved comparison.
+const identityFields = new Set(["artifacts", "key", "_key", "gid", "id", "dest", "parent", "children", "related",
+  "label", "refdes", "nets", "pins", "replyAliases", "replyEvidence"]);
+
+function portableResult(value: unknown): unknown {
+  if (typeof value === "string") return portableText(value, true);
+  if (Array.isArray(value)) return value.map(portableResult);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, identityFields.has(key) ? field : portableResult(field)]));
+  }
+  return value;
+}
+
+function portableJsonReport(text: string) {
+  // Rewrite only string values, retaining formatting, object keys, and numeric literals.
+  const property = /\s*:/y;
+  return text.replace(/"(?:[^"\\]|\\.)*"/g, (token: string, offset: number) => {
+    if (!/[\\/]/.test(token)) return token;
+    property.lastIndex = offset + token.length;
+    if (property.test(text)) return token;
+    let input: string;
+    try { input = JSON.parse(token); }
+    catch { return token; }
+    const output = portableText(input, true);
+    return input === output ? token : JSON.stringify(output);
+  });
+}
+
+function portableReport(bytes: ArrayBuffer, extension: string): ArrayBuffer {
+  if (![".json", ".txt", ".csv", ".html", ".drawio"].includes(extension)) return bytes;
+  let original: string;
+  try { original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { return bytes; }
+  const text = extension === ".json" ? portableJsonReport(original) : portableText(original, false);
+  return text === original ? bytes : new TextEncoder().encode(text).buffer;
+}
+
 function prepareArchive(session: ComparisonSession) {
   const snapshot = parseSessionSnapshot(session);
   const zip = new JSZip();
+  let reportBytes = 0;
   const artifacts = snapshot.result.artifacts.map((artifact, index) => {
     const extension = artifact.name.slice(artifact.name.lastIndexOf(".")).toLowerCase();
     const path = `reports/${index}${extension}`;
-    zip.file(path, artifact.bytes, { createFolders: false });
+    const bytes = portableReport(artifact.bytes, extension);
+    reportBytes += bytes.byteLength;
+    zip.file(path, bytes, { createFolders: false });
     return { key: artifact.key, name: artifact.name, mime: artifact.mime, path };
   });
-  const metadata = JSON.stringify({ ...snapshot, result: { ...snapshot.result, artifacts } });
+  const metadata = JSON.stringify({ ...snapshot, result: portableResult({ ...snapshot.result, artifacts }) });
   const metadataBytes = new TextEncoder().encode(metadata);
-  const size = metadataBytes.byteLength + snapshot.result.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0);
+  const size = metadataBytes.byteLength + reportBytes;
   if (size > 256 * MiB) throw new Error("這份結果的資料和報表合計超過備份容量 256 MiB");
   zip.file("session.json", metadataBytes);
   return { zip, size };

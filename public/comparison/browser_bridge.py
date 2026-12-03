@@ -389,7 +389,7 @@ def _drawio_outputs(result, out, paths):
             boxes = layout(power_a, None, result.a.label, result.a.label, show_internal=False)
             boxes_all = layout(power_a, None, result.a.label, result.a.label, show_internal=True)
             return render_drawio(boxes, f'Power tree 方框圖 {result.a.label}　產生 {result.generated}',
-                                 a_label=result.a.label, b_label=result.a.label, diff=False, boxes_all=boxes_all)
+                                 a_label='', b_label=result.a.label, diff=False, boxes_all=boxes_all)
 
         write_a('power_drawio_a', f'power_tree_{result.a.label}_A.drawio', power)
         def power_html():

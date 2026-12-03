@@ -49,10 +49,11 @@ function runPython(script) {
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
+  return result.stdout.trim();
 }
 
-test('Browser engine returns independent editable Power Tree and I²C A/B files with stable artifact keys', nativeOnly, () => {
-  runPython(String.raw`
+test('Browser engine returns independent editable Power Tree and I²C A/B files with stable artifact keys', nativeOnly, t => {
+  t.diagnostic(runPython(String.raw`
 with tempfile.TemporaryDirectory() as temporary:
     work = Path(temporary)
     payload = {
@@ -65,6 +66,7 @@ with tempfile.TemporaryDirectory() as temporary:
     keys = {'power_drawio_a', 'power_drawio_b', 'i2c_drawio_a', 'i2c_drawio_b'}
     assert keys <= artifacts.keys(), artifacts.keys()
     assert len({artifacts[key]['path'] for key in keys}) == 4
+    node_counts = []
     for key in keys:
         artifact = artifacts[key]
         assert artifact['mime'] == 'application/vnd.jgraph.mxfile'
@@ -77,6 +79,13 @@ with tempfile.TemporaryDirectory() as temporary:
             ids = [item.get('id') for item in page.iter() if item.tag in {'mxCell', 'object'} and item.get('id')]
             assert len(ids) == len(set(ids))
             assert {'0', '1'} <= set(ids)
+            if key == 'power_drawio_a':
+                nodes = page.findall(".//object/mxCell[@vertex='1']")
+                assert nodes, 'A Power Tree needs actual rail or converter nodes'
+                intro = page.find(".//mxCell[@id='hdr']").attrib['value']
+                assert '單板圖，沒有比對對象，本圖沒有變更顏色' in intro, intro
+                assert '沒有算出來' not in intro, intro
+                node_counts.append(len(nodes))
             for edge in page.iter('mxCell'):
                 if edge.get('edge') != '1':
                     continue
@@ -87,8 +96,8 @@ with tempfile.TemporaryDirectory() as temporary:
             assert 'stencil(' in xml and 'jumpStyle=arc' in xml
     assert {'xlsx', 'pdf', 'json', 'ptree_html', 'i2c_html', 'i2c_block_html'} <= artifacts.keys()
     assert not {'ptree_drawio', 'i2c_block_drawio'} & artifacts.keys()
-print('A/B draw.io artifacts, XML topology, original reports, MIME and local PDF links verified')
-`);
+print(f'A Power Tree node counts by draw.io page: {node_counts}')
+`));
 });
 
 test('A draw.io generation never overwrites B and a renderer failure preserves successful reports', nativeOnly, () => {

@@ -330,6 +330,22 @@ test("offline chart tools, downloads, edit links and single-board return on desk
             const ref = region.locator("svg [data-pdf-page]").filter({ hasText: /\bU1\b/ }).first();
             assert.equal(await ref.getAttribute("data-pdf-page"), String(revisions.pages[side]));
             await open(ref.locator("text,tspan").filter({ hasText: /^U1(?:\s|$)/ }).first(), url + "#page=" + revisions.pages[side]);
+            if (side === "a" && heading === "Power Tree") {
+              const pending = page.waitForEvent("download");
+              await region.getByRole("button", { name: "下載 DRAWIO", exact: true }).click();
+              const file = await pending;
+              assert.equal(file.suggestedFilename(), revisions.artifacts.find(item => item.key === "power_drawio_a").name);
+              const xml = await readFile(await file.path(), "utf8");
+              const diagram = await page.evaluate(xml => {
+                const report = new DOMParser().parseFromString(xml, "application/xml");
+                return { nodes: report.querySelectorAll('object > mxCell[vertex="1"]').length,
+                  description: report.querySelector('mxCell[id="hdr"]')?.getAttribute("value") };
+              }, xml);
+              assert.ok(diagram.nodes > 0);
+              assert.match(diagram.description, /單板圖，沒有比對對象，本圖沒有變更顏色/);
+              assert.doesNotMatch(diagram.description, /沒有算出來/);
+              t.diagnostic(`${width}: downloaded A Power Tree has ${diagram.nodes} rail/converter nodes`);
+            }
             if (heading !== "I²C Map") {
               await region.getByRole("button", { name: "編輯此圖" }).click();
               await page.getByRole("button", { name: "快速繪圖", exact: true }).click();
@@ -728,6 +744,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
   const assets = await buildFixture();
   const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-finding-ui-"));
   const paper = wordedFindingSession();
+  paper.result.rows[0].wording.detail = "new super-net";
   const workbook = note => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["追蹤 Key", "備註"], ["pin-two", note]]), "追蹤表");
@@ -786,6 +803,28 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await button("上一頁結果").click();
         await page.getByText("測試發現 1", { exact: true }).waitFor();
         await assertMenu();
+        const query = page.getByRole("textbox", { name: "搜尋比對結果" });
+        const searchPage = await context.newPage();
+        try {
+          searchPage.setDefaultTimeout(10000);
+          await searchPage.goto(origin + "/?workspace=comparison&module=comparison&comparisonTab=review&compareRun=" + runToken(paper.id));
+          // These three result sets match the desktop review filters before parent expansion.
+          const searchCases = [["new super-net", []], ["保留原備註", []], ["拆開兩條誤接的測試線", ["outside"]]];
+          const searchBox = searchPage.getByRole("textbox", { name: "搜尋比對結果" });
+          const sideKeys = searchPage.getByRole("combobox", { name: "審查項目" }).locator("option");
+          const batchKeys = searchPage.locator(".comparison-batch-table tbody tr:has(input) td:last-child");
+          for (const mode of ["並排瀏覽", "批次填寫"]) {
+            await searchPage.getByRole("button", { name: mode, exact: true }).click();
+            const hits = [];
+            for (const [search, expected] of searchCases) {
+              await searchBox.fill(search);
+              const keys = mode === "並排瀏覽" ? await sideKeys.evaluateAll(items => items.map(item => item.value)) : await batchKeys.allTextContents();
+              assert.deepEqual(keys, expected, `${width} ${mode}: ${search}`);
+              hits.push(keys.length);
+            }
+            t.diagnostic(`${width} ${mode} search hits: ${hits.join(", ")}`);
+          }
+        } finally { await searchPage.close(); }
         const results = page.getByRole("region", { name: "檢查結果" });
         const findingButtons = results.locator(".comparison-finding-title, .mobile-record-card__head--button");
         const ids = ["拆開兩條誤接的測試線", "確認假板接腳的接法"];
@@ -797,7 +836,6 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
           assert.deepEqual(await results.locator("thead th").allTextContents(), ["標籤", "嚴重度", "狀態", "頁", "說明", "RefDes", "規則"]);
           await button("卡片").click();
         }
-        const query = page.getByRole("textbox", { name: "搜尋比對結果" });
         await page.getByRole("combobox", { name: "類別", exact: true }).click();
         await page.getByRole("option", { name: "連線差異", exact: true }).click();
         await chips.getByRole("button", { name: "清除類別條件" }).click();
@@ -1069,6 +1107,10 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
   }
   const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-library-ui-"));
   const sheets = await libraryJob("fixtures");
+  const scopeFolder = path.join(evidence, "scope");
+  await mkdir(path.join(scopeFolder, "nested"), { recursive: true });
+  await writeFile(path.join(scopeFolder, "root.pdf"), Buffer.from(sheets["ZZ9000GF.pdf"], "base64"));
+  await writeFile(path.join(scopeFolder, "nested", "ignored.pdf"), Buffer.from(sheets["tmp9999.PDF"], "base64"));
   const folder = path.join(evidence, "sheets");
   await mkdir(path.join(folder, "nested"), { recursive: true });
   await writeFile(path.join(folder, "nested", "AA1000.pdf"), Buffer.from(Object.values(sheets)[0], "base64"));
@@ -1158,9 +1200,28 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await page.getByRole("button", { name: "使用說明" }).click();
         const guide = page.getByRole("dialog", { name: "AutoCheck 使用說明" });
         assert.ok((await guide.innerText()).includes(processing));
+        await guide.locator(".comparison-guide-more > summary").click();
+        await guide.getByText(/只讀取所選資料夾這一層的 PDF/).waitFor();
+        assert.doesNotMatch(await guide.innerText(), /包含子資料夾/);
         await guide.getByRole("button", { name: "Close" }).click();
         await guide.waitFor({ state: "hidden" });
         if (mobile) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+        const panel = page.locator(".comparison-library-candidates");
+        const [scopeChooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "選擇 Datasheet 資料夾" }).click()]);
+        await scopeChooser.setFiles(scopeFolder);
+        assert.deepEqual(await page.locator(".comparison-datasheets-file small").filter({ hasText: "路徑：" }).allTextContents(), ["路徑：scope/root.pdf"]);
+        await page.getByText(/已加入 1 份 PDF；略過子資料夾的 1 份檔案/).waitFor();
+        await page.getByRole("button", { name: "前往位址庫", exact: true }).click();
+        await panel.getByRole("button", { name: "批次產生候選規則" }).click();
+        await panel.getByText("已選 1 份 · 待核對 1 份 · 已簽核 0 份 · 失敗 0 份", { exact: true }).waitFor();
+        assert.deepEqual(requests.filter(request => request.type === "datasheet").map(request => request.payload.file.path), ["scope/root.pdf"]);
+        const scopePick = panel.getByRole("combobox", { name: "要核對的 Datasheet" });
+        await scopePick.click();
+        assert.deepEqual(await page.getByRole("option").allTextContents(), ["scope/root.pdf · 待核對"]);
+        await page.keyboard.press("Escape");
+        await panel.getByRole("button", { name: "清空選取" }).click();
+        await nav("比對檢查");
+        t.diagnostic(`${width}: 1 root PDF selected and 1 pending candidate, 1 nested PDF skipped`);
         const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "選擇 Datasheet 資料夾" }).click()]);
         await chooser.setFiles(folder);
         const names = ["tmp9999", "ZZ9000GF", "ZZ9100"];
@@ -1176,7 +1237,6 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         };
         await checkFiles();
         await page.getByRole("button", { name: "前往位址庫", exact: true }).click();
-        const panel = page.locator(".comparison-library-candidates");
         const open = async () => {
           await panel.waitFor();
           assert.equal(await panel.getAttribute("open"), "");
