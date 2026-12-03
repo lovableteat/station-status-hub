@@ -137,3 +137,38 @@ test("solid action and destructive fills keep readable text across hover states"
   assert.match(result.css, /\.hover\\:bg-rose-400:hover\[class\] \{ color: hsl\(var\(--primary-foreground\)\); \}/);
   assert.doesNotMatch(result.css, /\.bg-rose-500\\\/20\[class\]/);
 });
+
+test("Power Tree and I²C legend samples keep the engine diagrams' own colours after the palette pass (2026-12-04)", async () => {
+  const from = new URL("../../src/components/comparison/comparisonLegend.css", import.meta.url);
+  const legend = await readFile(from, "utf8");
+  const compiled = await postcss([charcoalPalette()]).process(legend, { from: from.pathname });
+  assert.equal(compiled.css, legend);
+  const engine = async name => readFile(new URL(`../../public/comparison/engine/autocheck/report/${name}`, import.meta.url), "utf8");
+  const power = await engine("power_tree_diagram.py");
+  const i2c = await engine("i2c_block_diagram.py");
+  const fill = key => power.match(new RegExp(`"${key}": "(#[0-9A-F]{6})"`))[1].toLowerCase();
+  const constant = (source, pattern) => source.match(pattern)[1].toLowerCase();
+  const sample = selector => {
+    const rule = postcss.parse(legend).nodes.find(node => node.type === "rule" && node.selector === selector);
+    assert.ok(rule, selector);
+    return Object.fromEntries(rule.nodes.map(node => [node.prop, node.value.toLowerCase()]));
+  };
+  assert.equal(sample(".comparison-legend-sample.added").background, fill("new"));
+  assert.equal(sample(".comparison-legend-sample.changed").background, fill("changed"));
+  assert.equal(sample(".comparison-legend-sample.removed").background, fill("removed"));
+  assert.notEqual(fill("changed"), fill("removed"));
+  assert.equal(sample(".comparison-legend-sample.orphan").background, fill("orphan"));
+  assert.equal(sample(".comparison-legend-sample.dnp").background, fill("dnp"));
+  assert.match(sample(".comparison-legend-sample.dnp").border, /dashed #808080/);
+  assert.match(sample(".comparison-legend-sample.removed").border, /dashed #c00000/);
+  assert.equal(sample(".comparison-legend-sample.sda::before, .comparison-legend-sample.scl::before").background, constant(i2c, /"SDA": "(#[0-9A-F]{6})"/));
+  assert.equal(sample(".comparison-legend-sample.scl::before").background, constant(i2c, /"SCL": "(#[0-9A-F]{6})"/));
+  assert.equal(sample(".comparison-legend-sample.junction").background, constant(i2c, /^DOT = "(#[0-9A-F]{6})"/m));
+  assert.match(sample(".comparison-legend-sample.orphan, .comparison-legend-sample.conflict").border, new RegExp(`2px solid ${constant(i2c, /^RED = "(#[0-9A-F]{6})"/m)}`));
+  assert.equal(sample(".comparison-legend-sample.resistor-dnp").color, constant(i2c, /^RED = "(#[0-9A-F]{6})"/m));
+  // Recoloured, the samples would no longer match the diagrams; the rest of the comparison styles still take the palette.
+  const recoloured = await postcss([charcoalPalette()]).process(legend, { from: "src/components/comparison/comparison.css" });
+  assert.notEqual(recoloured.css, legend);
+  const comparison = await readFile(new URL("../../src/components/comparison/comparison.css", import.meta.url), "utf8");
+  assert.doesNotMatch(comparison, /comparison-legend-sample/, "legend samples live in comparisonLegend.css only");
+});

@@ -93,22 +93,115 @@ function readEntry(zip: JSZip, path: string, entry: ArchiveEntry): Promise<Array
   });
 }
 
-const absoluteRoot = String.raw`(?:[a-z]:[\\/]|\\\\|file:\/\/(?:\/[a-z]:[\\/]|\/|[^/\s"'<>]+\/))`;
+// Exported backups drop the folders a run was read from. Only two kinds of text count as such a folder, and nothing is
+// guessed from slashes, because hierarchical net names such as /BLOCK/SIGNAL are engineering content (2026-12-04):
+// (a) Windows absolute paths: a drive (X:\ or X:/), a UNC share (\\server\share) or a file:// URL to one of those;
+// (b) the absolute input files and folders this result records itself (see sourceFolders), and whatever starts with them.
+const absoluteRoot = String.raw`(?:[a-z]:[\\/]|\\\\|file:\/\/(?:\/[a-z]:[\\/]|[^/\s"'<>]+\/))`;
 const pathText = String.raw`[^\r\n"'<>:#?|]+`;
 const pathPart = String.raw`[^\s\\/:"'<>|?*#,;+=&()[\]{}，。；、（）]+`;
-const directoryPart = String.raw`${pathPart}(?:[ \t]+${pathPart})*`;
-const standalonePath = new RegExp(`^(?:${absoluteRoot}|/(?!/))${pathText}`, "i");
-const quotedPath = new RegExp(String.raw`(["'])((?:${absoluteRoot}|/(?!/))${pathText})(?=(?:[#?][^"'\r\n]*)?\1)`, "gi");
+// A folder inside a Windows path may hold spaces and brackets ("Rev (B)"); it always ends at a separator.
+const folderPart = String.raw`[^\s\\/:"'<>|?*#,;+=&]+(?:[ \t]+[^\s\\/:"'<>|?*#,;+=&]+)*`;
+const standalonePath = new RegExp(`^${absoluteRoot}${pathText}`, "i");
+const quotedPath = new RegExp(String.raw`(["'])(${absoluteRoot}${pathText})(?=(?:[#?][^"'\r\n]*)?\1)`, "gi");
 const inlinePath = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_:/\\.<|%])(?:${absoluteRoot}(?:${directoryPart}[\\/])*|/(?:${directoryPart}/)+)${pathPart}[\\/]?`, "giu",
+  String.raw`(?<![\p{L}\p{N}_:/\\.<|%])${absoluteRoot}(?:${folderPart}[\\/]+)*${pathPart}[\\/]?`, "giu",
 );
 
 function pathName(path: string) {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || ".";
 }
 
-function portableText(text: string, standalone: boolean) {
+interface SourceFolders { standalone: RegExp; quoted: RegExp; inline: RegExp }
+
+type AbsolutePath = { root: string; parts: string[] };
+
+// A drive folder needs one name (Q:\Board), a UNC folder its server and share, and a POSIX folder two names, so
+// "/" or "/tmp" alone never counts. POSIX folders come only from the recorded fields, never from a text pattern.
+const minimumParts = (root: string) => (root === "/" || root === "\\\\" ? 2 : 1);
+
+/** Splits an absolute path into its root and names, or returns null for relative paths. */
+function absoluteParts(path: string): AbsolutePath | null {
+  const value = path.trim().replace(/^file:\/\/\/(?=[a-z]:)/i, "");
+  let match = /^([a-z]:)[\\/]+(.*)$/is.exec(value);
+  let root: string, rest: string;
+  if (match) [root, rest] = [match[1].toUpperCase(), match[2]];
+  else if ((match = /^(?:\\\\|\/\/)(?![\\/])(.*)$/s.exec(value))) [root, rest] = ["\\\\", match[1]];
+  else if ((match = /^\/(?!\/)(.*)$/s.exec(value))) [root, rest] = ["/", match[1]];
+  else return null;
+  const parts = rest.split(/[\\/]+/).filter(Boolean);
+  if (parts.some(part => part === "." || part === ".." || /[\r\n\0]/.test(part))) return null;
+  return { root, parts };
+}
+
+/** The absolute input folders recorded by this result: its source files' folders, the recorded folders, and their common parent. */
+function sourceFolders(result: ComparisonSession["result"]): SourceFolders | null {
+  const files: string[] = [];
+  const folders: string[] = [];
+  for (const side of [result.meta.a, result.meta.b]) {
+    for (const source of side.sources) if (typeof source.path === "string") files.push(source.path);
+  }
+  for (const mapping of [result.i2cMap, result.i2cMapA]) if (typeof mapping?.declared_file === "string") files.push(mapping.declared_file);
+  if (result.source) folders.push(result.source.a, result.source.b);
+  for (const artifact of result.artifacts) {
+    if (artifact.key !== "source" && !/(?:^|[\\/])source\.json$/i.test(artifact.name)) continue;
+    try {
+      const recorded = JSON.parse(new TextDecoder().decode(artifact.bytes)) as Record<string, unknown>;
+      for (const side of ["a", "b"]) if (typeof recorded?.[side] === "string") folders.push(recorded[side] as string);
+    } catch { /* not a source record */ }
+  }
+  const usable: AbsolutePath[] = [];
+  for (const file of files) {
+    const path = absoluteParts(file);
+    if (path) usable.push({ root: path.root, parts: path.parts.slice(0, -1) });
+  }
+  for (const folder of folders) {
+    const path = absoluteParts(folder);
+    if (path) usable.push(path);
+  }
+  const recorded = usable.filter(path => path.parts.length >= minimumParts(path.root));
+  if (!recorded.length) return null;
+  // The work folder holding both sides (a server or worker request folder) also held that run's other inputs.
+  for (const root of new Set(recorded.map(path => path.root))) {
+    const group = recorded.filter(path => path.root === root);
+    const same = (left: string, right: string) => (root === "/" ? left === right : left.toLowerCase() === right.toLowerCase());
+    let shared = group[0].parts.length;
+    for (const path of group) {
+      let index = 0;
+      while (index < shared && index < path.parts.length && same(path.parts[index], group[0].parts[index])) index++;
+      shared = index;
+    }
+    if (group.length > 1 && shared >= minimumParts(root)) recorded.push({ root, parts: group[0].parts.slice(0, shared) });
+  }
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const separator = String.raw`[\\/]+`;
+  const patterns = [...new Set(recorded
+    .map(({ root, parts }) => ({ length: root.length + parts.join("/").length,
+      pattern: (root === "/" ? "/" : root === "\\\\" ? String.raw`(?:\\\\|//)` : escape(root) + separator) + parts.map(escape).join(separator) }))
+    .sort((left, right) => right.length - left.length)
+    .map(item => item.pattern))].join("|");
+  // The recorded folder ends at a separator, a space, punctuation or the end, never inside a longer name.
+  const end = String.raw`(?![^\s\\/:"'<>|?*()[\]{},;，。；、（）])`;
+  const prefix = String.raw`(?:file:\/\/\/(?=[a-z]:)|file:\/\/)?`;
+  return {
+    standalone: new RegExp(String.raw`^${prefix}(?:${patterns})${end}((?:[\\/][^\r\n"'<>|?*]*)?)$`, "iu"),
+    quoted: new RegExp(String.raw`(["'])${prefix}(?:${patterns})${end}((?:[\\/][^"'\r\n#?]*)?)(?=(?:[#?][^"'\r\n]*)?\1)`, "giu"),
+    inline: new RegExp(String.raw`(?<![\p{L}\p{N}_.\-])${prefix}(?:${patterns})${end}((?:[\\/]+[^\s\\/:"'<>|?*]+(?=[\\/]))*(?:[\\/]+${pathPart})?)[\\/]?`, "giu"),
+  };
+}
+
+/** What remains of a recorded folder: the path below it, or "." for the folder itself. */
+function belowFolder(rest: string) {
+  return rest.replace(/^[\\/]+|[\\/]+$/g, "") || ".";
+}
+
+function portableText(text: string, standalone: boolean, folders: SourceFolders | null) {
   if (!/[\\/]/.test(text)) return text;
+  if (folders) {
+    if (standalone && folders.standalone.test(text)) return belowFolder(folders.standalone.exec(text)![1]);
+    text = text.replace(folders.quoted, (_, quote: string, rest: string) => quote + belowFolder(rest))
+      .replace(folders.inline, (_, rest: string) => belowFolder(rest));
+  }
   if (standalone && standalonePath.test(text)) return text.replace(standalonePath, pathName);
   return text.replace(quotedPath, (_, quote: string, path: string) => quote + pathName(path)).replace(inlinePath, pathName);
 }
@@ -117,16 +210,16 @@ function portableText(text: string, standalone: boolean) {
 const identityFields = new Set(["artifacts", "key", "_key", "gid", "id", "dest", "parent", "children", "related",
   "label", "refdes", "nets", "pins", "replyAliases", "replyEvidence"]);
 
-function portableResult(value: unknown): unknown {
-  if (typeof value === "string") return portableText(value, true);
-  if (Array.isArray(value)) return value.map(portableResult);
+function portableResult(value: unknown, folders: SourceFolders | null): unknown {
+  if (typeof value === "string") return portableText(value, true, folders);
+  if (Array.isArray(value)) return value.map(item => portableResult(item, folders));
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, identityFields.has(key) ? field : portableResult(field)]));
+    return Object.fromEntries(Object.entries(value).map(([key, field]) => [key, identityFields.has(key) ? field : portableResult(field, folders)]));
   }
   return value;
 }
 
-function portableJsonReport(text: string) {
+function portableJsonReport(text: string, folders: SourceFolders | null) {
   // Rewrite only string values, retaining formatting, object keys, and numeric literals.
   const property = /\s*:/y;
   return text.replace(/"(?:[^"\\]|\\.)*"/g, (token: string, offset: number) => {
@@ -136,33 +229,34 @@ function portableJsonReport(text: string) {
     let input: string;
     try { input = JSON.parse(token); }
     catch { return token; }
-    const output = portableText(input, true);
+    const output = portableText(input, true, folders);
     return input === output ? token : JSON.stringify(output);
   });
 }
 
-function portableReport(bytes: ArrayBuffer, extension: string): ArrayBuffer {
+function portableReport(bytes: ArrayBuffer, extension: string, folders: SourceFolders | null): ArrayBuffer {
   if (![".json", ".txt", ".csv", ".html", ".drawio"].includes(extension)) return bytes;
   let original: string;
   try { original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return bytes; }
-  const text = extension === ".json" ? portableJsonReport(original) : portableText(original, false);
+  const text = extension === ".json" ? portableJsonReport(original, folders) : portableText(original, false, folders);
   return text === original ? bytes : new TextEncoder().encode(text).buffer;
 }
 
 function prepareArchive(session: ComparisonSession) {
   const snapshot = parseSessionSnapshot(session);
   const zip = new JSZip();
+  const folders = sourceFolders(snapshot.result);
   let reportBytes = 0;
   const artifacts = snapshot.result.artifacts.map((artifact, index) => {
     const extension = artifact.name.slice(artifact.name.lastIndexOf(".")).toLowerCase();
     const path = `reports/${index}${extension}`;
-    const bytes = portableReport(artifact.bytes, extension);
+    const bytes = portableReport(artifact.bytes, extension, folders);
     reportBytes += bytes.byteLength;
     zip.file(path, bytes, { createFolders: false });
     return { key: artifact.key, name: artifact.name, mime: artifact.mime, path };
   });
-  const metadata = JSON.stringify({ ...snapshot, result: portableResult({ ...snapshot.result, artifacts }) });
+  const metadata = JSON.stringify({ ...snapshot, result: portableResult({ ...snapshot.result, artifacts }, folders) });
   const metadataBytes = new TextEncoder().encode(metadata);
   const size = metadataBytes.byteLength + reportBytes;
   if (size > 256 * MiB) throw new Error("這份結果的資料和報表合計超過備份容量 256 MiB");

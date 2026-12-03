@@ -945,17 +945,3 @@
 
 .comparison-tracking-key { overflow-wrap: anywhere; white-space: normal; }
 
-.comparison-legend-sample { display: inline-block; width: 1.5rem; height: .8rem; margin-inline-end: .45rem; vertical-align: middle; border: 1px solid #222; background: white; }
-.comparison-legend-sample.added { background: #e2efda; }
-.comparison-legend-sample.changed { background: #fff2cc; }
-.comparison-legend-sample.removed { background: #f8cbad; border: 1px dashed #c00000; }
-.comparison-legend-sample.dnp { background: #f2f2f2; border: 1px dashed #808080; }
-.comparison-legend-sample.diode { border-style: dashed; }
-.comparison-legend-sample.orphan, .comparison-legend-sample.conflict { border: 2px solid #c00000; }
-.comparison-legend-sample.orphan { background: #fde9e7; }
-.comparison-legend-sample.sda, .comparison-legend-sample.scl { border: 0; padding-block: .3rem; }
-.comparison-legend-sample.sda::before, .comparison-legend-sample.scl::before { content: ""; display: block; height: .2rem; background: #1f4e79; }
-.comparison-legend-sample.scl::before { background: #c55a11; }
-.comparison-legend-sample.junction { width: .75rem; height: .75rem; border-radius: 50%; background: #c000c0; }
-.comparison-legend-sample.resistor-dnp { background: transparent; border: 0; width: .8rem; height: auto; color: #ef7272; }
-.comparison-legend-sample.resistor-dnp::before { content: "×"; }

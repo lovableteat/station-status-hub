@@ -425,6 +425,21 @@ test("offline chart tools, downloads, edit links and single-board return on desk
           assert.equal(await guide.evaluate(n => n.open), true);
           const samples = heading === "Power Tree" ? ["added", "changed", "removed", "dnp", "orphan"] : heading.includes("陽春") ? ["sda", "scl", "junction", "dnp", "conflict"] : [];
           for (const sample of samples) assert.ok(await guide.locator(".comparison-legend-sample." + sample).isVisible(), sample);
+          // The samples show the colours the engine's SVG draws, after the site palette pass (2026-12-04).
+          const colours = heading === "Power Tree"
+            ? { added: ["", "rgb(226, 239, 218)"], changed: ["", "rgb(255, 242, 204)"], removed: ["", "rgb(248, 203, 173)"], dnp: ["", "rgb(242, 242, 242)"], orphan: ["", "rgb(253, 233, 231)"] }
+            : heading.includes("陽春") ? { sda: ["::before", "rgb(31, 78, 121)"], scl: ["::before", "rgb(197, 90, 17)"], junction: ["", "rgb(192, 0, 192)"], dnp: ["", "rgb(242, 242, 242)"] } : {};
+          for (const [sample, [pseudo, colour]] of Object.entries(colours)) {
+            assert.equal(await guide.locator(".comparison-legend-sample." + sample).first().evaluate((n, p) => getComputedStyle(n, p || null).backgroundColor, pseudo), colour, sample);
+          }
+          if (heading === "Power Tree") {
+            const removed = await guide.locator(".comparison-legend-sample.removed").first().evaluate(n => [getComputedStyle(n).borderTopStyle, getComputedStyle(n).borderTopColor]);
+            assert.deepEqual(removed, ["dashed", "rgb(192, 0, 0)"]);
+          } else if (heading.includes("陽春")) {
+            const conflict = await guide.locator(".comparison-legend-sample.conflict").first().evaluate(n => [getComputedStyle(n).borderTopWidth, getComputedStyle(n).borderTopColor]);
+            assert.deepEqual(conflict, ["2px", "rgb(192, 0, 0)"]);
+            assert.equal(await guide.locator(".comparison-legend-sample.dnp").first().evaluate(n => getComputedStyle(n).borderTopStyle), "dashed");
+          }
           if (tab === "Power Tree") {
             const inside = btn("顯示 converter 內部 net（3）");
             await inside.click();

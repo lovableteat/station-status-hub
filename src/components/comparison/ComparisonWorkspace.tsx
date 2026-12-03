@@ -42,6 +42,7 @@ import { createSupabaseFeedbackAdapter } from "./feedback/supabaseAdapter";
 import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "./datasheetSelection";
 import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from "./types";
 import "./comparison.css";
+import "./comparisonLegend.css";
 import { legacyDiagramPages } from "./diagramViews";
 import { applyReplyPatches, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
 

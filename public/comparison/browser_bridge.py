@@ -663,6 +663,12 @@ def _report_context(result, root, payload, library):
 
     add(root, '.')
     add(root / 'datasheets', 'datasheets')
+    # i2c_map._upload_hint shows the datasheet folder relative to the engine's parent folder. In the browser worker
+    # that parent is "/", so the hint read "work/request-N/datasheets"; the server and the desktop say "datasheets".
+    try:
+        add((root / 'datasheets').relative_to(i2c.LIB_DEFAULT.parent.parent.parent), 'datasheets')
+    except ValueError:
+        pass
     for side in ('a', 'b'):
         folder = root / side
         add(folder, '.')

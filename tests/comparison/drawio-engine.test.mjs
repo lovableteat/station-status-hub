@@ -43,9 +43,9 @@ bridge = runpy.run_path(str(root / 'browser_bridge.py'))
 fixtures = Path(sys.argv[2])
 `;
 
-function runPython(script) {
+function runPython(script, timeout = 60_000) {
   const result = spawnSync(nativePython, ['-c', setup + script, fileURLToPath(publicRoot), fileURLToPath(fixtureRoot)], {
-    encoding: 'utf8', timeout: 60_000, env: { ...process.env, PYTHONUTF8: '1' },
+    encoding: 'utf8', timeout, env: { ...process.env, PYTHONUTF8: '1' },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -218,4 +218,54 @@ bridge['_pdf_font'].__globals__['UnicodeCIDFont'] = unavailable
 assert bridge['_pdf_font']() == 'none'
 assert pdf_report._FONT == {'name': 'Helvetica', 'bold': 'Helvetica-Bold', 'cjk': False}
 `);
+});
+
+test('The missing-address hint names the same datasheets folder for two worker requests and the server (2026-12-04)', { ...nativeOnly, timeout: 600_000 }, t => {
+  t.diagnostic(runPython(String.raw`
+import shutil
+from unittest.mock import patch
+from openpyxl import load_workbook
+from autocheck.checks import i2c_map
+
+make_board = runpy.run_path(str(fixtures / 'parity_board.py'))['write_board']
+with tempfile.TemporaryDirectory() as temporary:
+    base = Path(temporary)
+    for side in 'AB':
+        make_board(base / 'boards' / side, side)
+    payload = lambda: {'a': [str(p) for p in (base / 'boards' / 'A').iterdir() if p.is_file()],
+                       'b': [str(p) for p in (base / 'boards' / 'B').iterdir() if p.is_file()],
+                       'aLabel': 'A', 'bLabel': 'B', 'options': {}}
+    # The browser worker keeps the engine at /engine and stages each request in /work/request-N, so the engine shows
+    # the datasheet folder relative to "/". The same layout is rebuilt here under a temporary folder.
+    library = base / 'browser' / 'engine' / 'config' / 'i2c_devices.yaml'
+    library.parent.mkdir(parents=True)
+    shutil.copy(i2c_map.LIB_DEFAULT, library)
+    seen = {}
+    for name in ('request-3', 'request-8', 'server'):
+        work = base / 'browser' / 'work' / name if name != 'server' else Path(tempfile.mkdtemp(prefix='autocheck-'))
+        work.mkdir(parents=True, exist_ok=True)
+        if name == 'server':
+            result = bridge['_run'](payload(), work, lambda _: None)
+        else:
+            with patch.object(i2c_map, 'LIB_DEFAULT', library):
+                result = bridge['_run'](payload(), work, lambda _: None)
+        [row] = [row for row in result['rows'] if row['rule'] == 'I2C_LIB_MISSING']
+        [finding] = [finding for finding in result['findings'] if finding.get('rule') == 'I2C_LIB_MISSING']
+        index = result['findings'].index(finding)
+        [wording] = [item for item in result['findingWording'] if item['index'] == index]
+        xlsx = next(item['path'] for item in result['artifacts'] if item['key'] == 'xlsx')
+        cells = [str(cell.value) for line in load_workbook(xlsx)['追蹤表'].iter_rows() for cell in line
+                 if isinstance(cell.value, str) and '放進' in cell.value]
+        hint = row['detail'].split('\n')[-1]
+        assert '放進 datasheets (' in hint, (name, hint)
+        for text in (row['detail'], row['wording']['detail'], finding['detail'], wording['detail'], *cells):
+            assert 'work' not in text and 'request-' not in text and str(work) not in text, (name, text)
+        assert cells and all(hint in cell for cell in cells), (name, cells)
+        seen[name] = (row['key'], row['wording']['tag'], row['detail'], row['wording']['detail'], finding['detail'], tuple(cells))
+        if name == 'server':
+            shutil.rmtree(work, ignore_errors=True)
+    assert seen['request-3'] == seen['request-8'] == seen['server'], seen
+    assert seen['server'][0] == 'I2C_LIB_MISSING|U5' and 'A0=0' in seen['server'][2]
+print('I2C_LIB_MISSING|U5 hint in two worker requests and the server: ' + seen['server'][2].split(chr(10))[-1][:30])
+`, 540_000));
 });

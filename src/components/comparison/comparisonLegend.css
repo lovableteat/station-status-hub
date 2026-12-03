@@ -1,0 +1,18 @@
+/* Power Tree / I²C legend samples. Each sample repeats the colour the engine's SVG uses for the same meaning
+   (power_tree_diagram.SVG_FILL, i2c_block_diagram.LINE / DOT / RED / GREY), so the site palette pass leaves this file
+   alone (scripts/postcss-charcoal-palette.mjs); recoloured, "changed" and "removed" became one colour (2026-12-04). */
+.comparison-legend-sample { display: inline-block; width: 1.5rem; height: .8rem; margin-inline-end: .45rem; vertical-align: middle; border: 1px solid #000000; background: #ffffff; }
+.comparison-legend-sample.added { background: #e2efda; }
+.comparison-legend-sample.changed { background: #fff2cc; }
+.comparison-legend-sample.removed { background: #f8cbad; border: 1px dashed #c00000; }
+.comparison-legend-sample.dnp { background: #f2f2f2; border: 1px dashed #808080; }
+.comparison-legend-sample.diode { border-style: dashed; }
+.comparison-legend-sample.orphan, .comparison-legend-sample.conflict { border: 2px solid #c00000; }
+.comparison-legend-sample.orphan { background: #fde9e7; }
+.comparison-legend-sample.sda, .comparison-legend-sample.scl { border: 0; padding-block: .3rem; background: transparent; }
+.comparison-legend-sample.sda::before, .comparison-legend-sample.scl::before { content: ""; display: block; height: .2rem; background: #1f4e79; }
+.comparison-legend-sample.scl::before { background: #c55a11; }
+.comparison-legend-sample.junction { width: .75rem; height: .75rem; border: 0; border-radius: 50%; background: #c000c0; }
+/* The engine draws a red ✕ on white paper; the white chip keeps it readable on the dark page. */
+.comparison-legend-sample.resistor-dnp { border: 0; width: .9rem; height: .9rem; line-height: .9rem; text-align: center; font-weight: 700; background: #ffffff; color: #c00000; }
+.comparison-legend-sample.resistor-dnp::before { content: "✕"; }
