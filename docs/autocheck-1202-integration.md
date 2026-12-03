@@ -167,7 +167,7 @@ Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸
 
 ### 本輪離線複驗
 
-以下指令從儲存庫根目錄執行。使用本機 Python 3.12、已備妥的引擎與伺服器套件、Pyodide runtime 和 wheels。`AUTOCHECK_PYTHON` 指向這個 Python，`AUTOCHECK_PYODIDE_WHEELS` 指向本機 wheel 目錄。`AUDIT_QA_DIR` 設為 `C:\Users\銘三\Desktop\qa-tools`，`AUTOCHECK_PYODIDE=1` 與 `AUTOCHECK_TEST_238902AD=1` 均啟用。Windows 的 `npx.cmd` 使用離線模式。下列 `@lintFiles` 依上節 PowerShell 指令從已改動與新增的檔案產生，本次共 12 個 JS／TS 檔。
+以下指令從儲存庫根目錄執行。使用本機 Python 3.12、已備妥的引擎與伺服器套件、Pyodide runtime 和 wheels。`AUTOCHECK_PYTHON` 指向這個 Python，`AUTOCHECK_PYODIDE_WHEELS` 指向本機 wheel 目錄。`AUDIT_QA_DIR` 設為 儲存庫旁邊的 `qa-tools` 資料夾，`AUTOCHECK_PYODIDE=1` 與 `AUTOCHECK_TEST_238902AD=1` 均啟用。Windows 的 `npx.cmd` 使用離線模式。下列 `@lintFiles` 依上節 PowerShell 指令從已改動與新增的檔案產生，本次共 12 個 JS／TS 檔。
 
 | 實際指令 | 結果 |
 | --- | --- |
