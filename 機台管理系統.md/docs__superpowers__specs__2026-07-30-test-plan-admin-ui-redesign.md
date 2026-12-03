@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-30-test-plan-admin-ui-redesign.md`；程式參考基準：`18ede8ecb8a9a025b8f6e7eb3d45f798c8eb9af6`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-30-test-plan-admin-ui-redesign.md`；程式參考基準：`47dad59d94a81d7eb3f0408c3ec514554a92249f`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Test_Plan 與後台管理一致化設計
 
