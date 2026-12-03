@@ -1198,3 +1198,43 @@ test("案例 68 相鄰三支腳（間距 3.6 pt）的腳尾都打了不接的小
   const read = k.readCircuitPageNetlist(s.page, 34, ROLES);
   assert.deepEqual(plain(read.pins.filter(pin => pin.noConnect).map(pin => pin.pin).sort()), ["19", "20", "21"]);
 });
+
+test("案例 69 零件框裡的腳名（A0、A1、A2）在位址表的表頭又印了一次：不是沒對到零件的零件編號，這一頁照樣讀得好", () => {
+  // Three "numbers with no part" of four made the sheet 「判讀有問題」, and it was not compared by pins at all.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U30", 300, 100, ["5", "6", "7"]);
+  ["A2", "A1", "A0"].forEach((name, index) => s.word(name, 304, u[String(5 + index)][1] + 1.2, "#0000cc", 3.2));   // pin names, inside the outline
+  ["A2", "A1", "A0"].forEach((name, index) => s.word(name, 150 + index * 14, 220, OWN.text, 7.6));                 // the address table's heads
+  for (const end of Object.values(u)) s.wire([240, end[1]], end);
+  const read = k.readCircuitPageNetlist(s.page, 30, ROLES);
+  assert.deepEqual(pinsOf(read, "U30"), ["5", "6", "7"]);
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+});
+
+test("案例 70 跨頁符號很長，線名離線尾 28 pt、正好對齊線尾：是那條線的名字；坐在自己線上的名字不會被遠處對齊的另一條線尾拿走", () => {
+  const k = netlist(), s = sheet();
+  const a = s.resistor("R81", 500, 329.4);
+  s.wire([415.8, 329.4], a.left);
+  s.word("SIG_TEMP_SDA", 365, 330.7, OWN.name, 3.2);        // in line with the end at 415.8, 27.8 pt before it
+  const own = s.resistor("R82", 366, 400), far = s.resistor("R83", 182, 397.9);
+  s.wire([300, 400], own.left); s.word("SIG_WP", 310, 399.5, OWN.text, 3.2);     // sits on its own line
+  s.wire(far.right, [262, 397.9]);                          // another line ends 48 pt left of that name, in line with its letters (24 pt drawn at half size)
+  const read = k.readCircuitPageNetlist(s.page, 33, ROLES);
+  assert.deepEqual(namesOf(read, "R81.1"), ["SIG_TEMP_SDA"]);
+  assert.deepEqual(namesOf(read, "R82.1"), ["SIG_WP"]);
+  assert.deepEqual(namesOf(read, "R83.2"), []);
+});
+
+test("案例 71 線的標籤長得像零件編號（LED1、LED2、LED3），同一個字在線的兩頭各印一次：是線的標籤，不是沒對到零件的零件編號", () => {
+  // Six "numbers with no part" made the sheet 「判讀有問題」 in both drawings, and it was not compared by pins.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U46", 300, 100, ["1", "2", "3"]);
+  ["LED1", "LED2", "LED3"].forEach((label, index) => {
+    const y = u[String(index + 1)][1], r = s.resistor(`R${61 + index}`, 150, y);
+    s.wire(r.right, u[String(index + 1)]);
+    s.word(label, 176, y - 0.5, OWN.text, 3.2); s.word(label, 250, y - 0.5, OWN.text, 3.2);      // on the line, near each end
+  });
+  const read = k.readCircuitPageNetlist(s.page, 46, ROLES);
+  assert.deepEqual(pinsOf(read, "U46"), ["1", "2", "3"]);
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+});

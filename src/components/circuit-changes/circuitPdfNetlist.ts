@@ -59,6 +59,7 @@ const TOL = 0.6;          // two ends this close (points) meet; a junction dot i
 const PIN_MAX = 40;       // a pin is at most this long (points); OrCAD draws them 0.1–0.3 inch
 const NAME_ALONG = 4;     // a name printed along a line sits this close to it
 const NAME_END = 22;      // a name at the free end of a line (off-page connector, power symbol) sits this close
+const NAME_IN_LINE = 45;  // ... and one printed exactly in line with that end may sit this far (a long off-page mark between them: 28 pt)
 const REF_REACH = 40;     // a Ref Des belongs to the nearest symbol this close
 const PLATE_GAP = 3.5;    // the plates of one capacitor sit this close (1–3 pt measured); separate parts sit 5 pt or more apart
 const NAME_SHARE = 0.6;   // a text colour is the name colour when this share of its words beside lines are shaped like line names
@@ -753,9 +754,14 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   const pinGrid = new SegmentGrid(pins.map(item => item.s));
   // Not counted: the title block (paper size A3 in its corner), one word printed twice on one spot, and things drawn
   // without pins (mounting holes H1, fiducials, labels, the board itself).
+  // Nor a word that is one of the pin names printed inside a part of the sheet (A0, A1, A2 of a sensor, printed again as
+  // the heads of its address table: three "numbers with no part" of eight made each of the four sensor sheets of the
+  // user's E1.S board 「判讀有問題」, and none of them was compared by pins; 2026-12-03).
+  const pinNameWords = new Set(page.texts.filter(text => { const [cx, cy] = centre(text); return outlines.some(box => cx > box.x0 && cx < box.x1 && cy > box.y0 && cy < box.y1); }).map(text => text.str.trim().toUpperCase()));
   const seenRefs = new Set<string>();
   const printedRefs = refTexts.filter(({ text, index }) => {
     if (takenRefs.has(index)) return true;
+    if (pinNameWords.has(text.str.trim().toUpperCase())) return false;
     const [cx, cy] = centre(text), spot = `${text.str}@${cx.toFixed(0)},${cy.toFixed(0)}`;
     if (seenRefs.has(spot)) return false;
     seenRefs.add(spot);
@@ -764,7 +770,11 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   // A Ref Des printed again where another print of it went to a part is a label of it (a line named after its test point,
   // TP61 on the wire beside the connector pin and TP61 at the test point's circle, on the user's riser sheet): never a part
   // missing its number. Eight such labels made that page 「判讀有問題」 (cross-check with another AI, 2026-12-02).
-  }).filter(({ text, index }) => takenRefs.has(index) || !takenWords.has(text.str.trim().toUpperCase()));
+  }).filter(({ text, index }) => takenRefs.has(index) || !takenWords.has(text.str.trim().toUpperCase()))
+  // ... and a word no part took, printed at two places or more, is a label of a line (LED1, LED2 and LED3 at both ends of
+  // three lines across the sheet): a part's number is printed once. Six such words of 52 made one sheet of the user's
+  // E1.S board 「判讀有問題」 in both drawings, and it was not compared by pins (2026-12-03).
+  .filter(({ text, index }, _at, list) => takenRefs.has(index) || list.filter(other => !takenRefs.has(other.index) && other.text.str.trim().toUpperCase() === text.str.trim().toUpperCase()).length < 2);
   // No-connect marks: a small cross centred on a pin's free end says the pin stays unconnected on purpose (2026-12-02,
   // owner: 「像是E9官方版應該打叉但我忘了，這個要檢查出來」). Each mark goes to the nearest pin end it sits on. A larger cross
   // on a pin's end (a sheet printing its marks bigger) counts too; readCrossedParts never takes such a one for not fitted.
@@ -1072,7 +1082,11 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
   // whose round symbol was right under it, and named the rail. (The rail's own name is settled above, by its symbol: over
   // a round symbol it is in line with other lines' ends too.)
   {
-    const inLine = endOptions(NAME_END).filter(option => {
+    // (Up to NAME_IN_LINE away for a name with no line under or over it: on four sensor sheets of the user's E1.S board
+    // the off-page marks are long, the names sit 28 pt from their lines' ends, and SCL, SDA and ALERT read as lines without
+    // a name in both drawings. A name sitting on a line keeps the usual reach: with the longer one a write-protect name on
+    // its own line was given to an address line ending 30 pt away, in one drawing only; 2026-12-03.)
+    const inLine = endOptions(beside ? NAME_END : NAME_IN_LINE).filter(option => {
       const end = freeEnds[option.at], s = wires[option.wire], horizontal = Math.abs(s.y1 - s.y2) < 0.05;
       if (horizontal === text.rotated) return false;
       const off = horizontal ? Math.abs(end.y - cy) : Math.abs(end.x - cx);

@@ -272,8 +272,13 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * older reports stay until their page is compared again.
  * 24: three parts or more whose differing pins are all on one line in each drawing are one finding about that line (a
  * rail carrying another rail's name listed eleven parts one by one, the cause said nowhere). Same: older reports stay.
+ * 25 (2026-12-03, after the AI service's second look at the same pair was read page by page against the verdict by eye):
+ * a part drawn inside the title block's zone is still a part (its renumbered pull-up was listed nowhere: the one real
+ * miss); pin names printed again as table heads and line labels printed twice are no part numbers left unread, and a
+ * name exactly in line with a line's end may sit 45 pt from it, so five sheets marked 接線沒比到 are compared by pins
+ * (reading cases 69-71). Same: older reports stay until their page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 24;
+export const CIRCUIT_LOCAL_METHOD = 25;
 /** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
 const CIRCUIT_LOCAL_RELIST_BELOW = 14;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */

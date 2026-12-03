@@ -1427,6 +1427,14 @@ const pinList = (pins: readonly string[]) => `${pins.slice(0, 8).join("、")}${p
  * finding is (ChatGPT review 2026-12-02); the evidence still lists them all.
  */
 const pinPhrase = (pins: readonly string[]) => pins.length > 12 ? `第 ${pins.slice(0, 12).join("、")} 等 ${pins.length} 支腳` : `第 ${pins.join("、")} 腳`;
+/**
+ * The word is the number of a part drawn right there: that side's reading has a pin of this part within 6 % of the page
+ * of the word. (The sheet's title may name a part too — 「MCU1 SIGNAL」 — with the part itself far up the sheet.)
+ */
+const partOnSheet = (diff: CircuitLocalPageDiff, side: "base" | "work", ref: string, item: CircuitDiffText) => {
+  const x = item.x + item.width / 2, y = item.y + item.height / 2;
+  return (diff.netlists?.[side].pins ?? []).some(pin => pin.ref === ref && Math.hypot(pin.box.x + pin.box.width / 2 - x, pin.box.y + pin.box.height / 2 - y) <= 0.06);
+};
 /** The parts of this page with pins joined elsewhere in the two drawings: one finding per part, its pins boxed. */
 function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
   // A part drawn with other pins in the two drawings (a four-terminal shunt with sense pins T1 / T2 in the reference, a
@@ -1940,7 +1948,10 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   }
   for (const change of diff.contentChanges ?? []) {
     if (change.value) continue;
-    if (change.frame) { frames.push(change); continue; }
+    // A part drawn inside the title block's zone is a part: its number is on the pins the reading found there. A pull-up
+    // drawn low on the user's E1.S sheet, renumbered, went with the company name and the date as 「標題欄的字」 and its new
+    // number was listed nowhere (found by the AI service's second look, 2026-12-03).
+    if (change.frame && !(change.type === "refdes" && partOnSheet(diff, change.side, change.token, change.item))) { frames.push(change); continue; }
     if (sparse && change.side !== sparse) continue;
     // Printed inside a part (its pin names): the part's own, compared by its pins.
     const part = holding(change.side, change.item);
@@ -2463,7 +2474,10 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   };
   // The title block first: one line that is not an error, whatever changed there (company, author, date, logo).
   const zones = { base: diff.titleBlock?.base ?? diff.titleBlock?.work ?? FALLBACK_TITLE_BLOCK, work: diff.titleBlock?.work ?? diff.titleBlock?.base ?? FALLBACK_TITLE_BLOCK };
-  const titled = (change: CircuitTextChange) => (!change.before || inside(zones.base, center(change.before))) && (!change.after || inside(zones.work, center(change.after)));
+  // (Not a part's number where the reading found that part's pins: see partOnSheet.)
+  const partWord = (side: "base" | "work", item?: CircuitDiffText) => Boolean(item) && collapse(item!.str).split(" ").some(word => { const name = circuitNameKey(word); return name?.type === "refdes" && partOnSheet(diff, side, name.key, item!); });
+  const titled = (change: CircuitTextChange) => (!change.before || inside(zones.base, center(change.before))) && (!change.after || inside(zones.work, center(change.after)))
+    && !partWord("base", change.before) && !partWord("work", change.after);
   const titleChanges = diff.textChanges.filter(titled);
   const titleRegions = diff.regions.filter(region => { const middle = { x: region.box.x + region.box.width / 2, y: region.box.y + region.box.height / 2 }; return (region.base && inside(zones.base, middle)) || (region.work && inside(zones.work, middle)); });
   // Coloured marks someone drew and a frame the content moved against are not the circuit (2026-11-25, the real E1.S pair).

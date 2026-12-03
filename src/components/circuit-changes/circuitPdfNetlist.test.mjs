@@ -867,6 +867,26 @@ test("three parts or more differing on one and the same line are one finding abo
   assert.ok(listed.length === 2 && listed.every(title => /接的地方不一樣$/.test(title)), listed.join(" | "));
 });
 
+// 2026-12-03, found by the AI service's second look at the E1.S sheets: a pull-up drawn low on the sheet, inside the zone
+// of the title block, went with the company name and the date as 「標題欄的字」, and its new number was listed nowhere.
+test("a part drawn inside the title block's zone is still a part", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const item = (str, x, y) => ({ str, x, y, width: 0.03, height: 0.006 });
+  const rest = [{ names: ["P3V3"], pins: ["U1.1", "C1.1"] }, { names: ["GND"], pins: ["U1.2", "C1.2"] }];
+  const pair = pagePair(k, 39, [...rest, { names: ["SIG_A"], pins: ["U1.3", "R11.2"] }, { names: ["P3V3"], pins: ["R11.1"] }], [...rest, { names: ["SIG_A"], pins: ["U1.3", "R54.2"] }, { names: ["P3V3"], pins: ["R54.1"] }]);
+  // The number is printed by the part's own pins; the sheet's title names the chip, whose pins are far from it.
+  const at = ref => { const pin = pair.netlists.work.pins.find(entry => entry.ref === ref); return [pin.box.x, pin.box.y + 0.01]; };
+  const far = ([x, y]) => [x > 0.5 ? x - 0.3 : x + 0.3, y > 0.5 ? y - 0.3 : y + 0.3];
+  const diff = { ...pageDiff(pair), redrawn: "layout", contentChanges: [
+    { side: "base", type: "refdes", token: "R11", count: 1, item: item("R11", 0.6, 0.5) },
+    { side: "work", type: "refdes", token: "R54", count: 1, item: item("R54", ...at("R54")), frame: true },
+    { side: "work", type: "refdes", token: "U1", count: 1, item: item("U1", ...far(at("U1"))), frame: true },
+    { side: "work", type: "other", token: "ACME", count: 1, item: item("ACME", 0.9, 0.95), frame: true }] };
+  const titles = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.map(finding => finding.title);
+  assert.ok(titles.some(title => title.startsWith("本頁只在比對版讀到的零件編號：R54")), titles.join(" | "));
+  assert.ok(titles.includes("不算錯：標題欄或圖框的字不一樣 2 個（公司、作者、日期等）"), titles.join(" | "));
+});
+
 test("a resistor numbered the other way round is boxed at the pin on the compared line, not at its other end", () => {
   const k = service();
   // R5 is numbered the other way round in the checked drawing, and its far end goes to U1 pin 3 instead of pin 2.
