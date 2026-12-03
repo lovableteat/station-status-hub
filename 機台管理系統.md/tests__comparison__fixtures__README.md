@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`tests/comparison/fixtures/README.md`；程式參考基準：`238902adb0a65f7d55bb37a9d33d88501ede608b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`tests/comparison/fixtures/README.md`；程式參考基準：`7986ced63440734a079a4e0a580a0466f0e6dcb9`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Synthetic browser QA inputs
 
@@ -13,3 +13,9 @@ Four parts: C1 is a 1uF / 6.3V MLCC, U1 is a TMP451 on a 3.3V I²C bus, and R1/R
 | `NET_SPLIT\|C1.1` | WARN | CHANGE |
 
 Both revisions intentionally omit a DSN, so page-title warnings are expected. The B PDF has extractable part labels and supports actual annotation/sidecar output. Use a tracker reply for `MLCC_DERATING|C1` to validate export and reopen persistence.
+
+The independent `control-page.dsn` fixture gives the synthetic control board a page titled POWER so the real diagram renderers emit PDF page links. Recreate this one-stream OLE file from the repository root:
+
+```sh
+node -e "const {CFB}=require('xlsx'); const doc=CFB.utils.cfb_new(); CFB.utils.cfb_add(doc,'Views/TEST/Pages/01.POWER',Buffer.from('POWER')); CFB.writeFile(doc,'tests/comparison/fixtures/control-page.dsn');"
+```

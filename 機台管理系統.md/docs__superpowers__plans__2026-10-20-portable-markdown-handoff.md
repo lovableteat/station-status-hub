@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-20-portable-markdown-handoff.md`；程式參考基準：`238902adb0a65f7d55bb37a9d33d88501ede608b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-20-portable-markdown-handoff.md`；程式參考基準：`7986ced63440734a079a4e0a580a0466f0e6dcb9`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Portable Markdown Handoff Implementation Plan
 
