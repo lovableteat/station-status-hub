@@ -1531,3 +1531,48 @@ test("案例 81 沒有重畫的頁，位號整串往後挪：同一個位置的�
   assert.ok(k.circuitRenumberingCost(base, called) < k.circuitRenumberingCost(base, work), "called so, the sheet is explained better");
   assert.deepEqual(plain(k.compareCircuitNetlists([base], [called]).differences), []);
 });
+
+test("案例 82 兩欄密集的電阻中間夾兩個單腳測試點（列距 3.6 pt、字高 3.2 pt，每顆旁邊有位號、NI、數值）：位號照和自己腳號同一行配，不會配到隔壁欄或上下列", () => {
+  // A reference carrier board (2026-12-04): the right column's numbers are printed left of their resistors, over the pin-2
+  // end of the left column, touching that row's outline; nearest-first gave three of them to the left column, and the left
+  // column's numbers, the test points' and the right column's moved one place each. Every number sits on the text line of
+  // its own part's pin numbers; the row it touches has its pin numbers a line higher.
+  const k = netlist(), s = sheet(), size = 3.2;
+  const at = (str, centreX, centreY) => s.word(str, centreX - str.length * size * 0.3, centreY + size / 2, OWN.text, size);
+  const resistor = (x, y, id) => {
+    s.line(x + 3, y - 1.1, x + 15, y - 1.1, OWN.body, 0.36, id); s.line(x + 15, y - 1.1, x + 15, y + 1.1, OWN.body, 0.36, id);
+    s.line(x + 15, y + 1.1, x + 3, y + 1.1, OWN.body, 0.36, id); s.line(x + 3, y + 1.1, x + 3, y - 1.1, OWN.body, 0.36, id);
+    s.line(x, y, x + 3, y, OWN.pin); s.line(x + 15, y, x + 18, y, OWN.pin);
+    at("1", x + 0.2, y - 2.5); at("2", x + 17.9, y - 2.5);
+  };
+  const left = [[127.8, "R4501"], [138.6, "R4502"], [160.2, "R3"], [171.0, "R13"], [192.6, "R5"], [203.4, "R15"]];
+  const right = [[135.0, "R4511"], [142.2, "R4512"], [167.4, "R6"], [174.6, "R46"], [199.8, "R7"], [207.0, "R9"]];
+  const points = [[181.8, "TP301"], [185.4, "TP302"]];
+  left.forEach(([y, ref], index) => {
+    resistor(320, y, 9700 + index);
+    s.word("NI", 302.2, y - 2.5 + size / 2, OWN.text, size); s.word(ref, 308.2, y - 2.5 + size / 2, OWN.text, size);
+    s.word("100KOHM 1%", 339.8, y - 2.5 + size / 2, OWN.text, size);       // its value, printed over the right column
+  });
+  right.forEach(([y, ref], index) => {
+    resistor(343, y, 9720 + index);
+    // The upper of each pair on its pin numbers' line, the lower one a little lower, both left of the resistor.
+    const upper = index % 2 === 0, line = y - 2.5 + (upper ? 0 : 1.1);
+    s.word("NI", upper ? 322.3 : 327.3, line + size / 2, OWN.text, size); s.word(ref, upper ? 328 : 332.6, line + size / 2, OWN.text, size);
+    s.word("100KOHM1%", 362.5, y - 2.5 + size / 2, OWN.text, size);
+  });
+  points.forEach(([y, ref], index) => {
+    const id = 9740 + index;
+    s.line(327.2, y - 1.4, 330.4, y - 1.4, OWN.body, 0.36, id); s.line(330.4, y - 1.4, 330.4, y + 1.4, OWN.body, 0.36, id);
+    s.line(330.4, y + 1.4, 327.2, y + 1.4, OWN.body, 0.36, id); s.line(327.2, y + 1.4, 327.2, y - 1.4, OWN.body, 0.36, id);
+    s.line(323.6, y, 327.2, y, OWN.pin);
+    at("1", 323.8, y - 2.5); s.word(ref, 313.2, y - 2.5 + size / 2, OWN.text, size); at("TPC28T", 337.6, y - 2.5);
+  });
+  const read = k.readCircuitPageNetlist(s.page, 34, ROLES);
+  const placed = plain(read.drawn.map(part => `${part.ref}@${((part.box.x + part.box.width / 2) * 842).toFixed(0)},${((part.box.y + part.box.height / 2) * 595).toFixed(0)}`).sort());
+  const want = [...left.map(([y, ref]) => [ref, 329, y]), ...right.map(([y, ref]) => [ref, 352, y]), ...points.map(([y, ref]) => [ref, 327, y])];
+  for (const [ref, x, y] of want) {
+    const part = read.drawn.find(item => item.ref === ref);
+    assert.ok(part && Math.abs((part.box.x + part.box.width / 2) * 842 - x) < 4 && Math.abs((part.box.y + part.box.height / 2) * 595 - y) < 1.8, `${ref} names the part at ${x},${y}: ${placed.join(" ")}`);
+  }
+  assert.equal(read.stats.refWords, read.stats.refsRead, `every number went to a part: ${JSON.stringify(read.stats)}`);
+});

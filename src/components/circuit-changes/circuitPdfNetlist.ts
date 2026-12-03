@@ -1027,6 +1027,23 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     const line = numbers.reduce((sum, y) => sum + y, 0) / numbers.length;
     pair.score += 0.05 * Math.abs(centre(texts[pair.ref])[1] - line);
   }
+  // Where the rows are closer than a line of text, that tie-break is not enough: in two columns of resistors 3.6 pt apart
+  // with two test points between them (letters 3.2 pt), each number of the right column sat left of its resistor, over the
+  // pin-2 end of the left column and touching that row's outline (0 pt from it, 4.8 pt from its own resistor), and three
+  // rows, the test points and the left column all read one place off (a reference carrier board, 2026-12-04). A number
+  // standing beside a lying part on the line of that part's pin numbers (within 0.4 of its letter height) is that part's
+  // over any part whose pin numbers are more than a whole letter height off its line: those are set two letter heights back.
+  const lineGap = (pair: Pair) => {
+    const numbers = symbols.get(pair.shape)!.pins.filter(item => item.numberAt !== undefined).map(item => centre(texts[item.numberAt!])[1]);
+    return numbers.length ? Math.abs(centre(texts[pair.ref])[1] - numbers.reduce((sum, y) => sum + y, 0) / numbers.length) : undefined;
+  };
+  for (const list of byRef.values()) {
+    const text = texts[list[0].ref], size = text.size;
+    if (text.rotated || !(size > 0)) continue;
+    const gaps = list.map(lineGap);
+    if (!list.some((pair, at) => pair.kind === "flat" && (pair.side === "left" || pair.side === "right") && gaps[at] !== undefined && gaps[at]! <= 0.4 * size)) continue;
+    list.forEach((pair, at) => { if (pair.kind === "flat" && gaps[at] !== undefined && gaps[at]! > size) pair.score += 2 * size; });
+  }
   // A chip's number (U…, IC…) names a part of three pins or more when one is within reach: printed in large letters between
   // a chip and the capacitor over it, 0.2 pt from the capacitor and 0.8 pt from its own chip, it named the capacitor, and
   // the chip was left without a number (eight reset chips on the reference's E1.S sheet, 2026-12-02).
