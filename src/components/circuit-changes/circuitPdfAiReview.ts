@@ -277,10 +277,19 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * miss); pin names printed again as table heads and line labels printed twice are no part numbers left unread, and a
  * name exactly in line with a line's end may sit 45 pt from it, so five sheets marked 接線沒比到 are compared by pins
  * (reading cases 69-71). Same: older reports stay until their page is compared again.
+ * 26 (2026-12-03, owner: 「為什麼他會有重複的名稱，但是你抓不到這個是嚴重問題必須處理」; 「兩個零件都是用同一個location」): a
+ * Ref Des more than one part of a drawing carries is a finding (位號重複, C1), on one page and across the pages read
+ * together; before, the first part read stood for all, the others were dropped without a word and the page could pass.
+ * Parts of one number on a page are left out of the pin comparison. A type word shaped like a Ref Des printed beside
+ * each part's own number is no number (reading cases 72-75). Older reports never looked for this, so they are compared
+ * again: a page that passed may hold one.
  */
-export const CIRCUIT_LOCAL_METHOD = 25;
-/** Local reports of a method older than this are compared again (a method that only adds detail can stay above it). */
-const CIRCUIT_LOCAL_RELIST_BELOW = 14;
+export const CIRCUIT_LOCAL_METHOD = 26;
+/**
+ * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
+ * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.
+ */
+const CIRCUIT_LOCAL_RELIST_BELOW = 26;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&

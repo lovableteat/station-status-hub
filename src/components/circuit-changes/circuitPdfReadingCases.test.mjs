@@ -1238,3 +1238,126 @@ test("案例 71 線的標籤長得像零件編號（LED1、LED2、LED3），同�
   assert.deepEqual(pinsOf(read, "U46"), ["1", "2", "3"]);
   assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
 });
+
+/** A page pair as the comparison hands it to the summary, read from two drawn sheets. */
+const pagePair = (k, basePage, workPage, number = 1) => {
+  const base = k.readCircuitPageNetlist(basePage, number, ROLES), work = k.readCircuitPageNetlist(workPage, number, ROLES);
+  return { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: number, work: number }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
+};
+
+test("案例 72 兩顆零件標成同一個位號（複製零件後沒有重新編號）：兩顆都讀到、列為位號重複，不能讓第一顆代表全部", () => {
+  // Owner 2026-12-03: 「為什麼他會有重複的名稱，但是你抓不到這個是嚴重問題必須處理」. The second part's pins were dropped without
+  // a word, the comparison said nothing differed, and the page passed.
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts"), rules = loader()("src/components/circuit-changes/circuitCheckRules.ts");
+  const draw = second => {
+    const s = sheet(), u = s.chip("U7", 300, 100, ["1", "2", "3", "4"]);
+    const a = s.resistor("R12", 200, u["1"][1]); s.wire(a.right, u["1"]); s.wire([150, a.left[1]], a.left); s.word("VIN_A", 152, a.left[1] - 1, OWN.name, 3.6);
+    const b = s.resistor(second, 200, u["3"][1]); s.wire(b.right, u["3"]); s.wire([150, b.left[1]], b.left); s.word("VIN_B", 152, b.left[1] - 1, OWN.name, 3.6);
+    return s.page;
+  };
+  const diff = pagePair(k, draw("R13"), draw("R12"));
+  assert.deepEqual(plain(diff.netlists.work.pins.filter(pin => pin.ref === "R12").map(pin => `${pin.pin}${pin.copy ? "#" + pin.copy : ""}`).sort()), ["1", "1#1", "2", "2#1"], "both resistors are read, the second marked as another part");
+  assert.equal(diff.netlists.work.drawn.filter(part => part.ref === "R12").length, 2);
+  assert.deepEqual(plain(k.circuitReadingProblems(diff.netlists.work)), []);
+  const found = k.findCircuitDuplicateParts([diff.netlists.work]);
+  assert.deepEqual(plain(found.map(part => [part.ref, part.copies.length])), [["R12", 2]]);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([diff.netlists.base])), []);
+  assert.deepEqual(plain(diff.pins.duplicates.work.map(part => part.ref)), ["R12"]);
+  assert.ok(!Object.keys(diff.pins.agreeing).includes("R12"), "neither R12 is compared pin by pin: which is which cannot be told");
+  const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null), finding = summary.findings.find(item => item.title.startsWith("位號重複："));
+  assert.equal(finding?.title, "位號重複：比對版有 2 顆零件都標成 R12");
+  assert.equal(rules.circuitFindingSeverity(finding, { source: "local" }), "critical");
+  assert.equal(rules.circuitFindingRule(finding), "C1");
+  assert.ok(finding.workingBox && finding.officialBox, "both resistors boxed in the checked drawing, the one R12 in the reference");
+  assert.match(finding.workingEvidence, /比對版有 2 顆零件都標成 R12：第 1 頁.+；第 1 頁.+/);
+  assert.match(finding.suggestion, /沒有比對它們的接法/);
+  assert.ok(!summary.passed, "a page with a duplicated Ref Des never passes");
+  // The reference alone drawing it so is to judge, and still said.
+  const reversed = pagePair(k, draw("R12"), draw("R13")), other = local.summarizeCircuitLocalDiff(reversed, null, 40, null).findings.find(item => item.title.startsWith("位號重複："));
+  assert.equal(other?.title, "位號重複：基準版有 2 顆零件都標成 R12");
+  assert.equal(rules.circuitFindingSeverity(other, { source: "local" }), "judge");
+  // Both drawings alike: the checked drawing is still to fix.
+  const both = local.summarizeCircuitLocalDiff(pagePair(k, draw("R12"), draw("R12")), null, 40, null).findings.find(item => item.title.startsWith("位號重複："));
+  assert.equal(both?.title, "位號重複：比對版有 2 顆零件都標成 R12，基準版也一樣");
+  assert.equal(rules.circuitFindingSeverity(both, { source: "local" }), "critical");
+});
+
+test("案例 73 四個測試點都標成 TP1；另一顆同位號的零件畫在別頁：同頁與跨頁都列出，各寫在哪一頁", () => {
+  // Four test points all numbered TP1 on one sheet of the user's own riser board (an early revision), found 2026-12-03.
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const points = names => { const s = sheet(); names.forEach((name, index) => { const end = s.chip(name, 300 + (index % 2) * 200, 100 + Math.floor(index / 2) * 150, ["1"]); s.wire([end["1"][0] - 30, end["1"][1]], end["1"]); }); return s.page; };
+  const read = k.readCircuitPageNetlist(points(["TP1", "TP1", "TP1", "TP1", "TP9"]), 4, ROLES);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([read]).map(part => [part.ref, part.copies.length])), [["TP1", 4]]);
+  // Drawn apart on the sheet, each of the four is a finding with its own box, so the drawing shows all of them.
+  const alone = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 4, work: 4 }, netlists: { base: k.readCircuitPageNetlist(points(["TP1", "TP2", "TP3", "TP4", "TP9"]), 4, ROLES), work: read } };
+  const four = local.summarizeCircuitLocalDiff({ ...alone, pins: k.compareCircuitNetlists([alone.netlists.base], [alone.netlists.work]) }, null, 40, null).findings.filter(item => item.title.startsWith("位號重複："));
+  assert.deepEqual(plain(four.map(item => item.title)), [1, 2, 3, 4].map(n => `位號重複：比對版有 4 顆零件都標成 TP1（這一頁的第 ${n} 顆，共 4 顆）`));
+  assert.equal(new Set(four.map(item => JSON.stringify(item.workingBox))).size, 4, "four boxes, one on each test point");
+  assert.equal(new Set(four.map(item => JSON.stringify(item.officialBox))).size, 1, "the reference's one TP1 each time");
+  // Across sheets: only the pages read together can tell.
+  const resistorPage = (number, ref) => { const s = sheet(), u = s.chip(`U${number}`, 300, 100, ["1", "2"]), r = s.resistor(ref, 200, u["1"][1]); s.wire(r.right, u["1"]); return k.readCircuitPageNetlist(s.page, number, ROLES); };
+  const three = resistorPage(3, "R12"), seven = resistorPage(7, "R12"), eight = resistorPage(8, "R30");
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([three])), []);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([three, seven, eight]).map(part => [part.ref, part.copies.map(copy => copy.page)])), [["R12", [3, 7]]]);
+  const diffOf = (base, work) => ({ textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: base.page, work: work.page }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) });
+  const diffs = [diffOf(resistorPage(3, "R12"), three), diffOf(resistorPage(7, "R13"), seven), diffOf(resistorPage(8, "R30"), eight)];
+  const cross = local.indexCircuitPageContents(diffs);
+  assert.deepEqual(plain(cross.duplicates.work.map(part => part.ref)), ["R12"]);
+  assert.deepEqual(plain(cross.duplicates.base), []);
+  for (const diff of diffs.slice(0, 2)) {
+    const titles = local.summarizeCircuitLocalDiff(diff, null, 40, cross).findings.map(item => item.title).filter(title => title.startsWith("位號重複："));
+    assert.deepEqual(plain(titles), ["位號重複：比對版有 2 顆零件都標成 R12（第 3、7 頁）"], `page ${diff.pages.work}`);
+  }
+  assert.ok(!local.summarizeCircuitLocalDiff(diffs[2], null, 40, cross).findings.some(item => item.title.startsWith("位號重複：")), "a page with none of the parts says nothing");
+  // On different sheets each page pair still compares its own R12 (there is one per page).
+  assert.ok(Object.keys(diffs[0].pins.agreeing).includes("R12"));
+});
+
+test("案例 74 一顆零件分成幾段畫（連接器分兩段、運算放大器兩個單元都畫電源腳）：是同一顆，不是位號重複", () => {
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const draw = () => {
+    const s = sheet();
+    // A connector in two halves, each printing the connector's number; an amplifier whose two units both draw pins 4 and 8.
+    for (const [ref, x, y, numbers] of [["J5", 200, 80, ["1", "2", "3", "4"]], ["J5", 200, 180, ["5", "6", "7", "8"]], ["U9", 500, 80, ["1", "2", "3", "4", "8"]], ["U9", 500, 200, ["5", "6", "7", "4", "8"]]]) {
+      const ends = s.chip(ref, x, y, numbers);
+      for (const end of Object.values(ends)) s.wire([end[0] - 30, end[1]], end);
+    }
+    return s.page;
+  };
+  const diff = pagePair(k, draw(), draw());
+  assert.equal(diff.netlists.work.drawn.filter(part => part.ref === "J5").length, 2, "two drawn sections of J5");
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([diff.netlists.work])), []);
+  assert.equal(diff.pins.duplicates, undefined);
+  assert.equal(diff.pins.agreeing.J5, 8, "every pin of both halves is compared");
+  assert.ok(!local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.some(item => item.title.startsWith("位號重複：")));
+});
+
+test("案例 75 零件旁邊印的型號字長得像位號（每個測試點的位號旁都印 TPD30T）：不是位號，不搶零件，也不算位號重複", () => {
+  // On a reference board the word named whichever test point was left over, the test points' own numbers moved
+  // one place down their column, and one "number" stood on parts of several sheets (2026-12-03).
+  const k = netlist();
+  const column = (names, typed = true) => {
+    const s = sheet();
+    names.forEach((name, index) => {
+      const y = 100 + index * 40, end = s.chip(name, 300, y, ["1"]);
+      s.wire([end["1"][0] - 30, end["1"][1]], end["1"]);
+      if (typed) s.word("TPD30T", 322, y - 2);          // on the line of the part's own number, right of it
+    });
+    return s.page;
+  };
+  const read = k.readCircuitPageNetlist(column(["TP61", "TP62", "TP63", "TP64"]), 14, ROLES);
+  assert.deepEqual(plain(read.typeWords), ["TPD30"]);
+  assert.deepEqual(plain(read.drawn.map(part => part.ref).sort()), ["TP61", "TP62", "TP63", "TP64"]);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([read])), []);
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+  // Printed once on another sheet, beside a part with no number of its own, the page alone cannot tell; the drawing's other
+  // sheets can, and the two parts it names there are not one Ref Des given twice.
+  const lone = number => { const s = sheet(), end = s.chip("TPD30T", 300, 100, ["1"]); s.wire([end["1"][0] - 30, end["1"][1]], end["1"]); return k.readCircuitPageNetlist(s.page, number, ROLES); };
+  const a = lone(24), b = lone(27);
+  assert.equal(k.findCircuitDuplicateParts([a, b]).length, 1, "two sheets alone: one number on two parts");
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([read, a, b])), [], "with the sheet that shows it is a type word: not a number at all");
+  // Two parts really given one Ref Des each stand alone at their part, and stay numbers.
+  const twice = k.readCircuitPageNetlist(column(["TP61", "TP61", "TP63"], false), 15, ROLES);
+  assert.equal(twice.typeWords, undefined);
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([twice]).map(part => part.ref)), ["TP61"]);
+});

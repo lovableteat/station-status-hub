@@ -59,6 +59,13 @@ const TITLES = [
   // A Ref Des rewritten in place is 必須馬上修正 only when both drawings read it as a part's (位號改了); a part-like word
   // nobody's pins hang on may be a pin or ball name (A1), so it is 必須檢查 (ChatGPT review 2026-12-02).
   ["位號改了：R101 → R110", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：比對版有 2 顆零件都標成 R12", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：比對版有 2 顆零件都標成 R12（第 3、7 頁）", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：比對版有 4 顆零件都標成 TP1（這一頁的第 2 顆，共 4 顆）", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：基準版有 3 顆零件都標成 TP1（這一頁的第 3 顆，共 3 顆）", "label-name", "unclear", "C1", "judge"],
+  ["位號重複：比對版有 2 顆零件都標成 R12，基準版也一樣", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：比對版這一頁有 9 個位號各標在不只一顆零件上：R1、R2、R3、R4、R5、R6、R7、R8 等", "label-name", "suspected", "C1", "critical"],
+  ["位號重複：基準版有 2 顆零件都標成 R12", "label-name", "unclear", "C1", "judge"],
   ["字改了：R101 → R110", "label-name", "suspected", "C1", "check"],
   ["字改了：A1 → A2", "label-name", "suspected", "C1", "check"],
   ["字改了：TP1 → GND", "label-name", "suspected", "T1", "check"],

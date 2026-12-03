@@ -7,7 +7,7 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
-import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
+import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
 /** One string of a page; the box is its top-left corner and size as fractions of the page (0–1). */
@@ -1091,6 +1091,11 @@ export interface CircuitContentIndex {
    * has cannot be proven absent from the reference; `work` the other way round. true: both.
    */
   partial?: boolean | { base: boolean; work: boolean };
+  /**
+   * Ref Des each PDF gives to more than one part, over every page of the batch read well enough (findCircuitDuplicateParts):
+   * two parts of one number on different sheets are found only here.
+   */
+  duplicates?: { base: CircuitDuplicatePart[]; work: CircuitDuplicatePart[] };
 }
 /** The other PDF than `side` had pages not read with words: a name only `side` has may be on one of them. */
 const unreadAcross = (cross: CircuitContentIndex | null | undefined, side: "base" | "work") => {
@@ -1137,8 +1142,15 @@ export function indexCircuitPageContents(diffs: readonly CircuitLocalPageDiff[])
     for (const token of diff.contents?.base ?? diff.indexNames?.base ?? []) base.set(token, [...(base.get(token) ?? []), diff.pages.base]);
     for (const token of diff.contents?.work ?? diff.indexNames?.work ?? []) work.set(token, [...(work.get(token) ?? []), diff.pages.work]);
   }
-  return { base, work };
+  const sheets = (side: "base" | "work") => diffs.map(diff => circuitSideNetlist(diff, side)).filter((netlist): netlist is CircuitPageNetlist => Boolean(netlist));
+  const duplicates = { base: findCircuitDuplicateParts(sheets("base")), work: findCircuitDuplicateParts(sheets("work")) };
+  return { base, work, ...(duplicates.base.length || duplicates.work.length ? { duplicates } : {}) };
 }
+/** One drawing's reading of a page (compared, or read alone), when it was read well enough to tell its parts apart. */
+const circuitSideNetlist = (diff: CircuitLocalPageDiff, side: "base" | "work") => {
+  const netlist = diff.netlists?.[side] ?? (diff.oneSide?.side === side ? diff.oneSide.netlist : undefined);
+  return netlist && !circuitReadingProblems(netlist).length ? netlist : undefined;
+};
 /** Whether a side of a page was searched for names (compared, or read alone beside a scanned sheet). */
 export const circuitSideIndexed = (diff: CircuitLocalPageDiff, side: "base" | "work") => Boolean(diff.pages && (diff.contents || diff.indexNames?.[side]));
 
@@ -2033,7 +2045,8 @@ export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: C
   const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0) + (picture ? 1 : 0);
   const summary: CircuitLocalSummary = { ...compared, ...(hidden ? { hidden } : {}), ...(picture ? { picture } : {}) };
   // Checks of the drawing being checked that do not depend on what changed: the company power symbol, differential pairs
-  // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01).
+  // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01); and a Ref Des more
+  // than one of its parts carries (2026-12-03).
   // A sheet whose title block is word for word the reference's has not been drawn again yet: its round power symbols are the
   // reference's own, and said for reference (to change when it is redrawn), not as a thing to fix on this sheet now (ten such
   // sheets each showed as a page to check on the user's E1.S board, 2026-12-02: 「不可能這麼多頁有問題」).
@@ -2046,7 +2059,7 @@ export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: C
   const powerSymbols = powerSymbolFindings(diff).map(finding => untouched ? { ...finding, priority: "low" as const, certainty: "unclear" as const,
     title: clip(`${CIRCUIT_FOR_REFERENCE}這一頁還是基準版的原圖（標題欄相同，還沒重畫）；重畫時${finding.title.replace(/^電源符號不是公司標準的三角形：/, "電源符號要用公司標準的三角形，不是圓形：")}`, 280) } : finding);
   const reading = readingFinding(diff);
-  const standard = [...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...powerSymbols.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
+  const standard = [...duplicatePartFindings(diff, cross), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...powerSymbols.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
   const linked = [...sheetLinkFindings(diff, cross), ...powerSymbols.filter(isCircuitReferenceFinding), ...reading.filter(isCircuitReferenceFinding)];
   if (!standard.length && !linked.length) return passedPage(diff, summary);
   // Listed first, whatever the reference draws there: the company standard applies to the drawing being checked.
@@ -2424,6 +2437,76 @@ function powerSymbolFindings(diff: CircuitLocalPageDiff): CircuitLocalFinding[] 
     suggestion: "公司標準：電源要用黑字的三角形電源符號（黑字、三角形的那種）。請把這頁的圓圈電源符號都換成三角形的。",
     officialBox: null, workingBox: marks[0].box,
   }];
+}
+
+/**
+ * 位號重複 (owner 2026-12-03: 「為什麼他會有重複的名稱，但是你抓不到這個是嚴重問題必須處理」; 「兩個零件都是用同一個location」): a Ref
+ * Des more than one part of a drawing carries, whatever the other drawing draws there. Before, the first part read stood
+ * for all of them, the others were dropped without a word, and four test points all numbered TP1 on a sheet of the user's
+ * own riser board passed. On each page that has one of the parts: one finding per part, each boxed where it is, so the
+ * drawing shows them all (parts close enough for one box are one finding); a page with more than eight such Ref Des says
+ * them in one. In the drawing being checked it is to fix at once, whether or not the reference draws the same (two parts
+ * of one number make no netlist either way); in the reference alone it is to judge.
+ */
+function duplicatePartFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null): CircuitLocalFinding[] {
+  const sides = (["base", "work"] as const).map(side => {
+    const netlist = circuitSideNetlist(diff, side);
+    // A batch knows every page of each PDF; a page compared alone knows itself.
+    const all = netlist ? cross?.duplicates?.[side] ?? findCircuitDuplicateParts([netlist]) : [];
+    return { side, netlist, found: new Map(all.filter(part => part.copies.some(copy => copy.page === netlist!.page)).map(part => [part.ref, part])) };
+  });
+  const [base, work] = sides, refs = [...new Set([...work.found.keys(), ...base.found.keys()])];
+  if (!refs.length) return [];
+  const nameOf = (side: "base" | "work") => side === "base" ? "基準版" : "比對版";
+  const pinsOf = (copy: CircuitDuplicatePart["copies"][number]) => copy.pins.length ? `腳 ${copy.pins.slice(0, 6).join("、")}${copy.pins.length > 6 ? ` 等 ${copy.pins.length} 支` : ""}` : `${copy.drawn} 支腳，沒有讀到腳號`;
+  const here = (entry: (typeof sides)[number], part: CircuitDuplicatePart) => part.copies.filter(copy => copy.page === entry.netlist!.page);
+  const pagesOf = (part: CircuitDuplicatePart) => [...new Set(part.copies.map(copy => copy.page))].sort((a, b) => a - b);
+  // A box takes in the part and the number printed by it. Parts near one another share one box; otherwise each has its own.
+  const near = (boxes: readonly CircuitCropRect[]) => { const bounds = boundsOf(boxes); return Boolean(bounds && bounds.width <= PIN_BOX_MAX && bounds.height <= PIN_BOX_MAX); };
+  const boxOf = (boxes: readonly CircuitCropRect[], at = 0) => { const bounds = boundsOf(boxes); return bounds && (near(boxes) ? pad(bounds, 0.01) : pad(boxes[Math.min(at, boxes.length - 1)], 0.01)); };
+  const evidence = (entry: (typeof sides)[number], ref: string) => {
+    const name = nameOf(entry.side), part = entry.found.get(ref);
+    if (!entry.netlist) return `${name}這一頁沒有讀到零件腳位，無法確認。`;
+    if (part) return `${name}有 ${part.copies.length} 顆零件都標成 ${ref}：${part.copies.map(copy => `第 ${copy.page} 頁${describeCircuitDiffPlace(copy.box)}（${pinsOf(copy)}）`).join("；")}。`;
+    const own = (entry.netlist.drawn ?? []).filter(drawn => drawn.ref === ref);
+    return own.length ? `${name}這一頁的 ${ref} 沒有重複（${describeCircuitDiffPlace(own[0].box)}）。` : `${name}這一頁沒有 ${ref}。`;
+  };
+  const sideBox = (entry: (typeof sides)[number], ref: string, at = 0) => {
+    const part = entry.found.get(ref);
+    if (part) return boxOf(here(entry, part).map(copy => copy.box), at);
+    const own = (entry.netlist?.drawn ?? []).filter(drawn => drawn.ref === ref).map(drawn => drawn.box);
+    return own.length ? boxOf(own, at) : null;
+  };
+  /** The findings of one Ref Des: one for the page, or one per part drawn apart on it (each with its own box). */
+  const forRef = (ref: string): CircuitLocalFinding[] => {
+    const part = (work.found.get(ref) ?? base.found.get(ref))!, entry = work.found.has(ref) ? work : base, mine = here(entry, part);
+    if (mine.length < 2 || near(mine.map(copy => copy.box))) return [one(ref)];
+    return mine.map((_copy, index) => one(ref, index, mine.length));
+  };
+  const one = (ref: string, at = 0, apart = 0): CircuitLocalFinding => {
+    const mine = work.found.get(ref), theirs = base.found.get(ref), part = (mine ?? theirs)!, both = Boolean(mine && theirs);
+    const pages = pagesOf(part), across = pages.length > 1 ? `（第 ${pages.join("、")} 頁）` : "";
+    const who = mine ? "比對版" : "基準版";
+    // Parts of one number on one page cannot be told apart: their pins were left out of the comparison.
+    const uncompared = sides.some(entry => { const found = entry.found.get(ref); return Boolean(found && here(entry, found).length > 1); });
+    const officialBox = sideBox(base, ref, at), workingBox = sideBox(work, ref, at);
+    return { category: "label-name", priority: mine ? "high" : "medium", certainty: mine ? "suspected" : "unclear",
+      title: clip(`位號重複：${who}有 ${part.copies.length} 顆零件都標成 ${ref}${across}${both ? "，基準版也一樣" : ""}${apart ? `（這一頁的第 ${at + 1} 顆，共 ${apart} 顆）` : ""}`, 280),
+      location: describeCircuitDiffPlace((workingBox ?? officialBox ?? part.copies[0].box)),
+      officialEvidence: clip(evidence(base, ref), 1900), workingEvidence: clip(evidence(work, ref), 1900),
+      suggestion: `${mine ? "一個位號只能給一顆零件（複製零件後沒有重新編號最常見）。請把多出來的零件改成沒有用過的位號，再比對一次。" : "基準版自己把一個位號給了不只一顆零件；請對照比對版對應的零件，確認各自的位號。"}${both ? "基準版也是這樣畫的，但比對版照樣要改。" : ""}${uncompared ? "同一頁裡位號相同的這幾顆零件分不出哪一顆是哪一顆，這次沒有比對它們的接法。" : ""}`,
+      officialBox, workingBox };
+  };
+  if (refs.length <= 8) return refs.flatMap(forRef);
+  // A page full of them (a block pasted and never numbered again) is one finding naming them all.
+  const mine = refs.filter(ref => work.found.has(ref)), listed = mine.length ? mine : refs, who = mine.length ? "比對版" : "基準版", entry = mine.length ? work : base;
+  const first = one(listed[0]);
+  return [{ ...first, priority: mine.length ? "high" : "medium", certainty: mine.length ? "suspected" : "unclear",
+    title: clip(`位號重複：${who}這一頁有 ${listed.length} 個位號各標在不只一顆零件上：${listed.slice(0, 8).join("、")}${listed.length > 8 ? " 等" : ""}`, 280),
+    officialEvidence: clip(listed.map(ref => evidence(base, ref)).join(""), 1900),
+    workingEvidence: clip(listed.map(ref => evidence(work, ref)).join(""), 1900),
+    suggestion: `${mine.length ? "一個位號只能給一顆零件（複製一整塊線路後沒有重新編號最常見）。請把這一頁重新編號，再比對一次。" : "基準版這一頁有許多位號重複；請對照比對版對應的零件，確認各自的位號。"}同一頁裡位號相同的零件分不出哪一顆是哪一顆，這次沒有比對它們的接法。框的是 ${listed[0]}，其餘寫在說明裡。`,
+    location: describeCircuitDiffPlace((first.workingBox ?? first.officialBox ?? entry.found.get(listed[0])!.copies[0].box)) }];
 }
 
 function summarizeComparedPage(diff: CircuitLocalPageDiff, common: CircuitCommonChanges | null | undefined, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {

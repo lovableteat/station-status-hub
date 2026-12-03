@@ -26,7 +26,11 @@ export interface CircuitInkRoles { wire: string | null; pin: string | null; body
  * this one is fixed too.
  */
 /** `noConnect`: the pin's free end carries a no-connect mark (a small cross), so it is left unconnected on purpose. */
-export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean; noConnect?: boolean }
+/**
+ * `copy`: the page draws more than one part carrying this Ref Des, and this pin belongs to the second (1), third (2)…
+ * one; absent on the first. Without it two parts of one number were one part to everything that reads pins.
+ */
+export interface CircuitPinRead { ref: string; pin: string; net: number; box: CircuitCropRect; guessed?: boolean; anchored?: boolean; noConnect?: boolean; copy?: number }
 /** What one page joins: every pin read with the line it is on, and the names printed on each line. */
 export interface CircuitPageNetlist {
   page: number;
@@ -51,6 +55,16 @@ export interface CircuitPageNetlist {
   crossed?: Array<{ ref: string; box: CircuitCropRect }>;
   /** Off-page connectors: a line name with the sheet numbers printed beside it ("3,5"), and where the name is. */
   offPage?: Array<{ name: string; pages: number[]; box: CircuitCropRect }>;
+  /**
+   * Every part drawn with a Ref Des: where it is (body and pins) and how many pins it draws, one entry per part drawn, so
+   * two parts carrying one Ref Des are two entries (`copy` as on their pins). findCircuitDuplicateParts reads it.
+   */
+  drawn?: Array<{ ref: string; copy?: number; box: CircuitCropRect; pins: number }>;
+  /**
+   * Words shaped like a Ref Des that this page prints as the type of several parts (TPD30T beside each test point's own
+   * number): never a part's number, on this page or, printed once, on another page of the same PDF.
+   */
+  typeWords?: string[];
 }
 /** A power symbol drawn as a circle, the reference's style; the user's company standard is the triangle (2026-12-01). */
 export interface CircuitPowerMark { name: string; box: CircuitCropRect; textColour: string }
@@ -317,6 +331,8 @@ interface PageStructure {
   partLabels: Set<number>;
   /** Words shaped like a Ref Des that are not pin numbers: each should name a part. */
   refWords: number;
+  /** Words shaped like a Ref Des that are the type of several parts of the page (see where they are found). */
+  typeWords: string[];
   /** Crosses drawn over a part (two slanted strokes crossing in their middles): where each is. */
   crosses: Box[];
   /** Pins with a no-connect mark (a small cross) on their free end: left unconnected on purpose. */
@@ -627,7 +643,45 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   const triangles = powerTriangles(page, roles.wire, reach), { names: symbolNames, round: roundSymbols } = powerSymbolNames(page, triangles, wires, wireGrid, reach, roles.body, usedTexts);
   const refShaped = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && !symbolNames.has(text) && circuitTokenType(text.str) === "refdes");
   const refSize = refShaped.map(({ text }) => text.size).sort((a, b) => a - b)[Math.floor(refShaped.length / 2)] ?? 0;
-  const refTexts = refShaped.filter(({ text }) => text.size >= refSize * 0.5);
+  // A type or package word shaped like a Ref Des, printed with each part's own number (TPD30T beside TP11, TP12, TP13…
+  // down a column of test points on a reference board, or under each number on another sheet of it), is those
+  // parts' value: as a Ref Des it named whichever part was left over, one "number" then stood on several parts, and the
+  // parts' own numbers moved one place along the column (2026-12-03, found when parts sharing a Ref Des began to be
+  // listed). Such a word is printed more than once; most prints stand at a part (the nearest one) that a number printed
+  // once on the page also stands at, within a letter height and a half; and no other number of the page starts with its
+  // letters (a Ref Des runs in a series, TP1, TP2…; a type word does not). Two parts given one Ref Des by mistake each
+  // stand alone at their part, and stay numbers; so does the number of a connector drawn in thirteen sections, each with
+  // test points beside its pins (the test points' numbers stand at the test points, not at the connector).
+  const sized = refShaped.filter(({ text }) => text.size >= refSize * 0.5);
+  const refKeyOf = (text: CircuitVectorText) => circuitNameKey(text.str.trim())?.key ?? text.str.trim().toUpperCase();
+  const printedTimes = new Map<string, number>();
+  for (const { text } of sized) tally(printedTimes, refKeyOf(text));
+  const lettersOf = (key: string) => key.match(/^[A-Z]+/)?.[0] ?? key;
+  const series = new Map<string, number>();
+  for (const key of printedTimes.keys()) tally(series, lettersOf(key));
+  const typeWords = new Set<string>();
+  const repeated = [...printedTimes].filter(([key, times]) => times >= 2 && series.get(lettersOf(key)) === 1);
+  if (repeated.length) {
+    // A word inside a part of three pins or more is one of its pin names (A12, B7 of a card connector), not a number
+    // standing at it: with those counted, the connector's own number, printed on each of its thirteen sections, read as a
+    // type word on every revision of the user's riser sheet.
+    const pinName = (word: CircuitVectorText) => { const [cx, cy] = centre(word); return [...symbols.values()].some(({ pins: own, outline: box }) => own.length >= 3 && cx > box.x0 + 1 && cx < box.x1 - 1 && cy > box.y0 + 1 && cy < box.y1 - 1); };
+    const once = sized.filter(({ text }) => printedTimes.get(refKeyOf(text)) === 1 && !pinName(text)).map(({ text }) => text);
+    // The part a word stands at: the nearest one. A number printed once stands at the same part when that part is its
+    // nearest too, or within half a point of its nearest (two test points drawn corner to corner).
+    const nearestGap = new Map<CircuitVectorText, number>();
+    const gapOf = (word: CircuitVectorText) => { let gap = nearestGap.get(word); if (gap === undefined) { gap = Infinity; for (const symbol of symbols.values()) gap = Math.min(gap, boxGap(word, symbol)); nearestGap.set(word, gap); } return gap; };
+    const withOwnNumber = (text: CircuitVectorText) => {
+      let nearest: PartSymbol | null = null, gap = REF_REACH * reach;
+      for (const symbol of symbols.values()) { const away = boxGap(text, symbol); if (away < gap) { gap = away; nearest = symbol; } }
+      return nearest !== null && once.some(other => { const away = boxGap(other, nearest!); return away <= other.size * 1.5 && away <= gapOf(other) + 0.5 * reach && boxGap(other, text) <= Math.max(other.size, text.size) * 6; });
+    };
+    for (const [key, times] of repeated) {
+      const beside = sized.filter(({ text }) => refKeyOf(text) === key && withOwnNumber(text)).length;
+      if (beside >= Math.max(2, Math.ceil(times * 0.6))) typeWords.add(key);
+    }
+  }
+  const refTexts = typeWords.size ? sized.filter(({ text }) => !typeWords.has(refKeyOf(text))) : sized;
   // Each Ref Des with the words printed under or over it (value, package, NO STUFF), up to a line's name sitting on a
   // wire: OrCAD sets the whole block against its part. A column of sensors, each number over a four-line block, put the
   // next sensor's number nearer the box than its own (on the reference CPU module, 2026-12-02).
@@ -785,7 +839,7 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     for (const index of pinGrid.near(cx, cy, NC_AT * reach + 1)) { const item = pins[index], gap = dist(item.outer[0], item.outer[1], cx, cy); if (gap <= best) { best = gap; nearest = item; } }
     if (nearest) noConnect.add(nearest);
   }
-  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, rings: page.rings ?? [], grounds: groundSymbols(page, roles.wire, reach), triangles, symbolNames, roundSymbols, crosses, noConnect, refWords: printedRefs.length, scale };
+  return { wires, wireGrid, nets, pins, symbols, usedTexts, takenRefs, partLabels, freeEnds, outlines, rings: page.rings ?? [], grounds: groundSymbols(page, roles.wire, reach), triangles, symbolNames, roundSymbols, crosses, noConnect, refWords: printedRefs.length, typeWords: [...typeWords].sort(), scale };
 }
 
 /**
@@ -1450,9 +1504,16 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const read: CircuitPinRead[] = [];
   const parts: NonNullable<CircuitPageNetlist["parts"]> = [];
   let unnamedParts = 0, unnumberedPins = 0;
+  const drawn: NonNullable<CircuitPageNetlist["drawn"]> = [], copies = new Map<string, number>();
   for (const symbol of symbols.values()) {
     const name = symbol.ref ? circuitNameKey(symbol.ref) : null;
     if (!name || name.type !== "refdes") { unnamedParts++; continue; }
+    // Two parts carrying one Ref Des stay two parts (owner 2026-12-03: 「兩個零件都是用同一個location」 was not caught:
+    // the second one's pins silently replaced nothing and were never compared).
+    const copy = copies.get(name.key) ?? 0;
+    copies.set(name.key, copy + 1);
+    if (symbol.x1 > symbol.x0 || symbol.y1 > symbol.y0) drawn.push({ ref: name.key, ...(copy ? { copy } : {}), pins: symbol.pins.length,
+      box: { x: Math.max(0, (symbol.x0 - 2) / page.width), y: Math.max(0, (symbol.y0 - 2) / page.height), width: (symbol.x1 - symbol.x0 + 4) / page.width, height: (symbol.y1 - symbol.y0 + 4) / page.height } });
     // Parts that print pin names inside (three pins or more, as the pin-name colour is learned): a resistor's body holds none.
     const { outline } = symbol;
     if (symbol.pins.length >= 3 && outline.x1 > outline.x0 && outline.y1 > outline.y0)
@@ -1476,7 +1537,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
       const own = numberOf(item), number = own || (symbol.pins.length === 1 ? "1" : guessable ? (have ? (have === "1" ? "2" : "1") : String(unnumbered.indexOf(item) + 1)) : "");
       if (!number) { unnumberedPins++; continue; }
       read.push({ ref: name.key, pin: number, net: idOf(nets.find(item.key)), box: box(item.s), ...(guessable && !own ? { guessed: true } : {}), ...(guessable && have && !own ? { anchored: true } : {}),
-        ...(structure.noConnect.has(item) ? { noConnect: true } : {}) });
+        ...(structure.noConnect.has(item) ? { noConnect: true } : {}), ...(copy ? { copy } : {}) });
     }
   }
   // A ground symbol printed with no word (bars of shrinking width across the end of a line) is ground all the same: the
@@ -1495,7 +1556,8 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];
   return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, dots: page.dots.length,
       segments: page.segments.length, texts: page.texts.length, refWords: structure.refWords, refsRead: takenRefs.size },
-    ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}), ...(parts.length ? { parts } : {}), ...(partWords.length ? { partWords } : {}) };
+    ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}), ...(parts.length ? { parts } : {}), ...(partWords.length ? { partWords } : {}),
+    ...(drawn.length ? { drawn } : {}), ...(structure.typeWords.length ? { typeWords: structure.typeWords } : {}) };
 }
 
 /**
@@ -1604,6 +1666,8 @@ export interface CircuitPinComparison {
   onlyBase: number; onlyWork: number;
   /** Pins joined to nothing in either drawing whose no-connect mark only one drawing has. A pin joined in one drawing only is a difference above instead. */
   noConnect?: CircuitNoConnectDifference[];
+  /** Ref Des each drawing gives to more than one part on these pages (findCircuitDuplicateParts): those parts are not compared. */
+  duplicates?: { base: CircuitDuplicatePart[]; work: CircuitDuplicatePart[] };
 }
 
 type SideNet = { root: string; names: Set<string>; pins: Set<string>; pages: Set<number> };
@@ -1625,14 +1689,72 @@ function pinsPerPart(pins: ReadonlyMap<string, { ref: string }>) {
   if (!counts) { counts = new Map(); for (const pin of pins.values()) counts.set(pin.ref, (counts.get(pin.ref) ?? 0) + 1); partCounts.set(pins, counts); }
   return counts;
 }
+/** One part drawn: its page, where it is, the pin numbers read on it and how many pins it draws. */
+export interface CircuitPartCopy { page: number; box: CircuitCropRect; pins: string[]; drawn: number }
+/** A Ref Des that more than one part of one drawing carries. */
+export interface CircuitDuplicatePart { ref: string; copies: CircuitPartCopy[] }
+/**
+ * Ref Des carried by more than one part of a drawing (owner 2026-12-03: 「為什麼他會有重複的名稱，但是你抓不到這個是嚴重問題
+ * 必須處理」; a part copied and pasted keeps its number until the design is numbered again). Two drawn parts of one number
+ * are two parts when they show the same pins: at least three in five of the pin numbers of the one with fewer, and both
+ * pins of a two-pin part. One part drawn in sections shows other pins in each (a connector over two sheets, the gates of
+ * a chip; the power pins both sections of an amplifier repeat are under that share), and is not listed. Parts with no pin
+ * number read (a diode drawn without numbers) are compared by how many pins they draw.
+ */
+export function findCircuitDuplicateParts(pages: readonly CircuitPageNetlist[]): CircuitDuplicatePart[] {
+  const byRef = new Map<string, CircuitPartCopy[]>(), seen = new Set<number>();
+  // A type word of one page names no part on any page of the drawing (where it is printed once the page alone cannot tell).
+  const typeWords = new Set(pages.flatMap(page => page.typeWords ?? []));
+  for (const page of pages) {
+    if (seen.has(page.page)) continue;
+    seen.add(page.page);
+    const numbers = new Map<string, Set<string>>(), boxes = new Map<string, CircuitCropRect[]>(), keyOf = (ref: string, copy?: number) => `${ref}#${copy ?? 0}`;
+    for (const pin of page.pins ?? []) {
+      const key = keyOf(pin.ref, pin.copy);
+      if (!numbers.has(key)) { numbers.set(key, new Set()); boxes.set(key, []); }
+      numbers.get(key)!.add(pin.pin); boxes.get(key)!.push(pin.box);
+    }
+    // A reading made by hand (tests, older data) lists no parts: each is then the pins read for it.
+    const listed = page.drawn ?? [...numbers.keys()].map(key => {
+      const at = key.lastIndexOf("#"), list = boxes.get(key)!;
+      const x0 = Math.min(...list.map(box => box.x)), y0 = Math.min(...list.map(box => box.y)), x1 = Math.max(...list.map(box => box.x + box.width)), y1 = Math.max(...list.map(box => box.y + box.height));
+      return { ref: key.slice(0, at), copy: Number(key.slice(at + 1)) || undefined, box: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, pins: numbers.get(key)!.size };
+    });
+    for (const part of listed) {
+      if (typeWords.has(part.ref)) continue;
+      const list = byRef.get(part.ref) ?? [];
+      list.push({ page: page.page, box: part.box, pins: [...(numbers.get(keyOf(part.ref, part.copy)) ?? [])], drawn: part.pins });
+      byRef.set(part.ref, list);
+    }
+  }
+  const same = (a: CircuitPartCopy, b: CircuitPartCopy) => {
+    const fewer = Math.min(a.pins.length, b.pins.length);
+    if (!fewer) return a.drawn === b.drawn;
+    const other = new Set(b.pins);
+    return a.pins.filter(pin => other.has(pin)).length >= Math.max(1, Math.ceil(fewer * 0.6));
+  };
+  const found: CircuitDuplicatePart[] = [];
+  for (const [ref, copies] of byRef) {
+    if (copies.length < 2) continue;
+    const twice = new Set<CircuitPartCopy>();
+    for (let i = 0; i < copies.length; i++) for (let j = i + 1; j < copies.length; j++) if (same(copies[i], copies[j])) { twice.add(copies[i]); twice.add(copies[j]); }
+    if (twice.size) found.push({ ref, copies: copies.filter(copy => twice.has(copy)) });
+  }
+  return found.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }));
+}
+
 type SidePin = { key: string; ref: string; pin: string; root: string; page: number; box: CircuitCropRect; guessed: boolean; noConnect: boolean };
 /** One drawing's lines across the pages given: lines of different pages carrying one name are one line. */
 function joinSide(pages: readonly CircuitPageNetlist[]) {
   const union = new Union();
   const local = (page: CircuitPageNetlist, net: number) => `${page.page}:${net}`;
   for (const page of pages) for (const { net, names } of page.names ?? []) for (const name of names) union.join(local(page, net), `name:${name}`);
+  // Parts sharing one Ref Des cannot be told apart by it: none of them is compared pin by pin (before, the first one read
+  // stood for all and the others were dropped without a word), and the duplicate is a finding of its own.
+  const duplicates = findCircuitDuplicateParts(pages), twice = new Set(duplicates.map(part => part.ref));
   const pins = new Map<string, SidePin>();
   for (const page of pages) for (const pin of page.pins ?? []) {
+    if (twice.has(pin.ref)) continue;
     const key = `${pin.ref}.${pin.pin}`;
     if (!pins.has(key)) pins.set(key, { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored, noConnect: Boolean(pin.noConnect) });
   }
@@ -1642,7 +1764,7 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   for (const pin of pins.values()) { const entry = netOf(pin.root); entry.pins.add(pin.key); entry.pages.add(pin.page); }
   const byName = new Map<string, string>();
   for (const net of nets.values()) for (const name of net.names) byName.set(name, net.root);
-  return { pins, nets, byName };
+  return { pins, nets, byName, duplicates };
 }
 
 /**
@@ -1743,6 +1865,7 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
   }
   noConnect.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }) || left.pin.localeCompare(right.pin, undefined, { numeric: true }));
   return { compared: shared.length, differences, agreeing, pairs, noConnect,
+    ...(base.duplicates.length || work.duplicates.length ? { duplicates: { base: base.duplicates, work: work.duplicates } } : {}),
     onlyBase: [...baseRefs].filter(ref => !workRefs.has(ref)).length, onlyWork: [...workRefs].filter(ref => !baseRefs.has(ref)).length };
 }
 
