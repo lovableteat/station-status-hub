@@ -292,8 +292,14 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * part is called by the reference's number (`own` keeps its own), listed once as 位號改了, and compared like any other;
  * a number both drawings print on parts that could not be matched is 位號對不上 (to judge). Reading cases 76-79. Older
  * reports compared those parts with nothing or with the wrong part, so they are compared again.
+ * 28 (2026-12-04, one pair compared twice gave other findings on five of its twelve pages): the same page drawn again by
+ * Chrome came out with other pixels whenever the PDF's pictures (a logo in the title block) were handed over as browser
+ * image bitmaps, so a speck in the title block came and went (標題欄不一樣 1 處, and with it 這一頁還是基準版的原圖 instead
+ * of the power-symbol check) and two identical pages were 影像不同 in one run and 相同 in the next. Pictures are now handed
+ * over as plain pixels, and fewer than 12 differing pixels on a whole sheet are the renderer's wobble, not a difference.
+ * Same: older reports stay until their page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 27;
+export const CIRCUIT_LOCAL_METHOD = 28;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.

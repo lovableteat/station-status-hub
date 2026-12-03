@@ -197,6 +197,36 @@ test("marks someone drew, a frame the content moved against, a symbol a little o
   assert.equal(summary.hidden, 5);
 });
 
+test("a page drawn again with a few pixels in another shade paints the same; a short line recoloured does not (method 28)", () => {
+  // 2026-12-04: Chrome drew one page with one to three pixels of another shade from one drawing to the next, and the pair
+  // was 相同 in one comparison and 影像不同 in the next.
+  const r = reader(), width = 200, height = 100;
+  const sheet = () => new Uint8ClampedArray(width * height * 4).fill(255);
+  const dot = (pixels, x, y, [red, green, blue]) => { const at = 4 * (y * width + x); pixels[at] = red; pixels[at + 1] = green; pixels[at + 2] = blue; };
+  const line = (pixels, x0, x1, y, colour = [0, 0, 0]) => { for (let x = x0; x < x1; x++) for (let t = 0; t < 2; t++) dot(pixels, x, y + t, colour); };
+  const compare = (a, b) => r.compareCircuitPaint(a, b, width, height, [], [], { dx: 0, dy: 0 });
+  const base = sheet(); line(base, 20, 180, 30); line(base, 20, 180, 70, [66, 0, 255]);
+  const wobble = base.slice(); dot(wobble, 120, 29, [203, 203, 203]); dot(wobble, 121, 29, [246, 246, 246]); dot(wobble, 60, 70, [67, 0, 254]);
+  assert.equal(compare(base, wobble).fullPaint.state, "equal", "a page's own drawing wobble is not a difference");
+  assert.equal(compare(base, wobble).regions.length, 0);
+  // Eleven pixels still wobble; twelve are a difference (a stub of a line six pixels long, two thick, in another colour).
+  const eleven = base.slice(); for (let x = 0; x < 11; x++) dot(eleven, 40 + 3 * x, 31, [255, 255, 250]);
+  assert.equal(compare(base, eleven).fullPaint.state, "equal");
+  const stub = base.slice(); line(stub, 100, 106, 70, [220, 30, 30]);
+  assert.equal(compare(base, stub).fullPaint.state, "different", "a line recoloured is never called the same");
+  // A blank page beside a drawn one stays blank, whatever the count.
+  assert.equal(compare(sheet(), base).fullPaint.state, "blank");
+});
+
+test("pictures in a PDF reach the drawing as plain pixels, never as browser image bitmaps (method 28)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const render = load("src/components/circuit-changes/pdfRender.ts");
+  assert.deepEqual(plain(render.CIRCUIT_PDF_REPRODUCIBLE_IMAGES), { isOffscreenCanvasSupported: false, isImageDecoderSupported: false });
+  const source = await readFile(new URL("./pdfRender.ts", import.meta.url), "utf8");
+  const opening = source.slice(source.indexOf("export async function openCircuitPdf"), source.indexOf("export async function isPdfFile"));
+  assert.match(opening, /getDocument\(\{[^}]*\.\.\.CIRCUIT_PDF_REPRODUCIBLE_IMAGES\s*\}\)/s, "every circuit PDF is opened with the reproducible picture options");
+});
+
 test("the paint of a page is looked at once per place: after the shift, never on the words, never where a difference is listed", () => {
   // Owner 2026-12-02: 「有的是只有圖有的是只有文字，你就不要給我重複比對」.
   const r = reader(), width = 200, height = 100;

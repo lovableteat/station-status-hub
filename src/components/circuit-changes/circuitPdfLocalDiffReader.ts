@@ -249,6 +249,13 @@ const PAINT_SPOTS_MAX = 16;
  * on a line, a symbol or a picture is far larger.
  */
 const PAINT_SPOT_MIN = 64;
+/**
+ * Fewer differing pixels than this on the whole sheet are the renderer's own wobble, and the two pictures are the same:
+ * Chrome drawing the very same page again gave one to three pixels of another shade (a page's first drawing, or a line's
+ * edge one level off), so one pair was "equal" in one comparison and "different" in the next (2026-12-04, method 28).
+ * Lines and symbols are compared by the ink, words by content; a line moved or recoloured differs by far more pixels.
+ */
+const PAINT_WOBBLE = 12;
 /** Room around a difference already found (a fraction of the page): paint right beside it is the same place. */
 const COVER_EDGE = 0.004;
 
@@ -308,7 +315,7 @@ export function compareCircuitPaint(a: Uint8ClampedArray, b: Uint8ClampedArray, 
   // Spots are gathered on a grid of small tiles (about half a percent of the page each), then joined where they touch.
   const tile = Math.max(8, Math.round(Math.max(width, height) / 200)), columns = Math.ceil(width / tile), rows = Math.ceil(height / tile);
   const tiles = new Map<number, { left: number; right: number; top: number; bottom: number; base: boolean; work: boolean; pixels: number }>();
-  let different = false, baseHasDetail = false, workHasDetail = false, onWords = false;
+  let differing = 0, baseHasDetail = false, workHasDetail = false, onWords = false;
   for (let y = 0; y < height; y++) {
     for (let x = 0, i = y * width; x < width; x++, i++) {
       if (a[4 * i + 3] !== 255 || b[4 * i + 3] !== 255) return result("unavailable");
@@ -316,7 +323,7 @@ export function compareCircuitPaint(a: Uint8ClampedArray, b: Uint8ClampedArray, 
       // A uniform page of any color has no visible detail with which to validate the drawing.
       if (ai !== as[0]) baseHasDetail = true;
       if (bi !== bs[0]) workHasDetail = true;
-      if (ai !== bi) different = true;
+      if (ai !== bi) differing++;
       const bx = x - dx, by = y - dy, aj = baseAt(bx, by);
       if (aj === bi || closePaint(aj, bi)) continue;
       const j = bx >= 0 && by >= 0 && bx < width && by < height ? by * width + bx : -1;
@@ -361,7 +368,7 @@ export function compareCircuitPaint(a: Uint8ClampedArray, b: Uint8ClampedArray, 
     paintOnly: true, base: spot.base, work: spot.work,
     box: { x: spot.left / width, y: spot.top / height, width: (spot.right - spot.left + 1) / width, height: (spot.bottom - spot.top + 1) / height },
   }));
-  const state = !baseHasDetail || !workHasDetail ? "blank" : different ? "different" : "equal";
+  const state = !baseHasDetail || !workHasDetail ? "blank" : differing >= PAINT_WOBBLE ? "different" : "equal";
   return result(state, residuals, state === "different" && !residuals.length ? onWords ? "words" : "lines" : undefined);
 }
 

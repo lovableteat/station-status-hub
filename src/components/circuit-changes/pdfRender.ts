@@ -2,13 +2,23 @@ import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { circuitCropOutputSize, type CircuitCropRect } from "./circuitPdf";
 import type { CircuitPdfInkStroke } from "./circuitPdfInk";
 
+/**
+ * Pictures in the PDF (a company logo in the title block) decoded by pdf.js itself and handed over as plain pixels, not as
+ * browser image bitmaps (2026-12-04, method 28). Drawn from a bitmap, the same page came out with other pixels each time
+ * Chrome drew it (up to 64 levels off, on lines all over the sheet, not only on the logo; four to six different pictures
+ * of one page in six drawings), so one comparison found a speck in the title block and the next did not, and the page's
+ * findings changed from run to run. Drawn from plain pixels, repeated drawings of these pages are the same.
+ */
+export const CIRCUIT_PDF_REPRODUCIBLE_IMAGES = { isOffscreenCanvasSupported: false, isImageDecoderSupported: false } as const;
+
 /** Fonts, CMaps and wasm come from this site's own assets, so opening a PDF never sends it or asks another service for anything. */
 export async function openCircuitPdf(bytes: ArrayBuffer): Promise<PDFDocumentProxy> {
   const [pdfjs, resources, { default: workerSrc }] = await Promise.all([import("pdfjs-dist"), import("../comparison/pdfResources"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")]);
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   // pdf.js takes ownership of the buffer it is given; a copy keeps the cached bytes usable for the next opening.
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)), isEvalSupported: false, useSystemFonts: false, useWorkerFetch: false,
-    CMapReaderFactory: resources.LocalCMapReaderFactory, StandardFontDataFactory: resources.LocalStandardFontDataFactory, WasmFactory: resources.LocalWasmFactory });
+    CMapReaderFactory: resources.LocalCMapReaderFactory, StandardFontDataFactory: resources.LocalStandardFontDataFactory, WasmFactory: resources.LocalWasmFactory,
+    ...CIRCUIT_PDF_REPRODUCIBLE_IMAGES });
   try { return await task.promise; }
   catch (error) {
     void task.destroy().catch(() => {});
