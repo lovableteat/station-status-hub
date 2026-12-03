@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-26-pcb-designer-workspace.md`；程式參考基準：`afaaf89a7e47edae2c286e77ce0133088b5e3a29`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-26-pcb-designer-workspace.md`；程式參考基準：`be4171d1f4acf1a3a851118e096a1dd5c9a34f21`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # PCB Designer 第六工作區實作計畫
 
