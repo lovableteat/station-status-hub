@@ -1,6 +1,6 @@
 {
  "origin": "User-provided AutoCheck.7z",
- "sourceSha256": "c0a13c390edbe01a8b6aa39ac479c0ef89bf9e892cd5882bf4c7ef700ee56a76",
+ "sourceSha256": "1107e1f19a565639f1e2ec264a2b3f8e654ece3df81926b97b0e84517fe23dc6",
  "files": [
   {
    "path": "autocheck/__init__.py",
@@ -36,7 +36,7 @@
   },
   {
    "path": "autocheck/checks/netrules.py",
-   "sha256": "98a21b314547bd69ddf796e9e463d8e4977b76cb27c7bb11739b4b492cabe569"
+   "sha256": "ed849f82cb966cc763b1a60c23eaaeddf25bbdb7d781ec13fa4e9357c08d7e21"
   },
   {
    "path": "autocheck/checks/power_tree.py",
@@ -48,7 +48,7 @@
   },
   {
    "path": "autocheck/cli.py",
-   "sha256": "17ac1ea302d765c03b74cac771a2a6d6d3f0f62458329e456bf96478462844a7"
+   "sha256": "6c82da6d2a225d8192dcc018d4184ab4f3f3fb491df528cb58999e8513c90ae2"
   },
   {
    "path": "autocheck/config.py",
@@ -64,7 +64,7 @@
   },
   {
    "path": "autocheck/findings.py",
-   "sha256": "962467a0caabbdb744f50ea7292a6ca6dc77c859c592138db7cbc084c2904bae"
+   "sha256": "3c61a1dc37670e05a0cb4ebfb7569f33a517a22e43d23ec9c9d65ea049c3cf09"
   },
   {
    "path": "autocheck/grouping.py",
@@ -112,7 +112,7 @@
   },
   {
    "path": "autocheck/pipeline.py",
-   "sha256": "87b52fe2de4b3e0e25e55fdc3bc6ac6c2a3088e6b00126a6bc67d9b3e1d97392"
+   "sha256": "f4f2088d7974a07d2bc4b8cf9fcbf76d4de1fb0b584c066490ad461bb64760f6"
   },
   {
    "path": "autocheck/report/__init__.py",
@@ -144,7 +144,7 @@
   },
   {
    "path": "autocheck/report/pdf_annotate.py",
-   "sha256": "795065455f32373d8cdd86c0bc577de61bdf5e86400c7464cb685e4080585d69"
+   "sha256": "71e4cd85e26f65cfde82be6e38047270858e8d6aea12dc69788eedd051679aeb"
   },
   {
    "path": "autocheck/report/pdf_report.py",
@@ -160,7 +160,7 @@
   },
   {
    "path": "autocheck/report/xlsx_tracker.py",
-   "sha256": "66a674e77f8c9b2d761c66ba0a164ec87927bd2fe8c503154ca11def87a463e1"
+   "sha256": "7d281a0dcbe799a18279a51412279f3e69fe0518588e8c2b4856282a228992a1"
   },
   {
    "path": "autocheck/review.py",
@@ -168,19 +168,23 @@
   },
   {
    "path": "autocheck/ruleinject.py",
-   "sha256": "36067d8430acadfdb886d30e85e1e42794365da908e2a66bd5c6f7400a54719d"
+   "sha256": "fd76b1d718e98042174046c36f3a25b0e72c439e5e4c20514cd6cd9c34ac7c4f"
   },
   {
    "path": "autocheck/rules_zh.py",
-   "sha256": "61839c481ab8e7b7ae1cdb110a3bc4c43486436decdf75e863aad85dec217dee"
+   "sha256": "3491942e7ce759e4b02e3b9b3bca4fe6b9827bbe3f12e30f6d03a2af2a3289bc"
   },
   {
    "path": "autocheck/tracking.py",
-   "sha256": "eae52b308b41ecdc01e56f543ebf9d572921be9dd85de6662624b1e0b9f8841f"
+   "sha256": "a36ff8937da1ef4c4849baa33bca53cf50d99bc6efbdc5b7015750ea30d79ce0"
+  },
+  {
+   "path": "autocheck/ui_ctrl_pull.py",
+   "sha256": "16110e8fe7943e8bb48501f72da4e368ac6cbb751e1ec449731dd584e9206ecb"
   },
   {
    "path": "autocheck/ui_nav.py",
-   "sha256": "3e65bb8ba8e61f1a308d2981812ae7773837da8720f62aa176b0d3573e0e5bd8"
+   "sha256": "201463248b1a68d7b7c71b33c329f116b5a9604cf1a8a03b5ebb70da6ef77f22"
   },
   {
    "path": "autocheck/ui_pick.py",
@@ -196,7 +200,7 @@
   },
   {
    "path": "config/default.yaml",
-   "sha256": "7f4a103a47b14ea0e7e1708db8d4ece6c1fd04bd4c8ca3366bc93fa263b5bf83"
+   "sha256": "4c3e8a1d3161c06a04482f2f47fbc58409c3d33832a986638dbcfc9977ed5788"
   },
   {
    "path": "config/i2c_devices.yaml",
@@ -212,5 +216,5 @@
   }
  ],
  "version": "0.2.0",
- "revision": "2026-11-04"
+ "revision": "2026-12-02"
 }

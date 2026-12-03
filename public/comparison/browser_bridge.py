@@ -1,4 +1,4 @@
-"""Browser/server adapter for the user's AutoCheck.7z (2026-11-04)."""
+"""Browser/server adapter for the user's AutoCheck.7z (2026-12-02)."""
 import dataclasses
 import datetime
 import json
@@ -284,6 +284,72 @@ def _safe_workbook(workbook):
                     cell.data_type = 's'
 
 
+def _text_workbook(path):
+    """The single-board control-signal workbook has no formula of its own: a cell that reads as one (a net named
+    "=1+1" in an uploaded netlist) is kept as text, and no link leaves the file."""
+    from openpyxl import load_workbook
+    from openpyxl.cell.cell import Cell
+    workbook = load_workbook(path, keep_links=False)
+    for sheet in workbook:
+        for row in sheet:
+            for cell in row:
+                if not isinstance(cell, Cell):
+                    continue
+                cell.hyperlink = None
+                if cell.data_type == 'f':
+                    cell.data_type = 's'
+    workbook.save(path)
+
+
+def _rule_names(rules):
+    """Chinese rule names of the rows shown on the page (rules_zh.RULES, the names the desktop tool shows)."""
+    from autocheck.rules_zh import RULES
+    return {rule: RULES[rule][2] for rule in sorted(set(rules)) if rule in RULES}
+
+
+def _ctrl_pull(result, label, schematic, single):
+    """控制訊號 PU / PD 審查 (2026-12-02 engine) as plain data for the page. The four tables are built by the engine's
+    own ui_ctrl_pull functions, one row at a time, so the columns and wording are the desktop tool's; each row also
+    carries its tracking key and NEW / EXISTING status so the page can jump to the review row of a comparison."""
+    from autocheck import ui_ctrl_pull as page
+    from autocheck.checks.netrules import ctrl_pull_summary
+    from autocheck.report.xlsx_tracker import CTRL_LIMITS
+    coverage = (getattr(result, 'coverage', None) or {}).get('CTRL_PULL')
+    if not coverage:
+        return None
+    cfg = getattr(result, 'cfg', None) or {}
+    tokens = list((((cfg.get('netrules', {}) or {}).get('ctrl_pull', {}) or {}).get('list_tokens')) or [])
+    rows = [dict(row) for row in (getattr(result, 'ctrl_pull', None) or [])]
+    listed = [dict(row) for row in (getattr(result, 'ctrl_list', None) or [])]
+    numbers = page._numbers(schematic)
+
+    def state(table_rows=(), list_rows=()):
+        return {'rows': list(table_rows), 'list_rows': list(list_rows), 'list_tokens': tokens, 'numbers': numbers}
+
+    def tagged(row, table):
+        return [dict(item, _key=row.get('finding') or '', _status=row.get('status') or '') for item in table]
+
+    warn, unknown, full, gpio = [], [], [], []
+    for row in rows:
+        warn += tagged(row, page.warn_table(state([row])))
+        unknown += tagged(row, page.unknown_table(state([row])))
+        gpio += tagged(row, page.gpio_table(state([row])))
+    for row in listed:
+        gpio += tagged(row, page.gpio_table(state([], [row])))
+    order = {'NONE': 0, '無法判定': 1, 'DIVIDER': 2, 'PU': 3, 'PD': 4}
+    for row in sorted(rows, key=lambda r: (order.get(r.get('cls'), 9), r.get('grade') or '', r.get('key_net') or '')):
+        full += tagged(row, page.all_table(state([row])))
+    warn.sort(key=lambda x: (x['#'] == '', len(x['#']), x['#'], x['Net']))
+    gpio.sort(key=lambda x: (x['狀態'] != 'NONE', x['狀態'], x['Net']))
+    annotate = getattr(result, 'annotate', None) or {}
+    return {'label': label, 'generated': getattr(result, 'generated', ''), 'single': bool(single),
+            'summary': ctrl_pull_summary(coverage), 'coverage': coverage, 'intro': page.INTRO,
+            'limits': list(CTRL_LIMITS), 'listTokens': tokens,
+            'tables': {'warn': warn, 'unknown': unknown, 'gpio': gpio, 'all': full},
+            'hasPdf': bool(schematic) or bool((getattr(result, 'files', None) or {}).get('pdf')),
+            'annotated': {key: annotate.get(key, 0) for key in ('rows', 'located', 'boxed')} if schematic and single else {}}
+
+
 def _prepare_context(payload, root):
     options = payload.get('options') or {}
     custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
@@ -311,12 +377,22 @@ def _single(payload, root, progress):
     files = _classified(payload['b'], label)
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
-    progress('解析單板 netlist，產生 Power Tree 與 I²C Map')
+    progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
     result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
     result.warnings.extend(library['warnings'])
     paths = write_single(result, root / 'out', publish=False)
+    # 2026-12-02 engine: ctrl_pull_<label>.xlsx (key ctrl_pull) and, when the folder has a schematic PDF and a signal
+    # leaves the board without a built pull, ctrl_pull_<label>_schematic.pdf (key schematic) with its sidecar.
     aliases = {'ptree_drawio': 'power_drawio_b', 'i2c_block_drawio': 'i2c_drawio_b', 'circuit': 'circuit_b'}
+    if paths.get('ctrl_pull') is not None and paths['ctrl_pull'].is_file():
+        _text_workbook(paths['ctrl_pull'])
+    schematic = paths.get('schematic') if paths.get('schematic') is not None and paths['schematic'].is_file() else None
+    if schematic is not None:
+        sidecar = schematic.with_name(schematic.stem + '.annotations.json')
+        if sidecar.is_file():
+            paths['annotations'] = sidecar
     design = {'label': label, 'sources': [vars(source) for source in result.design.sources]}
+    ctrl = _ctrl_pull(result, label, schematic, True)
     return {'mode': 'single', 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
             'rules_version': result.cfg.get('rules_version'), 'config_hash': result.cfg.get('_hash'),
             'a': design, 'b': design, 'warnings': result.warnings},
@@ -325,7 +401,8 @@ def _single(payload, root, progress):
             'bomCheck': {label: result.bom_check}, 'inputIssues': result.input_issues,
             'warnings': result.warnings, 'library': library['entries'],
             'artifacts': [_artifact(path, aliases.get(key, key)) for key, path in paths.items()
-                          if path.is_file() and path.stat().st_size]}
+                          if path.is_file() and path.stat().st_size],
+            **({'ctrlPull': ctrl} if ctrl else {})}
 
 
 def _run(payload, root, progress):
@@ -406,7 +483,9 @@ def _run(payload, root, progress):
             unique, n = f'{key}_{n}', n + 1
         used.add(unique)
         artifacts.append(_artifact(path, unique))
+    ctrl = _ctrl_pull(result, b_label, schematic, False)
     return {'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
             'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
             'powerTree': result.power_tree, 'powerTreeA': result.power_tree_a,

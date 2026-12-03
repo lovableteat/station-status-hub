@@ -41,6 +41,7 @@ PAGES = (                                         # (path relative to app.py, si
     ("pages/2_Power_tree.py", "Power tree 圖", ":material/account_tree:"),
     ("pages/3_I2C_map.py", "I2C map", ":material/lan:"),
     ("pages/4_I2C_位址庫.py", "I2C 位址庫", ":material/menu_book:"),
+    ("pages/5_控制訊號_PU_PD.py", "控制訊號 PU / PD", ":material/rule:"),
 )
 
 
@@ -84,8 +85,12 @@ def single_board_panel(kind: str) -> None:
 
     with st.expander("只畫單板圖 (不跑比對)", expanded=False):
         st.caption(f"用「{MAIN_LABEL}」頁目前欄位裡的 A / B 路徑與選用設定 (這次沒開過主頁則用上次「開始檢查」存的)，"
-                   "只算 power tree 與 I2C map，不出 findings / Excel / PDF。"
-                   "單板沒有標註線路圖，圖上的 RefDes 不帶連結。結果存在 static/單板_<標籤>/，每次覆蓋。")
+                   "算 power tree、I2C map；控制訊號 PU / PD 也一起算，結果在「控制訊號 PU / PD」頁。"
+                   "不出追蹤表 / PDF 報告。圖上的 RefDes 不帶連結。結果存在 static/單板_<標籤>/，每次覆蓋。")
+        done = st.session_state.get(f"single_{kind}_done")
+        if done:                # 2026-12-02 (owner): the 乙 result lives on its own page, only a link here
+            from .ui_ctrl_pull import PAGE
+            st.page_link(PAGE, label=done["link"], icon=":material/rule:")
         # QA F2: show the folders in plain text (help is a tooltip only); a path typed on the main page without Enter can
         # be lost if Streamlit coalesces two reruns, and this line makes that visible before drawing
         st.caption("目前路徑：" + "　".join(
@@ -126,8 +131,34 @@ def single_board_panel(kind: str) -> None:
             for w in res.warnings:
                 st.warning(w)
             st.success(f"{label} 的圖已產生：{out}　({', '.join(sorted(x.name for x in paths.values()))})")
+            from .ui_ctrl_pull import STATE_KEY, state, warn_table
+            cp = state(res, paths)                     # same run, shown on pages/5 (survives the rerun below)
+            st.session_state[STATE_KEY] = cp
+            st.session_state[f"single_{kind}_done"] = {
+                "link": f"{label} 的控制訊號 PU / PD 審查結果 (待確認 WARN {len(warn_table(cp))} 筆) 在「控制訊號 PU / PD」頁"}
             st.session_state.pop(f"{kind}_run", None)      # drop the stale selectbox choice, the rerun picks the newest file
             st.rerun()
+
+
+def single_ctrl_pull_note(res, paths: dict) -> dict:
+    """乙 line + downloads of a single-board run for single_board_panel: same text as `autocheck diagram`
+    (ctrl_pull_summary + WARN list count, annotated schematic counts), files = [(caption, path)]."""
+    cov = (getattr(res, "coverage", None) or {}).get("CTRL_PULL")
+    label = getattr(res, "label", "") or ""
+    if not cov:
+        return {"line": f"{label}：控制訊號 PU / PD (CTRL_PULL) 沒有跑 (config netrules.enabled 未含)", "files": []}
+    from .checks.netrules import ctrl_pull_summary
+    line = f"{label}：{ctrl_pull_summary(cov)} | WARN 清單 (N1) {cov.get('N1', 0)} 列"
+    files = [("控制訊號 PU_PD 表 (xlsx)", str(paths["ctrl_pull"]))] if paths.get("ctrl_pull") else []
+    if paths.get("schematic"):
+        a = getattr(res, "annotate", None) or {}
+        line += f" | 標註線路圖 N1 {a.get('rows', 0)} 列，框 {a.get('boxed', 0)}"
+        files.append(("標註線路圖 (PDF)", str(paths["schematic"])))
+    elif cov.get("N1") and not (getattr(res, "files", None) or {}).get("pdf"):
+        line += " | 資料夾裡沒有線路圖 PDF，沒出標註線路圖"
+    elif cov.get("N1"):
+        line += " | 沒出標註線路圖 (N1 都已由 OD 規則涵蓋、只進表，或標註失敗見警告)"
+    return {"line": line, "files": files}
 
 
 def run_heading(run_dir: str) -> str:

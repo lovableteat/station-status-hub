@@ -8,7 +8,9 @@ parts:
   # 2-pin non-polarized parts: swapping their two pins is electrically equivalent (diff noise rule)
   symmetric_prefixes: [R, C, L, FB, F, RS, VS]
   # part prefixes considered "active" (used by floating-pin and circuit-text features)
-  active_prefixes: [U, Q, J, CN, D, DS]
+  # 2026-12-02 (乙 CTRL_PULL, spec v2 §11-1): + CON (connector) and PU (power-area IC) seen on another team's TFB boards;
+  # CATANIA EVT / DVT have neither
+  active_prefixes: [U, Q, J, CN, D, DS, CON, PU]
   # copper-only parts that never appear in the BOM but always exist on the board (DEFAULT)
   always_built_prefixes: [TP]
   # mechanical / non-electrical BOM items that legitimately have no netlist entry   (DEFAULT)
@@ -162,7 +164,8 @@ pin_roles:
 
 netrules:
   # A1 / A2 / A3 (DEFAULT 2026-10-09, owner approved the rule list; thresholds pending review)
-  enabled: [STRAP, OPEN_DRAIN, PULLUP_DOMAIN, DECOUPLE, PULLUP_DOUBLE, FET_GATE_LEVEL]
+  # CTRL_PULL (乙, 2026-12-02): control-signal PU / PD table + CTRL_PULL_NONE; drop it = output as before
+  enabled: [STRAP, OPEN_DRAIN, PULLUP_DOMAIN, DECOUPLE, PULLUP_DOUBLE, FET_GATE_LEVEL, CTRL_PULL]
   # C3 FET_GATE_LEVEL (checklist #17, 2026-10-21): every built FET (these RefDes prefixes) gets one INFO row with
   # Vg / Vs / Vgs from the DC level of its gate / source nets (pin_roles fet_gate / fet_source / fet_drain). Vth is
   # not in the tool: the RD compares against the datasheet. BJTs (BASE / EMITTER) are not covered.
@@ -178,9 +181,13 @@ netrules:
   decouple_min_f: 1.0e-8
   decouple_max_f: 1.0e-6
   # C2 PULLUP_DOUBLE (checklist #8 / #12): >= 2 built pull-ups on one node (I2C lines left to I2C_PU_DUPLICATE)
-  ic_prefixes: [U]
-  resistor_prefixes: [R, RS]   # 2-pin resistors (values: 100KOHM / 10K / 4K7 / 4.7k / 1M styles). Arrays (RN) not handled
-  offboard_prefixes: [J, CN]   # an open-drain node that reaches these may have its pull-up on the other board
+  # 2026-12-02 (spec v2 §11-1, global, NetGraph rules and DRC share them): PU = power-area IC, PR = power-area
+  # resistor, CON = connector (another team's TFB boards); CATANIA EVT / DVT have no PU / PR / CON / J_xxx part
+  ic_prefixes: [U, PU]
+  resistor_prefixes: [R, RS, PR]   # 2-pin resistors (values: 100KOHM / 10K / 4K7 / 4.7k / 1M styles). Arrays (RN) not handled
+  offboard_prefixes: [J, CN, CON]   # an open-drain node that reaches these may have its pull-up on the other board
+  # connector RefDes that the letter prefix cannot catch (J_PICPW1: drc._prefix cuts it to J_PICPW). Full match
+  offboard_refdes_regex: 'J_[A-Za-z]+\d+'
   # resistors at or below this value between two signal nets are walked through (series / damping R), so
   # HSC1_SMB_DATA -33.2R- I2C_SDA_SLAVE is one node. Never walked into a rail or ground.
   series_max_ohm: 100
@@ -194,6 +201,31 @@ netrules:
   strap_divider_allowed: []
   # A3: input above receiver supply by more than this -> PULLUP_OVERVOLT
   overvolt_margin_v: 0.3
+  # 乙 CTRL_PULL (2026-12-02, docs/autocheck_ctrl_pull_spec_v2.md, §11 first). Every node with a control-signal net
+  # name gets one table row: PU / PD / DIVIDER / NONE / 無法判定 from the DC level of its built resistor network.
+  # NONE (nothing pulls it) -> N1 a connector pin in the network = WARN; N2 no connector, a receiver pin = INFO;
+  # N3 no receiver = table only. Finding CTRL_PULL_NONE|<key net>; a node already reported by OD_NO_PULLUP /
+  # OD_PULLUP_OFFBOARD / OD_PULLUP_UNKNOWN stays in the table only.
+  ctrl_pull:
+    # net-name filter: (?:^|[_-/])(TOKEN)\d*[NBL]?(?=[_-/#]|$), case-insensitive. Add a token to catch more names
+    tokens: [PRSNT, PRESENT, RESET, RST, PERST, ALERT, EN, ENABLE, INT, IRQ, PG, PGOOD, PWRGD, PWRGOOD, PWROK, DET,
+             WAKE, FAULT]
+    # receiver = built pin of an IC (ic_prefixes), a FET gate (fet_prefixes + pin role fet_gate) or another
+    # parts.active_prefixes part, except pins whose role is a pure output and parts that only load the line.
+    # open_drain_maybe added to spec §11-2's [open_drain, reg_pg]: TCA9535 INT# carries open_drain_maybe, and §11-2 /
+    # §11-3 want its lone INT_L in N3; it only matters for a lone pin (two or more, or one with a reader on the node:
+    # rule_open_drain reports first and this rule keeps the row in the table only)
+    output_roles: [open_drain, open_drain_maybe, reg_pg]
+    receiver_skip_prefixes: [D, DS, LED]   # diodes / LEDs do not read the line (same as listeners())
+    # built parts the resistor model does not cover: note "含未支援零件" (L only when not a tie; prefixes already in
+    # resistor_prefixes are modelled and skipped). FET source / drain pins are noted too
+    unsupported_prefixes: [D, RN, PR, L]
+    # built resistor arrays / resistor-like parts the model cannot read: a floating node with one -> 無法判定
+    unmodeled_resistor_prefixes: [RN, PR]
+    severity: {N1: WARN, N2: INFO}
+    # 2026-12-02 (owner): nets named like these are LISTED with their PU / PD state (single-board page tab "GPIO"),
+    # never a finding and not in the counts, until a GPIO table says what each pin does. Same name pattern as tokens
+    list_tokens: [GPIO]
 
 rail_domain:
   # A3 back-power. Domain = when a rail has power. order: earlier = on longer (AON before STBY before MAIN).
@@ -276,15 +308,18 @@ annotate:
   # net per page, ground nets never). Only pages that already carry a part box of the row.
   # 2026-10-27 (owner, 丙): NET_SHORTED boxes ONE net label = a net of the NEW super-net (the nets column holds the old
   # names plus every new net; old names are the key). Before: three labels per short. Code: pdf_annotate.locate.
-  net_label_rules: [CAP_ONLY_NET, NET_SPLIT, NET_MERGED, NET_SHORTED, CAP_UNRESOLVED]
+  net_label_rules: [CAP_ONLY_NET, NET_SPLIT, NET_MERGED, NET_SHORTED, CAP_UNRESOLVED, CTRL_PULL_NONE]
   net_label_max_per_page: 1
   # 2026-10-27 (owner): net-level findings list every part on the net as evidence (NET_SHORTED on the TPM kit boxed R2803,
   # R2808, TP108, U280, J55 ... all as '#2'). These rules box ONLY the first located RefDes (the jump target); the full
   # list stays in the Excel RefDes column. Reviewers' eyes first, evidence second.
-  anchor_only_rules: [NET_SHORTED, CAP_ONLY_NET, NET_SPLIT, NET_MERGED]
+  # 2026-12-02 乙: CTRL_PULL_NONE like NET_SPLIT / NET_MERGED (both lists): the label nearest to ANY part of the row,
+  # fallback = the first located part only (a PDB_INT board: four rows boxed one gold finger before, own label after)
+  anchor_only_rules: [NET_SHORTED, CAP_ONLY_NET, NET_SPLIT, NET_MERGED, CTRL_PULL_NONE]
   # 2026-10-27 15:09 (owner): NET_SPLIT / NET_MERGED box the net label ONLY (B = new name, A = old name), the anchor part
   # is boxed only when no label is found nearby. NET_SHORTED already works this way through its own branch.
-  label_only_rules: [NET_SPLIT, NET_MERGED]
+  # 2026-12-02 乙: CTRL_PULL_NONE boxes the control net's label (fallback: its parts)
+  label_only_rules: [NET_SPLIT, NET_MERGED, CTRL_PULL_NONE]
   net_label_max_dist_pt: 160   # a same-named label farther than this from the parts is not boxed
   # findings about ONE pin of an active part (parts.active_prefixes: U / J / Q ...) box that pin's net name next to the part instead of the RefDes
   # (fallback: the RefDes) so findings on J55.3 / J55.4 / J55.9 are separate boxes (owner 2026-10-22)

@@ -9,6 +9,8 @@ in-memory copy of the Design, one fault per copy, and the rules are re-run.
   OVERVOLT          pull-up (node without pull-down) moved to the highest rail   expect PULLUP_OVERVOLT
   BACKPOWER         pull-up moved to a same-voltage rail of an earlier domain     expect PULLUP_BACKPOWER
                     (domain table = the tool's guesses, all marked confirmed)
+  CTRL_NONE         DNP the pull-ups of a control-named node that leaves through a  expect CTRL_PULL_NONE
+                    connector, has no open-drain pin and no other resistor (乙 2026-12-02)
 Recall = planted faults reported with the expected rule on the expected node. Unexplained = new findings
 that touch none of the faulted node's nets.
 """
@@ -23,10 +25,11 @@ from .checks.netrules import NetGraph, Node, domain_rows, guess_domain, netrules
 from .model import BomItem, Design, Primitive, natkey
 
 KINDS = ["STRAP_BOTH", "OD_NO_PULLUP", "OD_OFFBOARD", "OD_STRONG", "OVERVOLT", "BACKPOWER", "DECOUPLE", "PULLUP_DOUBLE",
-         "FET_GATE"]
+         "FET_GATE", "CTRL_NONE"]
 EXPECT = {"STRAP_BOTH": "STRAP_PU_PD_BOTH", "OD_NO_PULLUP": "OD_NO_PULLUP", "OD_OFFBOARD": "OD_PULLUP_OFFBOARD",
           "OD_STRONG": "OD_PULLUP_STRONG", "OVERVOLT": "PULLUP_OVERVOLT", "BACKPOWER": "PULLUP_BACKPOWER",
-          "DECOUPLE": "DECOUPLE_MISSING", "PULLUP_DOUBLE": "PULLUP_DOUBLE", "FET_GATE": "FET_GATE_LEVEL"}
+          "DECOUPLE": "DECOUPLE_MISSING", "PULLUP_DOUBLE": "PULLUP_DOUBLE", "FET_GATE": "FET_GATE_LEVEL",
+          "CTRL_NONE": "CTRL_PULL_NONE"}
 
 
 def _stuff(d: Design, r: str) -> None:
@@ -83,6 +86,30 @@ def candidates(d: Design, cfg: dict, rail_map: dict | None = None) -> list[dict]
         if grps:
             out.append({"kind": "FET_GATE", "node": Node(nets=sorted({d.pin_net[x["gate"]] for x in grps})), "parts": [q],
                         "do": lambda d, q=q: _stuff(d, q)})
+    # 乙 CTRL_PULL (2026-12-02): control-named node with a connector pin, no open-drain IC pin, whose only resistive
+    # parts are built pull-ups of readable value to rails (nothing else in its resistor network): DNP them -> N1
+    if "CTRL_PULL" in set(nr.get("enabled", []) or []):
+        from .checks.drc import is_tie
+        from .checks.netrules import CTRL_TOKENS, ctrl_name_rx
+        hit_rx = ctrl_name_rx((nr.get("ctrl_pull", {}) or {}).get("tokens") or CTRL_TOKENS)[0]
+        unmod = {p.upper() for p in (nr.get("ctrl_pull", {}) or {}).get("unmodeled_resistor_prefixes", ["RN", "PR"])} - g.res_px
+        for node in g.nodes:
+            if (not any(hit_rx.search(n) for n in node.nets) or all(nc.search(n) for n in node.nets)
+                    or not g.offboard(node) or g.ic_pins(node, "open_drain") or g.ic_pins(node, "open_drain_maybe")):
+                continue
+            pu = g.pull_ups(node)
+            if not pu or g.pull_downs(node) or any(p.ohm is None for p in pu):
+                continue
+            mine = sorted({p.r for p in pu}, key=natkey)
+            if any(r not in mine and not (a in node.nets and b in node.nets)
+                   for r, a, b, _ in g.res_edges if a in node.nets or b in node.nets):
+                continue
+            parts = {k[0] for n in node.nets for k in d.nets.get(n, [])}
+            if any(present(d, r, cfg) and (_prefix(r) in unmod or (_prefix(r) in g.res_px and g._two_nets(r)
+                   and not is_tie(d, r, cfg) and g.res_ohm(r) is None)) for r in parts):
+                continue
+            out.append({"kind": "CTRL_NONE", "node": node, "parts": mine,
+                        "do": lambda d, rs=mine: [_unstuff(d, r) for r in rs]})
     i2c = cfg.get("i2c", {}) or {}
     i2c_rx = [re.compile(i2c[k], re.I) for k in ("sda_pin", "scl_pin") if i2c.get(k)]
     for node in g.nodes:

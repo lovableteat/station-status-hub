@@ -37,9 +37,33 @@ export interface ReviewReply { disp: string; owner: string; target_rev: string; 
 export interface ReviewChange { key: string; field: keyof ReviewReply; old: string; value: string; at: string }
 export interface Artifact { key: string; name: string; mime: string; bytes: ArrayBuffer }
 
+/** One row of a 控制訊號 PU／PD table: the desktop tool's column names, plus _key (tracking key) and _status. */
+export type ControlSignalRow = Record<string, string | number>;
+export type ControlSignalView = "warn" | "unknown" | "gpio" | "all";
+
+/** 2026-12-02 engine: control-looking nets of one board and whether they have a built pull-up / pull-down. */
+export interface ControlSignalResult {
+  label: string;
+  generated: string;
+  /** true = a single-board run (full GPIO list, annotated schematic of the waiting rows only); false = side B of a comparison. */
+  single: boolean;
+  summary: string;
+  coverage: Record<string, unknown>;
+  intro: string;
+  limits: string[];
+  listTokens: string[];
+  tables: Record<ControlSignalView, ControlSignalRow[]>;
+  hasPdf: boolean;
+  annotated: Record<string, number>;
+}
+
 export interface ComparisonResult {
-  /** A single board produces diagrams only; older snapshots are comparisons. */
+  /** A single board produces diagrams and the control-signal review; older snapshots are comparisons. */
   mode?: "single" | "compare";
+  /** 2026-12-02 engine; absent in results saved by earlier engines and when the rule is switched off. */
+  ctrlPull?: ControlSignalResult;
+  /** Rule code → the Chinese rule name the desktop tool shows (rules_zh). Absent in older results. */
+  ruleNames?: Record<string, string>;
   bomCheck?: Record<string, unknown>;
   meta: {
     tool_version: string;

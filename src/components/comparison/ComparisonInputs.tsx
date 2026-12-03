@@ -86,7 +86,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
   return <section className="comparison-input-panel" aria-label={`${side} 版資料`} data-side={side} data-has-files={value.files.length > 0} data-ready={readyCount === required.length} data-dragging={dragging || undefined} onDragOver={handleDragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }} onDrop={handleDrop}>
     <div className="comparison-input-heading">
       <span className="comparison-revision-mark">{single ? "單" : side}</span>
-      <div className="comparison-revision-title"><h2>{single ? "單板資料" : side === "A" ? "舊版資料" : "新版資料"}</h2><p>{step ? `步驟 ${step} · ` : ""}{single ? "只產生這張板子的 Power Tree 與 I²C Map" : side === "A" ? "作為比對基準的版本" : "要檢查的改版內容"}</p></div>
+      <div className="comparison-revision-title"><h2>{single ? "單板資料" : side === "A" ? "舊版資料" : "新版資料"}</h2><p>{step ? `步驟 ${step} · ` : ""}{single ? "畫這張板子的 Power Tree、I²C Map，並審查控制訊號 PU／PD" : side === "A" ? "作為比對基準的版本" : "要檢查的改版內容"}</p></div>
       {!inventory.error && <p className="comparison-required-summary" data-ready={readyCount === required.length} role="status">{readyCount === required.length ? <Check /> : <AlertCircle />}<span>必要檔案 <strong>{readyCount}／{required.length}</strong></span><span>{readyCount === required.length ? "已選齊" : `還需 ${required.length - readyCount} 份`}</span></p>}
       <div className="comparison-revision-name"><Label htmlFor={labelId}><PenLine />版本名稱（可改）</Label><Input id={labelId} aria-label={single ? "單板版本名稱" : `${side} 版名稱`} title="會寫進報表檔名與比對紀錄，例如 EVT、DVT" value={label} onChange={event => onLabel(event.target.value)} maxLength={64} disabled={disabled} className="comparison-revision-label" /></div>
     </div>
@@ -110,6 +110,6 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
         </div>
       </div>;
     })}</div>}
-    <p className="comparison-input-footnote">{value.files.length ? `${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : single ? "單板必備：Netlist 三份 .dat；BOM、DSN、PDF 選用。缺 BOM 時仍可畫圖，輸入完整性提醒會保留。" : "每版必備：Netlist 三份 .dat、BOM 用料表、電路圖 PDF。可一次選取版本資料夾，子資料夾也會辨識；檔案不在同一處時，用各列的「選擇檔案」逐份放入。"}</p>
+    <p className="comparison-input-footnote">{value.files.length ? `${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : single ? "單板必備：Netlist 三份 .dat；BOM、DSN、PDF 選用。缺 BOM 時仍可檢查，輸入完整性提醒會保留；放了電路圖 PDF，會另出框出待確認控制訊號的線路圖。" : "每版必備：Netlist 三份 .dat、BOM 用料表、電路圖 PDF。可一次選取版本資料夾，子資料夾也會辨識；檔案不在同一處時，用各列的「選擇檔案」逐份放入。"}</p>
   </section>;
 }

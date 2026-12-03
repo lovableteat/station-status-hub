@@ -74,6 +74,9 @@ RULE_HELP = {
     "OD_PULLUP_UNKNOWN": "Open-drain node pulled toward a rail / net of unknown voltage: add it to rail_map.csv "
                          "or confirm the source on the other board.",
     "OD_PULLUP_STRONG": "Parallel pull-up below Rp(min) = (V - VOL) / IOL: the driver cannot reach VOL.",
+    "CTRL_PULL_NONE": "Control-signal net (PRSNT / EN / RST / PG / ALERT ... in the name) whose built resistor network "
+                      "reaches no rail or ground: leaves through a connector (N1, WARN: confirm the pull on the other "
+                      "board) or only has on-board receivers (N2, INFO: confirm the driver is push-pull).",
     "PULLUP_OVERVOLT": "Node pulled above the receiver's own supply: check the pin's abs max / tolerance.",
     "I2C_ADDR_CONFLICT": "Two built devices decode to the same 7-bit address in one address space (mux channels "
                          "are separate spaces, buffer sides are one).",

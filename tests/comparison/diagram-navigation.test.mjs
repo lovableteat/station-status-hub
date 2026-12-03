@@ -69,6 +69,8 @@ function workspace(tab = "diagram", stored = []) {
     "./storage": { async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; } },
     "./files": { inspectRevision: () => ({}), validateRevision: () => [], revisionProgress: () => ({ ready: 0, total: 5 }), sameRevisionSources: () => false, formatBytes: bytes => `${bytes} B` },
     "./datasheetSelection": {},
+    // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
+    "./controlSignals": { missingAddressParts: () => [] },
     // 失敗紀錄 (2026-11-19): the page holds the backend adapter it records failures through; nothing is sent here.
     "./feedback/supabaseAdapter": { createSupabaseFeedbackAdapter: () => ({}) },
   });

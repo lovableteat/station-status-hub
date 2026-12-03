@@ -6,6 +6,7 @@ so moving the PDF (laptop -> web site) means editing one cell, not regenerating 
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -234,6 +235,9 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
                 wsum.cell(r, 2).alignment = Alignment(wrap_text=True, vertical="top")
                 wsum.merge_cells(start_row=r, start_column=2, end_row=r, end_column=7)
                 r += 1
+    cov = (getattr(res, "coverage", {}) or {}).get("CTRL_PULL")
+    if cov:   # 乙 CTRL_PULL (2026-12-02): how many control nodes were looked at and how they were classified
+        r = ctrl_pull_stats_block(wsum, r + 2, meta_b.label, cov)
 
     # ---- 規則說明 ----
     wr = wb.create_sheet("規則說明")
@@ -393,6 +397,11 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
                     ).font = Font(name=FONT, size=10, color="C00000")
         wi.freeze_panes = "D3"
 
+    # ---- 控制訊號 PU_PD (乙 CTRL_PULL, 2026-12-02) ----
+    cov = (getattr(res, "coverage", {}) or {}).get("CTRL_PULL")
+    if cov:
+        ctrl_pull_sheet(wb, meta_b.label, getattr(res, "ctrl_pull", None) or [], cov, res.cfg)
+
     # ---- 待討論 ----
     if questions:
         wq = wb.create_sheet("待討論")
@@ -446,3 +455,120 @@ def _g0_sheet(wb, sides: list[tuple[str, dict]]) -> None:
             c = ws.cell(i, j, v); c.font = BODY; c.border = BORDER
     ws.freeze_panes = "C3"
     ws.auto_filter.ref = f"A2:{get_column_letter(len(heads))}{max(len(rows) + 2, 3)}"
+
+
+# ---- 乙 CTRL_PULL 控制訊號 PU / PD (2026-12-02, spec v2 §6, §8 + §11) ----
+CTRL_LIMITS = [
+    "靠 net 名稱篩選，沒照命名的訊號抓不到 (前綴黏住的 PLTRST_N、SYSRST、SMBALERT_N、SERIRQ、PG1V8；不含 token 的 PWR_GOOD、"
+    "PWR_OK、PRST_N、OE_N)。要加請改 config netrules.ctrl_pull.tokens；差一點命中的列在表尾。",
+    "對接板的上下拉看不到：N1 是「請確認」，不是「一定錯」。本板驅動、對面接收的輸出腳也會落在 N1，工具不知道方向。",
+    "IC 內建上下拉不算。",
+    "經二極體、FET 開關的上下拉判成 NONE 並加註；電阻陣列 (RN) 與阻值讀不懂的判「無法判定」。",
+    "connector 只認 config netrules.offboard_prefixes 與 offboard_refdes_regex (本次認到的列在上方)；JP、P 等其他前綴與另名的金手指不算。",
+    "接收端 = 上件 IC 腳 (netrules.ic_prefixes)、FET gate、其他 active 零件腳；純輸出腳 (pin role open_drain / open_drain_maybe / "
+    "reg_pg)、二極體 / LED、BJT base 不算；buffer / MUX 後面的接收端不追。",
+    "DNP 0R 後面的上下拉不加註 (只看直接接在 node 上的 DNP 電阻)。",
+    "名稱帶電壓 (例 P3V3_ENABLE) 或接 IC 電源腳而被判為電源的 net 不分類，列在表尾。",
+]
+CTRL_COLS = [("cls", "PU / PD", 9), ("grade", "NONE 分級", 7), ("severity", "嚴重度", 7), ("status", "狀態", 9),
+             ("key_net", "Key net", 28), ("level", "電位", 9), ("pull_up", "上件上拉 (含經串阻)", 34),
+             ("pull_down", "上件下拉 (含經串阻)", 34), ("dnp_pulls", "有畫未上件 (DNP)", 30), ("ic_pins", "IC 腳", 30),
+             ("fet_gates", "FET gate", 16), ("connectors", "connector 腳", 24), ("receivers", "接收端", 26),
+             ("outputs", "純輸出腳 (不算接收端)", 20), ("notes", "加註", 50), ("other_rules", "同 node 其他規則", 30),
+             ("finding", "追蹤 Key", 30), ("hit_nets", "命中 net", 24), ("nets", "node 內 net", 40), ("page", "頁", 5),
+             ("page_title", "頁名", 22)]
+CTRL_WRAP = {"pull_up", "pull_down", "dnp_pulls", "ic_pins", "connectors", "receivers", "outputs", "notes",
+             "other_rules", "nets"}
+CTRL_ORDER = {"NONE": 0, "無法判定": 1, "DIVIDER": 2, "PU": 3, "PD": 4}
+
+
+def _sheet_title(name: str) -> str:
+    """Excel sheet name: no backslash, / ? * [ ] :, at most 31 characters."""
+    return re.sub(r"[\\/?*\[\]:]", "_", name)[:31]
+
+
+def ctrl_pull_stats_block(ws, r: int, label: str, st: dict) -> int:
+    """統計 sheet block of 乙; returns the next free row."""
+    ws.cell(r, 1, f"規則覆蓋率 CTRL_PULL 控制訊號 PU / PD ({label})").font = Font(name=FONT, bold=True, size=12); r += 1
+    _hdr(ws, r, ["項目", "數量", "說明"]); r += 1
+    for lab, v, note in (
+            ("命中 node 數", st.get("hit_nodes", 0), "net 名命中 config netrules.ctrl_pull.tokens 的 node (rail 除外)"),
+            ("PU", st.get("PU", 0), "上件電阻網路只到達正電壓 (或電壓未知) 的 rail"),
+            ("PD", st.get("PD", 0), "只到達 GND"),
+            ("DIVIDER", st.get("DIVIDER", 0), "同時到達 rail 與 GND"),
+            ("NONE", st.get("NONE", 0), "沒有任何上件電阻路徑到 rail / GND"),
+            ("NONE 中 N1 出板", st.get("N1", 0), "網路上有 connector 腳：WARN"),
+            ("NONE 中 N2 板內", st.get("N2", 0), "沒有 connector、有接收端：INFO"),
+            ("NONE 中 N3", st.get("N3", 0), "沒有接收端：只進表"),
+            ("無法判定", st.get("無法判定", 0), "電阻陣列或阻值讀不懂，只進表"),
+            ("CTRL_PULL_NONE 筆數", f"WARN {st.get('warn', 0)} / INFO {st.get('info', 0)}", "同一電阻網路只報一筆"),
+            ("N1 / N2 只進表", st.get("table_only", 0), "已由 open-drain 規則報告，或同一電阻網路已報"),
+            ("名稱命中但判為電源", len(st.get("rail_hits") or []), "未分類，見「控制訊號 PU_PD」表尾"),
+            ("差一點命中", len(st.get("near_miss") or []), "只列，見「控制訊號 PU_PD」表尾")):
+        ws.cell(r, 1, lab); ws.cell(r, 2, v); ws.cell(r, 3, note)
+        for j in range(1, 4):
+            ws.cell(r, j).border = BORDER; ws.cell(r, j).font = BODY
+        r += 1
+    return r
+
+
+def ctrl_pull_sheet(wb, label: str, rows: list[dict], st: dict, cfg: dict | None = None, title: str = "",
+                    grades: tuple[str, ...] = ()):
+    """One row per control node (all of them, or only `grades`, e.g. ("N1",) for the single-board WARN list)."""
+    from ..checks.netrules import ctrl_pull_summary
+    ws = wb.create_sheet(_sheet_title(title or f"控制訊號 PU_PD ({label})"))
+    bold = Font(name=FONT, bold=True, size=10)
+    nr = ((cfg or {}).get("netrules", {}) or {})
+    conn = ", ".join(f"{k} x{v}" for k, v in (st.get("connectors") or {}).items()) or "(無)"
+    lines = [(f"控制訊號 PU / PD 現況 ({label})：net 名像控制訊號的 node 每個一列；PU / PD / DIVIDER / NONE / 無法判定 由上件電阻網路"
+              f"的直流解決定 (IC 腳當高阻)，不判該拉高或拉低。", bold),
+             ("NONE 分級：N1 網路上有 connector 腳 = WARN，請確認對接板有上件的上下拉；N2 沒有 connector、有接收端 = INFO，請確認驅動端"
+              "為 push-pull；N3 沒有接收端 = 只進表。已被 open-drain 規則報過、或同一電阻網路已報的只進表。NONE / 無法判定列的腳位欄"
+              "含同一電阻網路 (經大於 series_max_ohm 的電阻) 的 net。", BODY),
+             (f"本次認到的 connector：{conn} (config netrules.offboard_prefixes {nr.get('offboard_prefixes', [])}，"
+              f"offboard_refdes_regex {nr.get('offboard_refdes_regex', '')})", BODY),
+             (ctrl_pull_summary(st), BODY), ("已知極限：", bold)] + [(f"・{x}", BODY) for x in CTRL_LIMITS]
+    r = 1
+    for text, font in lines:
+        ws.cell(r, 1, text).font = font
+        r += 1
+    r += 1
+    head = r
+    _hdr(ws, r, [c[1] for c in CTRL_COLS], [c[2] for c in CTRL_COLS])
+    r += 1
+    data = sorted(rows, key=lambda x: (CTRL_ORDER.get(x.get("cls"), 9), x.get("grade") or "", x.get("key_net") or ""))
+    if grades:
+        data = [x for x in data if x.get("grade") in grades]
+    for x in data:
+        for j, (k, _, _) in enumerate(CTRL_COLS, 1):
+            c = ws.cell(r, j, x.get(k)); c.font = BODY; c.border = BORDER
+            c.alignment = Alignment(vertical="top", wrap_text=k in CTRL_WRAP)
+        if x.get("severity") in SEV_FILL:
+            ws.cell(r, 3).fill = SEV_FILL[x["severity"]]
+        r += 1
+    ws.freeze_panes = ws.cell(head + 1, 6).coordinate
+    ws.auto_filter.ref = f"A{head}:{get_column_letter(len(CTRL_COLS))}{max(r - 1, head + 1)}"
+    if not grades:
+        r += 1
+        for lab, lst in (("差一點命中 (只列，不分類；要納入請把 token 加進 config netrules.ctrl_pull.tokens)", st.get("near_miss") or []),
+                         ("名稱命中但被判為電源，未分類", st.get("rail_hits") or [])):
+            ws.cell(r, 1, f"{lab}：{len(lst)} 條").font = bold
+            r += 1
+            for i in range(0, len(lst), 10):
+                ws.cell(r, 1, ", ".join(lst[i:i + 10])).font = BODY
+                r += 1
+    return ws
+
+
+def write_ctrl_pull(rows: list[dict], st: dict, label: str, out: Path, cfg: dict | None = None,
+                    generated: str = "", tool_version: str = "") -> Path:
+    """Single-board 乙 workbook ctrl_pull_<label>.xlsx: the full table + 「WARN 清單」 (N1 rows, also those an
+    open-drain rule already covers: single-board mode prints no other finding)."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    ws = ctrl_pull_sheet(wb, label, rows, st, cfg)
+    ws.cell(4, 1, f"{ws.cell(4, 1).value}　(單板模式，產生 {generated}，AutoCheck {tool_version})")
+    ctrl_pull_sheet(wb, label, rows, st, cfg, title=f"WARN 清單 ({label})", grades=("N1",))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out)
+    return out

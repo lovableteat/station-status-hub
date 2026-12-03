@@ -321,6 +321,10 @@ def _compare(args) -> int:
     if cov:
         print(f"coverage FET_GATE_LEVEL: {cov['fets_built']} built FET-prefix parts / {cov['transistors_listed']} transistors listed / "
               f"{cov['fets_skipped']} part(s) not split into gate-source groups (BJT, bare-pin dual, odd pin names)")
+    cov = (res.coverage or {}).get("CTRL_PULL")
+    if cov:                                         # 乙 2026-12-02
+        from .checks.netrules import ctrl_pull_summary
+        print(ctrl_pull_summary(cov))
     for w in res.warnings:
         print("warning:", w)
     for p, alt in LOCKED:
@@ -353,6 +357,26 @@ def write_single(res, out: Path, publish: bool = True) -> dict[str, Path]:
     from .report.circuit_text import circuit_text
     paths["circuit"] = _writable(out / f"circuit_{res.label}.txt")
     paths["circuit"].write_text(circuit_text(res.design, res.cfg), encoding="utf-8")
+    cov = (getattr(res, "coverage", None) or {}).get("CTRL_PULL")
+    if cov:                     # 乙 2026-12-02: control-signal PU / PD table + WARN list (N1) of this board
+        from .report.xlsx_tracker import write_ctrl_pull
+        paths["ctrl_pull"] = write_ctrl_pull(res.ctrl_pull, cov, res.label, _writable(out / f"ctrl_pull_{res.label}.xlsx"),
+                                             res.cfg, res.generated, res.tool_version)
+    # spec v2 §6.2 option A (2026-12-02): the board's schematic PDF with the N1 CTRL_PULL_NONE rows only (net name boxed
+    # by annotate.net_label_rules). Index header / title say "single board" (a_label ""). Errors cost this file only.
+    pdf = (getattr(res, "files", None) or {}).get("pdf")
+    n1 = [f for f in (getattr(res, "findings", None) or []) if (f.evidence or {}).get("grade") == "N1"]
+    if pdf and n1:
+        from .report.pdf_annotate import annotate_pdf
+        from .tracking import expand_rows
+        p = _writable(out / f"ctrl_pull_{res.label}_schematic.pdf")
+        try:
+            sc = annotate_pdf(Path(pdf), expand_rows(n1, None, res.design), res.design.pages, p, res.cfg, "", res.label)
+            res.warnings += [f"annotate: {w}" for w in sc.get("warnings", [])]
+            res.annotate = sc.get("summary", {})
+            paths["schematic"] = p
+        except Exception as e:  # noqa: BLE001
+            res.warnings.append(f"annotate: single-board schematic not annotated ({type(e).__name__}: {e})")
     return paths
 
 
@@ -367,6 +391,14 @@ def _diagram(args) -> int:
           f"I2C {len(im.get('buses', []))} buses / {len(im.get('devices', {}))} devices")
     if (res.bom_check or {}).get("rows"):
         print(_g0_print(res.label, res.bom_check["stats"]))
+    cov = (res.coverage or {}).get("CTRL_PULL")
+    if cov:                     # 乙 2026-12-02: N1 rows = the WARN list of ctrl_pull_<label>.xlsx
+        from .checks.netrules import ctrl_pull_summary
+        print(f"{ctrl_pull_summary(cov)} | WARN list (N1) {cov.get('N1', 0)} rows -> ctrl_pull_{res.label}.xlsx")
+    if "schematic" in paths:
+        a = res.annotate or {}
+        print(f"annotated schematic (CTRL_PULL_NONE N1 only): rows {a.get('rows', 0)} located {a.get('located', 0)} "
+              f"boxed {a.get('boxed', 0)} -> {paths['schematic'].name}")
     for lv, msg in res.input_issues:
         print(f"{lv}:", msg)
     for w in res.warnings:

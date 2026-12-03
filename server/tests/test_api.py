@@ -65,7 +65,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-11-04" and body["engine"]["files"] == 52
+    assert body["engine"]["revision"] == "2026-12-02" and body["engine"]["files"] == 53
     assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
@@ -134,6 +134,75 @@ def test_run_returns_the_browser_contract(run_result):
     assert "父項" in head and "PDF" in head
     pdf_column = head.index("PDF")
     assert all(row[pdf_column].data_type == "f" for row in sheet.iter_rows(min_row=2)), "PDF link formulas survive the safety pass"
+    # 2026-12-02 engine: Chinese rule names for the rows, and side B's control-signal review beside the comparison.
+    assert all(isinstance(run_result["ruleNames"].get(row["rule"]), str) for row in rows)
+    assert run_result["ctrlPull"]["single"] is False and run_result["ctrlPull"]["label"] == "DVT"
+    assert "控制訊號 PU_PD (DVT)" in workbook.sheetnames
+
+
+def control_kit(label: str):
+    """An invented board: SLOT_PRSNT_N leaves through J1 with only a drawn, not fitted pull-up (R4 is not in the BOM),
+    CARD_RST_N stays on the board, FAN_EN has a built pull-up, BMC_GPIO5 is GPIO-named."""
+    parts = {
+        "C1": ("C_TX_C0402", "1uF 6.3V", [("1", "P3V3"), ("2", "GND")]),
+        "U1": ("MCU8", "MCU8", [("VDD", "P3V3"), ("GND", "GND"), ("PRSNT", "SLOT_PRSNT_N"), ("EN", "FAN_EN"),
+                                ("IO5", "BMC_GPIO5"), ("RST", "CARD_RST_N")]),
+        "U2": ("FANDRV", "FANDRV", [("VDD", "P3V3"), ("GND", "GND"), ("EN", "FAN_EN"), ("RST", "CARD_RST_N")]),
+        "J1": ("CONN4", "CONN4", [("1", "SLOT_PRSNT_N"), ("2", "GND"), ("3", "BMC_GPIO5"), ("4", "P3V3")]),
+        "R3": ("RES3", "10Kohm", [("1", "FAN_EN"), ("2", "P3V3")]),
+        "R4": ("RES4", "10Kohm", [("1", "SLOT_PRSNT_N"), ("2", "P3V3")]),
+    }
+    nets, chips, prts = {}, [], []
+    for ref, (primitive, value, pins) in parts.items():
+        pin_text = "\n".join(f"  '{name}':\n    PIN_NUMBER='({n + 1})';" for n, (name, _) in enumerate(pins))
+        chips.append(f"primitive '{primitive}';\npin\n{pin_text}\nend_pin;\nbody\nVALUE='{value}';\nend_body;\nend_primitive;")
+        prts.append(f"PART_NAME\n{ref} '{primitive}':;\nP_PATH=':page1_POWER';")
+        for n, (name, net) in enumerate(pins):
+            nets.setdefault(net, []).append(f"NODE_NAME {ref} {n + 1}\n\n '{name}':;")
+    bom = "Part Number,Description,Spec,Qty,Reference\n" + "\n".join(
+        f"PN_{ref},{'MLCC ' if ref == 'C1' else ''}{value},{value},1,{ref}" for ref, (_, value, _) in parts.items() if ref != "R4")
+    texts = {"pstchip.dat": "\n".join(chips), "pstxprt.dat": "\n".join(prts), "bom.csv": bom,
+             "pstxnet.dat": "\n".join(f"NET_NAME\n'{net}'\n" + "\n".join(nodes) for net, nodes in nets.items())}
+    import sys
+    sys.path.insert(0, str(ROOT / "public" / "comparison" / "engine"))
+    from autocheck.fakeschem import make_fake_schematic
+    with tempfile.TemporaryDirectory() as folder:
+        pdf = Path(folder) / "schematic.pdf"
+        make_fake_schematic(pdf, {1: "POWER"}, {1: [(ref, value) for ref, (_, value, _) in parts.items()]},
+                            nets=["SLOT_PRSNT_N", "FAN_EN", "BMC_GPIO5", "CARD_RST_N", "P3V3", "GND"])
+        data = {**{name: text.encode("utf-8") for name, text in texts.items()}, "schematic.pdf": pdf.read_bytes()}
+    refs, files = [], []
+    for name, content in data.items():
+        part = f"{label}-{len(files)}"
+        refs.append({"path": f"{label}/{name}", "part": part})
+        files.append((part, (f"{label}/{name}", content, "application/octet-stream")))
+    return refs, files
+
+
+def test_single_board_returns_the_control_signal_review(client):
+    refs, files = control_kit("MB")
+    response = post(client, "single", {"a": [], "b": refs, "bLabel": "MB", "options": {}}, files)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    control = result["ctrlPull"]
+    assert control["label"] == "MB" and control["single"] is True and control["coverage"]["hit_nodes"] == 3
+    waiting, = control["tables"]["warn"]
+    assert waiting["Net"] == "SLOT_PRSNT_N" and waiting["_key"] == "CTRL_PULL_NONE|SLOT_PRSNT_N" and waiting["_status"] == "單板"
+    assert waiting["本板上下拉"].startswith("有畫未上件：R4 ") and waiting["出板位置"].startswith("J1.1") and waiting["#"] == "#1"
+    assert "請確認對接端或 IC / 模組內部是否提供上下拉" in waiting["請確認"]
+    assert sorted((row["Net"], row["狀態"], row["分級"]) for row in control["tables"]["all"]) == [
+        ("CARD_RST_N", "NONE", "N2"), ("FAN_EN", "PU", ""), ("SLOT_PRSNT_N", "NONE", "N1")]
+    assert [row["Net"] for row in control["tables"]["gpio"]] == ["BMC_GPIO5"] and control["tables"]["unknown"] == []
+    assert control["annotated"] == {"rows": 1, "located": 1, "boxed": 1} and control["limits"] and control["intro"]
+    artifacts = {artifact["key"]: artifact for artifact in result["artifacts"]}
+    assert len(artifacts) == len(result["artifacts"]), "artifact keys are unique"
+    assert artifacts["schematic"]["name"] == "ctrl_pull_MB_schematic.pdf"
+    assert base64.b64decode(artifacts["schematic"]["bytes"]).startswith(b"%PDF")
+    sidecar = json.loads(base64.b64decode(artifacts["annotations"]["bytes"]))
+    assert sidecar["rows"]["CTRL_PULL_NONE|SLOT_PRSNT_N"]["pdf_page"] == waiting["頁"]
+    workbook = load_workbook(io.BytesIO(base64.b64decode(artifacts["ctrl_pull"]["bytes"])))
+    assert workbook.sheetnames == ["控制訊號 PU_PD (MB)", "WARN 清單 (MB)"]
+    assert all(cell.data_type != "f" and cell.hyperlink is None for sheet in workbook for row in sheet for cell in row)
 
 
 def test_single_board_uses_original_pipeline_without_bom_or_comparison_reports(client):
@@ -149,7 +218,9 @@ def test_single_board_uses_original_pipeline_without_bom_or_comparison_reports(c
     assert any(level == "ERROR" for level, _ in result["inputIssues"])
     keys = {artifact["key"] for artifact in result["artifacts"]}
     assert "ptree_html" in keys and "circuit_b" in keys and "xlsx" not in keys and "pdf" not in keys
-    assert all(not artifact["name"].endswith((".pdf", ".xlsx")) for artifact in result["artifacts"])
+    # 2026-12-02 engine: the only workbook of a single board is its control-signal table; no PDF without a schematic.
+    assert [artifact["name"] for artifact in result["artifacts"] if artifact["name"].endswith((".pdf", ".xlsx"))] == ["ctrl_pull_SOLO.xlsx"]
+    assert result["ctrlPull"]["single"] is True and result["ctrlPull"]["tables"]["warn"] == []
     assert temp_dirs() == before
     assert post(client, "single", {"b": [{"path": "../bad.dat", "part": "bad"}]}, [("bad", ("bad", b"x"))]).status_code == 400
     assert post(client, "single", {}, headers={}).status_code == 401

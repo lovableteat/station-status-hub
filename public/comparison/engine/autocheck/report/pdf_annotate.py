@@ -464,7 +464,10 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
     def header():
         nonlocal y
         c.setFont(font, 13)
-        c.drawString(14, H - 30, f"AutoCheck findings on schematic {b_label} (vs {a_label}): {len(rows)} items"
+        # a_label "" = single-board run (cli.write_single, 2026-12-02): no partner revision to name
+        c.drawString(14, H - 30, f"AutoCheck findings on schematic {b_label} (single board): {len(rows)} items"
+                     if not a_label else
+                     f"AutoCheck findings on schematic {b_label} (vs {a_label}): {len(rows)} items"
                      if side == "B" else
                      f"AutoCheck findings of {b_label} (vs {a_label}) boxed on the {a_label} schematic: {len(rows)} items")
         c.setFont(font, 7.5)
@@ -685,8 +688,9 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
         fit = (Fit.fit_rectangle(*v) if v and len(v) == 4 else
                Fit.xyz(left=v[0], top=v[1], zoom=zoom) if v else Fit.fit())
         writer.add_annotation(page_number=ipage, annotation=Link(rect=rect, target_page_index=tgt, fit=fit))
-    writer.add_metadata({"/Title": f"AutoCheck {a_label} -> {b_label} annotated schematic"
-                         + ("" if side == "B" else f" ({own} drawing)"), "/Producer": "AutoCheck"})
+    title = (f"AutoCheck {b_label} annotated schematic (single board)" if not a_label else
+             f"AutoCheck {a_label} -> {b_label} annotated schematic" + ("" if side == "B" else f" ({own} drawing)"))
+    writer.add_metadata({"/Title": title, "/Producer": "AutoCheck"})
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     with open(out_pdf, "wb") as fh:
         writer.write(fh)

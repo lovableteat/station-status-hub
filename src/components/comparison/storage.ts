@@ -54,6 +54,18 @@ function records(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.length <= MAX_ROWS && value.every(jsonRecord);
 }
 
+/** 2026-12-02 engine: the four control-signal tables are rows of text / numbers under the desktop tool's column names. */
+function controlSignals(value: unknown): boolean {
+  if (!jsonRecord(value) || !keys(value, ["label", "generated", "single", "summary", "coverage", "intro", "limits", "listTokens", "tables", "hasPdf", "annotated"])) return false;
+  if (!text(value.label, true, 120) || !text(value.generated, false, 80) || typeof value.single !== "boolean" || typeof value.hasPdf !== "boolean") return false;
+  if (!text(value.summary, false, 4000) || !text(value.intro, false, 4000) || !strings(value.limits) || !strings(value.listTokens)) return false;
+  if (!record(value.coverage) || !record(value.annotated) || !Object.values(value.annotated).every(count => typeof count === "number")) return false;
+  const tables = value.tables;
+  if (!record(tables) || !keys(tables, ["warn", "unknown", "gpio", "all"])) return false;
+  return Object.values(tables).every(rows => Array.isArray(rows) && rows.length <= MAX_ROWS
+    && rows.every(row => record(row) && Object.values(row).every(cell => typeof cell === "number" || text(cell, false, 20000))));
+}
+
 export function parseSessionSnapshot(value: unknown): ComparisonSession {
   function require(condition: unknown, detail: string): asserts condition {
     if (!condition) throw new Error(`工作階段資料無效：${detail}`);
@@ -63,7 +75,9 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 120) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames"]), "比對結果結構");
+  require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
+  require(result.ctrlPull === undefined || controlSignals(result.ctrlPull), "控制訊號 PU／PD 資料");
   require(result.mode === undefined || result.mode === "single" || result.mode === "compare", "工作模式");
   require(result.bomCheck === undefined || jsonRecord(result.bomCheck), "BOM 一致性檢查");
   require(result.rootcause === undefined || jsonRecord(result.rootcause), "根因摘要");

@@ -87,6 +87,9 @@ class NetGraph:
         self.res_px = set(nr.get("resistor_prefixes", ["R", "RS"]))
         self.ic_px = set(nr.get("ic_prefixes", ["U"]))
         self.off_px = set(nr.get("offboard_prefixes", ["J", "CN"]))
+        # connector RefDes the letter prefix cannot catch (J_PICPW1 -> _prefix 'J_PICPW'), 2026-12-02 spec v2 §11-1
+        rx = nr.get("offboard_refdes_regex") or ""
+        self.off_rx = re.compile(rx) if rx else None
         self.gnd_re = re.compile(cfg["ground"]["regex"])
         self.volts, _ = resolve_voltages(d, cfg, rail_map or {})
         self.pin_roles = {k: self.roles.of(d, k) for k in d.pin_net}
@@ -212,9 +215,13 @@ class NetGraph:
         return [k for k in node.pins if _prefix(k[0]) in self.ic_px and present(self.d, k[0], self.cfg)
                 and (role is None or role in self.pin_roles.get(k, ()))]
 
+    def is_offboard(self, refdes: str) -> bool:
+        """Connector: RefDes prefix in netrules.offboard_prefixes or full match of netrules.offboard_refdes_regex."""
+        return _prefix(refdes) in self.off_px or bool(self.off_rx and self.off_rx.fullmatch(refdes))
+
     def offboard(self, node: Node) -> list:
         # a connector symbol means the net leaves the board, built or not (gold fingers are never in the BOM)
-        return [k for k in node.pins if _prefix(k[0]) in self.off_px]
+        return [k for k in node.pins if self.is_offboard(k[0])]
 
     def supplies_of(self, refdes: str) -> list[str]:
         return sorted({self.d.pin_net[k] for k in self.d.pins_of(refdes) if "supply" in self.pin_roles.get(k, ())})
@@ -239,7 +246,7 @@ class NetGraph:
         nets = set(node.nets) | set(self.hop_nets(node))
         pins = [k for n in sorted(nets) for k in self.d.nets.get(n, [])]
         return [k for k in pins if k not in drv and _prefix(k[0]) not in passive
-                and (present(self.d, k[0], self.cfg) or _prefix(k[0]) in self.off_px)]
+                and (present(self.d, k[0], self.cfg) or self.is_offboard(k[0]))]
 
     # ---- DC level: open-drain drivers released, IC inputs high-Z, caps open
     def dc(self) -> dict[str, "DC"]:
@@ -543,7 +550,7 @@ def rule_open_drain(g: NetGraph) -> list[Finding]:
         lvl = info.level
         far = sorted(set(info.comp) - set(node.nets)) if info.status == "floating" else []
         off = g.offboard(node)
-        far_off = sorted({k[0] for n in far for k in d.nets.get(n, []) if _prefix(k[0]) in g.off_px}, key=natkey)
+        far_off = sorted({k[0] for n in far for k in d.nets.get(n, []) if g.is_offboard(k[0])}, key=natkey)
         common = dict(nets=nets, refdes=refs + [p.r for p in dnp])
         if lvl is not None and lvl >= vhigh:
             pass             # pulled high by known rails (possibly through series R, possibly next to unknown rails)
@@ -1009,6 +1016,294 @@ def rule_fet_gate_level(g: NetGraph) -> list[Finding]:
     return out
 
 
+# ------------------------------------------------------------------ 乙 CTRL_PULL (2026-12-02, spec v2 §3-§6, §11 first)
+CTRL_TOKENS = ["PRSNT", "PRESENT", "RESET", "RST", "PERST", "ALERT", "EN", "ENABLE", "INT", "IRQ", "PG", "PGOOD",
+               "PWRGD", "PWRGOOD", "PWROK", "DET", "WAKE", "FAULT"]
+CTRL_OD_RULES = ("OD_NO_PULLUP", "OD_PULLUP_OFFBOARD", "OD_PULLUP_UNKNOWN")
+CTRL_CLASSES = ("PU", "PD", "DIVIDER", "NONE", "無法判定")
+CTRL_LIST_MAX = 10          # pull resistors printed per row (the rest counted)
+
+
+def ctrl_name_rx(tokens: list[str]):
+    """(hit, near_end, near_n) of spec v2 §3, case-insensitive. hit: (?:^|[_-/])(TOKEN)\\d*[NBL]?(?=[_-/#]|$);
+    near_end: a '_ - / #' field ENDING in a token of >= 3 letters with a prefix glued on (SMBALERT, PLTRST);
+    near_n: a field that is n + token (nPRSNT)."""
+    def alt(ts):
+        return "|".join(re.escape(t) for t in sorted({t.upper() for t in ts}, key=lambda t: (-len(t), t)))
+    hit = re.compile(rf"(?:^|[_\-/])({alt(tokens)})\d*[NBL]?(?=[_\-/#]|$)", re.I)
+    long = [t for t in tokens if len(t) >= 3]
+    near_end = re.compile(rf"({alt(long)})\d*[NBL]?$", re.I) if long else None
+    near_n = re.compile(rf"n({alt(tokens)})\d*[NBL]?", re.I)
+    return hit, near_end, near_n
+
+
+def ctrl_near_miss(net: str, hit, near_end, near_n) -> bool:
+    """Not a hit, but one field ends in a long token (SMBALERT_N) or is n + token (nPRSNT): listed under the table."""
+    if hit.search(net):
+        return False
+    for seg in re.split(r"[_\-/#]+", net):
+        m = near_end.search(seg) if near_end else None
+        if (m and len(seg) > len(m.group(0))) or near_n.fullmatch(seg):
+            return True
+    return False
+
+
+def rule_ctrl_pull(g: NetGraph, prior: list[Finding]) -> list[Finding]:
+    """乙: one table row per node whose net name looks like a control signal (PRSNT / EN / RST / PG / ALERT ...),
+    PU / PD / DIVIDER / NONE / 無法判定 from the DC solution of its built resistor network (dc(): IC pins high-Z).
+    NONE -> N1 a connector pin in the network (WARN) / N2 no connector, a receiver pin (INFO) / N3 table only; one
+    CTRL_PULL_NONE per resistor network, none where an OD rule of `prior` (same graph) already reported the network.
+    Never raises: an error is kept in g.ctrl_pull_error and costs this rule only. Rows -> g.ctrl_pull_rows, counts ->
+    g.ctrl_pull_stats."""
+    g.ctrl_pull_rows, g.ctrl_pull_stats, g.ctrl_pull_error = [], {}, ""
+    g.ctrl_pull_list_rows = []      # GPIO-named nodes outside the control table (list only, 2026-12-02 owner)
+    try:
+        rows, stats, out = _ctrl_pull(g, prior)
+    except Exception as e:  # noqa: BLE001
+        g.ctrl_pull_error = f"{type(e).__name__}: {e}"
+        return []
+    g.ctrl_pull_rows, g.ctrl_pull_stats = rows, stats
+    return out
+
+
+def _ctrl_pull(g: NetGraph, prior: list[Finding]):
+    d, cfg = g.d, g.cfg
+    nr = cfg.get("netrules", {}) or {}
+    cp = nr.get("ctrl_pull", {}) or {}
+    hit_rx, near_end, near_n = ctrl_name_rx(cp.get("tokens") or CTRL_TOKENS)
+    list_tokens = cp.get("list_tokens") or []      # e.g. GPIO: same row, never a finding, never in the counts
+    list_rx = ctrl_name_rx(list_tokens)[0] if list_tokens else None
+    out_roles = set(cp.get("output_roles", ["open_drain", "open_drain_maybe", "reg_pg"]) or [])
+    skip_px = {p.upper() for p in cp.get("receiver_skip_prefixes", ["D", "DS", "LED"]) or []}
+    unsup_px = {p.upper() for p in cp.get("unsupported_prefixes", ["D", "RN", "PR", "L"]) or []} - g.res_px
+    unmod_px = {p.upper() for p in cp.get("unmodeled_resistor_prefixes", ["RN", "PR"]) or []} - g.res_px
+    sev = {"N1": "WARN", "N2": "INFO", **(cp.get("severity") or {})}
+    fet_px = {p.upper() for p in nr.get("fet_prefixes", ["Q", "PQ"]) or []}
+    active_px = {p.upper() for p in (cfg.get("parts", {}) or {}).get("active_prefixes", []) or []}
+    nc = re.compile(cfg["drc"]["intentional_nc_net_regex"], re.I)
+    _built: dict[str, bool] = {}
+
+    def built(r: str) -> bool:
+        if r not in _built:
+            _built[r] = present(d, r, cfg)
+        return _built[r]
+
+    def pk(k):
+        return natkey(k[0]), natkey(k[1])
+
+    def pins_txt(keys) -> str:
+        return ", ".join(g.pin_txt(k) for k in keys)
+
+    def is_recv(k) -> bool:
+        px = _prefix(k[0])
+        if not built(k[0]) or g.is_offboard(k[0]) or px in skip_px:
+            return False
+        roles = g.pin_roles.get(k, set())
+        if roles & out_roles:
+            return False
+        if px in fet_px:
+            return "fet_gate" in roles
+        return px in g.ic_px or px in active_px
+
+    redge = defaultdict(list)                  # net -> [(r, other net)] over built resistive parts
+    for r, a, b, _ in g.res_edges:
+        redge[a].append((r, b))
+        redge[b].append((r, a))
+    prior_on = defaultdict(list)               # id(node) -> earlier netrule findings keyed on that node
+    for f in prior:
+        nd = g.node_of.get(f.nets[0]) if f.nets else None
+        if nd is not None:
+            prior_on[id(nd)].append(f)
+
+    items, litems = [], []
+    for node in g.nodes:
+        hits = [n for n in node.nets if hit_rx.search(n)]
+        if hits and not all(nc.search(n) for n in node.nets):
+            items.append((_key_net(g, node), node, hits, False))
+        elif list_rx and not all(nc.search(n) for n in node.nets):
+            lh = [n for n in node.nets if list_rx.search(n)]
+            if lh:
+                litems.append((_key_net(g, node), node, lh, True))
+    items.sort(key=lambda t: t[0])
+    litems.sort(key=lambda t: t[0])
+
+    work = []
+    for kn, node, hits, list_only in items + litems:
+        info = g.node_dc(node)
+        comp = sorted(set(info.comp) | set(node.nets))
+        comp_set = set(comp)
+        comp_parts = sorted({k[0] for n in comp for k in d.nets.get(n, [])}, key=natkey)
+        unread = [r for r in comp_parts if _prefix(r) in g.res_px and built(r) and g._two_nets(r)
+                  and not is_tie(d, r, cfg) and g.res_ohm(r) is None]
+        unmod = [r for r in comp_parts if _prefix(r) in unmod_px and built(r)]
+        notes = []
+        if info.status == "floating":
+            cls, cls_note = ("無法判定", "") if (unread or unmod) else ("NONE", "")
+        else:
+            vs = [g.voltage(x) for x in info.rails]
+            gnd, up = any(v == 0 for v in vs), any(v for v in vs)
+            if info.status == "solved":
+                cls, cls_note = ("DIVIDER" if gnd and up else "PD" if gnd else "PU"), ""
+            elif gnd:
+                cls, cls_note = "DIVIDER", "電位未知"
+            else:
+                cls, cls_note = "PU", ("" if up else "電壓未知")
+            if info.unknown:
+                notes.append(f"電壓未知 rail：{', '.join(info.unknown)}")
+        if cls_note:
+            level = cls_note
+        elif cls in ("PU", "PD", "DIVIDER") and info.level is not None:
+            level = f"{info.level:.2f} V"
+        else:
+            level = ""
+        ups, downs = [], []
+        for x in comp:
+            for r, y in redge.get(x, []):
+                if y not in comp_set and g.is_rail(y):
+                    v = g.voltage(y)
+                    t = (f"{r} {d.value(r)} -> {y}" + ("" if v is None else f" ({v:g}V)")
+                         + ("" if x in node.nets else f" (經 {x})"))
+                    (downs if v == 0 else ups).append(t)
+        dnp = g.pull_ups(node, built=False) + g.pull_downs(node, built=False)
+        scope = comp if cls in ("NONE", "無法判定") else node.nets
+        pins = sorted({k for n in scope for k in d.nets.get(n, [])}, key=pk)
+        conn = [k for k in pins if g.is_offboard(k[0])]
+        ics = [k for k in pins if _prefix(k[0]) in g.ic_px and built(k[0])]
+        gates = [k for k in pins if _prefix(k[0]) in fet_px and built(k[0]) and "fet_gate" in g.pin_roles.get(k, ())]
+        recv = [k for k in pins if is_recv(k)]
+        outs = [k for k in pins if built(k[0]) and not g.is_offboard(k[0]) and g.pin_roles.get(k, set()) & out_roles]
+        grade = ("N1" if conn else "N2" if recv else "N3") if cls == "NONE" else ""
+        unsup = sorted({r for r in comp_parts if built(r) and _prefix(r) in unsup_px and not is_tie(d, r, cfg)}
+                       | {k[0] for n in comp for k in d.nets.get(n, []) if _prefix(k[0]) in fet_px and built(k[0])
+                          and g.pin_roles.get(k, set()) & {"fet_source", "fet_drain"}}, key=natkey)
+        if unsup:
+            notes.append(f"含未支援零件 {', '.join(unsup)}，分類僅供參考")
+        if unread:
+            notes.append(f"阻值讀不懂：{', '.join(f'{r} {d.value(r)}' for r in unread)}")
+        if unmod:
+            notes.append(f"電阻陣列 / 未建模電阻：{', '.join(unmod)}")
+        far = sorted(comp_set - set(node.nets))
+        if info.status == "floating" and far:
+            notes.append(f"電阻另一端非 rail：{', '.join(far)}")
+        if cls == "NONE" and dnp:
+            notes.append(f"線路有畫 {', '.join(p.r for p in dnp)} 但未上件")
+        first = next((k[0] for k in ics + gates + conn + pins), "")
+        page = d.page_of(first) if first else None
+        work.append(dict(kn=kn, node=node, hits=hits, comp=tuple(comp), cls=cls, grade=grade, notes=notes,
+                         list_only=list_only,
+                         conn=conn, recv=recv, ics=ics, gates=gates, outs=outs, dnp=dnp, row=dict(
+                             key_net=kn, hit_nets=", ".join(hits), cls=cls, cls_note=cls_note, grade=grade,
+                             severity="", finding="", level=level,
+                             pull_up="; ".join(_cap(ups)), pull_down="; ".join(_cap(downs)),
+                             dnp_pulls="; ".join(p.text(d) for p in dnp), ic_pins=pins_txt(ics),
+                             fet_gates=pins_txt(gates), connectors=pins_txt(conn), receivers=pins_txt(recv),
+                             outputs=pins_txt(outs), notes="", other_rules="; ".join(
+                                 dict.fromkeys(f.key for f in prior_on.get(id(node), []))),
+                             nets=", ".join(node.nets) + (f" (via {', '.join(node.links)})" if node.links else ""),
+                             page=page, page_title=d.page_title(page) if page else "")))
+
+    lwork = [w for w in work if w["list_only"]]
+    work = [w for w in work if not w["list_only"]]
+    for w in lwork:
+        w["row"]["notes"] = "；".join(w["notes"])
+    g.ctrl_pull_list_rows = [w["row"] for w in lwork]
+    out: list[Finding] = []
+    groups: dict[tuple, list[dict]] = {}
+    for w in work:
+        if w["cls"] == "NONE":
+            groups.setdefault(w["comp"], []).append(w)
+    for comp, ws in groups.items():
+        nodes_in = {id(g.node_of[n]) for n in comp if n in g.node_of}
+        od = sorted({f.key for nd in nodes_in for f in prior_on.get(nd, []) if f.rule in CTRL_OD_RULES})
+        if od:
+            for w in ws:
+                w["notes"].append(f"已由 {', '.join(od)} 報告，只進表")
+            continue
+        w0 = ws[0]
+        if w0["grade"] not in ("N1", "N2"):
+            continue
+        f = _ctrl_finding(g, w0, sev.get(w0["grade"], "INFO"))
+        out.append(f)
+        w0["row"].update(severity=f.severity, finding=f.key)
+        for w in ws[1:]:
+            w["notes"].append(f"同一電阻網路，已由 {f.key} 報告")
+    rows = []
+    for w in work:
+        w["row"]["notes"] = "；".join(w["notes"])
+        rows.append(w["row"])
+
+    conn_px = defaultdict(int)
+    for r in d.parts:
+        if g.is_offboard(r):
+            conn_px[_prefix(r) if _prefix(r) in g.off_px else f"{_prefix(r)} (regex)"] += 1
+    rail_hits = []
+    for n in sorted(x for x in d.nets if hit_rx.search(x) and g.is_rail(x) and not g.gnd_re.fullmatch(x)):
+        v = g.voltage(n)
+        rail_hits.append(f"{n} ({v:g}V)" if v is not None else f"{n} (IC 電源腳)")
+    stats = {"hit_nodes": len(rows), **{c: sum(1 for r in rows if r["cls"] == c) for c in CTRL_CLASSES},
+             **{n: sum(1 for r in rows if r["grade"] == n) for n in ("N1", "N2", "N3")},
+             "findings": len(out), "warn": sum(1 for f in out if f.severity == "WARN"),
+             "info": sum(1 for f in out if f.severity == "INFO"),
+             "table_only": sum(1 for r in rows if r["grade"] in ("N1", "N2") and not r["finding"]),
+             "connectors": dict(sorted(conn_px.items())),
+             "near_miss": sorted(n for n in d.nets if not g.is_rail(n) and not nc.search(n)
+                                 and ctrl_near_miss(n, hit_rx, near_end, near_n)),
+             "rail_hits": rail_hits}
+    return rows, stats, out
+
+
+def ctrl_pull_summary(st: dict) -> str:
+    """One line of 乙 counts (CLI summary, Excel sheet header). Big5-safe characters only (cp950 consoles)."""
+    conn = ", ".join(f"{k} x{v}" for k, v in (st.get("connectors") or {}).items()) or "none"
+    return (f"CTRL_PULL 控制訊號 PU/PD: {st.get('hit_nodes', 0)} nodes | PU {st.get('PU', 0)} / PD {st.get('PD', 0)} / "
+            f"DIVIDER {st.get('DIVIDER', 0)} / NONE {st.get('NONE', 0)} (N1 {st.get('N1', 0)} / N2 {st.get('N2', 0)} / "
+            f"N3 {st.get('N3', 0)}) / 無法判定 {st.get('無法判定', 0)} | CTRL_PULL_NONE WARN {st.get('warn', 0)} / "
+            f"INFO {st.get('info', 0)}, table only {st.get('table_only', 0)} | connectors {conn}")
+
+
+def ctrl_confirm_text(dnp_pulls: str, connectors: str) -> str:
+    """What the reviewer has to confirm on an N1 row (owner + GPT review 2026-12-02): neutral, the tool cannot see the
+    mating board, a module's internal pull or the power state. A drawn but unstuffed pull is named first."""
+    head = f"本板有畫上下拉但未上件 ({dnp_pulls})，請確認是否應上件。" if dnp_pulls else ""
+    return (f"{head}本板未偵測到上件的上下拉電阻，訊號經 {connectors or 'connector'} 出板。請確認對接端或 IC / 模組內部"
+            "是否提供上下拉，以及在相關電源狀態下是否有效。")
+
+
+def _cap(xs: list[str]) -> list[str]:
+    return xs if len(xs) <= CTRL_LIST_MAX else xs[:CTRL_LIST_MAX] + [f"... 共 {len(xs)} 顆"]
+
+
+def _ctrl_finding(g: NetGraph, w: dict, severity: str) -> Finding:
+    d, node, kn, grade = g.d, w["node"], w["kn"], w["grade"]
+    conn, recv, ics, gates, outs, dnp = w["conn"], w["recv"], w["ics"], w["gates"], w["outs"], w["dnp"]
+
+    def short(keys, n=3):
+        return ", ".join(f"{r}.{p}" for r, p in keys[:n]) + (" ..." if len(keys) > n else "")
+    if grade == "N1":
+        title = f"控制訊號 {kn}：本板沒有上下拉，經 {short(conn)} 出板"
+        why = ctrl_confirm_text("; ".join(p.text(d) for p in dnp), short(conn))
+    else:
+        title = f"控制訊號 {kn}：板內沒有上下拉，接收端 {short(recv)}"
+        why = "板內無實體上下拉，請確認驅動端為 push-pull。"
+    lines = [why, f"命中名稱：{', '.join(w['hits'])}"]
+    if conn:
+        lines.append(f"connector 腳：{', '.join(g.pin_txt(k) for k in conn)}")
+    if recv:
+        lines.append(f"接收端：{', '.join(g.pin_txt(k) for k in recv)}")
+    if outs:
+        lines.append(f"輸出腳 (不算接收端)：{', '.join(g.pin_txt(k) for k in outs)}")
+    if dnp:
+        lines.append(f"有畫未上件的上下拉：{'; '.join(p.text(d) for p in dnp)}")
+    lines += w["notes"]
+    lines.append(f"nets in node: {', '.join(node.nets)}" + (f" (via {', '.join(node.links)})" if node.links else ""))
+    keys = sorted(set(conn) | set(recv) | set(ics) | set(gates), key=lambda k: (natkey(k[0]), natkey(k[1])))
+    parts = sorted({k[0] for k in ics + gates + recv if not g.is_offboard(k[0])}, key=natkey)
+    refs = list(dict.fromkeys(parts + sorted({k[0] for k in conn}, key=natkey) + [p.r for p in dnp]))
+    return _f(d, rule="CTRL_PULL_NONE", severity=severity, title=title, detail="\n".join(lines), refdes=refs,
+              nets=_nets(node, kn), pins=_pins_of(g, node, keys, dnp), key=f"CTRL_PULL_NONE|{kn}",
+              evidence={"grade": grade})
+
+
 def netrules(d: Design, cfg: dict, rail_map: dict | None = None, domains: dict | None = None,
              graph: NetGraph | None = None) -> list[Finding]:
     g = graph or NetGraph(d, cfg, rail_map)
@@ -1026,4 +1321,6 @@ def netrules(d: Design, cfg: dict, rail_map: dict | None = None, domains: dict |
         out += rule_pullup_double(g, domains or {})
     if "FET_GATE_LEVEL" in en:
         out += rule_fet_gate_level(g)
+    if "CTRL_PULL" in en:                  # last: sees the OD findings of this graph (乙, 2026-12-02)
+        out += rule_ctrl_pull(g, out)
     return out

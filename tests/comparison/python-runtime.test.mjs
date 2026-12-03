@@ -144,8 +144,9 @@ test('Public engine manifest includes only original Python source and safe confi
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
   assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.origin, 'User-provided AutoCheck.7z');
-  assert.equal(manifest.revision, '2026-11-04');
-  assert.equal(manifest.files.length, 52);
+  assert.equal(manifest.revision, '2026-12-02');
+  assert.equal(manifest.files.length, 53);
+  assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
   for (const { path, sha256 } of manifest.files) {
     assert.match(path, /^(autocheck\/.+\.py|config\/(default|i2c_devices|i2c_devices_user|power_parts)\.yaml)$/);
     const bytes = await readFile(new URL(`engine/${path}`, publicRoot));
@@ -154,6 +155,10 @@ test('Public engine manifest includes only original Python source and safe confi
   }
   const userYaml = await readFile(new URL('engine/config/i2c_devices_user.yaml', publicRoot), 'utf8');
   assert.match(userYaml, /devices: \[\]/);
+  // The repository is public: the archive's three comment lines naming a colleague are published without the name.
+  const defaults = await readFile(new URL('engine/config/default.yaml', publicRoot), 'utf8');
+  assert.equal(defaults.split("another team's TFB boards").length - 1, 2);
+  assert.equal(defaults.split('a PDB_INT board').length - 1, 1);
 });
 
 test('Original AutoCheck runs through worker and exports actual PDF/Excel/library/datasheet results', {
@@ -238,7 +243,80 @@ c.save()
   assert.equal(single.result.findings.length, 0);
   assert.ok(single.result.i2cMap.buses.length);
   assert.ok(single.result.artifacts.some(artifact => artifact.key === 'ptree_html'));
-  assert.ok(!single.result.artifacts.some(artifact => /pdf|xlsx/.test(artifact.mime)));
+  // 2026-12-02 engine: a single board also gets its control-signal table; without a schematic PDF there is no annotated one.
+  assert.ok(single.result.artifacts.some(artifact => artifact.key === 'ctrl_pull' && /\.xlsx$/.test(artifact.name)));
+  assert.ok(!single.result.artifacts.some(artifact => artifact.mime === 'application/pdf'));
+  assert.equal(single.result.ctrlPull.single, true);
+  assert.equal(single.result.ctrlPull.tables.warn.length, 0, 'this fixture has no control-looking net');
+  assert.equal(run.result.ctrlPull.single, false);
+  assert.equal(run.result.ruleNames.MLCC_DERATING.length > 0, true, 'rows carry the Chinese rule names of the desktop tool');
+  assert.ok(run.result.rows.every(row => typeof run.result.ruleNames[row.rule] === 'string'));
+
+  // Control signals (invented board): one leaves through a connector with only a drawn, not fitted pull-up; one stays
+  // on the board; one has a built pull-up; one is GPIO-named. "=1+1" is a net name that must stay text in the workbook.
+  const controlParts = {
+    C1: ['C_TX_C0402', '1uF 6.3V', [['1', 'P3V3'], ['2', 'GND']]],
+    U1: ['MCU8', 'MCU8', [['VDD', 'P3V3'], ['GND', 'GND'], ['PRSNT', 'SLOT_PRSNT_N'], ['EN', 'FAN_EN'], ['IO5', 'BMC_GPIO5'], ['RST', 'CARD_RST_N'], ['ALT', '=1+1_ALERT_N']]],
+    U2: ['FANDRV', 'FANDRV', [['VDD', 'P3V3'], ['GND', 'GND'], ['EN', 'FAN_EN'], ['RST', 'CARD_RST_N']]],
+    J1: ['CONN4', 'CONN4', [['1', 'SLOT_PRSNT_N'], ['2', 'GND'], ['3', 'BMC_GPIO5'], ['4', '=1+1_ALERT_N']]],
+    R3: ['RES3', '10Kohm', [['1', 'FAN_EN'], ['2', 'P3V3']]],
+    R4: ['RES4', '10Kohm', [['1', 'SLOT_PRSNT_N'], ['2', 'P3V3']]],
+  };
+  function controlKit(label) {
+    const nets = new Map();
+    const chips = [];
+    const prts = [];
+    for (const [ref, [primitive, value, pins]] of Object.entries(controlParts)) {
+      chips.push(`primitive '${primitive}';\npin\n${pins.map(([name], i) => `  '${name}':\n    PIN_NUMBER='(${i + 1})';`).join('\n')}\nend_pin;\nbody\nVALUE='${value}';\nend_body;\nend_primitive;`);
+      prts.push(`PART_NAME\n${ref} '${primitive}':;\nP_PATH=':page1_POWER';`);
+      pins.forEach(([name, net], i) => nets.set(net, [...(nets.get(net) || []), `NODE_NAME ${ref} ${i + 1}\n\n '${name}':;`]));
+    }
+    // R4 is drawn but not in the BOM: not fitted.
+    const bom = 'Part Number,Description,Spec,Qty,Reference\n' + Object.entries(controlParts).filter(([ref]) => ref !== 'R4').map(([ref, [, value]]) => `PN_${ref},${ref === 'C1' ? 'MLCC ' : ''}${value},${value},1,${ref}`).join('\n');
+    return [file(`${label}/pstchip.dat`, chips.join('\n')), file(`${label}/pstxprt.dat`, prts.join('\n')),
+      file(`${label}/pstxnet.dat`, [...nets].map(([net, nodes]) => `NET_NAME\n'${net}'\n${nodes.join('\n')}`).join('\n')), file(`${label}/bom.csv`, bom)];
+  }
+  await python.runPythonAsync(`
+make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8'),('U2','FANDRV'),('J1','CONN4'),('R3','10Kohm'),('R4','10Kohm'),('C1','1uF 6.3V')]},
+                    nets=['SLOT_PRSNT_N', 'FAN_EN', 'BMC_GPIO5', 'CARD_RST_N', 'P3V3', 'GND'])
+`);
+  const controlPdf = { path: 'MB/schematic.pdf', bytes: python.FS.readFile('/fixture/control.pdf').slice().buffer };
+  const board = await bridge.dispatch('single', { a: [], b: [...controlKit('MB'), controlPdf], bLabel: 'MB', options: {} });
+  assert.equal(board.type, 'result', board.message);
+  const control = board.result.ctrlPull;
+  assert.equal(control.label, 'MB');
+  assert.equal(control.coverage.hit_nodes, 4);
+  assert.deepEqual(control.tables.warn.map(row => row.Net).sort(), ['=1+1_ALERT_N', 'SLOT_PRSNT_N']);
+  const waiting = control.tables.warn.find(row => row.Net === 'SLOT_PRSNT_N');
+  assert.match(waiting['本板上下拉'], /^有畫未上件：R4 /);
+  assert.match(waiting['出板位置'], /^J1\.1/);
+  assert.match(waiting['請確認'], /請確認對接端或 IC \/ 模組內部是否提供上下拉/);
+  assert.equal(waiting._key, 'CTRL_PULL_NONE|SLOT_PRSNT_N');
+  assert.equal(waiting._status, '單板');
+  assert.match(waiting['#'], /^#\d+$/, 'the row carries the number printed beside its box on the annotated schematic');
+  assert.deepEqual(control.tables.all.map(row => [row.Net, row['狀態'], row['分級']]).sort(), [
+    ['=1+1_ALERT_N', 'NONE', 'N1'], ['CARD_RST_N', 'NONE', 'N2'], ['FAN_EN', 'PU', ''], ['SLOT_PRSNT_N', 'NONE', 'N1']]);
+  assert.deepEqual(control.tables.gpio.map(row => row.Net), ['BMC_GPIO5'], 'GPIO-named nets are listed, never a finding');
+  assert.equal(control.tables.unknown.length, 0);
+  assert.ok(control.limits.length >= 5 && control.intro.includes('待確認'));
+  assert.equal(control.annotated.rows, 2);
+  const boardArtifacts = new Map(board.result.artifacts.map(artifact => [artifact.key, artifact]));
+  assert.equal(new Set(board.result.artifacts.map(artifact => artifact.key)).size, board.result.artifacts.length, 'single-board artifact keys are unique');
+  assert.equal(Buffer.from(boardArtifacts.get('schematic').bytes).subarray(0, 4).toString(), '%PDF');
+  assert.match(boardArtifacts.get('schematic').name, /^ctrl_pull_MB_schematic\.pdf$/);
+  const boardSidecar = JSON.parse(new TextDecoder().decode(boardArtifacts.get('annotations').bytes));
+  assert.ok(boardSidecar.rows['CTRL_PULL_NONE|SLOT_PRSNT_N'].pdf_page > 0);
+  python.FS.writeFile('/fixture/control.xlsx', new Uint8Array(boardArtifacts.get('ctrl_pull').bytes));
+  assert.equal(python.runPython(`from openpyxl import load_workbook\nw=load_workbook('/fixture/control.xlsx')\nassert [s.title for s in w] == ['控制訊號 PU_PD (MB)', 'WARN 清單 (MB)']\nassert any(c.value == '=1+1_ALERT_N' for s in w for row in s for c in row)\nassert all(c.data_type != 'f' and c.hyperlink is None for s in w for row in s for c in row)\nTrue`), true);
+  const controlRun = await bridge.dispatch('run', { a: controlKit('EVT'), b: [...controlKit('DVT'), { ...controlPdf, path: 'DVT/schematic.pdf' }], aLabel: 'EVT', bLabel: 'DVT', options: {} });
+  assert.equal(controlRun.type, 'result', controlRun.message);
+  assert.equal(controlRun.result.ctrlPull.single, false);
+  assert.equal(controlRun.result.ctrlPull.tables.warn.find(row => row.Net === 'SLOT_PRSNT_N')._status, 'EXISTING');
+  assert.ok(controlRun.result.rows.some(row => row.key === 'CTRL_PULL_NONE|SLOT_PRSNT_N' && row.severity === 'WARN'), 'the waiting row is also a review row');
+  assert.equal(controlRun.result.ruleNames.CTRL_PULL_NONE, '控制訊號沒有上下拉');
+  assert.deepEqual(controlRun.result.ctrlPull.tables.gpio, [], 'the full GPIO list is a single-board output');
+  python.FS.writeFile('/fixture/control-run.xlsx', new Uint8Array(controlRun.result.artifacts.find(artifact => artifact.key === 'xlsx').bytes));
+  assert.equal(python.runPython(`w=load_workbook('/fixture/control-run.xlsx')\nassert '控制訊號 PU_PD (DVT)' in w.sheetnames\nassert all(c.data_type != 'f' for row in w['控制訊號 PU_PD (DVT)'] for c in row)\nassert any(str(row[0].value).startswith('規則覆蓋率 CTRL_PULL') for row in w['統計'].iter_rows())\nassert any(c.data_type == 'f' for row in w['統計'] for c in row)\nTrue`), true);
   assert.ok(single.result.inputIssues.some(([level]) => level === 'ERROR'), 'missing BOM is retained as an input issue, not silently treated as complete');
   assert.ok(run.result.rows.every(row => row.dest && row.key));
   // Keys are React keys and lookup keys on the page; the session store rejects duplicates (報表 Key 或檔名重複).

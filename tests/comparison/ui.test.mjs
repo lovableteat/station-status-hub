@@ -149,7 +149,7 @@ test("a failed job is explained and recorded; a prompt for missing input and a s
   assert.ok(start.indexOf("readRevision(inspectRevision(a.files)") < handed && start.indexOf("readOption(") < handed, "a file that is too large or cannot be read is still a prompt");
   assert.ok(handed < start.indexOf("runtimeRef.current.request<ComparisonResult>"), "once the engine has the files, a message is a failure");
   assert.ok(start.indexOf("jobFiles.current = [") < handed, "the record knows which files the engine was given");
-  assert.ok(start.includes('}, mode === "single" ? "單板畫圖" : "比對");'));
+  assert.ok(start.includes('}, mode === "single" ? "單板檢查" : "比對");'));
   for (const job of ['"匯出備份"', '"匯入備份"', '"下載 Excel 追蹤表"']) assert.ok(source.includes(`}, ${job});`), `${job} is a named job`);
   const report = source.slice(source.indexOf("const reportFailure = async"), source.indexOf("const stillCheckingInput"));
   assert.ok(report.indexOf("queueFailureRecord(store, record)") < report.indexOf("flushFailures(accountId)"), "kept on this computer before it is sent");

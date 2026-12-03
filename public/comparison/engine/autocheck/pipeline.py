@@ -11,7 +11,8 @@ from .checks.capv import cap_check
 from .checks.diff import diff_designs
 from .checks.shortopen import short_open
 from .checks.drc import bom_checks, drc, tag_new
-from .checks.netrules import NetGraph, decouple_coverage, domain_rows, fet_coverage, load_rail_domain, netrules
+from .checks.netrules import (NetGraph, decouple_coverage, domain_rows, fet_coverage, load_rail_domain, netrules,
+                              rule_ctrl_pull, rule_open_drain)
 from .checks.i2c_map import i2c_map, load_declared, mark_changes
 from .checks.power_tree import power_tree
 from .config import load_config, load_rail_map
@@ -41,6 +42,7 @@ class Result:
     i2c_map: dict = field(default_factory=dict)         # I2C map on B (+ "declared" comparison rows)
     i2c_map_a: dict = field(default_factory=dict)       # same on A, only for the change column / colours
     coverage: dict = field(default_factory=dict)        # rule coverage on B, e.g. {"DECOUPLE": {...}} (0p11)
+    ctrl_pull: list[dict] = field(default_factory=list)  # 乙 CTRL_PULL table rows on B (netrules.rule_ctrl_pull, 2026-12-02)
     bom_check: dict = field(default_factory=dict)       # G0 per side: {"A": classify(), "B": classify()} (0p18)
     publish_url: str = ""                               # http URL of the annotated PDF (set by write_outputs)
     publish_url_a: str = ""                             # A-side annotated PDF url ("" = none; 2026-10-20 0p9)
@@ -95,6 +97,7 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     extra_warn: list[str] = [short_err] if short_err else []
     ptree, drows, ptree_a, ga, gb = {}, [], {}, None, None
     coverage: dict = {}
+    ctrl_rows: list[dict] = []
     # G0 BOM / netlist consistency (power tree v4.6 §G0, 2026-10-22): both sides classified (Excel sheet lists both),
     # findings on B tagged NEW / EXISTING against A like every single-design check
     g0: dict = {}
@@ -122,6 +125,13 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
             extra_warn.append(f"netlist rules on {a.label} failed, every {b.label} rule finding shown as NEW "
                               f"({type(e).__name__}: {e})")
         findings += tag_new(new_rules, old_rules)
+        if "CTRL_PULL" in set((cfg.get("netrules", {}) or {}).get("enabled", [])):
+            ctrl_rows, coverage["CTRL_PULL"] = ctrl_pull_out(gb, new_rules)
+            if getattr(gb, "ctrl_pull_error", ""):
+                extra_warn.append(f"control-signal PU / PD (CTRL_PULL) on {b.label} skipped ({gb.ctrl_pull_error})")
+            if getattr(ga, "ctrl_pull_error", ""):
+                extra_warn.append(f"control-signal PU / PD (CTRL_PULL) on {a.label} failed, every {b.label} "
+                                  f"CTRL_PULL_NONE shown as NEW ({ga.ctrl_pull_error})")
         drows = domain_rows(gb, doms)
         if "DECOUPLE" in set((cfg.get("netrules", {}) or {}).get("enabled", [])):
             coverage["DECOUPLE"] = decouple_coverage(gb)
@@ -179,7 +189,15 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     return Result(a=a, b=b, cfg=cfg, findings=sort_findings(findings), cap_rows=rows, rail_todo=todo,
                   warnings=wa + wb + extra_warn, power_tree=ptree, power_tree_a=ptree_a, rail_domain=drows,
                   i2c_map=i2cb, i2c_map_a=i2ca, coverage=coverage, bom_check=g0, input_issues=input_issues(a) + input_issues(b), overview=overview,
-                  folders=folders, files={"a": dict(a_files), "b": dict(b_files)})
+                  folders=folders, files={"a": dict(a_files), "b": dict(b_files)}, ctrl_pull=ctrl_rows)
+
+
+def ctrl_pull_out(g, findings: list[Finding], status: str = "") -> tuple[list[dict], dict]:
+    """乙 table rows + counts of one graph after netrules(): each row gets the status of its CTRL_PULL_NONE finding
+    (NEW / EXISTING after tag_new; `status` for every finding row in single-board mode)."""
+    st = {f.key: (status or f.status) for f in findings if f.rule == "CTRL_PULL_NONE"}
+    rows = [dict(r, status=st.get(r.get("finding", ""), "")) for r in (getattr(g, "ctrl_pull_rows", None) or [])]
+    return rows, dict(getattr(g, "ctrl_pull_stats", None) or {})
 
 
 @dataclass
@@ -193,6 +211,12 @@ class SingleResult:
     i2c_map: dict = field(default_factory=dict)
     bom_check: dict = field(default_factory=dict)       # G0 classify() of this design (0p18)
     input_issues: list[tuple[str, str]] = field(default_factory=list)
+    coverage: dict = field(default_factory=dict)        # {"CTRL_PULL": counts} (乙 2026-12-02)
+    ctrl_pull: list[dict] = field(default_factory=list)  # 乙 table rows; finding rows carry status 單板
+    ctrl_list: list[dict] = field(default_factory=list)  # GPIO-named nodes outside the table (list only, same columns)
+    files: dict = field(default_factory=dict)           # input paths by role (schematic PDF = key "pdf")
+    findings: list = field(default_factory=list)        # CTRL_PULL_NONE of this board, status 單板 (N1 -> annotated PDF)
+    annotate: dict = field(default_factory=dict)        # cli.write_single: annotate_pdf summary of the N1 schematic
     generated: str = field(default_factory=lambda: _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     tool_version: str = __version__
 
@@ -214,7 +238,7 @@ def run_single(files: dict[str, Path], label: str = "A", config: str | Path | No
     rmap = load_rail_map(rail_map)
     d, warn = build_design(label, files, cfg)
     resolve_bom_tokens(d, cfg)
-    res = SingleResult(design=d, cfg=cfg, warnings=list(warn), input_issues=input_issues(d))
+    res = SingleResult(design=d, cfg=cfg, warnings=list(warn), input_issues=input_issues(d), files=dict(files))
     g = None
     try:
         g = NetGraph(d, cfg, rmap)
@@ -228,6 +252,22 @@ def run_single(files: dict[str, Path], label: str = "A", config: str | Path | No
             bom_consistency.tag_power_tree(res.power_tree, res.bom_check, d)
     except Exception as e:  # noqa: BLE001
         res.warnings.append(f"BOM / netlist consistency (G0) skipped ({type(e).__name__}: {e})")
+    en = set((cfg.get("netrules", {}) or {}).get("enabled", []) or [])
+    if "CTRL_PULL" in en:
+        # 乙 (2026-12-02, spec v2 §6.2 option A): the table and CTRL_PULL_NONE of this board. The open-drain rule runs
+        # only so a node it already covers stays in the table only, as in a compare run; no other finding is output
+        try:
+            g = g or NetGraph(d, cfg, rmap)
+            fs = rule_ctrl_pull(g, rule_open_drain(g) if "OPEN_DRAIN" in en else [])
+            res.ctrl_pull, res.coverage["CTRL_PULL"] = ctrl_pull_out(g, fs, status="單板")
+            res.ctrl_list = list(getattr(g, "ctrl_pull_list_rows", None) or [])
+            res.findings = [f for f in fs if f.rule == "CTRL_PULL_NONE"]
+            for f in res.findings:
+                f.status = "單板"
+            if g.ctrl_pull_error:
+                res.warnings.append(f"control-signal PU / PD (CTRL_PULL) skipped ({g.ctrl_pull_error})")
+        except Exception as e:  # noqa: BLE001
+            res.warnings.append(f"control-signal PU / PD (CTRL_PULL) skipped ({type(e).__name__}: {e})")
     if (cfg.get("i2c", {}) or {}).get("enabled", True):
         try:
             decl_path = i2c_declared or files.get("i2c_declared")

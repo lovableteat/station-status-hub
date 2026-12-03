@@ -28,6 +28,7 @@ RULE_LEVEL = {
     "I2C_PU_DUPLICATE": "net", "I2C_NO_PULLUP": "net",
     "DECOUPLE_MISSING": "net", "DECOUPLE_NO_SMALL": "net", "PULLUP_DOUBLE": "net",
     "CAP_ONLY_NET": "net", "PIN_ISOLATED": "pin",
+    "CTRL_PULL_NONE": "net",      # 乙 2026-12-02: key CTRL_PULL_NONE|<key net>, one row per resistor network
 }
 _PIN_KEYED_NET_RULES = ("NET_SPLIT", "NET_MERGED", "AUTO_NET_NAME")
 _KEY_AS_IS_RULES = ("FET_GATE_LEVEL", "NET_SHORTED")   # NET_SHORTED|<old net>,<old net> (2026-10-22)          # part-level rules whose Finding.key already carries the pin

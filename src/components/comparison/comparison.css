@@ -801,3 +801,51 @@
   .comparison-failure-steps, .comparison-failure-file, .comparison-failure-record, .comparison-failure-raw { margin-left: 0; }
   .comparison-failure-raw > summary { padding: 12px 0; }
 }
+
+/* 控制訊號 PU／PD 審查 (AutoCheck 2026-12-02) and the 位址庫 list of parts without an address table. */
+.comparison-control > .comparison-section-heading { flex-wrap: wrap; }
+.comparison-control-downloads { display: flex; flex-wrap: wrap; gap: 8px; }
+.comparison-control-intro, .comparison-control-breakdown, .comparison-control-note { padding: 0 18px; font-size: 12px; line-height: 1.7; color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
+.comparison-control-intro { max-width: 96ch; margin-top: 4px; font-size: 13px; color: hsl(var(--foreground)); }
+.comparison-control-breakdown + .comparison-control-breakdown { margin-top: 2px; }
+.comparison-control-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 14px 18px 10px; }
+.comparison-control-metrics > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px; border: 1px solid hsl(var(--border)); border-radius: 8px; background: hsl(var(--secondary) / .4); font-size: 12px; color: hsl(var(--muted-foreground)); }
+.comparison-control-metrics strong { font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; color: hsl(var(--foreground)); }
+.comparison-control-metrics > span[data-tone=warn] { border-color: hsl(var(--warning, 40 96% 64%) / .45); background: hsl(var(--warning, 40 96% 64%) / .1); }
+.comparison-control-metrics > span[data-tone=warn] strong { color: hsl(var(--warning, 40 96% 64%)); }
+.comparison-control-scope { margin: 10px 18px 0; }
+.comparison-control-scope, .comparison-single-notice { align-items: center; }
+.comparison-control-scope > span, .comparison-single-notice > span { flex: 1; min-width: 0; }
+.comparison-control-views { margin-top: 12px; border-top: 1px solid hsl(var(--border)); border-bottom: 0; }
+.comparison-workspace .comparison-control-views button[aria-pressed=true] { border-color: hsl(var(--primary) / .45); background: hsl(var(--primary) / .14); color: hsl(var(--primary)); font-weight: 700; }
+.comparison-control-note { padding-bottom: 10px; }
+.comparison-control-table { min-width: 1080px; }
+.comparison-control-table th { font-size: 12px; text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.comparison-control-table td { padding: 12px 14px; font-size: 12px; line-height: 1.6; vertical-align: top; overflow-wrap: anywhere; }
+.comparison-control-table td[data-wide] { min-width: 11rem; max-width: 24rem; }
+.comparison-control-table td[data-column="請確認"] { min-width: 19rem; }
+.comparison-control-table td:is([data-column="Net"], [data-column="#"], [data-column="頁"], [data-column="分級"]) { white-space: nowrap; }
+/* The row's own actions stay reachable while a wide list scrolls sideways. */
+.comparison-control-table :is(th, td)[data-actions] { position: sticky; right: 0; background: hsl(var(--card)); box-shadow: -1px 0 hsl(var(--border)); white-space: nowrap; }
+.comparison-control-table td[data-column="Net"] strong { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; }
+.comparison-control-table tr[data-state=NONE] td[data-column="狀態"] { color: hsl(var(--warning, 40 96% 64%)); font-weight: 550; }
+.comparison-control-none { color: hsl(var(--muted-foreground)); }
+.comparison-control-missing-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.comparison-control-actions { display: flex; flex-wrap: nowrap; gap: 6px; }
+.comparison-control-extra { padding: 12px 18px; border-top: 1px solid hsl(var(--border)); font-size: 12px; line-height: 1.7; }
+.comparison-control-extra > summary { cursor: pointer; font-size: 13px; font-weight: 550; }
+.comparison-control-extra ul { display: grid; gap: 4px; max-width: 110ch; margin-top: 8px; padding-left: 18px; list-style: disc; color: hsl(var(--muted-foreground)); }
+.comparison-control-extra p { margin-top: 8px; color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
+.comparison-control-extra p b { display: block; font-weight: 550; color: hsl(var(--foreground)); }
+.comparison-library :is(.comparison-library-missing, .comparison-library-main) { padding: 18px 0 0; overflow: hidden; }
+:is(.comparison-library-missing, .comparison-library-main) .comparison-section-heading { padding-inline: 18px; }
+.comparison-library-missing-table { min-width: 640px; }
+@media (max-width: 767px) {
+  .comparison-control-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px 12px 8px; }
+  .comparison-control-intro, .comparison-control-breakdown, .comparison-control-note { padding-inline: 12px; }
+  .comparison-control-scope { margin-inline: 12px; }
+  .comparison-control-scope, .comparison-single-notice { flex-wrap: wrap; }
+  .comparison-control-scope > span, .comparison-single-notice > span { flex-basis: 100%; }
+  .comparison-control-downloads { width: 100%; }
+  .comparison-control-extra { padding-inline: 12px; }
+}

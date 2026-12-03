@@ -91,6 +91,8 @@ RULES = OrderedDict([
         '抓什麼：open-drain 訊號經電阻接到一條工具推不出電壓的電源，或接到出板的 net。怎麼處理：在 rail_map.csv 補上電壓後重跑，或確認對板的上拉電源。')),
     ('OD_PULLUP_STRONG', ('NETRULE', 'net', '上拉電阻太小',
         '抓什麼：並聯後的上拉電阻小於 Rp(min) = (V − VOL) ÷ IOL (預設 VOL 0.4V、IOL 3mA)。為什麼是問題：驅動端拉不到夠低的電位。怎麼處理：加大上拉電阻，或拿掉重複的上拉。')),
+    ('CTRL_PULL_NONE', ('NETRULE', 'net', '控制訊號沒有上下拉',
+        '抓什麼：net 名像控制訊號 (PRSNT、EN、RST、PG、ALERT、INT、WAKE 等，清單在 config netrules.ctrl_pull.tokens) 的 net，整個上件電阻網路沒有任何一顆接到電源或 GND。經 connector 出板的報 WARN (N1)；不出板、板內有接收端 (IC 腳、FET gate) 的報 INFO (N2)；沒有接收端的只列在「控制訊號 PU_PD」工作表 (N3)。為什麼是問題：驅動端放開或還沒上電時，接收端看到的是浮接電位。怎麼處理：出板的請確認對接板有上件的上下拉；板內的確認驅動端是 push-pull；都不是就補上下拉。已被 open-drain 規則報過的同一訊號只列表、不重複報。每條控制訊號的 PU / PD / 分壓狀態都列在「控制訊號 PU_PD」工作表。')),
     ('PULLUP_OVERVOLT', ('NETRULE', 'net', '上拉電壓高於接收 IC 的電源',
         '抓什麼：訊號的實際直流電壓 (含分壓) 高於接收這個訊號的 IC 自己的電源電壓。為什麼是問題：可能超過該腳的絕對最大額定。怎麼處理：查 datasheet 這支腳是否耐壓 (例如 5V tolerant)，否則改上拉到接收端的電源。')),
     ('PULLUP_BACKPOWER', ('NETRULE', 'net', '上拉電源比接收 IC 先上電 (倒灌)',
