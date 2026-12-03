@@ -198,7 +198,28 @@
 .comparison-result-table th { font-size: 12px; text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .comparison-result-table td { font-size: 12px; line-height: 1.6; vertical-align: top; padding: 14px 16px; }
 .comparison-result-table :is(th, td):nth-child(3) { width: 7.5rem; }
-.comparison-result-table[data-view=tracking] td:nth-child(4), .comparison-result-table[data-view=findings] td:nth-child(7) { width: 38%; min-width: 17rem; overflow-wrap: anywhere; }
+.comparison-result-table[data-view=tracking] td:nth-child(4), .comparison-result-table[data-view=findings] td:nth-child(5) { width: 38%; min-width: 17rem; overflow-wrap: anywhere; }
+.comparison-result-table[data-view=findings] { min-width: 720px; }
+.comparison-result-table[data-view=findings] :is(th, td):nth-child(2) { width: 7rem; }
+.comparison-result-table[data-view=findings] :is(th, td):nth-child(3) { width: 6.5rem; }
+.comparison-result-table[data-view=findings] tbody tr[data-severity] { cursor: pointer; }
+.comparison-finding-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.comparison-finding-pills > span { font-size: 12px; color: hsl(var(--muted-foreground)); }
+.comparison-finding-pills button[aria-pressed=true] { color: hsl(var(--primary)); border-color: hsl(var(--primary) / .45); }
+.comparison-action-tag { color: hsl(var(--primary)); white-space: nowrap; }
+.comparison-finding-title { text-align: start; font-weight: 550; min-height: 32px; }
+.comparison-finding-title:focus-visible, .comparison-tool-original summary:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 3px; border-radius: 4px; }
+.comparison-finding-guide { padding: 0 16px 12px; font-size: 12px; color: hsl(var(--muted-foreground)); }
+.comparison-finding-detail { border-top: 1px solid hsl(var(--border)); padding: 16px; display: grid; gap: 10px; scroll-margin-block: 80px; overflow-wrap: anywhere; }
+.comparison-finding-detail h3 { font-size: 15px; font-weight: 600; }
+.comparison-finding-detail > button { justify-self: start; }
+.comparison-finding-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.comparison-tool-detail, .comparison-tool-original dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comparison-tool-original { font-size: 12px; margin-block: 4px; }
+.comparison-tool-original > summary { cursor: pointer; color: hsl(var(--primary)); padding-block: 6px; }
+.comparison-tool-original dt { margin-top: 6px; font-weight: 600; }
+.comparison-card-original { margin: 0 12px; font-size: 13px; }
+.comparison-single-run { display: grid; gap: 8px; overflow-wrap: anywhere; }
 .comparison-result-table td:nth-child(5) { max-width: 19rem; overflow-wrap: anywhere; }
 .comparison-result-table tr[data-current=true] { background: hsl(var(--primary) / .10); }
 .comparison-result-table tr[data-current=true] td:first-child { box-shadow: inset 3px 0 hsl(var(--primary)); color: hsl(var(--primary)); }
@@ -281,7 +302,7 @@
 .comparison-diagram-scroll { min-height: 240px; overflow-x: auto; padding: 4px; border: 1px solid hsl(var(--border)); border-radius: 12px; background: #fff; }
 .comparison-svg { width: max-content; }
 .comparison-svg .box:hover rect, .comparison-svg rect[stroke]:hover { stroke-width: 2.5px; }
-.comparison-svg g[data-diagram-located] rect { stroke-width: 3px; stroke: hsl(var(--primary)); }
+.comparison-svg g[data-key][data-diagram-located] rect { stroke-width: 3px; stroke: hsl(var(--primary)); }
 @media (prefers-reduced-motion: no-preference) {
   .comparison-svg .box rect { transition: stroke-width 120ms ease-out; }
 }
@@ -479,6 +500,10 @@
   .comparison-setup-controls .comparison-run-actions { flex: 1 1 380px; max-width: none; }
 }
 @media (max-width: 767px) {
+  .comparison-filterbar > .comparison-finding-pills { grid-column: 1 / -1; }
+  .comparison-finding-pills > span { flex-basis: 100%; }
+  .comparison-finding-pills button, .comparison-tool-original > summary, .comparison-finding-title { min-height: 44px; }
+  .comparison-tool-original > summary { padding-block: 12px; }
   .comparison-setup-controls { flex-direction: column; align-items: stretch; }
   .comparison-setup-controls .comparison-project-name, .comparison-setup-controls .comparison-run-actions { flex: none; }
   .comparison-setup-controls .comparison-project-name input { height: 44px; }

@@ -10,11 +10,11 @@ const fixtureRoot = new URL('fixtures/', import.meta.url);
 const nativePython = process.env.AUTOCHECK_PYTHON;
 const nativeOnly = { skip: !nativePython && 'Set AUTOCHECK_PYTHON and PYTHONPATH for the native AutoCheck draw.io regression' };
 
-test('AutoCheck 1202 manifest includes both original draw.io renderers and verifies every deployed source', async () => {
+test('AutoCheck 1203 manifest includes both original draw.io renderers and verifies every deployed source', async () => {
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
   assert.equal(manifest.origin, 'User-provided AutoCheck.7z');
-  assert.equal(manifest.revision, '2026-12-02');
-  assert.equal(manifest.sourceSha256, '1107e1f19a565639f1e2ec264a2b3f8e654ece3df81926b97b0e84517fe23dc6');
+  assert.equal(manifest.revision, '2026-12-03');
+  assert.equal(manifest.sourceSha256, 'e00632f982b8019ac605505aa02c823717ec64e4ead5757a8df636d22691165b');
   const paths = manifest.files.map(file => file.path);
   assert.equal(new Set(paths).size, paths.length);
   for (const renderer of ['power_tree_drawio.py', 'i2c_block_drawio.py']) {
@@ -150,19 +150,63 @@ print('partial-report artifacts retain all stable names after A draw.io generati
 });
 
 
-test('Traditional Chinese report font uses the matching CNS CMap without altering text', nativeOnly, () => {
+test('Native PDF keeps the embedded TrueType Chinese font when the engine can load one', nativeOnly, () => {
+  runPython(String.raw`
+import os
+from reportlab.pdfgen import canvas
+from pypdf import PdfReader
+from autocheck.report.pdf_report import _CJK_CANDIDATES, _FONT
+kind = bridge['_pdf_font']()
+has_truetype = any(os.path.exists(path) for path, _ in _CJK_CANDIDATES)
+assert kind == ('embedded' if has_truetype else 'cid'), kind
+assert _FONT['cjk'] and _FONT['name'] == ('CJK' if has_truetype else 'MSung-Light')
+with tempfile.TemporaryDirectory() as temporary:
+    path = Path(temporary) / 'font.pdf'
+    c = canvas.Canvas(str(path))
+    c.setFont(_FONT['name'], 12)
+    c.drawString(20, 40, '與在新版併成同一條')
+    c.save()
+    doc = PdfReader(path)
+    fonts = [entry.get_object() for entry in doc.pages[0]['/Resources']['/Font'].values()]
+    if has_truetype:
+        assert any('/FontFile2' in font.get('/FontDescriptor', {}) for font in fonts)
+    text = doc.pages[0].extract_text()
+    assert '與在新版' in text and '?' not in text, text
+`);
+});
+
+
+test('Traditional Chinese report font falls back to the CID face with the matching CNS CMap without altering text', nativeOnly, () => {
   runPython(String.raw`
 from reportlab.pdfgen import canvas
 from pypdf import PdfReader
+from autocheck.report import pdf_report
+pdf_report._CJK_CANDIDATES[:] = []          # a slim server image: no TrueType Chinese font
+kind = bridge['_pdf_font']()
+assert kind == 'cid' and pdf_report._FONT == {'name': 'MSung-Light', 'bold': 'MSung-Light', 'cjk': True}, kind
+assert bridge['_pdf_font']() == 'cid'
 with tempfile.TemporaryDirectory() as temporary:
     path = Path(temporary) / 'font.pdf'
     c = canvas.Canvas(str(path))
     c.setFont('MSung-Light', 12)
-    c.drawString(20, 40, '\u8207\u5728\u65b0\u7248\u4f75\u6210\u540c\u4e00\u689d')
+    c.drawString(20, 40, '與在新版併成同一條')
     c.save()
     doc = PdfReader(path)
     fonts = [entry.get_object() for entry in doc.pages[0]['/Resources']['/Font'].values()]
     assert any(font.get('/BaseFont') == '/MSung-Light' and font.get('/Encoding') == '/UniCNS-UCS2-H' for font in fonts)
-    assert '\u8207\u5728\u65b0\u7248' in doc.pages[0].extract_text()
+    assert '與在新版' in doc.pages[0].extract_text()
+`);
+});
+
+
+test('Without TrueType and CID Chinese fonts the bridge reports none and the engine keeps its English fallback', nativeOnly, () => {
+  runPython(String.raw`
+from autocheck.report import pdf_report
+pdf_report._CJK_CANDIDATES[:] = []
+def unavailable(_name):
+    raise OSError('no CID data')
+bridge['_pdf_font'].__globals__['UnicodeCIDFont'] = unavailable
+assert bridge['_pdf_font']() == 'none'
+assert pdf_report._FONT == {'name': 'Helvetica', 'bold': 'Helvetica-Bold', 'cjk': False}
 `);
 });

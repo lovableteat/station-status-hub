@@ -18,6 +18,13 @@ export function ReviewReplyFields({ value, onChange, disabled, prefix }: { value
   </div>;
 }
 
+export function ToolOriginal({ row, findingId }: { row: Pick<TrackRow, "rule" | "title" | "detail">; findingId?: string }) {
+  return <details className="comparison-tool-original"><summary>工具原文</summary>
+    {findingId && <p>ID {findingId} · 規則 {row.rule}</p>}
+    <dl><dt>說明原文</dt><dd>{row.title || "—"}</dd><dt>細節原文</dt><dd>{row.detail || "—"}</dd></dl>
+  </details>;
+}
+
 function PdfFrame({ row, url, label, location, zoom, height, side, artifact }: { row: TrackRow; url?: string; label: string; location?: PdfLocation; zoom: number; height: number; side: "a" | "b"; artifact?: Artifact }) {
   const container = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(600);
@@ -78,7 +85,7 @@ export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, se
       <div className="comparison-review-stepper">
         <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
         <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
-        <select aria-label="審查項目" title={row.title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
+        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
         <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
         <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
       </div>
@@ -107,14 +114,15 @@ export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, se
       </div>}
       <div className="comparison-review-inspector">
         <section className="comparison-review-current" aria-label="目前審查項目">
-          <h3>{row.title}</h3>
+          <h3>{(row.wording ?? row).title}</h3>
           <p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
             {(["a", "b"] as const).map(side => <span key={side}> · {side.toUpperCase()} 版：{describePdfAnnotation((side === "a" ? locationsA : locationsB).get(row.key), row.nets)}</span>)}</p>
-          <details open className="comparison-review-evidence" key={`evidence:${row.key}`}><summary title="展開或收合這筆差異的細節、Net 與 Pin。">差異詳情</summary><p>{row.detail || "這筆沒有其他細節。"}</p>{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>
+          <details open className="comparison-review-evidence" key={`evidence:${row.key}`}><summary title="展開或收合這筆差異的細節、Net 與 Pin。">細節（工具）</summary><p>{(row.wording ?? row).detail || "這筆沒有其他細節。"}</p>{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>
+          {row.wording && <ToolOriginal key={row.key} row={row} />}
           {row.parent && rows.some(item => item.key === row.parent) && <Button size="sm" variant="link" disabled={saving} title="前往這筆子項的同根因父項。" onClick={() => jump(row.parent!)}>查看根因 #{numbers.get(row.parent)}</Button>}
           {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看同根因全部子項的處置，點選項次可前往該筆。">同根因子項 · {children.length} 筆</summary>
             <div className="comparison-batch-scroll"><table><thead><tr>{["項次", "嚴重度", "規則", "RefDes", "Net", "處置", "說明", "操作"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
-              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || "未填"}</td><td>{child.title}</td><td><Button size="sm" variant="outline" title="依追蹤 Key 開啟這筆同根因子項。" disabled={saving} onClick={() => { onReviewKey(child.key); jump(child.key); }}>看 #{numbers.get(child.key)}</Button></td></tr>)}
+              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || "未填"}</td><td>{(child.wording ?? child).title}</td><td><Button size="sm" variant="outline" title="依追蹤 Key 開啟這筆同根因子項。" disabled={saving} onClick={() => { onReviewKey(child.key); jump(child.key); }}>看 #{numbers.get(child.key)}</Button></td></tr>)}
             </tbody></table></div></details>}
         </section>
         <section className="comparison-review-compose"><h3>審查回覆</h3><ReviewReplyFields prefix="side-reply" value={draft} disabled={!canEdit || saving || busy} onChange={(field, value) => { setMessage(""); setDrafts(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); }} />
@@ -171,7 +179,7 @@ export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdi
   };
   return <section className="comparison-batch-review">
     <div className="comparison-review-view-options"><label>表格高度<select value={height} onChange={event => setHeight(Number(event.target.value))}><option value={460}>筆電 · 460 px</option><option value={740}>桌機 · 740 px</option><option value={1090}>大螢幕 · 1090 px</option></select></label><span role="status">{draftError ? `${draftError}。草稿已保留，可重新儲存。` : message || "選擇處置後立即儲存。文字欄位在離開時儲存。"}</span><Button disabled={!canEdit || busy || saving || !Object.keys(patches).length} onClick={() => save(patches)}>儲存全部草稿（{Object.keys(patches).length}）</Button></div>
-    <div className="comparison-batch-scroll" style={{ maxHeight: height }}><table className="comparison-batch-table"><thead><tr>{["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節", "追蹤 Key"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.slice(currentPage * 50, (currentPage + 1) * 50).map(row => {
+    <div className="comparison-batch-scroll" style={{ maxHeight: height }}><table className="comparison-batch-table"><thead><tr>{["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明（工具）", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節（工具）", "追蹤 Key"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.slice(currentPage * 50, (currentPage + 1) * 50).map(row => {
       const hiddenChildren = folded ? row.children?.filter(key => (!matchKeys || matchKeys.has(key)) && !visibleKeys.has(key)) ?? [] : [];
       const reply = session.replies[row.key] ?? EMPTY_REPLY;
       const draft = patches[row.key] ?? {};
@@ -185,9 +193,9 @@ export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdi
         if (cell) void save({ [row.key]: { [field]: cell } });
       };
       return <tr key={row.key}><td>#{numbers.get(row.key)}</td><td>{row.severity}</td><td><small title={row.rule}>{ruleName(row.rule, session.result.ruleNames)}</small></td>
-        <td>{row.parent ? `#${numbers.get(row.parent) ?? "?"}` : "—"}</td><td>{row.page ?? "—"}</td><td>{row.refdes.join(", ") || "—"}</td><td>{row.title}{hiddenChildren.length > 0 && `（含 ${hiddenChildren.length} 筆摺起的子項 ${hiddenChildren.map(key => "#" + numbers.get(key)).join(" ")}）`}</td>
+        <td>{row.parent ? `#${numbers.get(row.parent) ?? "?"}` : "—"}</td><td>{row.page ?? "—"}</td><td>{row.refdes.join(", ") || "—"}</td><td>{(row.wording ?? row).title}{hiddenChildren.length > 0 && `（含 ${hiddenChildren.length} 筆摺起的子項 ${hiddenChildren.map(key => "#" + numbers.get(key)).join(" ")}）`}{row.wording && <ToolOriginal row={row} />}</td>
         <td><Button variant="outline" title="切換到並排瀏覽，查看這筆項目的線路圖與回覆。" onClick={() => onOpen(row)}>看圖</Button></td>
-        <td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{row.detail || "—"}</td><td>{row.key}</td></tr>;
+        <td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{(row.wording ?? row).detail || "—"}</td><td>{row.key}</td></tr>;
     })}{!rows.length && <tr><td colSpan={17} className="comparison-empty-result">目前篩選條件沒有符合的比對結果</td></tr>}</tbody></table></div>
     <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1}／{pages} 頁 · 草稿不因篩選或翻頁遺失</span><div><Button variant="outline" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一頁</Button><Button variant="outline" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一頁</Button></div></footer>
   </section>;

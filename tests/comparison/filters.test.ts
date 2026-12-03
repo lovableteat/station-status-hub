@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { clearComparisonFilters, filterFindings, filterTrackingRows, readComparisonFilters, readFindings, writeComparisonFilter } from "../../src/components/comparison/filters.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { changedRunSources, diagramSourceLabel, FINDING_TAG_GUIDE, findingFilterEmptyText, pdfFontNotice, singleBomNotice, singleRunMessages } from "../../src/components/comparison/runPresentation.ts";
+import type { ComparisonResult } from "../../src/components/comparison/types.ts";
 
 const row = (key: string, severity = "WARN", status = "NEW", page = 1) => ({ key, gid: key, category: "CONN", rule: "PIN_MOVED", severity, status, page, page_title: "Power", refdes: [key], pins: [`${key}.1`], nets: ["P3V3"], title: "接腳移動", detail: "舊版 GND / 新版 P3V3", related: [], dest: key });
 const rows = [row("U1"), row("C2", "INFO", "EXISTING", 2), row("R3", "ERROR", "CHANGE")];
@@ -9,6 +12,95 @@ const replies = { U1: { disp: "修改", owner: "審查組", target_rev: "PVT", n
 test("filters actual tracking keys, review disposition and owner together", () => {
   const filters = readComparisonFilters("?compareSearch=p3v3&compareStatus=filled&compareOwner=審查組&compareSeverity=WARN");
   assert.deepEqual(filterTrackingRows(rows, replies, filters).map(row => row.key), ["U1"]);
+});
+
+test("display order and search preserve two findings with the same tool ID", () => {
+  const raw = rows.slice(0, 2).map(item => ({ ...item, id: "DRC-123ABC" }));
+  const wording = [
+    { index: 1, tag: "請修改", title: "分開假線", detail: "測試細節乙" },
+    { index: 0, tag: "請確認", title: "核對假板", detail: "測試細節甲" },
+  ];
+  const findings = readFindings(raw, wording);
+  assert.deepEqual(findings.map(item => item.key), ["C2", "U1"]);
+  assert.deepEqual(findings.map(item => item.id), ["DRC-123ABC", "DRC-123ABC"]);
+  const filters = readComparisonFilters("?compareStatus=all&compareSeverity=all&compareSearch=測試細節乙");
+  assert.deepEqual(filterFindings(findings, filters).map(item => item.key), ["C2"]);
+  const localized = { ...rows[0], wording: wording[1] };
+  assert.deepEqual(filterTrackingRows([localized], replies, { ...filters, query: "核對假板" }), [localized]);
+});
+
+test("single-board missing BOM notice and source changes use the recorded evidence", () => {
+  assert.equal(singleBomNotice([["ERROR", "Paper: no BOM found. DNP rule disabled (every part treated as stuffed)"]]),
+    "沒有 BOM，每顆零件都當成上件。");
+  assert.equal(singleBomNotice([["WARN", "Paper: no BOM found. DNP taken from the DSN only (1 part(s) marked NI)"]]),
+    "沒有 BOM，DNP 依 DSN 的 NI 標記判定。");
+  assert.equal(singleBomNotice([["WARN", "Paper: no DSN found."]]), "");
+  assert.deepEqual(changedRunSources(undefined, { a: "", b: "Paper" }), []);
+  assert.deepEqual(changedRunSources({ a: "", b: "." }, { a: "", b: "Paper" }), []);
+  assert.match(changedRunSources({ a: "", b: "Paper" }, { a: "", b: "Cloth" })[0], /Paper.*Cloth/);
+});
+
+const desktopUi = new URL("../../tmp/codex-desktop-code-1203/autocheck/", import.meta.url);
+const desktopCopy = existsSync(desktopUi) ? "" : "desktop AutoCheck copy (tmp/codex-desktop-code-1203) is not on this machine";
+
+test("tag guide and filtered-zero text are the desktop ui_results wording", () => {
+  assert.equal(FINDING_TAG_GUIDE, "標籤：【請修改】證據充分，要改線路或文件；【請確認】工具無法判定，請 RD 看一下；【備查】看過就好，不必回覆。"
+    + "嚴重度是風險高低，標籤是要不要動作，兩者分開看。提示 (INFO) 不等於沒問題。");
+  assert.equal(findingFilterEmptyText(0, new Map(), new Map()), "這次沒有任何檢查結果。");
+  assert.equal(findingFilterEmptyText(3, new Map([["ERROR", 2], ["INFO", 1]]), new Map([["EXISTING", 1], ["NEW", 2]])),
+    "目前的篩選沒有結果。全部共 3 筆：錯誤 2、提示 1；新增 2、舊版就有 1。請點上面的按鈕把它們加進來。");
+});
+
+test("tag guide and filtered-zero text match the desktop source", { skip: desktopCopy || false }, () => {
+  const source = readFileSync(new URL("ui_results.py", desktopUi), "utf8");
+  const caption = [...source.matchAll(/st\.caption\(("[^"]*")\s*\n?\s*("[^"]*")\)/g)].map(match => JSON.parse(match[1]) + JSON.parse(match[2]));
+  assert.ok(caption.includes(FINDING_TAG_GUIDE));
+  for (const piece of ["目前的篩選沒有結果。全部共 ", "。請點上面的按鈕把它們加進來。", "這次沒有任何檢查結果。"]) assert.ok(source.includes(piece), piece);
+});
+
+const runResult = (patch: Partial<ComparisonResult>) => ({
+  mode: "run", meta: { generated: "2026-12-03 10:20:30", a: { label: "A1", sources: [{ role: "pstxnet", path: "pstxnet.dat" }] }, b: { label: "B1", sources: [{ role: "pstxnet", path: "pstxnet.dat" }] } },
+  artifacts: [], inputIssues: [], warnings: [], powerTree: {}, i2cMap: {}, ...patch,
+}) as unknown as ComparisonResult;
+
+test("drawing source line follows desktop ui_nav.run_source on both pages", () => {
+  assert.equal(diagramSourceLabel(runResult({ source: undefined })),
+    "來源資料夾：沒有紀錄 (2026-12-03 以前產生的圖；標籤相同的不同板子會互相覆蓋，重跑一次就會記錄)");
+  assert.equal(diagramSourceLabel(runResult({ source: { a: "Paper/Before", b: "Paper/After", generated: "" } })), "來源資料夾：A = Paper/Before　B = Paper/After");
+  // Files picked one by one have no folder: the netlist file name fills the same sentence.
+  assert.equal(diagramSourceLabel(runResult({ source: { a: ".", b: ".", generated: "" } })), "來源資料夾：A = pstxnet.dat　B = pstxnet.dat");
+  assert.equal(diagramSourceLabel(runResult({ mode: "single", source: { a: "", b: "Paper", generated: "" } })), "來源資料夾：Paper");
+  assert.equal(diagramSourceLabel(runResult({ mode: "single", source: { a: "", b: "", generated: "" } })), "來源資料夾：(未知)");
+});
+
+test("single-board messages follow desktop ui_nav.single_board_panel", () => {
+  const messages = singleRunMessages(runResult({
+    mode: "single", source: { a: "", b: "Paper", generated: "" },
+    artifacts: [{ name: "power_tree_B1.html" }, { name: "circuit_B1.txt" }] as ComparisonResult["artifacts"],
+    inputIssues: [["ERROR", "B1: no BOM found. DNP rule disabled (every part treated as stuffed)"]], warnings: ["paper warning"],
+    powerTree: { rails: { P3V3: {} }, rows: [{}] }, i2cMap: { buses: [] },
+  }));
+  assert.equal(messages.ok, "B1 的圖已產生：單板_B1　(circuit_B1.txt, power_tree_B1.html)");
+  assert.equal(messages.summary, "B1 畫完了 (10:20:30)：power tree 1 個 rail / 1 個轉換器；沒有 I2C bus (I2C map 頁只會有說明文字)。");
+  assert.deepEqual(messages.issues, [["ERROR", "B1: no BOM found. DNP rule disabled (every part treated as stuffed)"]]);
+  assert.equal(messages.bomNotice, "沒有 BOM，每顆零件都當成上件。");
+  assert.deepEqual(messages.warnings, ["paper warning"]);
+});
+
+test("single-board messages and source line match the desktop source", { skip: desktopCopy || false }, () => {
+  const source = readFileSync(new URL("ui_nav.py", desktopUi), "utf8");
+  for (const piece of ['f"{label} 的圖已產生：{out}　(', '畫完了 (', "來源資料夾：沒有紀錄 (2026-12-03 以前產生的圖；標籤相同的不同板子會互相覆蓋，重跑一次就會記錄)",
+    'f"A = {a}　B = {b}" if a else b or "(未知)"']) assert.ok(source.includes(piece), piece);
+});
+
+test("PDF font notice names the font actually used", () => {
+  assert.equal(pdfFontNotice({ pdfWording: "zh", pdfFont: "embedded" })?.kind, "help");
+  assert.match(pdfFontNotice({ pdfWording: "zh", pdfFont: "cid" })?.text ?? "", /後備字型，字型沒有內嵌/);
+  assert.doesNotMatch(pdfFontNotice({ pdfWording: "zh", pdfFont: "cid" })?.text ?? "", /\?/);
+  assert.match(pdfFontNotice({ pdfWording: "no-cjk", pdfFont: "none" })?.text ?? "", /顯示成「\?」/);
+  assert.match(pdfFontNotice({ pdfWording: "no-cjk" })?.text ?? "", /顯示成「\?」/);
+  assert.equal(pdfFontNotice({ pdfWording: "zh" }), undefined);
+  assert.equal(pdfFontNotice({ pdfWording: "raw", pdfFont: "embedded" }), undefined);
 });
 
 test("unfilled includes absent replies and combines with original revision status", () => {

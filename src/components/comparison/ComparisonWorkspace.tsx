@@ -32,6 +32,7 @@ import { ensureBackupCapacity, exportBackup, importBackup } from "./backup";
 import { listSessions, readSession, saveSession, readLibrary, saveLibrary } from "./storage";
 import { useComparisonFilters } from "./useComparisonFilters";
 import { runToken } from "./filters";
+import { changedRunSources, diagramSourceLabel, latestChartTabs, omitsUnavailableDrawing, pdfFontNotice, selectedNetlistFolder, singleRunMessages } from "./runPresentation";
 import { ComparisonFeedback } from "./feedback/ComparisonFeedback";
 import { ComparisonGuide } from "./ComparisonGuide";
 import { ComparisonFailureNotice, type ComparisonFailureState } from "./ComparisonFailureNotice";
@@ -56,13 +57,17 @@ function sessionTitle(item: ComparisonSession): string {
 
 function preserveCompleteResult(next: ComparisonSession, previous?: ComparisonSession): ComparisonSession {
   if (!previous) return next;
+  const changed = changedRunSources(previous.result.source, next.result.source);
   const currentKeys = new Set(next.result.artifacts.map(item => item.key));
-  const missing = previous.result.artifacts.filter(item => !currentKeys.has(item.key));
-  if (!next.result.partial && !missing.length) return next;
-  const suffix = `（部分結果 ${crypto.randomUUID().slice(0, 8)}）`;
+  const missing = changed.length ? [] : previous.result.artifacts.filter(item => !currentKeys.has(item.key) && !omitsUnavailableDrawing(next.result, item.key));
+  if (!changed.length && !next.result.partial && !missing.length) return next;
+  const suffix = `（${changed.length ? "來源變更" : "部分結果"} ${crypto.randomUUID().slice(0, 8)}）`;
   const projectName = next.projectName.slice(0, 120 - suffix.length) + suffix;
-  const warnings = missing.length ? [...next.result.warnings, `上次有、本次未產出的報表：${missing.map(item => item.name).join("、")}`] : next.result.warnings;
-  return { ...next, projectName, id: JSON.stringify([projectName, next.result.meta.a.label, next.result.meta.b.label]), result: { ...next.result, partial: true, warnings } };
+  const missingWarning = missing.length ? [`上次有、本次未產出的報表：${missing.map(item => item.name).join("、")}`] : [];
+  const warnings = [...new Set([...next.result.warnings, ...changed, ...missingWarning])];
+  return { ...next, projectName, id: JSON.stringify([projectName, next.result.meta.a.label, next.result.meta.b.label]),
+    ...(changed.length ? { replies: {}, history: [], lastReviewKey: undefined } : {}),
+    result: { ...next.result, partial: next.result.partial || !!missing.length, warnings } };
 }
 // A page reload starts a new set. Editing replies or importing a backup never marks a run as new.
 const generatedOnPage = new Map<string, string>();
@@ -72,17 +77,19 @@ const tabTitles: Partial<Record<keyof typeof tabLabels, string>> = { control: "�
 // The feedback API keeps its established five tabs; pages added later report under 比對檢查 with their name in the project line.
 const feedbackTabNames: Partial<Record<keyof typeof tabLabels, string>> = { diagram: "圖表編輯器", control: "控制訊號 PU／PD" };
 function initialChartSide(item: ComparisonSession, tab: string): "a" | "b" {
+  if (item.result.source) return "b";
   const keys = tab === "power" ? ["ptree_html"] : tab === "i2c" ? ["i2c_html", "i2c_block_html"] : [];
   const has = (suffix: string) => item.result.artifacts.some(file => keys.some(key => file.key === key + suffix));
   return !has("") && has("_a") ? "a" : "b";
 }
 function preferredSession(items: ComparisonSession[], tab: string) {
-  const eligible = (item: ComparisonSession) => {
-    if (tab === "review") return item.result.mode !== "single" && item.result.rows.length > 0;
-    const graphs = tab === "power" ? ["ptree_html"] : tab === "i2c" ? ["i2c_html", "i2c_block_html"] : [];
-    return !graphs.length || item.result.artifacts.some(file => graphs.includes(file.key.replace(/_a$/, "")));
-  };
-  return items.find(eligible) ?? items[0];
+  if (tab === "review") return items.find(item => item.result.mode !== "single" && item.result.rows.length > 0) ?? items[0];
+  if (latestChartTabs.includes(tab)) {
+    const sorted = [...items].sort(byCheckTime);
+    const keys = tab === "power" ? ["ptree_html"] : ["i2c_html", "i2c_block_html"];
+    return sorted.find(item => item.result.source || item.result.artifacts.some(file => keys.includes(file.key.replace(/_a$/, "")))) ?? sorted[0];
+  }
+  return items[0];
 }
 type DiagramSource = { accountId: string; sessionId: string; kind: "power" | "i2c"; revision: "a" | "b" };
 type OptionalKey = "config" | "railMap" | "railDomain" | "i2cDeclared" | "powerLibrary";
@@ -199,7 +206,9 @@ export default function ComparisonWorkspace() {
     void Promise.all([listSessions(accountId), readLibrary(accountId)]).then(([stored, yaml]) => {
       if (epoch.current !== currentEpoch) return;
       setSessions(stored); setLibraryYaml(yaml || "devices: []\n");
-      const initial = requestedRun.current ? stored.find(item => runToken(item.id) === requestedRun.current) : preferredSession(stored, requestedTab.current);
+      const linked = requestedRun.current ? stored.find(item => runToken(item.id) === requestedRun.current) : undefined;
+      const initial = linked ?? (!requestedRun.current ? preferredSession(stored, requestedTab.current)
+        : latestChartTabs.includes(requestedTab.current) ? stored[0] : undefined);
       if (requestedRun.current && !initial) setError("這個瀏覽器找不到連結中的比對。請選擇已儲存的結果，或匯入原備份。");
       if (initial) { setChartSide(initialChartSide(initial, requestedTab.current)); setCurrent(initial); setProjectName(initial.projectName); setALabel(initial.result.meta.a.label); setBLabel(initial.result.meta.b.label); setLibraryEntries(initial.result.library); setMode(initial.result.mode === "single" ? "single" : "compare"); setSingleLabel(initial.result.mode === "single" ? initial.result.meta.b.label : ""); }
     }).catch(error => { if (epoch.current === currentEpoch) setError(error instanceof Error ? error.message : String(error)); }).finally(() => { if (epoch.current === currentEpoch) setRestoring(false); });
@@ -433,13 +442,18 @@ export default function ComparisonWorkspace() {
       await mutations.settled();
       const old = await readSession(token.accountId, id) ?? (sessionRef.current?.id === id ? sessionRef.current : sessions.find(item => item.id === id));
       checkSource();
-      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(mode === "compare" ? previousReplyContext(old) : {}) }, showProgress);
+      const pickedSource = { a: selectedNetlistFolder(aFiles), b: selectedNetlistFolder(bFiles) };
+      const previous = changedRunSources(old?.result.source, pickedSource).length ? undefined : old;
+      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(mode === "compare" ? previousReplyContext(previous) : {}) }, showProgress);
       checkSource();
       await mutations.settled();
       checkSource();
       // Keep the new output available for a backup even if local storage is unavailable.
       // The write transaction merges the latest stored replies before committing the run.
-      const next: ComparisonSession = { version: 1, projectName: name, id, result, replies: relinkReplies(old?.replies ?? {}, result.replyAliases), history: [...(old?.history ?? [])], ...(old?.lastReviewKey ? { lastReviewKey: old.lastReviewKey } : {}), savedAt: new Date().toISOString(), ...(libraryYaml.length <= 2 * 1024 * 1024 && new TextEncoder().encode(libraryYaml).length <= 2 * 1024 * 1024 ? { libraryYaml } : {}) };
+      const sameLabels = sessions.find(item => (item.result.mode === "single") === (mode === "single")
+        && item.result.meta.a.label === names.a && item.result.meta.b.label === names.b && item.result.source);
+      result.warnings = [...new Set([...result.warnings, ...changedRunSources(sameLabels?.result.source, result.source)])];
+      const next: ComparisonSession = { version: 1, projectName: name, id, result, replies: relinkReplies(previous?.replies ?? {}, result.replyAliases), history: [...(previous?.history ?? [])], ...(previous?.lastReviewKey ? { lastReviewKey: previous.lastReviewKey } : {}), savedAt: new Date().toISOString(), ...(libraryYaml.length <= 2 * 1024 * 1024 && new TextEncoder().encode(libraryYaml).length <= 2 * 1024 * 1024 ? { libraryYaml } : {}) };
       try { await ensureBackupCapacity(next); }
       catch (error) { throw new Error(`這份結果無法完整保存。${error instanceof Error ? error.message : String(error)}。原有結果已保留。`); }
       checkSource();
@@ -460,7 +474,7 @@ export default function ComparisonWorkspace() {
             : `原有的「${name}」已保留，本次可用的報表另存為「${saved.projectName}」。`;
           setNotice({ tone: "info", message: `本次輸出未完整。${reason} ${destination}` });
         } else {
-          setNotice({ tone: "success", message, shownInToast: compact });
+          if (mode !== "single" || !saved.result.source) setNotice({ tone: "success", message, shownInToast: compact });
           if (compact) toast.success(message);
         }
         return saved;
@@ -544,13 +558,19 @@ export default function ComparisonWorkspace() {
     if (!restoring && runId && (!sessionRef.current || runId !== runToken(sessionRef.current.id))) {
       const requested = sessions.find(item => runToken(item.id) === runId);
       if (requested) showSession(requested);
+      else if (latestChartTabs.includes(filters.tab) && sessions.length) {
+        const latest = sessions[0];
+        selectRun(latest.id);
+        showSession(latest);
+        setError("");
+      }
       else if (sessionRef.current) {
         runtimeRef.current.cancel(); clearRevisionSources();
         setCurrent(null);
         setError("這個瀏覽器找不到連結中的比對。請選擇已儲存的結果，或匯入原備份。");
       }
     }
-  }, [runId, sessions, showSession, restoring, setCurrent, clearRevisionSources, filters.tab]);
+  }, [runId, sessions, showSession, restoring, setCurrent, clearRevisionSources, filters.tab, selectRun]);
   const importSession = async (file: File) => {
     await runJob(async () => {
       jobFiles.current = [{ side: "備份", path: file.name, size: file.size }];
@@ -626,6 +646,9 @@ export default function ComparisonWorkspace() {
   };
   const reviewControlRow = (key: string) => { if (session) openReview("key", key, session.id); };
   const missingAddresses = useMemo(() => missingAddressSummary(session?.result), [session]);
+  // Desktop ui_nav keeps the last single-board run's messages next to the drawing; here they come from the saved result.
+  const singleMessages = session?.result.mode === "single" && session.result.source ? singleRunMessages(session.result) : undefined;
+  const pdfFont = session ? pdfFontNotice(session.result) : undefined;
   const singleControlLink = session?.result.mode === "single" && <Button variant="outline"
     title="查看這張板子的控制訊號 PU／PD 檢查結果。" onClick={() => update("tab", "control")}>
     {session.result.ctrlPull ? `控制訊號 PU／PD · 待確認 ${session.result.ctrlPull.tables.warn.length} 筆` : "控制訊號 PU／PD · 查看檢查狀態"}
@@ -675,6 +698,16 @@ export default function ComparisonWorkspace() {
         <div>{singleControlLink}<Button variant="outline" disabled={!canEdit || busy} title="選擇一張板子來畫圖，並檢查控制訊號 PU／PD。" onClick={() => startSingle(filters.tab === "i2c" ? "i2c" : "power")}>只畫單板圖</Button></div>
       </section>}
       {session && filters.tab !== "library" && filters.tab !== "diagram" && <>
+        {!session.result.wordingMode && <p className="comparison-help">這份結果由舊版引擎產生，說明與細節顯示工具原文。</p>}
+        {pdfFont && <p className={pdfFont.kind === "notice" ? "comparison-notice comparison-pdf-font" : "comparison-help comparison-pdf-font"} role="status">{pdfFont.text}</p>}
+        {session.result.warnings.filter(message => message.includes("這個標籤上次用的是另一個資料夾")).map(message => <p key={message} className="comparison-notice" role="status">{message}</p>)}
+        {singleMessages && <section className="comparison-section comparison-single-run" aria-label="單板檢查訊息">
+          <p><strong>{singleMessages.ok}</strong></p>
+          <p>{singleMessages.summary}</p>
+          {singleMessages.issues.map(([level, message], index) => <div key={`issue:${index}`} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}
+          {singleMessages.bomNotice && <p className="comparison-input-warning">{singleMessages.bomNotice}</p>}
+          {singleMessages.warnings.map((message, index) => <p key={`warning:${index}`} className="comparison-input-warning">{message}</p>)}
+        </section>}
         {session.result.mode !== "single" && <div className="comparison-summary"><span><strong className="comparison-error-count">{counts?.errors}</strong> ERROR</span><span><strong className="comparison-warning-count">{counts?.warnings}</strong> WARN</span><span><strong>{counts?.answered} / {session.result.rows.length}</strong> 已回覆</span><span>引擎 {session.result.meta.tool_version} · 規則 {session.result.meta.rules_version}</span></div>}
         {session.result.mode !== "single" && <p className="comparison-help">新增 ERROR {counts?.newErrors} · 新增 WARN {counts?.newWarnings} · A → B 變更 {counts?.changes} · 電容缺電壓未判定 {counts?.unresolved}</p>}
         {session.result.mode !== "single" && filters.tab === "review" && counts && <p className="comparison-help comparison-review-progress-line" title="同根因的子項不計入進度；子項的處置仍要各自填。">審查進度：ERROR + WARN（不含子項）{counts.needReply} 列 · 已填處置 {counts.needReplyFilled} · 未填處置 {counts.needReply - counts.needReplyFilled} · 處置為「修改」（真的要改）{counts.fixes}。子項 {counts.childRows} 列。同根因的子項不計入進度；子項的處置仍要各自填。</p>}
@@ -683,10 +716,15 @@ export default function ComparisonWorkspace() {
           ? "這次未能產生 B 版的框選標註檔。請查看下方的解析與輸出提示。"
           : "B 資料夾沒有線路圖 PDF，這次沒有產生框選標註檔。把 OrCAD 匯出的 PDF 放進 B 資料夾再跑即可。"}</p>}
         {!!unmatchedReplies.length && (filters.tab === "compare" || filters.tab === "review") && <div className="comparison-notice"><div><strong>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</strong><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></div></div>}
-        {!!session.result.inputIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {session.result.inputIssues.length} 項提醒</summary>{session.result.inputIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
+        {!singleMessages && !!session.result.inputIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {session.result.inputIssues.length} 項提醒</summary>{session.result.inputIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
         {(filters.tab === "compare" || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={session} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle("control")} onRerun={() => { openSources.current = true; setMode("compare"); update("tab", "compare"); }} />}
-        {(filters.tab === "power" || filters.tab === "i2c") && <ComparisonCharts key={filters.tab} kind={filters.tab} artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)} blockArtifact={filters.tab === "i2c" ? session.result.artifacts.find(artifact => artifact.key === `i2c_block_html${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`) : undefined} drawioArtifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "power" : "i2c"}_drawio_${session.result.mode === "single" ? "b" : chartSide}`)} pdfUrl={urls[chartPdfKey]} schematic={chartSchematic} schematicName={chartSchematic?.name} legacyPages={legacyPages} bomBanner={typeof chartBanner === "string" ? chartBanner : undefined} canEdit={canEdit && !busy} onEdit={editChart} />}
+        {(filters.tab === "power" || filters.tab === "i2c") && <ComparisonCharts key={filters.tab} kind={filters.tab} sourceLabel={diagramSourceLabel(session.result)}
+          artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)}
+          blockArtifact={filters.tab === "i2c" ? session.result.artifacts.find(artifact => artifact.key === `i2c_block_html${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`) : undefined}
+          drawioArtifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "power" : "i2c"}_drawio_${session.result.mode === "single" ? "b" : chartSide}`)}
+          pdfUrl={urls[chartPdfKey]} schematic={chartSchematic} schematicName={chartSchematic?.name} legacyPages={legacyPages}
+          bomBanner={typeof chartBanner === "string" ? chartBanner : undefined} canEdit={canEdit && !busy} onEdit={editChart} />}
         {/* Open by default (2026-11-19, a colleague: 「Default設定不要縮排, 大家會找不到」): folded, people did not find the Excel
             tracker and the other reports. It can still be folded by hand; another result, a finished comparison (also one
             that replaces a result of the same name) and coming back to the result pages show it open again. Saving a reply

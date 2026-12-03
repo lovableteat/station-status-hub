@@ -95,7 +95,7 @@ test("batch columns, blur and immediate saves, queued edits and retries keep eac
   const render = rows => React.createElement(ComparisonBatchReview, { session, rows, canEdit: true, busy: false, onSave: save, onOpen() {} });
   try {
     await act(async () => { root = create(render(keys)); });
-    assert.deepEqual(root.root.findAllByType("th").map(text), ["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節", "追蹤 Key"]);
+    assert.deepEqual(root.root.findAllByType("th").map(text), ["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明（工具）", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節（工具）", "追蹤 Key"]);
     const cells = root.root.findByType("tbody").findAllByType("tr")[2].findAllByType("td");
     assert.deepEqual(cells.slice(0, 8).map(text), ["#3", "WARN", "接腳孤立", "#2", "7", "U1", "請核對測試板的接腳 pin-two", "看圖"]);
     assert.deepEqual(cells.slice(12).map(text), ["—", "PAPER_NET", "新增問題", "請核對測試板的接腳的測試細節", "pin-two"]);

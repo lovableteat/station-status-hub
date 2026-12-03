@@ -135,14 +135,21 @@ export function previousReplyContext(previous?: ComparisonSession) {
   if (!previous || !Object.keys(previous.replies).length) return {};
   const previousSubjects: Record<string, object> = {};
   const replyEvidence = { ...previous.result.replyEvidence };
+  const legacyRule = (key: string) => /^(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?$/.exec(key)?.[1];
+  const legacyCount = new Map<string, number>();
   for (const key of Object.keys(previous.replies)) {
-    const rule = /^(BOM_ALT_ORPHAN|BOM_REF_UNRESOLVED)\|(?:#\d+)?$/.exec(key)?.[1];
+    const rule = legacyRule(key);
+    if (rule) legacyCount.set(rule, (legacyCount.get(rule) ?? 0) + 1);
+  }
+  for (const key of Object.keys(previous.replies)) {
+    const rule = legacyRule(key);
     if (!rule || key in replyEvidence) continue;
     const rows = previous.result.rows.filter(row => row.rule === rule);
     const row = rows.find(row => row.key === key);
     const finding = row && previous.result.findings.find(item => item.id === row.gid && item.rule === rule);
     if (row && finding) previousSubjects[key] = { findingKey: finding.key || "", detail: finding.detail || row.detail, refdes: row.refdes, pins: row.pins };
-    else if (rows.length === 1 && /^[^|]+\|[a-f0-9]{24}$/.test(rows[0].key) && key.endsWith("|")) replyEvidence[key] = rows[0].key;
+    // A bare desktop key names no subject: attach it only when it is the rule's sole old reply and the rule has one row.
+    else if (rows.length === 1 && legacyCount.get(rule) === 1 && /^[^|]+\|[a-f0-9]{24}$/.test(rows[0].key) && key.endsWith("|")) replyEvidence[key] = rows[0].key;
     else replyEvidence[key] = "";
   }
   return { replies: previous.replies, previousSubjects, replyEvidence };

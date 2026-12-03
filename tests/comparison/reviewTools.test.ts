@@ -151,6 +151,28 @@ test("old BOM replies attach only to a unique saved subject and keep their origi
   assert.deepEqual(parseSessionSnapshot(item).replies, item.replies);
 });
 
+test("an old BOM reply ending in a bar stays unmatched when the same rule has other old replies", async () => {
+  const { previousReplyContext } = await import("../../src/components/comparison/reviewTools.ts");
+  const item = session();
+  const rule = "BOM_ALT_ORPHAN";
+  const old = rule + "|", key = old + "abc123".repeat(4);
+  item.result.rows = [{ ...row(key), rule }];
+  item.replies[old] = { disp: "修改", owner: "測試組", target_rev: "R2", note: "bar key", filled: "2026-11-01" };
+  item.replies[old + "#2"] = { disp: "", owner: "", target_rev: "", note: "numbered key", filled: "2026-11-01" };
+  assert.equal(previousReplyContext(item).replyEvidence?.[old], "");
+  const opened = parseSessionSnapshot(item);
+  assert.deepEqual(opened.replies, item.replies);
+  assert.equal(opened.result.replyAliases, undefined);
+  const rowKeys = new Set(opened.result.rows.map(item => item.key));
+  assert.deepEqual(Object.keys(opened.replies).filter(item => !rowKeys.has(item)).sort(), [old, old + "#2"]);
+  const copy = await importBackup(new File([await exportBackup(opened)], "two-old-keys.zip"));
+  assert.deepEqual(copy.replies, item.replies);
+
+  delete item.replies[old + "#2"];
+  item.replies["BOM_REF_UNRESOLVED|#1"] = { disp: "", owner: "", target_rev: "", note: "other rule", filled: "2026-11-01" };
+  assert.deepEqual(Object.keys(parseSessionSnapshot(item).replies).sort(), [key, "BOM_REF_UNRESOLVED|#1"]);
+});
+
 test("review search uses desktop fields and excludes reply notes, target revisions and pin details", () => {
   const replies = { child: { disp: "修改", owner: "測試組", target_rev: "only-revision", note: "only-note", filled: "2026-10-01" } };
   const filters = readComparisonFilters("?comparisonTab=review&compareSeverity=all");

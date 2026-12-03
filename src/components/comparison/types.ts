@@ -2,6 +2,10 @@ export type InputRole = "pstxnet" | "pstxprt" | "pstchip" | "bom" | "dsn" | "pdf
 
 export interface InputFile { path: string; bytes: ArrayBuffer }
 
+export interface ToolWording { tag: string; title: string; detail: string }
+export interface FindingWording extends ToolWording { index: number }
+export interface RunSource { a: string; b: string; generated: string }
+
 export interface RevisionInventory {
   files: File[];
   roles: Record<InputRole, File[]>;
@@ -23,6 +27,7 @@ export interface TrackRow {
   nets: string[];
   title: string;
   detail: string;
+  wording?: ToolWording;
   related: string[];
   dest: string;
   /** 2026-10-27 engine: net-level evidence used by the PDF annotator (A/B net names, pins, sides). */
@@ -70,6 +75,13 @@ export interface MissingAddressPart {
 }
 
 export interface ComparisonResult {
+  /** Display text in desktop order. Raw findings and tracking keys stay authoritative. */
+  findingWording?: FindingWording[];
+  wordingMode?: "zh" | "raw";
+  pdfWording?: "zh" | "raw" | "no-cjk";
+  /** Chinese PDF font: the engine's embedded TrueType font, the non-embedded CID fallback, or neither. */
+  pdfFont?: "embedded" | "cid" | "none";
+  source?: RunSource;
   replyAliases?: Record<string, string>;
   replyEvidence?: Record<string, string>;
   /** The engine or a comparison with the preceding run found an incomplete output. */

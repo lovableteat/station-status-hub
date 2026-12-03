@@ -91,3 +91,20 @@ export function findingSession() {
   session.result.artifacts = [schematic, { ...schematic, key: "schematic_a", name: "paper-a.pdf" }, locations(true), locations(false)];
   return session;
 }
+
+export function wordedFindingSession() {
+  const session = findingSession();
+  const { result } = session;
+  result.wordingMode = "zh";
+  result.pdfWording = "no-cjk";
+  result.findingWording = [
+    { index: 1, tag: "請修改", title: "拆開兩條誤接的測試線", detail: "依假板的接線圖分開兩條線。" },
+    { index: 0, tag: "請確認", title: "確認假板接腳的接法", detail: "查閱假板接腳的實際用途。" },
+    { index: 2, tag: "備查", title: "記錄假板既有元件", detail: "既有料件保留供查閱。" },
+  ];
+  for (const row of result.rows) {
+    const { tag, title, detail } = result.findingWording.find(item => result.findings[item.index].id === row.gid);
+    row.wording = { tag, title: `【${tag}】${title}`, detail };
+  }
+  return session;
+}

@@ -250,6 +250,8 @@ def findings(d: Design, cfg: dict, chk: dict, covered: set[str] | None = None) -
     """One finding per mismatching part not already reported by drc.bom_checks (covered RefDes)."""
     from .drc import _f
     bc = _bcfg(cfg)
+    if not bc.get("findings", True):      # owner 2026-12-03: rule out of the pool; classify() / sheet / ⚠ untouched
+        return []
     strong = {str(x).upper() for x in (bc.get("strong_prefixes") or [])}
     out: list[Finding] = []
     for x in chk.get("rows", []):

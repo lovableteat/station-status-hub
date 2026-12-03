@@ -9,6 +9,7 @@ Reply fields = the yellow Excel columns: 處置 / 負責人 / 預計版次 / 備
 from __future__ import annotations
 
 import datetime as _dt
+from . import wording_zh
 import io
 import json
 import sqlite3
@@ -95,11 +96,12 @@ def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None,
     rowno = rowno or {}
     parent = getattr(row, "parent", "") or ""
     kids = [rowno[k] for k in (getattr(row, "children", None) or []) if k in rowno]
+    _zh = wording_zh.render(row)      # display wording (2026-12-03); the tool text is kept in 說明原文 / 細節原文
     return {"項次": n, "追蹤 Key": row.key, "群組 ID": row.gid, "類別": row.category, "規則": row.rule,
             "嚴重度": row.severity, "狀態": row.status, "頁": row.page, "頁名": row.page_title,
             "父項": rowno.get(parent) if parent else None, "父項 Key": parent, "子項": kids, "PDF 框": boxed,
             "RefDes": ", ".join(row.refdes), "Pin": ", ".join(row.pins), "Net": ", ".join(row.nets),
-            "說明 (工具)": row.title, "細節 (工具)": row.detail, "關聯 ID": ", ".join(row.related),
+            "說明 (工具)": _zh[0], "細節 (工具)": _zh[1], "說明原文": row.title, "細節原文": row.detail, "關聯 ID": ", ".join(row.related),
             "PDF 頁": pdf_page, "PDF 目的地": row.dest, "PDF 頁 A": pdf_page_a,
             # box centre [x, y] in pt from the page top-left (None = no box): explicit zoom in the 並排 viewer
             "PDF 中心": centre, "PDF 中心 A": centre_a}

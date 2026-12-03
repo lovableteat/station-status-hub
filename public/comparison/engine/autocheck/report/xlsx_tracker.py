@@ -15,6 +15,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from .. import wording_zh
 from ..rules_zh import DISPOSITIONS, LEVEL_ZH, RULES
 from ..tracking import TrackRow
 
@@ -106,6 +107,8 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         ("父項", "同根因的根源列 #n (例：短路 NET_SHORTED 底下的 NET_SPLIT / PIN_MOVED / 單腳 net)。子項說明前加「同根因 → #n」，"
                 "PDF 上不另外框 (嚴重度高於父項者與 PIN_ISOLATED 例外)；處置各列獨立填，統計表進度不含子項。篩「父項 = 空白」只看根源列。"),
         ("嚴重度", "ERROR 疑似缺陷 / WARN 需審查 / INFO 備查 (預設可不處置)。"),
+        ("說明開頭的標籤", "【請修改】證據充分，請改圖或說明例外；【請確認】工具無法判定，請 RD 確認後回覆；【備查】看過即可。"
+                           "標籤是「要不要動作」，嚴重度是「影響多大」，兩者分開看。工具的原始英文訊息保留在 findings json。"),
     ]:
         kv(r, k, v); r += 1
 
@@ -116,14 +119,17 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     wt.cell(1, COL["追蹤 Key"]).comment = Comment("waiver 回讀用的穩定鍵。", "AutoCheck")
     wt.cell(1, COL["處置"]).comment = Comment("下拉選單：" + " / ".join(DISPOSITIONS), "AutoCheck")
     rowno = {r.key: i for i, r in enumerate(rows, 1)}
+    _wz = wording_zh.enabled(res.cfg)
     wt.cell(1, COL["父項"]).comment = Comment("同根因的根源列 #n；空白 = 最上層。子項不在 PDF 上另外框 (嚴重度高於父項者除外)。", "AutoCheck")
     for i, row in enumerate(rows, 2):
         n = i - 1
         pn = rowno.get(row.parent) if getattr(row, "parent", "") else None
-        title = (PARENT_PREFIX.format(n=pn) + row.title) if pn else row.title
+        # display wording only (owner 2026-12-03): row.title / row.detail stay untouched, see wording_zh.py
+        zt, zd = wording_zh.render(row, tag=_wz[1]) if _wz[0] else (row.title, row.detail)
+        title = (PARENT_PREFIX.format(n=pn) + zt) if pn else zt
         vals = [n, row.key, row.gid, row.category, row.rule, row.severity, row.status, f"#{pn}" if pn else "",
                 row.page, row.page_title, ", ".join(row.refdes), ", ".join(row.pins), ", ".join(row.nets), title,
-                row.detail, ", ".join(row.related), None, pdf_pages.get(row.key), "", "", "", "", "", row.dest]
+                zd, ", ".join(row.related), None, pdf_pages.get(row.key), "", "", "", "", "", row.dest]
         assert len(vals) == len(HEADERS)
         for j, v in enumerate(vals, 1):
             c = wt.cell(i, j, v); c.font = BODY; c.border = BORDER

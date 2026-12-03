@@ -1,6 +1,6 @@
 {
  "origin": "User-provided AutoCheck.7z",
- "sourceSha256": "1107e1f19a565639f1e2ec264a2b3f8e654ece3df81926b97b0e84517fe23dc6",
+ "sourceSha256": "e00632f982b8019ac605505aa02c823717ec64e4ead5757a8df636d22691165b",
  "files": [
   {
    "path": "autocheck/__init__.py",
@@ -16,7 +16,7 @@
   },
   {
    "path": "autocheck/checks/bom_consistency.py",
-   "sha256": "54cffbbc0138c53eb20659a19c5307c8087560ab83df55af1ded518f14e7a012"
+   "sha256": "d93b176e486157fff2692fafcd1293b41cbf6ea3605b4779442508ded914dc8e"
   },
   {
    "path": "autocheck/checks/capv.py",
@@ -48,7 +48,7 @@
   },
   {
    "path": "autocheck/cli.py",
-   "sha256": "6c82da6d2a225d8192dcc018d4184ab4f3f3fb491df528cb58999e8513c90ae2"
+   "sha256": "9e57497b2c3d276dbc3f4599f0103765f40081419c70c6fa8ae8065aa5fcfe47"
   },
   {
    "path": "autocheck/config.py",
@@ -140,15 +140,15 @@
   },
   {
    "path": "autocheck/report/i2c_map_diagram.py",
-   "sha256": "685a707b9c10cea4806dbe44f73ab5fd908f709da95af044f46f686895dcdc38"
+   "sha256": "55603b57efb5413ba4d732dda5052f45447d45f2dea0abe9536dcfc6c9584f1a"
   },
   {
    "path": "autocheck/report/pdf_annotate.py",
-   "sha256": "71e4cd85e26f65cfde82be6e38047270858e8d6aea12dc69788eedd051679aeb"
+   "sha256": "f07512a187f2d72c5a11ccab53e483649e1744cf4bf0d8cb7360519e3389eb6f"
   },
   {
    "path": "autocheck/report/pdf_report.py",
-   "sha256": "0adf0f2b206489fa867ee4aaf3bc8f3a6a9de784b93ed3a75625651386fcd7f3"
+   "sha256": "36b2ce9c7677a37ef4e80a5830f1c26244eb57ab071538df0fddf8120597b126"
   },
   {
    "path": "autocheck/report/power_tree_diagram.py",
@@ -160,11 +160,11 @@
   },
   {
    "path": "autocheck/report/xlsx_tracker.py",
-   "sha256": "7d281a0dcbe799a18279a51412279f3e69fe0518588e8c2b4856282a228992a1"
+   "sha256": "77badce75bcb163f46d463f57aebde9d4af5fc3b860170877d20d382535b7ae1"
   },
   {
    "path": "autocheck/review.py",
-   "sha256": "f99431a3025d59d12be56709543abfc48215849c8a339bc6ef660db15fbf1330"
+   "sha256": "40fdef9b10b5f5be98839081aea129fc17c15f92b0bca5dbad86eca95a71b5af"
   },
   {
    "path": "autocheck/ruleinject.py",
@@ -184,11 +184,15 @@
   },
   {
    "path": "autocheck/ui_nav.py",
-   "sha256": "201463248b1a68d7b7c71b33c329f116b5a9604cf1a8a03b5ebb70da6ef77f22"
+   "sha256": "a707d10a6b81eb6c235fe931ac67ed8dcfdfcea62c938a534c3ef8d66abf997c"
   },
   {
    "path": "autocheck/ui_pick.py",
    "sha256": "a4feae4d744808a0dd5e94ab75a34d28c5ed352a02ec4367d2ed07b1158ee51d"
+  },
+  {
+   "path": "autocheck/ui_results.py",
+   "sha256": "cf0fb69b7111c664a25ca7f3c0f1f12a0e1d40d90ad210d27e6745f1180180fe"
   },
   {
    "path": "autocheck/ui_viewer.py",
@@ -199,8 +203,12 @@
    "sha256": "e8829a5bb74955c9b9498c0f012178b98fdabc4b115c2ae87f0db1e38f43aaa1"
   },
   {
+   "path": "autocheck/wording_zh.py",
+   "sha256": "4e34c23818003fb3838e4574a5fb5c270bfa0141b28f3a86e34aa487741f585e"
+  },
+  {
    "path": "config/default.yaml",
-   "sha256": "4c3e8a1d3161c06a04482f2f47fbc58409c3d33832a986638dbcfc9977ed5788"
+   "sha256": "02c59b07529cd78cb67eb2de569aebf9cdaad1220ace7f27c0cb814412eae31a"
   },
   {
    "path": "config/i2c_devices.yaml",
@@ -216,5 +224,5 @@
   }
  ],
  "version": "0.2.0",
- "revision": "2026-12-02"
+ "revision": "2026-12-03"
 }

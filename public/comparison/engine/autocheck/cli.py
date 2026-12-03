@@ -127,7 +127,9 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
         return f"{url}#page={n}" if (url and n) else None
     paths.update(write_diagrams(getattr(res, "power_tree", None) or {}, getattr(res, "power_tree_a", None) or None,
                                 getattr(res, "i2c_map", None) or {}, res.a.label, res.b.label, res.generated, res.cfg,
-                                res.warnings, out, tag, page_url, publish))
+                                res.warnings, out, tag, page_url, publish,
+                                source={"a": source_folder((getattr(res, "files", None) or {}).get("a")),
+                                        "b": source_folder((getattr(res, "files", None) or {}).get("b"))}))
     # RD replies: sync this run's rows into the review DB, pre-fill the Excel with replies already given
     from . import review
     db, rep = review_db(res.cfg), {}
@@ -155,7 +157,8 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
 
 
 def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label: str, generated: str, cfg: dict,
-                   warnings: list[str], out: Path, tag: str, page_url=None, publish: bool = True) -> dict[str, Path]:
+                   warnings: list[str], out: Path, tag: str, page_url=None, publish: bool = True,
+                   source: dict | None = None) -> dict[str, Path]:
     """Power tree (.html + .drawio) and I2C map (.csv + .html + 陽春版 .html / .drawio) of one design, written under
     out/ and, when publish, under <ROOT>/static/<tag>/ for pages/2 and pages/3. Shared by write_outputs (compare run,
     B side, A only for the change colours) and the single-board run (pt_a = None, im without change marks, 2026-10-19).
@@ -163,6 +166,10 @@ def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label:
     # B1 power tree as boxes: standalone .html (SVG). Links open the annotated PDF at the converter's page.
     paths: dict[str, Path] = {}
     static = ROOT / (cfg.get("publish", {}) or {}).get("static_dir", "static") / tag
+    if pt.get("edges") is None:
+        # 2026-12-03: no power tree this time (skipped / failed) -> the previous run's drawing of the same tag must go
+        _drop([out / f"power_tree_{b_label}.html", out / f"power_tree_{b_label}.drawio"]
+              + ([static / f"power_tree_{b_label}.html", static / f"power_tree_{b_label}.drawio"] if publish else []), b_label)
     if pt.get("edges") is not None:
         from .report.power_tree_diagram import layout, render_html
         pt_a = pt_a or None
@@ -210,6 +217,9 @@ def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label:
         page_url2 = page_url
         paths["i2c_csv"] = _writable(out / f"i2c_map_{b_label}.csv")
         write_csv(table_rows(im, a_label), paths["i2c_csv"])
+        if publish:             # 2026-12-03 (Codex N1): pages/4 lists static/*/i2c_map_*.csv, the csv was never copied there
+            static.mkdir(parents=True, exist_ok=True)
+            write_csv(table_rows(im, a_label), static / f"i2c_map_{b_label}.csv")
         decl = im.get("declared_file") or ""
         note = (f"I2C Block Diagram 對照檔：{Path(decl).name}，{sum(1 for r in im.get('declared', []) if r['verdict'] == '不符')} 列不符"
                 if decl else "沒有 I2C Block Diagram 對照檔 (i2c_map_declared*.csv)，只顯示 netlist 推出的 map。")
@@ -263,7 +273,99 @@ def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label:
                     old.unlink(missing_ok=True)
                 except OSError:
                     pass
+    else:
+        # 2026-12-03 (owner: 單板 EVT showed another board's map): this design has no I2C bus, or the map was skipped /
+        # failed. The tag folder is reused by every run with the same label, so say so on the page and remove the
+        # previous run's csv / 陽春版 / .drawio instead of leaving another board's drawing under this label.
+        why = ("這塊板的 netlist 裡沒有找到 I2C bus (沒有符合 config i2c.sda_pin / scl_pin 或位址庫 mux / buffer 的 IC 腳位)。"
+               if "buses" in im else "這次沒有產生 I2C map (I2C 檢查停用或執行失敗，見執行時的警告)。")
+        html = no_i2c_page(f"I2C map {b_label}　產生 {generated}", why)
+        paths["i2c_html"] = _writable(out / f"i2c_map_{b_label}.html")
+        paths["i2c_html"].write_text(html, encoding="utf-8")
+        stale = [out / f"i2c_map_{b_label}.csv", out / f"i2c_block_{b_label}.html", out / f"i2c_block_{b_label}.drawio"]
+        if publish:
+            static.mkdir(parents=True, exist_ok=True)
+            (static / f"i2c_map_{b_label}.html").write_text(html, encoding="utf-8")
+            stale += [static / f"i2c_map_{b_label}.csv", static / f"i2c_block_{b_label}.html",
+                      static / f"i2c_block_{b_label}.drawio"]
+        _drop(stale, b_label)
+    # Codex 2026-12-03 (P0): record the source only after every drawing of this run is in place. A drawing error
+    # above raises out of this function, so the folder keeps the old board's files AND the old board's source.
+    if publish and source:
+        note_source(static, source, generated, warnings)
     return paths
+
+
+NO_I2C_MARK = "autocheck-no-i2c"        # pages/3 looks for this to skip the 陽春版 block
+
+
+def no_i2c_page(title: str, why: str) -> str:
+    """Stand-in for i2c_map_<label>.html when there is nothing to draw: the page says so in plain words."""
+    from html import escape
+    return ("<!doctype html><html lang='zh-Hant'><head><meta charset='utf-8'><title>" + escape(title) + "</title>"
+            "<style>:root{color-scheme:light}html,body{background:#fff}body{font-family:'Microsoft JhengHei',sans-serif;margin:0;padding:16px;color:#222}"
+            "h3{margin:0 0 8px}p{margin:4px 0}</style></head>"
+            f"<body data-{NO_I2C_MARK}='1'><h3>" + escape(title) + "</h3><p><b>沒有 I2C map 可以畫。</b></p><p>"
+            + escape(why) + "</p></body></html>")
+
+
+def _drop(files, label: str = "") -> None:
+    """Remove files and, when label is given, their _writable() fallbacks (<stem>_HHMMSS<suffix>, written when the
+    standard name was open in another program): a stale drawing under the fallback name is as misleading as one under
+    the standard name. Codex 2026-12-03: i2c_map_X_123456.csv may also be the real file of a label "X_123456" in the
+    same output folder; every run writes circuit_<label>.txt there, so a match is left alone when
+    circuit_<label>_<digits>.txt exists (fail-safe: at worst a stale fallback stays)."""
+    import re
+    for old in files:
+        old = Path(old)
+        more = []
+        if label:
+            fb = re.compile(re.escape(old.stem) + r"_(\d{6})" + re.escape(old.suffix))
+            try:
+                for q in old.parent.glob(f"{old.stem}_*{old.suffix}"):
+                    m = fb.fullmatch(q.name)
+                    if m and not (old.parent / f"circuit_{label}_{m.group(1)}.txt").exists():
+                        more.append(q)
+            except OSError:
+                more = []
+        for q in [old] + more:
+            try:
+                q.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+SOURCE_FILE = "source.json"             # static/<tag>/source.json: which folders the published files came from
+
+
+def note_source(static_tag: Path, source: dict, generated: str, warnings: list[str]) -> None:
+    """Record the input folders of this run next to its published files (2026-12-03). A tag is only the labels
+    (EVT_vs_DVT, 單板_EVT), so two different boards run with the same labels overwrite each other: when the recorded
+    folder differs from this run's, warn. source = {"a": folder or "", "b": folder}; never raises."""
+    import json
+    f = static_tag / SOURCE_FILE
+    try:
+        prev = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+    except Exception:  # noqa: BLE001
+        prev = {}
+    now = {k: str(v or "") for k, v in source.items()}
+    for side in ("a", "b"):
+        was, cur = str(prev.get(side) or ""), now.get(side, "")
+        if was and cur and Path(was) != Path(cur):
+            warnings.append(f"{static_tag.name}：這個標籤上次用的是另一個資料夾 ({was})，這次是 {cur}；"
+                            "舊的圖已被這次覆蓋。不同板子建議用不同的版本名稱。")
+    try:
+        static_tag.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({**now, "generated": generated}, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError as e:
+        warnings.append(f"source record not written ({type(e).__name__}: {e})")
+
+
+def source_folder(files: dict | None) -> str:
+    """Folder of a design's netlist (pstxnet, else any input file)."""
+    files = files or {}
+    p = files.get("pstxnet") or next(iter(files.values()), None)
+    return str(Path(p).parent) if p else ""
 
 def review_db(cfg: dict) -> Path:
     """Path of the replies database: env AUTOCHECK_REVIEW_DB, else config review.db (relative to ROOT)."""
@@ -353,7 +455,8 @@ def write_single(res, out: Path, publish: bool = True) -> dict[str, Path]:
     out.mkdir(parents=True, exist_ok=True)
     tag = f"{SINGLE_PREFIX}{res.label}"
     paths = write_diagrams(res.power_tree or {}, None, res.i2c_map or {}, "", res.label, res.generated, res.cfg,
-                           res.warnings, out, tag, None, publish)
+                           res.warnings, out, tag, None, publish,
+                           source={"a": "", "b": source_folder(getattr(res, "files", None))})
     from .report.circuit_text import circuit_text
     paths["circuit"] = _writable(out / f"circuit_{res.label}.txt")
     paths["circuit"].write_text(circuit_text(res.design, res.cfg), encoding="utf-8")

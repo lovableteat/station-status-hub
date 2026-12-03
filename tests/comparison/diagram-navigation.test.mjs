@@ -5,6 +5,7 @@ import * as reviewTools from "../../src/components/comparison/reviewTools.ts";
 import * as files from "../../src/components/comparison/files.ts";
 import * as datasheetSelection from "../../src/components/comparison/datasheetSelection.ts";
 import * as diagramZoom from "../../src/components/comparison/diagramZoom.ts";
+import * as runPresentation from "../../src/components/comparison/runPresentation.ts";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
 import vm from "node:vm";
 import ts from "typescript";
@@ -82,6 +83,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "./backup": { async ensureBackupCapacity() {} },
     "./files": files,
     "./reviewTools": reviewTools,
+    "./runPresentation": runPresentation,
     "./datasheetSelection": datasheetSelection,
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
     "./controlSignals": { missingAddressSummary },

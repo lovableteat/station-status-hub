@@ -11,6 +11,7 @@ export interface DiagramViews {
   instructions: string[];
   legend: string[];
   samples: string[];
+  noI2c?: string[];
 }
 
 /** Earlier A diagrams omitted links. Use only the saved A model and its own physical-page index. */
@@ -40,6 +41,11 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, ki
   const views: DiagramViews = { title: "", compact: "", expanded: "", internalCount: 0, notes: [], instructions: [], legend: [], samples: [] };
   if (!artifact) return views;
   const document = new DOMParser().parseFromString(new TextDecoder().decode(artifact.bytes), "text/html");
+  if (kind === "i2c" && document.body.hasAttribute("data-autocheck-no-i2c")) {
+    views.title = document.querySelector("body > h3")?.textContent?.trim() ?? "";
+    views.noI2c = Array.from(document.querySelectorAll("body > p"), item => item.textContent?.trim() ?? "").filter(Boolean);
+    return views;
+  }
   for (const node of document.querySelectorAll("script, style, template, noscript, iframe, object")) node.remove();
   views.title = document.querySelector("body > h1")?.textContent?.trim() ?? "";
   const compact = document.querySelector<SVGSVGElement>("#v-c svg") ?? document.querySelector<SVGSVGElement>("svg");

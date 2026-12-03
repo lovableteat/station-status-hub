@@ -1,4 +1,4 @@
-"""Browser/server adapter for the user's AutoCheck.7z (2026-12-02)."""
+"""Browser/server adapter for the AutoCheck engine."""
 import dataclasses
 import datetime
 import hashlib
@@ -11,9 +11,9 @@ from contextlib import contextmanager
 
 import yaml
 
-from autocheck import pipeline, review
+from autocheck import pipeline, review, ui_results, wording_zh
 from autocheck.checks import i2c_map as i2c
-from autocheck.cli import write_outputs, write_single
+from autocheck.cli import SOURCE_FILE, no_i2c_page, note_source, write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
 from autocheck.loader import classify_report, files_in
 from autocheck.i2c_lib import accept_entry, draft_from_pdf, entry_yaml, page_text, validate_entry
@@ -25,11 +25,28 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont, defaultUnicodeEncodings
 
 
-# ReportLab ships this Traditional Chinese face with a GB encoding in some versions.
-# Match CNS1 glyphs to their own CMap; otherwise PDF.js displays different characters.
-defaultUnicodeEncodings['MSung-Light'] = ('cht', 'UniCNS-UCS2-H')
-pdfmetrics.registerFont(UnicodeCIDFont('MSung-Light'))
-pdf_report._FONT.update(name='MSung-Light', bold='MSung-Light', cjk=True)
+CID_FACE = 'MSung-Light'
+
+
+def _pdf_font():
+    """Chinese font for the PDF report and the annotated schematic: 'embedded' = the TrueType font the engine found
+    (same as the desktop), 'cid' = ReportLab's Traditional Chinese CID face (not embedded; the browser and slim server
+    images have no TrueType Chinese font), 'none' = neither, so the engine writes its English fallback."""
+    font = pdf_report._FONT
+    if font['name'] == CID_FACE:
+        return 'cid'
+    pdf_report._setup_font()
+    if font['cjk']:
+        return 'embedded'
+    try:
+        # ReportLab ships this face with a GB encoding in some versions. Match CNS1 glyphs to their own CMap;
+        # otherwise PDF.js displays different characters.
+        defaultUnicodeEncodings[CID_FACE] = ('cht', 'UniCNS-UCS2-H')
+        pdfmetrics.registerFont(UnicodeCIDFont(CID_FACE))
+    except Exception:  # noqa: BLE001  (CID data unavailable)
+        return 'none'
+    font.update(name=CID_FACE, bold=CID_FACE, cjk=True)
+    return 'cid'
 
 
 def _folder_datasheets(folder, texts):
@@ -401,6 +418,11 @@ def _drawio_outputs(result, out, paths):
             return render_html(i2c_a, f'I2C 單板 {result.a.label}　產生 {result.generated}', pdf_url=page_url)
         write_a('i2c_html_a', f'i2c_map_{result.a.label}_A.html', i2c_html)
         write_a('i2c_block_html_a', f'i2c_block_{result.a.label}_A.html', i2c_block_html)
+    else:
+        why = ('這塊板的 netlist 裡沒有找到 I2C bus (沒有符合 config i2c.sda_pin / scl_pin 或位址庫 mux / buffer 的 IC 腳位)。'
+               if 'buses' in i2c_a else '這次沒有產生 I2C map (I2C 檢查停用或執行失敗，見執行時的警告)。')
+        write_a('i2c_html_a', f'i2c_map_{result.a.label}_A.html',
+                lambda: no_i2c_page(f'I2C map {result.a.label}　產生 {result.generated}', why))
 
 
 def _safe_workbook(workbook):
@@ -470,6 +492,41 @@ def _rule_names(rules):
     """Chinese rule names of the rows shown on the page (rules_zh.RULES, the names the desktop tool shows)."""
     from autocheck.rules_zh import RULES
     return {rule: RULES[rule][2] for rule in sorted(set(rules)) if rule in RULES}
+
+
+def _result_text(result, rows, artifacts, font):
+    zh, _ = wording_zh.enabled(result.cfg)
+    # Finding IDs are shortened hashes. Use position to retain separate displays even when two IDs coincide.
+    positions = {id(finding): index for index, finding in enumerate(result.findings)}
+    finding_text = [{'index': positions[id(row['_f'])], 'tag': row['標籤'], 'title': row['說明'], 'detail': row['_detail']}
+                    for row in ui_results.result_rows(result.findings, result.cfg)]
+    tracking = []
+    for row in rows:
+        label, title, detail = wording_zh.display(row, result.cfg)
+        if label:
+            title = f'【{label}】{title}'
+        tracking.append(dict(dataclasses.asdict(row), dest=row.dest,
+                             wording={'tag': label, 'title': title, 'detail': detail}))
+    pdf = {}
+    if any(artifact['mime'] == 'application/pdf' for artifact in artifacts):
+        # The engine writes Chinese whenever _FONT['cjk'] is set: by its own TrueType font or by the CID fallback.
+        pdf['pdfWording'] = ('zh' if pdf_report._FONT['cjk'] else 'no-cjk') if zh else 'raw'
+        pdf['pdfFont'] = font
+    return {'wordingMode': 'zh' if zh else 'raw', 'findingWording': finding_text, 'rows': tracking, **pdf}
+
+
+def _write_source(result, root, files_a, files_b):
+    def source(files, side):
+        if 'pstxnet' not in files:
+            return ''
+        path = Path(files['pstxnet'])
+        base = root / side
+        return path.relative_to(base).parent.as_posix() if path.is_relative_to(base) else '.'
+
+    folders = {'a': source(files_a, 'a'), 'b': source(files_b, 'b')}
+    out = root / 'out'
+    note_source(out, folders, result.generated, result.warnings)
+    return {**folders, 'generated': result.generated}
 
 
 def _check_details(result, label, single):
@@ -551,6 +608,8 @@ def _ctrl_pull(result, label, schematic, single):
 def _prepare_context(payload, root):
     options = payload.get('options') or {}
     custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
+    if custom.get('wording') is not None and not isinstance(custom['wording'], dict):
+        raise ValueError('wording 設定必須是欄位對照')
     try:
         source = options.get('library')
         if options.get('libraryTooLarge') or (isinstance(source, dict) and Path(source['file']).stat().st_size > 2 * 1024 * 1024):
@@ -651,6 +710,7 @@ def _annotation_warnings(warnings, readable):
 
 
 def _single(payload, root, progress):
+    font = _pdf_font()
     label = _label(payload.get('bLabel'), 'BOARD')
     files = _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
@@ -661,6 +721,8 @@ def _single(payload, root, progress):
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     paths = write_single(result, root / 'out', publish=False)
+    source = _write_source(result, root, {}, files)
+    paths['source'] = root / 'out' / SOURCE_FILE
     partial = _annotation_warnings(result.warnings, readable)
     # 2026-12-02 engine: ctrl_pull_<label>.xlsx (key ctrl_pull) and, when the folder has a schematic PDF and a signal
     # leaves the board without a built pull, ctrl_pull_<label>_schematic.pdf (key schematic) with its sidecar.
@@ -675,15 +737,16 @@ def _single(payload, root, progress):
     design = {'label': label, 'sources': [vars(source) for source in result.design.sources]}
     ctrl = _ctrl_pull(result, label, schematic, True)
     rows = expand_rows(result.findings, None, result.design)
+    artifacts = [_artifact(path, aliases.get(key, key)) for key, path in paths.items()
+                 if path.is_file() and path.stat().st_size]
     return {'mode': 'single', 'partial': partial, 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
             'rules_version': result.cfg.get('rules_version'), 'config_hash': result.cfg.get('_hash'),
             'a': design, 'b': design, 'warnings': result.warnings},
-            'findings': [f.to_dict() for f in result.findings], 'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
+            'findings': [f.to_dict() for f in result.findings], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
             'powerTree': result.power_tree, 'powerTreeA': {}, 'i2cMap': result.i2c_map, 'i2cMapA': {},
             'bomCheck': {label: result.bom_check}, 'inputIssues': result.input_issues,
             'warnings': result.warnings, 'library': library['entries'],
-            'artifacts': [_artifact(path, aliases.get(key, key)) for key, path in paths.items()
-                          if path.is_file() and path.stat().st_size],
+            'artifacts': artifacts, 'source': source, **_result_text(result, rows, artifacts, font),
             **_check_details(result, label, True), **({'ctrlPull': ctrl} if ctrl else {})}
 
 
@@ -707,6 +770,7 @@ def _run(payload, root, progress):
     aliases, evidence = _reply_matches(rows, payload)
     out = root / 'out'
     progress('產生原始 PDF、Excel、JSON、CSV、圖表與可編輯 draw.io')
+    font = _pdf_font()
     paths = {}
     expected_b = out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{b_label}.pdf'
     failed_schematic = None
@@ -733,6 +797,8 @@ def _run(payload, root, progress):
         else:
             result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
     _drawio_outputs(result, out, paths)
+    source = _write_source(result, root, a, b)
+    paths['source'] = out / SOURCE_FILE
     partial = _annotation_warnings(result.warnings, readable) or partial
     schematic = paths.get('schematic')
     if schematic is None and partial and b.get('pdf'):
@@ -789,8 +855,8 @@ def _run(payload, root, progress):
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
     return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **_check_details(result, b_label, False), 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
-            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
-            'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
+            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(f.rule for f in [*rows, *result.findings]),
+            'source': source, **_result_text(result, rows, artifacts, font), 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
             'powerTree': result.power_tree, 'powerTreeA': result.power_tree_a,
             'i2cMap': result.i2c_map, 'i2cMapA': result.i2c_map_a,

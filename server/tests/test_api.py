@@ -163,7 +163,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-12-02" and body["engine"]["files"] == 53
+    assert body["engine"]["revision"] == "2026-12-03" and body["engine"]["files"] == 55
     assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
@@ -314,6 +314,20 @@ def test_single_board_returns_the_control_signal_review(client):
     assert all(cell.data_type != "f" and cell.hyperlink is None for sheet in workbook for row in sheet for cell in row)
 
 
+def test_1203_single_without_i2c_keeps_its_own_source_and_explanation(client):
+    refs, uploads = control_kit("Paper/Check")
+    result = checked_job(client, "single", b=(refs, uploads))
+    keys = {artifact["key"] for artifact in result["artifacts"]}
+    assert {"source", "i2c_html"} <= keys
+    assert not {"i2c_csv", "i2c_block_html", "i2c_drawio_b"} & keys
+    assert json.loads(artifact_bytes(result, "source")) == {
+        "a": "", "b": "Paper/Check", "generated": result["meta"]["generated"],
+    }
+    assert result["source"] == json.loads(artifact_bytes(result, "source"))
+    no_map = artifact_bytes(result, "i2c_html").decode("utf-8")
+    assert "autocheck-no-i2c" in no_map and "沒有 I2C map 可以畫" in no_map
+
+
 def test_single_board_uses_original_pipeline_without_bom_or_comparison_reports(client):
     refs, files = revision("SOLO", "A")
     refs = [item for item in refs if item["path"].endswith(".dat")]
@@ -435,6 +449,186 @@ def checked_job(client, kind, a=(), b=(), labels=("A1", "B1"), config=None):
 def artifact_bytes(result, key):
     artifact, = [item for item in result["artifacts"] if item["key"] == key]
     return base64.b64decode(artifact["bytes"])
+
+
+def test_1203_desktop_and_api_agree_on_every_finding_row_sheet_and_diagram(client, tmp_path):
+    import subprocess
+    import sys
+    from lxml import etree, html
+    from pypdf import PdfReader
+
+    desktop = ROOT / "tmp/codex-desktop-code-1203"
+    if not desktop.is_dir():
+        # Comparing against the website's own engine would compare the engine with itself and prove nothing.
+        pytest.skip("desktop AutoCheck 2026-12-03 copy (tmp/codex-desktop-code-1203) is not on this machine; "
+                    "the desktop/API parity check needs the desktop code as its reference")
+    a = control_kit("Paper/Before", with_diagrams=True)
+    b = control_kit("Paper/After", with_diagrams=True)
+    b = _replace_upload(b, "pstxprt.dat", lambda data: data.replace(
+        b"U3 'TEST_REG':;", b"U3 'TEST_REG':;\nNV_PN='PAPER_OTHER_REG';"))
+    for name in ("pstchip.dat", "pstxnet.dat"):
+        b = _replace_upload(b, name, lambda data: data.replace(b"'VDD'", b"'VPS_AUX'"))
+    for _, (name, data, _) in a[1] + b[1]:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    compared = checked_job(client, "run", a, b)
+    single = checked_job(client, "single", b=b)
+    direct = subprocess.run([sys.executable, "-B", str(FIXTURES / "desktop_1203.py"), str(desktop),
+                             compared["meta"]["generated"], single["meta"]["generated"]],
+                            cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert direct.returncode == 0, direct.stderr
+    output = tmp_path / "direct"
+    expected = json.loads((output / "expected.json").read_text(encoding="utf-8"))
+    assert expected["supply"] == ["P3V3"]
+    assert compared["source"]["a"] == "Paper/Before" and compared["source"]["b"] == "Paper/After"
+
+    counts = {}
+    for kind, result, workbook, key in (
+        ("compare", compared, "AutoCheck_tracker_A1_vs_B1.xlsx", "xlsx"),
+        ("single", single, "ctrl_pull_B1.xlsx", "ctrl_pull"),
+    ):
+        for field in ("findings", "rows", "findingWording"):
+            assert result[field] == expected[kind][field], (kind, field)
+            assert all(row.get("rule") != "BOM_NETLIST_MISMATCH" for row in result[field])
+        assert result["findings"] and result["rows"]
+        assert any(row["wording"]["tag"] and row["title"] != row["wording"]["title"] for row in result["rows"])
+        web_book = load_workbook(io.BytesIO(artifact_bytes(result, key)))
+        desktop_book = load_workbook(output / kind / workbook)
+        assert web_book.sheetnames == desktop_book.sheetnames
+        if kind == "compare":
+            assert any(cell.value == "說明開頭的標籤" for cell in web_book["版本資訊"]["A"])
+            assert any(cell.value == "U3" for cell in web_book["BOM 一致性"]["B"])
+            assert any(row[0].value == "B1 BOM vs netlist" and "料號不同 1" in row[1].value
+                       for row in web_book["版本資訊"])
+            desk_meta, web_meta = desktop_book["版本資訊"], web_book["版本資訊"]
+            assert compared["meta"]["config_hash"] in web_meta["B3"].value
+            assert web_meta["B5"].value == "AutoCheck_A1_vs_B1_schematic_B1.pdf"
+            # The website uses a stable settings fingerprint and a local download link.
+            for coordinate in ("B3", "B5"):
+                desk_meta[coordinate] = web_meta[coordinate].value
+        cells = 0
+        for name in web_book.sheetnames:
+            actual, wanted = sheet_text(web_book[name]), sheet_text(desktop_book[name])
+            assert actual == wanted, (name, {p: (actual.get(p), wanted.get(p))
+                                             for p in actual.keys() | wanted.keys() if actual.get(p) != wanted.get(p)})
+            cells += len(actual)
+        for artifact, filename in (("ptree_html", "power_tree_B1.html"), ("i2c_html", "i2c_map_B1.html"),
+                                   ("i2c_block_html", "i2c_block_B1.html")):
+            texts = lambda contents: html.fromstring(contents.replace("\r\n", "\n")).xpath(
+                "//h1/text()|//p//text()|//svg//text/text()|//svg//title/text()")
+            actual = texts(artifact_bytes(result, artifact).decode("utf-8"))
+            reference = texts((output / kind / filename).read_text(encoding="utf-8"))
+            assert actual and actual == reference, artifact
+        for artifact, filename in (("power_drawio_b", "power_tree_B1.drawio"), ("i2c_drawio_b", "i2c_block_B1.drawio")):
+            actual = etree.fromstring(artifact_bytes(result, artifact)).xpath("//mxCell/@value|//object/@label")
+            reference = etree.fromstring((output / kind / filename).read_bytes()).xpath("//mxCell/@value|//object/@label")
+            assert actual and actual == reference, artifact
+        assert artifact_bytes(result, "i2c_csv") == (output / kind / "i2c_map_B1.csv").read_bytes()
+        assert "⚠" in artifact_bytes(result, "ptree_html").decode("utf-8")
+        counts[kind] = (len(result["findings"]), len(result["rows"]), len(web_book.sheetnames), cells)
+
+    for key in ("pdf", "schematic", "schematic_a"):
+        reader = PdfReader(io.BytesIO(artifact_bytes(compared, key)))
+        page = "\n".join(page.extract_text() for page in reader.pages)
+        # TrueType Chinese font when the machine has one, else the bridge's CID fallback: Chinese either way.
+        assert compared["pdfWording"] == "zh" and compared["pdfFont"] in ("embedded", "cid")
+        assert "請確認" in page and "??" not in page
+        if key != "pdf":
+            assert "標籤" in page and "嚴重度" in page and "說明" in page
+    print("Desktop/API findings, tracking, sheets, populated cells:", counts, "PDF:", compared["pdfFont"])
+
+
+def _index_header(data):
+    from pypdf import PdfReader
+    index = PdfReader(io.BytesIO(data)).pages[0].extract_text()
+    # The column names follow the engine's one-line explanation, which ends with 【備查】看過就好。
+    return index, index.split("【備查】看過就好。", 1)[-1].split()[:7]
+
+
+def test_1203_font_missing_and_wording_settings_are_explicit(client, monkeypatch):
+    from autocheck.report import pdf_report
+    from pypdf import PdfReader
+
+    monkeypatch.setattr(pdf_report, "_CJK_CANDIDATES", [])
+    monkeypatch.setattr(pdf_report, "_FONT", dict(name="Helvetica", bold="Helvetica-Bold", cjk=False))
+    # The annotation module references the same shared font state.
+    from autocheck.report import pdf_annotate
+    monkeypatch.setattr(pdf_annotate, "_FONT", pdf_report._FONT)
+    side = control_kit("Paper")
+    # No TrueType Chinese font (the slim Docker image): the CID fallback keeps the desktop's Chinese PDF wording.
+    result = checked_job(client, "run", side, side)
+    assert result["pdfWording"] == "zh" and result["pdfFont"] == "cid"
+    assert pdf_report._FONT == {"name": "MSung-Light", "bold": "MSung-Light", "cjk": True}
+    assert any(row["wording"]["tag"] for row in result["rows"])
+    for key in ("pdf", "schematic", "schematic_a"):
+        data = artifact_bytes(result, key)
+        assert b"MSung-Light" in data and b"UniCNS-UCS2-H" in data, key
+        text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(data)).pages)
+        assert "no CJK TrueType font" not in text and "??" not in text, key
+        if key == "pdf":
+            assert "AutoCheck 改版檢查報告" in text
+            continue
+        index, header = _index_header(data)
+        assert "AutoCheck 檢查結果" in index
+        assert header == ["#", "標籤", "嚴重度", "狀態", "頁", "RefDes", "說明"], index
+        assert "?" not in index, index
+    # Neither font: the engine's own English fallback, and the page says Chinese shows as "?".
+    monkeypatch.setattr(pdf_report, "_FONT", dict(name="Helvetica", bold="Helvetica-Bold", cjk=False))
+    monkeypatch.setattr(pdf_annotate, "_FONT", pdf_report._FONT)
+
+    def unavailable(_name):
+        raise OSError("no CID data")
+    monkeypatch.setitem(client.app.state.engine._dispatch.__globals__, "UnicodeCIDFont", unavailable)
+    bare = checked_job(client, "run", side, side)
+    assert bare["pdfWording"] == "no-cjk" and bare["pdfFont"] == "none"
+    for key in ("pdf", "schematic", "schematic_a"):
+        text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(artifact_bytes(bare, key))).pages)
+        assert ("no CJK TrueType font" if key == "pdf" else "Key") in text
+    monkeypatch.undo()
+    monkeypatch.setattr(pdf_report, "_CJK_CANDIDATES", [])
+    monkeypatch.setattr(pdf_report, "_FONT", dict(name="Helvetica", bold="Helvetica-Bold", cjk=False))
+    monkeypatch.setattr(pdf_annotate, "_FONT", pdf_report._FONT)
+    untagged = checked_job(client, "run", side, side, config="wording: {tag: false}\n")
+    assert all(not row["tag"] for row in untagged["findingWording"])
+    assert all(not row["wording"]["tag"] for row in untagged["rows"])
+    raw = checked_job(client, "run", side, side, config="wording: {mode: raw}\n")
+    assert raw["pdfWording"] == raw["wordingMode"] == "raw"
+    assert all(row["wording"] == {"tag": "", "title": row["title"], "detail": row["detail"]} for row in raw["rows"])
+    assert result["findings"] == raw["findings"] == untagged["findings"]
+    assert [row["key"] for row in result["rows"]] == [row["key"] for row in raw["rows"]]
+
+
+def test_1203_desktop_replaces_stale_outputs_but_keeps_other_labels(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck import cli
+    from autocheck.config import load_config
+
+    monkeypatch.setattr(cli, "ROOT", tmp_path)
+    out = tmp_path / "out"
+    published = tmp_path / "static" / "單板_Paper"
+    for directory in (out, published):
+        directory.mkdir(parents=True)
+        for name in ("power_tree_Paper.html", "power_tree_Paper.drawio", "i2c_map_Paper.csv",
+                     "i2c_block_Paper.html", "i2c_block_Paper.drawio", "i2c_map_Paper_012345.csv",
+                     "i2c_map_Paper_104530.csv", "circuit_Paper_104530.txt"):
+            (directory / name).write_bytes(b"synthetic prior output")
+    warnings = []
+    cli.note_source(published, {"a": "", "b": "First"}, "before", warnings)
+    paths = cli.write_diagrams({}, None, {"buses": []}, "", "Paper", "after", load_config(), warnings,
+                               out, published.name, source={"a": "", "b": "Second"})
+    assert list(paths) == ["i2c_html"]
+    for directory in (out, published):
+        assert {path.name for path in directory.iterdir()} - {cli.SOURCE_FILE} == {
+            "i2c_map_Paper.html", "i2c_map_Paper_104530.csv", "circuit_Paper_104530.txt",
+        }
+        text = (directory / "i2c_map_Paper.html").read_text(encoding="utf-8")
+        assert cli.NO_I2C_MARK in text and "這塊板的 netlist 裡沒有找到 I2C bus" in text
+    assert json.loads((published / cli.SOURCE_FILE).read_text(encoding="utf-8")) == {
+        "a": "", "b": "Second", "generated": "after",
+    }
+    assert len(warnings) == 1 and "上次用的是另一個資料夾 (First)，這次是 Second" in warnings[0]
 
 
 def desktop_power_diagram(monkeypatch):

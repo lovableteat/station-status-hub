@@ -8,16 +8,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { MobileRecordCard } from "@/components/layout/mobile";
-import { filterFindings, filterTrackingRows, readFindings, severityOptions, statusLabels, type ComparisonFilters, type FilterKey, type ReviewMode } from "./filters";
+import { filterFindings, filterTrackingRows, findingRefdes, findingSeverityLabels, findingStatusLabels, readFindings, severityOptions, statusLabels, type ComparisonFilters, type FilterKey, type Finding, type ReviewMode } from "./filters";
 import type { ComparisonSession, TrackRow } from "./types";
-import { ComparisonBatchReview, ComparisonSideBySide } from "./ComparisonReviewTools";
+import { ComparisonBatchReview, ComparisonSideBySide, ToolOriginal } from "./ComparisonReviewTools";
 import { ruleName as displayRuleName } from "./ruleNames";
 import { checkTimeLabel, DISPOSITIONS, readPdfLocations, resumableKey, rootCauseView, type ReplyPatches } from "./reviewTools";
+import { FINDING_TAG_GUIDE, findingFilterEmptyText } from "./runPresentation";
 
 const categoryLabels: Record<string, string> = Object.assign(Object.create(null), { PART: "元件", BOM: "BOM 差異", CONN: "連線差異", DRC: "DRC", CAPV: "電容耐壓", BOMCHK: "BOM 檢查", NETRULE: "線路規則", NAMING: "命名規則", I2C: "I²C" });
 const fieldLabels = { disp: "處置", owner: "負責人", target_rev: "預計版次", note: "備註", filled: "填寫日期" };
-const findingColumns = ["ID", "嚴重度", "狀態", "類別", "規則", "頁", "說明", "RefDes", "操作"];
-const reviewColumns = ["項次", "嚴重度", "狀態", "規則與說明", "RefDes / Net", "頁", "A／B 定位", "處置／負責人", "追蹤 Key", "操作"];
+const findingColumns = ["標籤", "嚴重度", "狀態", "頁", "說明", "RefDes", "規則"];
+const reviewColumns = ["項次", "嚴重度", "狀態", "規則與說明（工具）", "RefDes / Net", "頁", "A／B 定位", "處置／負責人", "追蹤 Key", "操作"];
+const findingStatuses = ["NEW", "CHANGE", "EXISTING"];
 const dispositionLabel = (value: string) => ({ filled: "已填", unfilled: "未填", none: "舊網址的處置條件沒有交集" })[value] ?? value;
 const emptyText = "目前篩選條件沒有符合的比對結果";
 type Option = { value: string; label: string };
@@ -39,6 +41,21 @@ function FilterMulti({ label, value, onChange, options }: FilterControl) {
       const next = event.target.checked ? [...selected, item.value] : selected.filter(value => value !== item.value);
       onChange(next.join(",") || (emptyIsNone ? "none" : "all"));
     }} />{item.label}</label>)}</PopoverContent></Popover>;
+}
+
+function FindingPills({ label, value, onChange, options }: FilterControl) {
+  const picked = value === "all" ? options.map(item => item.value) : value === "none" ? [] : value.split(",");
+  return <div className="comparison-finding-pills" role="group" aria-label={label}>
+    <span>{label}</span>
+    {options.map(item => {
+      const pressed = picked.includes(item.value);
+      return <Button key={item.value} variant={pressed ? "secondary" : "outline"} size="sm" aria-pressed={pressed}
+        onClick={() => {
+          const next = pressed ? picked.filter(part => part !== item.value) : [...picked, item.value];
+          onChange(!next.length ? "none" : next.length === options.length ? "all" : next.join(","));
+        }}>{item.label}</Button>;
+    })}
+  </div>;
 }
 
 interface ResultsProps {
@@ -67,6 +84,8 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const ruleText = (code: string) => ruleName(code) === code ? code : `${ruleName(code)} · ${code}`;
   const [mobileView, setMobileView] = useState<"cards" | "table">("cards");
   const [page, setPage] = useState(0);
+  const [findingIndex, setFindingIndex] = useState<number>();
+  const findingDetail = useRef<HTMLElement>(null);
   const [localMode, setLocalMode] = useState<ReviewMode>("side");
   const reviewMode = controlledMode ?? localMode;
   const setReviewMode = changeReviewMode ?? setLocalMode;
@@ -79,7 +98,15 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const reviewAnchor = useRef<HTMLDivElement>(null);
   const locationsA = useMemo(() => readPdfLocations(session.result.artifacts, "a"), [session.result.artifacts]);
   const locationsB = useMemo(() => readPdfLocations(session.result.artifacts, "b"), [session.result.artifacts]);
-  const findings = useMemo(() => readFindings(session.result.findings), [session.result.findings]);
+  const findings = useMemo(() => readFindings(session.result.findings, session.result.findingWording), [session.result.findings, session.result.findingWording]);
+  const findingCounts = useMemo(() => {
+    const severity = new Map<string, number>(), status = new Map<string, number>();
+    for (const row of findings) {
+      severity.set(row.severity, (severity.get(row.severity) ?? 0) + 1);
+      status.set(row.status, (status.get(row.status) ?? 0) + 1);
+    }
+    return { severity, status };
+  }, [findings]);
   const source = review ? tracking : findings;
   const group = filters.group;
   const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters) : [], [review, tracking, session.replies, filters]);
@@ -88,7 +115,7 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const rows = useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]);
   const matchKeys = useMemo(() => new Set(matches.map(row => row.key)), [matches]);
   const visible = useMemo(() => review ? rows : filterFindings(findings, filters, ruleNames), [review, rows, findings, filters, ruleNames]);
-  useEffect(() => { setPage(0); }, [filters, session.id]);
+  useEffect(() => { setPage(0); setFindingIndex(undefined); }, [filters, session.result.meta.generated]);
   useEffect(() => { setFoldByMode(last => ({ ...last, side: !group })); }, [group]);
   const numbers = useMemo(() => new Map(tracking.map((row, i) => [row.key, i + 1])), [tracking]);
   const currentKey = (rows.find(row => row.key === wanted) ?? rows[0])?.key;
@@ -105,9 +132,9 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
     for (const item of values) active.push({ key, field, label: format(item), next: freeText ? "" : values.filter(s => s !== item).join(",") || (item !== "none" && (key === "status" || key === "severity") ? "none" : "all") });
   };
   addChip("query", "搜尋");
-  addChip("status", "狀態", s => statusLabels[s] ?? s, true);
+  addChip("status", "狀態", s => (!review && findingStatusLabels[s]) || statusLabels[s] || s, true);
   if (review) addChip("owner", "負責人", s => s === "unassigned" ? "未指派" : s);
-  addChip("severity", "嚴重度", s => s === "none" ? "未選取任何嚴重度" : s, true);
+  addChip("severity", "嚴重度", s => s === "none" ? "未選取任何嚴重度" : !review && findingSeverityLabels[s] ? `${s} ${findingSeverityLabels[s]}` : s, true);
   addChip("category", "類別", s => categoryLabels[s] ?? s);
   addChip("rule", "規則", ruleName, true);
   addChip("page", "頁碼", s => s === "unknown" ? "未知頁" : s);
@@ -128,10 +155,16 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const pageRows = visible.slice(currentPage * 50, (currentPage + 1) * 50);
   const showCards = compact && mobileView === "cards";
   const columns = review ? reviewColumns : findingColumns;
+  const selectedFinding = pageRows.find((row): row is Finding => "id" in row && row.index === findingIndex);
+  const openFinding = (row: Finding) => {
+    setFindingIndex(row.index);
+    requestAnimationFrame(() => findingDetail.current?.focus());
+  };
   const badges = (row: typeof pageRows[number]) => [
-    <Badge key="severity" className={`comparison-severity is-${row.severity.toLowerCase()}`}>{row.severity}</Badge>,
-    <span key="status" title={row.status} className={`comparison-row-status is-${row.status.toLowerCase()}`}>{statusLabels[row.status] ?? row.status}</span>,
+    <Badge key="severity" className={`comparison-severity is-${row.severity.toLowerCase()}`}>{row.severity}{!review && findingSeverityLabels[row.severity] && ` ${findingSeverityLabels[row.severity]}`}</Badge>,
+    <span key="status" title={row.status} className={`comparison-row-status is-${row.status.toLowerCase()}`}>{(review ? statusLabels : findingStatusLabels)[row.status] ?? row.status}</span>,
   ];
+  const tag = (row: Finding) => row.wording?.tag ? <Badge key="tag" variant="outline" className="comparison-action-tag">{row.wording.tag}</Badge> : null;
   const reviewTitle = (id: string) => `前往審查追蹤，查看發現 ${id} 的追蹤列。`;
   const parentLabel = (row: TrackRow) => row.parent && numbers.has(row.parent) ? `同根因 → #${numbers.get(row.parent)}` : "";
   const childrenLabel = (row: TrackRow) => row.children?.length ? `含 ${row.children.length} 筆子項 ${row.children.map(key => `#${numbers.get(key) ?? "?"}`).join(" ")}` : "";
@@ -143,12 +176,15 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
       {compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" title={`以${title}顯示結果。`} variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}
     </div>
     {review && !session.result.artifacts.some(file => file.key === "schematic") && <p className="comparison-notice" role="status">這次比對沒有 B 版標註線路圖。仍可查看可用的 A 圖及填寫回覆。</p>}
+    {!review && <p className="comparison-finding-guide">{FINDING_TAG_GUIDE}</p>}
     {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽"], ["batch", "批次填寫"], ["list", "結果清單"]] as const).map(([key, title]) => <Button key={key} title={`切換至${title}。`} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}<label title="將沒有獨立框選的子項收在父項底下。"><input type="checkbox" checked={fold} onChange={event => setFoldByMode({ ...foldByMode, [foldKey]: event.target.checked })} />摺疊同根因子項</label></div>}
     <div className="comparison-filterbar">
       <label className="comparison-search"><Search /><Input value={filters.query} title="輸入位號、Net、規則或說明以搜尋結果。" onChange={event => update("query", event.target.value)} placeholder="搜尋 RefDes、Net、規則或說明" aria-label="搜尋比對結果" /></label>
-      <FilterMulti label="狀態" value={filters.status} onChange={v => update("status", v)} options={["NEW", "EXISTING", "CHANGE"].map(v => option(v, statusLabels[v]))} />
+      {review ? <FilterMulti label="狀態" value={filters.status} onChange={v => update("status", v)} options={["NEW", "EXISTING", "CHANGE"].map(v => option(v, statusLabels[v]))} />
+        : <FindingPills label="狀態" value={filters.status} onChange={v => update("status", v)} options={findingStatuses.map(v => option(v, `${findingStatusLabels[v]} ${v} (${findingCounts.status.get(v) ?? 0})`))} />}
       {review && <FilterSelect label="負責人" value={filters.owner} onChange={v => update("owner", v)} options={[option("all", "全部負責人"), option("unassigned", "未指派"), ...owners.map(v => option(v))]} />}
-      <FilterMulti label="嚴重度" value={filters.severity} onChange={v => update("severity", v)} options={severityOptions.map(v => option(v))} />
+      {review ? <FilterMulti label="嚴重度" value={filters.severity} onChange={v => update("severity", v)} options={severityOptions.map(v => option(v))} />
+        : <FindingPills label="嚴重度" value={filters.severity} onChange={v => update("severity", v)} options={severityOptions.map(v => option(v, `${v} ${findingSeverityLabels[v]} (${findingCounts.severity.get(v) ?? 0})`))} />}
       <FilterSelect label="類別" value={filters.category} onChange={v => update("category", v)} options={[option("all", "全部類別"), ...categories.map(v => option(v, categoryLabels[v] ?? v))]} />
       <FilterMulti label="檢查規則" value={filters.rule} onChange={v => update("rule", v)} options={rules.map(v => option(v, ruleText(v)))} />
       <FilterSelect label="線路圖頁碼" value={filters.page} onChange={v => update("page", v)} options={[option("all", "全部頁碼"), ...pages.map(v => option(v, v === "unknown" ? "未知頁" : `第 ${v} 頁`))]} />
@@ -162,34 +198,49 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
     <div hidden={review && reviewMode === "batch"}>
       {showCards && <div className="comparison-result-cards" data-testid="comparison-result-cards">{pageRows.map(row => {
         const finding = "id" in row;
-        const refs = (finding ? row.refdes.slice(0, 8) : row.refdes).join(", ");
+        const refs = finding ? findingRefdes(row.refdes) : row.refdes.join(", ");
+        const text = row.wording ?? row;
         const refMeta = { key: "refdes", label: "RefDes", value: refs || "—", mono: true, wide: refs.length > 24 };
         const pageMeta = { key: "page", label: "頁", value: row.page ?? "—" };
-        return <MobileRecordCard key={finding ? row.id : row.key} testId="comparison-result-card" title={row.title} titleAttr={row.title}
-          subtitle={finding ? `${row.id} · ${ruleName(row.rule)}` : [`#${numbers.get(row.key)}`, ruleName(row.rule), childrenLabel(row), parentLabel(row)].filter(Boolean).join(" · ")}
-          badges={badges(row)} meta={finding ? [{ key: "category", label: "類別", value: categoryLabels[row.category] ?? row.category }, pageMeta, refMeta]
+        return <MobileRecordCard key={finding ? row.index : row.key} testId="comparison-result-card" title={text.title} titleAttr={text.title}
+          onOpen={finding ? () => openFinding(row) : undefined} openLabel="查看細節" selected={finding ? selectedFinding?.index === row.index : undefined}
+          subtitle={finding ? ruleName(row.rule) : [`#${numbers.get(row.key)}`, ruleName(row.rule), childrenLabel(row), parentLabel(row)].filter(Boolean).join(" · ")}
+          badges={finding ? [tag(row), ...badges(row)] : badges(row)} meta={finding ? [pageMeta, refMeta]
             : [{ key: "key", label: "追蹤 Key", value: row.key, wide: true, mono: true }, refMeta, { key: "net", label: "Net", value: row.nets.join(", ") || "—", mono: true }, pageMeta,
               { key: "locate", label: "A／B 定位", value: `A ${locationsA.get(row.key)?.page ?? "—"} · B ${locationsB.get(row.key)?.page ?? "—"}` },
               { key: "reply", label: "處置／負責人", value: `${session.replies[row.key]?.disp || "未填"} · ${session.replies[row.key]?.owner || "未指派"}` }]}
           actions={[finding ? { key: "review", label: "審查", title: reviewTitle(row.id), tone: "primary", onClick: () => onReviewGroup(row.id) }
-            : { key: "inspect", label: "檢視", title: "在並排瀏覽中檢視並回覆這筆項目。", tone: "primary", onClick: () => openInReview(row) }]} />;
+            : { key: "inspect", label: "檢視", title: "在並排瀏覽中檢視並回覆這筆項目。", tone: "primary", onClick: () => openInReview(row) }]}>
+          {!finding && <div className="comparison-card-original"><p>{text.detail}</p>{row.wording && <ToolOriginal row={row} />}</div>}
+        </MobileRecordCard>;
       })}</div>}
       {(!showCards || !pageRows.length) && <Table className="comparison-result-table" data-view={review ? "tracking" : "findings"}><TableHeader><TableRow>{columns.map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{pageRows.map(row => {
         const [severity, status] = badges(row);
-        if ("id" in row) return <TableRow key={row.id} data-severity={row.severity}>
-          <TableCell>{row.id}</TableCell><TableCell>{severity}</TableCell><TableCell>{status}</TableCell><TableCell title={row.category}>{categoryLabels[row.category] ?? row.category}</TableCell><TableCell title={row.rule}>{ruleName(row.rule)}</TableCell>
-          <TableCell>{row.page ?? "—"}</TableCell><TableCell>{row.title}</TableCell><TableCell>{row.refdes.slice(0, 8).join(", ") || "—"}</TableCell><TableCell><Button variant="outline" size="sm" title={reviewTitle(row.id)} onClick={() => onReviewGroup(row.id)}>審查</Button></TableCell>
+        if ("id" in row) return <TableRow key={row.index} data-severity={row.severity} data-current={selectedFinding?.index === row.index} onClick={() => openFinding(row)}>
+          <TableCell>{tag(row) || "—"}</TableCell><TableCell>{severity}</TableCell><TableCell>{status}</TableCell><TableCell>{row.page ?? "—"}</TableCell>
+          <TableCell><button className="comparison-finding-title" type="button" aria-expanded={selectedFinding?.index === row.index}>{(row.wording ?? row).title}</button></TableCell>
+          <TableCell>{findingRefdes(row.refdes) || "—"}</TableCell><TableCell title={row.rule}>{ruleName(row.rule)}</TableCell>
         </TableRow>;
         return <TableRow key={row.key} data-severity={row.severity} data-current={row.key === currentKey}>
           <TableCell>#{numbers.get(row.key)}</TableCell><TableCell>{severity}</TableCell><TableCell>{status}</TableCell>
-          <TableCell>{parentLabel(row) && <small className="comparison-rootcause">{parentLabel(row)}</small>}<strong>{row.title}</strong><small title={row.rule}>{ruleText(row.rule)}{childrenLabel(row) && ` · ${childrenLabel(row)}`}</small></TableCell>
+          <TableCell>{parentLabel(row) && <small className="comparison-rootcause">{parentLabel(row)}</small>}<strong>{(row.wording ?? row).title}</strong><small title={row.rule}>{ruleText(row.rule)}{childrenLabel(row) && ` · ${childrenLabel(row)}`}</small><p className="comparison-tool-detail">{(row.wording ?? row).detail}</p>{row.wording && <ToolOriginal row={row} />}</TableCell>
           <TableCell>{row.refdes.join(", ") || "—"}<small>{row.nets.join(", ") || "—"}</small></TableCell><TableCell>{row.page ?? "—"}</TableCell>
           <TableCell>A {locationsA.get(row.key)?.page ?? "—"}<small>B {locationsB.get(row.key)?.page ?? "—"}</small></TableCell>
           <TableCell>{session.replies[row.key]?.disp || "未填"}<small>{session.replies[row.key]?.owner || "未指派"}</small></TableCell>
           <TableCell className="comparison-tracking-key">{row.key}</TableCell><TableCell><Button variant="outline" size="sm" title="在並排瀏覽中檢視並回覆這筆項目。" aria-label={`檢視 ${row.key}`} onClick={() => openInReview(row)}>檢視</Button></TableCell></TableRow>;
-      })}{!pageRows.length && <TableRow><TableCell colSpan={columns.length} className="comparison-empty-result">{emptyText}</TableCell></TableRow>}</TableBody></Table>}
-      <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1} / {pageCount} 頁</span><div><Button variant="ghost" size="icon" title="顯示上一頁結果。" aria-label="上一頁結果" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}><ChevronLeft /></Button><Button variant="ghost" size="icon" title="顯示下一頁結果。" aria-label="下一頁結果" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}><ChevronRight /></Button></div></footer>
+      })}{!pageRows.length && <TableRow><TableCell colSpan={columns.length} className="comparison-empty-result">
+        {review || findings.length ? <p>{emptyText}</p> : <p>{findingFilterEmptyText(0, findingCounts.severity, findingCounts.status)}</p>}
+        {!review && findings.length > 0 && <p>{findingFilterEmptyText(findings.length, findingCounts.severity, findingCounts.status)}</p>}
+      </TableCell></TableRow>}</TableBody></Table>}
+      <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1} / {pageCount} 頁</span><div><Button variant="ghost" size="icon" title="顯示上一頁結果。" aria-label="上一頁結果" disabled={currentPage === 0} onClick={() => { setFindingIndex(undefined); setPage(currentPage - 1); }}><ChevronLeft /></Button><Button variant="ghost" size="icon" title="顯示下一頁結果。" aria-label="下一頁結果" disabled={currentPage + 1 >= pageCount} onClick={() => { setFindingIndex(undefined); setPage(currentPage + 1); }}><ChevronRight /></Button></div></footer>
     </div>
+    {selectedFinding && <section key={selectedFinding.index} ref={findingDetail} tabIndex={-1} className="comparison-finding-detail" aria-label="檢查結果細節">
+      <h3>{selectedFinding.wording?.tag && `【${selectedFinding.wording.tag}】`}{(selectedFinding.wording ?? selectedFinding).title}</h3>
+      <div className="comparison-finding-meta">{badges(selectedFinding)}<span>第 {selectedFinding.page ?? "?"} 頁 · {ruleName(selectedFinding.rule)}</span></div>
+      <p className="comparison-tool-detail">{(selectedFinding.wording ?? selectedFinding).detail || "（沒有細節）"}</p>
+      <ToolOriginal row={selectedFinding} findingId={selectedFinding.id} />
+      <Button variant="outline" size="sm" title={reviewTitle(selectedFinding.id)} onClick={() => onReviewGroup(selectedFinding.id)}>審查</Button>
+    </section>}
     {review && <details className="comparison-history"><summary title="查看最近 200 筆逐欄儲存的修改紀錄。">全部修改紀錄（最近 200 筆）</summary>
       {session.history.length ? <Table><TableHeader><TableRow>{["時間", "項次", "追蹤 Key", "欄位", "原值", "新值"].map(name => <TableHead key={name}>{name}</TableHead>)}</TableRow></TableHeader><TableBody>
         {session.history.slice(-200).reverse().map((change, index) => <TableRow key={`${change.at}-${index}`}><TableCell><time dateTime={change.at}>{new Date(change.at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time></TableCell><TableCell>#{numbers.get(change.key) ?? "舊項目"}</TableCell><TableCell>{change.key}</TableCell><TableCell>{fieldLabels[change.field]}</TableCell><TableCell>{change.old || "空白"}</TableCell><TableCell>{change.value || "空白"}</TableCell></TableRow>)}

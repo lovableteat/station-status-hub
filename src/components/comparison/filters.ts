@@ -1,5 +1,5 @@
 import { ruleName } from "./ruleNames.ts";
-import type { ReviewReply, TrackRow } from "./types";
+import type { FindingWording, ReviewReply, TrackRow } from "./types";
 
 export const comparisonTabs = ["compare", "review", "power", "i2c", "control", "library", "diagram"] as const;
 export type ComparisonTab = typeof comparisonTabs[number];
@@ -15,6 +15,8 @@ export type FilterKey = keyof typeof filterKeys;
 export type ComparisonFilters = Record<FilterKey, string> & { tab: ComparisonTab };
 export const statusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增問題", EXISTING: "既有問題", CHANGE: "改版差異", none: "未選取任何狀態" });
 export const severityOptions = ["ERROR", "WARN", "INFO"];
+export const findingSeverityLabels: Record<string, string> = Object.assign(Object.create(null), { ERROR: "錯誤", WARN: "警告", INFO: "提示" });
+export const findingStatusLabels: Record<string, string> = Object.assign(Object.create(null), { NEW: "新增", EXISTING: "舊版就有", CHANGE: "改版差異" });
 const statusOptions = ["NEW", "EXISTING", "CHANGE"];
 const reviewSearch = "compareReviewSearch";
 const legacyRevision = "compareRevisionStatus";
@@ -141,32 +143,39 @@ export function clearComparisonFilters(url: URL) {
   url.searchParams.set(filterKeys.severity, "all");
 }
 
-export type Finding = Pick<TrackRow, "category" | "severity" | "status" | "rule" | "title" | "page" | "page_title" | "detail" | "key" | "refdes" | "nets" | "pins"> & { id: string };
+export type Finding = Pick<TrackRow, "category" | "severity" | "status" | "rule" | "title" | "page" | "page_title" | "detail" | "key" | "refdes" | "nets" | "pins" | "wording"> & { id: string; index: number };
 
-// Stored finding records are extensible. Read the displayed fields without changing the snapshot.
-export function readFindings(records: Record<string, unknown>[]): Finding[] {
-  return records.map(record => {
+export function readFindings(records: Record<string, unknown>[], wording?: FindingWording[]): Finding[] {
+  const findings = records.map((record, index) => {
     const text = (key: string) => typeof record[key] === "string" ? record[key] as string : "";
     const list = (key: string): string[] => Array.isArray(record[key]) ? record[key].filter(value => typeof value === "string") : [];
-    return { id: text("id"), key: text("key"), category: text("category"), severity: text("severity"), status: text("status"),
+    return { index, id: text("id"), key: text("key"), category: text("category"), severity: text("severity"), status: text("status"),
       rule: text("rule"), title: text("title"), detail: text("detail"), page_title: text("page_title"),
       page: typeof record.page === "number" ? record.page : null, refdes: list("refdes"), nets: list("nets"), pins: list("pins") };
   });
+  if (!wording) return findings;
+  return wording.map(({ index, ...display }) => ({ ...findings[index], wording: display }));
 }
 
-function matchesRow(row: Omit<Finding, "id">, filters: ComparisonFilters) {
+export function findingRefdes(refdes: string[]) {
+  const first = refdes.slice(0, 8).join(", ");
+  return refdes.length > 8 ? `${first} 等 ${refdes.length} 顆` : first;
+}
+
+function matchesRow(row: Omit<Finding, "id" | "index">, filters: ComparisonFilters) {
   return includes(filters.status, row.status) && includes(filters.severity, row.severity) && includes(filters.rule, row.rule)
     && (filters.category === "all" || row.category === filters.category)
     && (filters.page === "all" || String(row.page ?? "unknown") === filters.page);
 }
 
-function matchesQuery(row: Omit<Finding, "id">, query: string, names?: Record<string, string>, extra: (string | undefined)[] = []) {
-  return !query || [row.key, row.rule, ruleName(row.rule, names), row.title, row.detail, row.page_title, ...row.refdes, ...row.nets, ...row.pins, ...extra].join(" ").toLocaleLowerCase().includes(query);
+function matchesQuery(row: Finding, query: string, names?: Record<string, string>) {
+  return !query || [row.id, row.key, row.rule, ruleName(row.rule, names), row.title, row.detail, row.wording?.tag,
+    row.wording?.title, row.wording?.detail, row.page_title, ...row.refdes, ...row.nets, ...row.pins].join(" ").toLocaleLowerCase().includes(query);
 }
 
 export function filterFindings(rows: Finding[], filters: ComparisonFilters, names?: Record<string, string>) {
   const query = filters.query.trim().toLocaleLowerCase();
-  return rows.filter(row => matchesRow(row, filters) && matchesQuery(row, query, names, [row.id]));
+  return rows.filter(row => matchesRow(row, filters) && matchesQuery(row, query, names));
 }
 
 export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters): TrackRow[] {
@@ -179,7 +188,7 @@ export function filterTrackingRows(rows: TrackRow[], replies: Record<string, Rev
     if (!["all", "filled", "unfilled"].includes(filters.disposition) && filters.disposition !== disp) return false;
     if (filters.owner === "unassigned" && reply?.owner) return false;
     if (!["all", "unassigned"].includes(filters.owner) && reply?.owner !== filters.owner) return false;
-    return !query || [row.refdes.join(", "), row.nets.join(", "), row.rule, reply?.owner, row.title, row.key]
-      .join(" ").toLocaleLowerCase().includes(query);
+    return !query || [row.refdes.join(", "), row.nets.join(", "), row.rule, reply?.owner, row.title, row.key,
+      row.wording?.title, row.wording?.detail].join(" ").toLocaleLowerCase().includes(query);
   });
 }

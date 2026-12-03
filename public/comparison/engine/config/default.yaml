@@ -119,6 +119,9 @@ bomchk:
   #   PN / MPN differs, value not comparable          -> strong_severity for strong_prefixes, else other_severity
   #   PN differs, same type and value (2nd source)    -> statistics only, no finding            CONFIRMED
   # A part already reported by BOM_VALUE_MISMATCH / BOM_MPN_NOT_FOUND gets no second finding.
+  # findings: false = BOM_NETLIST_MISMATCH taken out of the rule pool (owner + colleagues 2026-12-03). The
+  # classification still runs: Excel sheet "BOM 一致性", 版本資訊 line and power tree ⚠ stay.        CONFIRMED
+  findings: false
   netlist_pn_props: [NV_PN]
   strong_prefixes: [U, Q, L, RS]        # CONFIRMED: also the power tree ⚠ set (converter IC + L / FET / shunt)
   value_diff_severity: WARN
@@ -137,7 +140,7 @@ pin_roles:
   # Netlist rules (2026-10-09, HANDOVER 0u): what a pin IS, judged from its pstchip pin name.
   # Full-match, case-insensitive regex. DEFAULT: tuned on the CATANIA symbols; edit when a library names pins
   # differently. Nothing in the code knows a pin name; add / widen patterns here.
-  supply:     'VCC\w*|VDD\w*|AVDD\w*|DVDD\w*|V\+|VS|VAUX|BIAS|PVCC|VIO'      # IC logic supply (power domain)
+  supply:     'VCC\w*|VDD\w*|AVDD\w*|DVDD\w*|V\+|VS|VAUX|BIAS|PVCC|VIO|VPS\w*'      # IC logic supply (power domain); VPS = ST33 TPM (2026-12-03, owner)
   ground:     'GND\w*|[ACDPS]GND\w*|PGND\d*|VSS\w*|VEE|V-'
   open_drain: 'PG|PGOOD|PGD|PWRGD|POWER_?GOOD|PG/SS|PG/SYNCOUT|ALERT#?|SMBALERT#?|ALERT_?N|FLT#|FAULT#|SDA|SCL|SMBDAT|SMBCLK|CRITICAL|WARNING'
   # names that are open-drain on supervisors / expanders but often push-pull-driven INPUTS elsewhere:
@@ -370,3 +373,10 @@ rootcause:
   parents:
     NET_SHORTED: [NET_SPLIT, NET_MERGED, PIN_MOVED, PIN_DISCONNECTED, PIN_CONNECTED, PIN_ISOLATED, SINGLE_PIN_NET]
     CAP_ONLY_NET: [MLCC_DERATING, CAP_UNRESOLVED, NET_SPLIT]
+
+# Display wording of the tracker 說明 / 細節 columns (Excel + web). Findings / waiver keys are never changed.
+# mode: zh = RD-readable Chinese (autocheck/wording_zh.py), raw = the tool's own text (regression compares).
+# tag: put the action tag 【請修改】【請確認】【備查】 in front of 說明.
+wording:
+  mode: zh
+  tag: true

@@ -169,7 +169,7 @@ test("the workspace wires the page: tab, single-board wording, review jump, feed
   assert.match(page, /aria-label={`清除\$\{chip\.field\}條件`}/);
   assert.match(page, />全部清除<\/Button>/);
   assert.match(page, /colSpan=\{columns\.length/, "an empty list keeps its header row");
-  assert.match(await read("runtime.ts"), /autocheck\.worker\.js\?revision=2026-12-02/);
+  assert.match(await read("runtime.ts"), /autocheck\.worker\.js\?revision=2026-12-03/);
   const results = await read("ComparisonResults.tsx");
   assert.match(results, /displayRuleName\(code, ruleNames\)/);
   const library = await read("ComparisonLibrary.tsx");

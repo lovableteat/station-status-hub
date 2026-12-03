@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -233,6 +233,70 @@ for (const [tab, action, width] of [["Power Tree", "只畫單板圖", 1440], ["I
     assert.deepEqual((await ui.snapshots()).find(item => item.id === original.id), original, "Y was overwritten after opening " + tab);
     assert.equal(couldRun, false, "Y requires newly authorized inputs after switching from X");
   });
+}
+
+for (const width of [1440, 390]) {
+  test("single board source change, empty I2C and missing link recovery at " + width,
+    { skip: !process.env.AUTOCHECK_PYTHON, timeout: 120000 }, async t => {
+      const folder = await mkdtemp(path.join(tmpdir(), "comparison-source-"));
+      await execute(process.env.AUTOCHECK_PYTHON, ["tests/comparison/fixtures/parity_board.py", folder]);
+      const next = path.join(folder, "NoBus");
+      await mkdir(next);
+      for (const role of roles) {
+        const filename = role + ".dat";
+        const text = await readFile(path.join(folder, "B", filename), "utf8");
+        await writeFile(path.join(next, filename), text.replaceAll("'SDA'", "'PAPER_DATA'").replaceAll("'SCL'", "'PAPER_CLOCK'"), "utf8");
+      }
+      const ui = await openBoard(t, "server", width, true), { page } = ui;
+      const pick = page.getByLabel("選取 B 版資料夾", { exact: true });
+      const chart = page.getByRole("region", { name: "I²C Map", exact: true });
+      const summary = page.getByRole("region", { name: "單板檢查訊息" });
+      const inspect = async source => {
+        await page.getByRole("button", { name: "只畫單板圖", exact: true }).click();
+        await pick.setInputFiles(source);
+        await page.getByLabel("單板版本名稱", { exact: true }).fill("PaperV1");
+        await ui.run.click();
+        await ui.settled();
+        // Desktop ui_nav: "<label> 的圖已產生：<folder>　(<sorted file names>)"
+        await summary.getByText(/^PaperV1 的圖已產生：單板_PaperV1　\(.*i2c_map_PaperV1[^,]*\.html.*\)$/).waitFor();
+      };
+      await ui.nav("I²C Map");
+      await inspect(path.join(folder, "B"));
+      await chart.getByText("來源資料夾：B", { exact: true }).waitFor();
+      await summary.getByText(/power tree \d+ 個 rail \/ \d+ 個轉換器；I2C bus 1 條/).waitFor();
+      await chart.locator(".comparison-svg svg").waitFor();
+      const [old] = await ui.snapshots();
+      await inspect(next);
+      const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+      await picker.getByText(/來源變更/).waitFor();
+      await page.getByText(/上次用的是另一個資料夾（B），這次是 NoBus/).first().waitFor();
+      await chart.getByText("來源資料夾：NoBus", { exact: true }).waitFor();
+      await chart.getByText("沒有 I2C map 可以畫。", { exact: true }).waitFor();
+      await page.getByText("這次沒有 I2C map，所以也沒有陽春版。", { exact: true }).waitFor();
+      await summary.getByText("沒有 BOM，每顆零件都當成上件。", { exact: true }).waitFor();
+      assert.equal(await chart.locator(".comparison-svg svg").count(), 0);
+      const downloaded = page.waitForEvent("download");
+      await chart.getByRole("button", { name: "下載 HTML", exact: true }).click();
+      assert.match(await readFile(await (await downloaded).path(), "utf8"), /data-autocheck-no-i2c/);
+      const saved = await ui.snapshots();
+      assert.equal(saved.length, 2);
+      assert.deepEqual(saved.find(item => item.id === old.id), old);
+      assert.ok(!saved.find(item => item.id !== old.id).reports.some(([key]) => ["i2c_csv", "i2c_block_html", "i2c_drawio_b"].includes(key)));
+      const stale = new URL(page.url());
+      stale.searchParams.set("compareRun", "rdeletedpaper");
+      await page.goto(stale.href);
+      await picker.getByText(/來源變更/).waitFor();
+      await page.waitForFunction(() => new URL(location.href).searchParams.get("compareRun") !== "rdeletedpaper");
+      await summary.getByText("沒有 BOM，每顆零件都當成上件。", { exact: true }).waitFor();
+      await ui.nav("Power Tree");
+      await page.getByRole("region", { name: "Power Tree", exact: true }).getByText("來源資料夾：NoBus", { exact: true }).waitFor();
+      await ui.nav("I²C Map");
+      await page.getByText("這次沒有 I2C map，所以也沒有陽春版。", { exact: true }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await chart.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(folder, width + "-no-i2c.png") });
+      t.diagnostic("Synthetic chart screenshot folder " + path.basename(folder));
+    });
 }
 
 test("importing and starting a new comparison clear A, B and single-board files", async t => {

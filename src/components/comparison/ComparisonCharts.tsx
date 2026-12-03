@@ -3,7 +3,7 @@ import { ChevronDown, ZoomIn, ZoomOut, Download, ExternalLink, PencilLine } from
 import { Button } from "@/components/ui/button";
 import { downloadLocal } from "./downloads";
 import type { Artifact } from "./types";
-import { readDiagramViews } from "./diagramViews";
+import { readDiagramViews, type DiagramViews } from "./diagramViews";
 import { fitDiagramWidth, MAX_ZOOM, MIN_ZOOM, readDiagramZoom, saveDiagramZoom, stepZoom, type DiagramKind } from "./diagramZoom";
 
 interface ChartProps {
@@ -14,6 +14,7 @@ interface ChartProps {
   pageLimit?: number;
   legacyPages?: Map<string, number>;
   bomBanner?: string;
+  sourceLabel?: string;
   canEdit?: boolean;
   onEdit?: (kind: "power" | "i2c") => void;
 }
@@ -26,8 +27,7 @@ function originalSize(svg: SVGSVGElement) {
   return { width: pixels("width") || viewBox?.width || 300, height: pixels("height") || viewBox?.height || 150 };
 }
 
-function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, legacyPages, pageLimit, bomBanner, canEdit, onEdit }: ChartProps & { kind: DiagramKind }) {
-  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind, legacyPages, pageLimit), [artifact, schematicName, kind, legacyPages, pageLimit]);
+function DiagramPanel({ kind, views, artifact, drawioArtifact, pdfUrl, pageLimit, bomBanner, sourceLabel, canEdit, onEdit }: ChartProps & { kind: DiagramKind; views: DiagramViews }) {
   const [expanded, setExpanded] = useState<Artifact>();
   const internal = Boolean(views.expanded && expanded === artifact);
   const rendered = internal ? views.expanded : views.compact;
@@ -92,8 +92,9 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, l
     <div className="comparison-section-heading"><div>
       <h2>{heading}</h2>
       {views.title && <p className="comparison-diagram-subtitle">{views.title}</p>}
+      {sourceLabel && <p className="comparison-source-path">{sourceLabel}</p>}
       {kind === "power" && <p>這張圖依照接腳與電阻網路推導電源上下游。A／B 比對的 B 版圖也在 Excel 追蹤表的「Power tree 圖」分頁。重新執行檢查就能看到新圖。</p>}
-      {kind === "i2c" && <p>I²C 檢查目前是測試狀態，規則全部 INFO。A／B 比對的 B 版資料也在 Excel 追蹤表的「I2C map」分頁，內含逐列對照。</p>}
+      {kind === "i2c" && !views.noI2c && <p>I²C 檢查目前是測試狀態，規則全部 INFO。A／B 比對的 B 版資料也在 Excel 追蹤表的「I2C map」分頁，內含逐列對照。</p>}
     </div></div>
     {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
       <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
@@ -123,7 +124,9 @@ function DiagramPanel({ kind, artifact, drawioArtifact, pdfUrl, schematicName, l
         <div ref={diagram} className="comparison-svg" dangerouslySetInnerHTML={{ __html: rendered }} />
       </div>
       <p className="comparison-help">圖表可以水平捲動。在圖面按住 Ctrl 並滾動滾輪即可縮放。有頁碼連結的節點可以開啟對應的線路圖。</p>
-    </> : <div className="comparison-chart-empty"><p>{artifact ? "這份結果沒有可顯示的方框圖，可以下載原始 HTML 查看內容。" : kind === "power" ? "尚未產生 Power Tree。請先執行比對或單板檢查。" : "這次沒有 I²C 詳細圖。請查看解析提示，並確認 SDA／SCL 接腳名稱與規則設定。"}</p></div>}
+    </> : <div className="comparison-chart-empty">{views.noI2c
+      ? views.noI2c.map((line, index) => <p key={index}>{line}</p>)
+      : <p>{artifact ? "這份結果沒有可顯示的方框圖，可以下載原始 HTML 查看內容。" : kind === "power" ? "這次沒有產生 Power Tree。請查看解析與輸出提示。" : "這次沒有 I²C 詳細圖。請查看解析提示，並確認 SDA／SCL 接腳名稱與規則設定。"}</p>}</div>}
 
   </section>;
 }
@@ -150,12 +153,18 @@ export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, schemati
     return () => { active = false; void destroy?.().catch(() => {}); };
   }, [schematic]);
   const pageLimit = schematic ? pageCount?.file === schematic ? pageCount.count : 0 : props.pageLimit;
+  const { artifact, schematicName, legacyPages } = props;
+  const views = useMemo(() => readDiagramViews(artifact, schematicName, kind, legacyPages, pageLimit),
+    [artifact, schematicName, kind, legacyPages, pageLimit]);
+  const blockViews = useMemo(() => kind === "i2c" && blockArtifact && !views.noI2c
+    ? readDiagramViews(blockArtifact, schematicName, "i2c-block", legacyPages, pageLimit) : undefined,
+  [kind, blockArtifact, views.noI2c, schematicName, legacyPages, pageLimit]);
   return <>
-    <DiagramPanel key={kind} kind={kind} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
-    {kind === "i2c" && (blockArtifact ? <DiagramPanel kind="i2c-block" {...props} pageLimit={pageLimit} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
+    <DiagramPanel key={kind} kind={kind} views={views} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
+    {kind === "i2c" && (blockViews ? <DiagramPanel kind="i2c-block" views={blockViews} {...props} sourceLabel={undefined} pageLimit={pageLimit} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
       : props.artifact && <section className="comparison-section" aria-label={headings["i2c-block"]}>
         <div className="comparison-section-heading"><h2>{headings["i2c-block"]}</h2></div>
-        <p className="comparison-help">這次沒有陽春版，重新執行一次就會產生。</p>
+        <p className="comparison-help">{views.noI2c ? "這次沒有 I2C map，所以也沒有陽春版。" : "這份結果沒有可開啟的陽春版。"}</p>
       </section>)}
   </>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { pushWorkspaceHistory, replaceWorkspaceHistory } from "@/lib/workspaceHistory";
 import { clearComparisonFilters, filterKeys, readReviewMode, type ReviewMode, readComparisonFilters, runToken, writeComparisonFilter, type ComparisonFilters } from "./filters";
 
@@ -9,10 +9,10 @@ export function useComparisonFilters() {
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
-  const commit = (url: URL, push = false) => {
+  const commit = useCallback((url: URL, push = false) => {
     if (url.href !== window.location.href) (push ? pushWorkspaceHistory : replaceWorkspaceHistory)(url);
     setFilters(readComparisonFilters(url.search));
-  };
+  }, []);
   const update = <K extends keyof ComparisonFilters>(key: K, value: ComparisonFilters[K]) => {
     const url = new URL(window.location.href);
     writeComparisonFilter(url, key, value);
@@ -40,14 +40,14 @@ export function useComparisonFilters() {
     url.searchParams.set(filterKeys[kind], value);
     commit(url, true);
   };
-  const selectRun = (id: string) => {
+  const selectRun = useCallback((id: string) => {
     const url = new URL(window.location.href);
     if (id) url.searchParams.set("compareRun", runToken(id));
     else url.searchParams.delete("compareRun");
     url.searchParams.delete(filterKeys.group);
     url.searchParams.delete(filterKeys.key);
     commit(url);
-  };
+  }, [commit]);
   const runId = new URLSearchParams(window.location.search).get("compareRun");
   return { filters, update, clear, openReview, selectRun, runId, reviewMode: readReviewMode(new URLSearchParams(window.location.search)), changeReviewMode };
 }

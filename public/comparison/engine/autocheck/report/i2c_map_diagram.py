@@ -45,7 +45,9 @@ def _dev_rows(dv) -> list[tuple[str, str, str]]:
     base = GREY if dnp else "#000"
     part = dv.bom.split(" ", 1)[1] if dv.bom and " " in dv.bom else (dv.bom or dv.symbol)
     rows = [(f"{dv.refdes}  {dv.symbol}", base, "bold"),
-            (f"BOM: {part}" if dv.bom else "BOM: - (DNP)", base, "normal"),
+            # 2026-12-03: "(DNP)" only when the part really is not built; a built part without a BOM row (no BOM given,
+            # or the BOM does not list it) was printed as DNP on boards drawn without a BOM
+            (f"BOM: {part}" if dv.bom else ("BOM: - (DNP)" if dnp else "BOM: - (沒有 BOM 資料，視為上件)"), base, "normal"),
             ("位址: " + _addr_line(dv), "#C00000" if not dv.addr_txt and not dnp else base, "bold")]
     sp = _strap_by_pin(dv)
     for ps in dv.pin_states:

@@ -56,6 +56,16 @@ function records(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.length <= MAX_ROWS && value.every(jsonRecord);
 }
 
+function toolWording(value: unknown, finding = false): boolean {
+  return record(value) && keys(value, finding ? ["index", "tag", "title", "detail"] : ["tag", "title", "detail"])
+    && ["", "請修改", "請確認", "備查"].includes(value.tag as string)
+    && text(value.title) && text(value.detail);
+}
+
+function sourcePath(value: unknown): boolean {
+  return text(value) && (value === "" || value === "." || isSafeRelativePath(value));
+}
+
 function nonnegativeInt(value: unknown): boolean {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -101,7 +111,13 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source"]), "比對結果結構");
+  require(result.wordingMode === undefined || result.wordingMode === "zh" || result.wordingMode === "raw", "說明語言設定");
+  require(result.pdfWording === undefined || result.pdfWording === "zh" || result.pdfWording === "raw" || result.pdfWording === "no-cjk", "PDF 字型狀態");
+  require(result.pdfFont === undefined || result.pdfFont === "embedded" || result.pdfFont === "cid" || result.pdfFont === "none", "PDF 字型來源");
+  const source = result.source;
+  require(source === undefined || (record(source) && keys(source, ["a", "b", "generated"])
+    && sourcePath(source.a) && sourcePath(source.b) && text(source.generated, true, 80)), "圖表來源");
   require(result.partial === undefined || typeof result.partial === "boolean", "部分結果標記");
   require(result.hasSchematicPdfB === undefined || typeof result.hasSchematicPdfB === "boolean", "B 版線路圖來源");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
@@ -128,6 +144,12 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.projectName.length <= 120 || (a.label.length <= 80 && b.label.length <= 80 && value.projectName === `${a.label} → ${b.label}`), "比對名稱長度");
   require(value.id === JSON.stringify([value.projectName, a.label, b.label]), "識別碼與比對名稱／版本不一致");
   for (const field of ["findings", "overview", "capRows", "railTodo", "railDomain", "library"]) require(records(result[field]), `${field} 清單`);
+  const findingWording = result.findingWording;
+  if (findingWording !== undefined) {
+    const indexes = new Set((result.findings as Record<string, unknown>[]).map((_, index) => index));
+    require(Array.isArray(findingWording) && findingWording.length === indexes.size
+      && findingWording.every(row => toolWording(row, true) && indexes.delete(row.index)), "檢查結果顯示文字");
+  }
   for (const field of ["powerTree", "powerTreeA", "i2cMap", "i2cMapA"]) require(jsonRecord(result[field]), `${field} 圖表`);
   require(strings(result.warnings), "警告清單");
   require(Array.isArray(result.inputIssues) && result.inputIssues.length <= MAX_ROWS && result.inputIssues.every(item => Array.isArray(item) && item.length === 2 && item.every(value => text(value))), "輸入問題清單");
@@ -135,7 +157,8 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   const rowKeys = new Set<string>();
   for (const row of result.rows) {
     // The 2026-10-27 engine adds evidence / parent / children; sessions saved by earlier engines have none of them.
-    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children"]), "追蹤列結構");
+    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording"]), "追蹤列結構");
+    require(row.wording === undefined || toolWording(row.wording), "追蹤列顯示文字");
     require(row.evidence === undefined || jsonRecord(row.evidence), "追蹤列證據");
     require(row.parent === undefined || text(row.parent, false, 1024), "追蹤列父項");
     require(row.children === undefined || strings(row.children), "追蹤列子項");

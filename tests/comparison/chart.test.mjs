@@ -129,7 +129,14 @@ test("I2C keeps the detail above the block, scopes downloads and editing, and ha
   assert.deepEqual(ids(), ["new-detailed-svg", "simple-svg"]);
   h.props.blockArtifact = undefined; h.render();
   assert.deepEqual(ids(), ["new-detailed-svg"]);
-  assert.match(regions()[1].textContent, /這次沒有陽春版，重新執行一次就會產生。/);
+  assert.match(regions()[1].textContent, /這份結果沒有可開啟的陽春版。/);
+  assert.equal(h.button("下載 DRAWIO"), undefined);
+  h.props.artifact = fromHtml("empty.html", "<body data-autocheck-no-i2c='1'><h3>新假板</h3><p>沒有 I2C map 可以畫。</p><p>這塊板沒有 bus。</p></body>");
+  h.props.sourceLabel = "來源資料夾：Paper/Next";
+  h.props.blockArtifact = block; h.render();
+  assert.deepEqual(ids(), []);
+  assert.match(regions()[0].textContent, /來源資料夾：Paper\/Next.*沒有 I2C map 可以畫。/);
+  assert.match(regions()[1].textContent, /這次沒有 I2C map，所以也沒有陽春版。/);
   assert.equal(h.button("下載 DRAWIO"), undefined);
   h.props.artifact = undefined; h.props.blockArtifact = block; h.render();
   assert.deepEqual(ids(), ["simple-svg"]);

@@ -27,6 +27,7 @@ from pypdf.generic import Fit
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen import canvas
 
+from .. import wording_zh as _W
 from ..tracking import TrackRow, child_boxed
 from .pdf_report import _FONT, _setup_font
 
@@ -447,16 +448,35 @@ def _overlay(size: tuple[float, float], items: list[tuple], pad: float, lw: floa
     return PdfReader(buf)
 
 
+def _zh_on(cfg: dict | None) -> bool:
+    """RD wording (wording_zh) in the annotated PDF: config wording.mode zh AND a CJK font is available."""
+    return _W.enabled(cfg)[0] and bool(_FONT["cjk"])
+
+
+def _fit(c, s: str, font: str, size: float, width: float) -> str:
+    """Cut s to the drawn width (CJK glyphs are twice as wide as Latin: a char count overflows the page)."""
+    if c.stringWidth(s, font, size) <= width:
+        return s
+    while s and c.stringWidth(s + "…", font, size) > width:
+        s = s[:-1]
+    return s + "…"
+
+
 def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_label: str,
-                 rowno: dict[str, int], side: str = "B") -> tuple[PdfReader, list[tuple[int, tuple, str]]]:
+                 rowno: dict[str, int], side: str = "B", cfg: dict | None = None
+                 ) -> tuple[PdfReader, list[tuple[int, tuple, str]]]:
     """Index table. Returns reader and link slots: (index_page_no, rect, key)."""
     _setup_font()
     font = _FONT["name"]
+    zh = _zh_on(cfg)
     size = landscape(A4)
     W, H = size
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=size)
     cols = [(14, "#", 22), (38, "Key", 150), (190, "Sev", 32), (224, "St", 40), (266, "Pg", 24), (292, "RefDes", 70), (364, "Title", 450)]
+    if zh:      # 2026-12-03 round 2 (GPT): index = 編號 / 標籤 / 嚴重度 / 狀態 / 頁 / 說明; the key stays in the comment
+        cols = [(14, "#", 22), (38, "標籤", 34), (74, "嚴重度", 40), (116, "狀態", 46), (164, "頁", 20),
+                (186, "RefDes", 80), (268, "說明", W - 268 - 14)]
     links: list[tuple[int, tuple, str]] = []
     y = 0
     page_no = 0
@@ -464,6 +484,18 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
     def header():
         nonlocal y
         c.setFont(font, 13)
+        if zh:
+            c.drawString(14, H - 30, f"AutoCheck 檢查結果（線路圖 {b_label}，單板）：共 {len(rows)} 筆" if not a_label else
+                         f"AutoCheck 檢查結果（{a_label} → {b_label}，畫在 {b_label} 線路圖）：共 {len(rows)} 筆" if side == "B" else
+                         f"AutoCheck 檢查結果（{a_label} → {b_label}，畫在 {a_label} 線路圖）：共 {len(rows)} 筆")
+            c.setFont(font, 7.5)
+            c.drawString(14, H - 44, "點一列跳到框起來的位置。紅 = 錯誤，橘 = 警告，藍 = 提示。框和 #n 是頁面內容（可列印、可搜尋），"
+                                     "框上的註解有完整說明。【請修改】要改，【請確認】請 RD 判斷，【備查】看過就好。")
+            for x, name, _w in cols:
+                c.drawString(x, H - 62, name)
+            c.line(14, H - 65, W - 14, H - 65)
+            y = H - 78
+            return
         # a_label "" = single-board run (cli.write_single, 2026-12-02): no partner revision to name
         c.drawString(14, H - 30, f"AutoCheck findings on schematic {b_label} (single board): {len(rows)} items"
                      if not a_label else
@@ -490,6 +522,21 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
         c.setFillColorRGB(*rgb)
         c.setFont(font, 7)
         c.drawString(cols[0][0], y, f"#{n}")
+        if zh:
+            tag, title, _d = _W.display(r, cfg)
+            c.drawString(cols[1][0], y, tag)
+            c.drawString(cols[2][0], y, _W.SEV_SHORT.get(r.severity, r.severity))
+            c.setFillColorRGB(0, 0, 0)
+            c.drawString(cols[3][0], y, _W.STATUS_SHORT.get(r.status, r.status))
+            c.drawString(cols[4][0], y, str(r.page or ""))
+            c.drawString(cols[5][0], y, _fit(c, ", ".join(r.refdes), font, 7, cols[6][0] - cols[5][0] - 4))
+            if r.parent and r.parent in rowno:          # B-full: consequence of a root-cause row
+                title = f"-> #{rowno[r.parent]}  {title}"
+            c.drawString(cols[6][0], y, _fit(c, title.replace("\n", " ") + ("" if found else "（圖上找不到）"), font, 7, cols[6][2]))
+            if info.get("pdf_page") is not None:
+                links.append((page_no, (12, y - 2.5, W - 12, y + 7.5), r.key))
+            y -= 10.5
+            continue
         c.drawString(cols[1][0], y, r.key[:34])
         c.drawString(cols[2][0], y, r.severity)
         c.setFillColorRGB(0, 0, 0)
@@ -577,7 +624,8 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                  anchor_rules=set(acfg.get("anchor_only_rules", []) or []), side=side,
                  label_only_rules=set(acfg.get("label_only_rules", []) or []))
 
-    index_reader, links = _index_pages(rows, loc, b_label, a_label, rowno, side)
+    index_reader, links = _index_pages(rows, loc, b_label, a_label, rowno, side, cfg)
+    zh = _zh_on(cfg)
     n_index = len(index_reader.pages)
     norm_buf.seek(0)
     src = PdfReader(norm_buf)
@@ -619,7 +667,8 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
 
     # 2. comments, named destinations, bookmarks
     root = writer.add_outline_item(f"AutoCheck findings ({own})", 0)
-    sev_nodes = {s: writer.add_outline_item(s, 0, parent=root) for s in ("ERROR", "WARN", "INFO") if s in dest_sev}
+    sev_nodes = {s: writer.add_outline_item(f"{s} {_W.SEV_SHORT[s]}" if zh else s, 0, parent=root)
+                 for s in ("ERROR", "WARN", "INFO") if s in dest_sev}
     sidecar = {"page_map": {str(k): (v + 1 + n_index if v is not None else None) for k, v in page_map.items()},
                "index_pages": n_index, "jump": jump, "run_id": run_id, "rows": {}, "warnings": warnings}
     for r in rows:
@@ -650,8 +699,15 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                 ann[NameObject("/C")] = ArrayObject([FloatObject(v) for v in SEV_RGB[r.severity]])
                 ann[NameObject("/CA")] = FloatObject(0.0)
                 ann[NameObject("/BS")] = DictionaryObject({NameObject("/W"): NumberObject(0)})
+                if zh:      # 2026-12-03 round 2: RD wording first, the tool key last (for the maintainer)
+                    tag, zt, zd = _W.display(r, cfg)
+                    body = (f"#{rowno[r.key]} " + (f"【{tag}】" if tag else "") + f"{zt}\n"
+                            f"{_W.SEV_SHORT.get(r.severity, r.severity)}｜{_W.STATUS_SHORT.get(r.status, r.status)}\n{zd}"
+                            f"\n（工具代碼 {r.key}）")
+                else:
+                    body = f"#{rowno[r.key]} {r.key}\n{r.severity} {r.status}\n{r.title}\n{r.detail}"
                 ann[NameObject("/Contents")] = TextStringObject(
-                    f"#{rowno[r.key]} {r.key}\n{r.severity} {r.status}\n{r.title}\n{r.detail}"
+                    body
                     + (f"\n子項 (同根因，圖上不另框): {' '.join(kids)}" if kids else "")
                     + (f"\n同根因 → #{rowno[r.parent]}" if r.parent in rowno else ""))
                 ann[NameObject("/Subj")] = TextStringObject(r.key)
@@ -664,7 +720,13 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
             bbox = None
             vout = None
         writer.add_named_destination_array(TextStringObject(r.dest), dest)
-        writer.add_outline_item(f"{r.key}  {r.title[:60]}", page_no, parent=sev_nodes.get(r.severity, root), fit=fit)
+        if zh:      # GPT round 2: short fixed form "#n P頁 說明", never the key + a cut English sentence
+            _t, zt, _d = _W.display(r, cfg)
+            bm = f"#{rowno[r.key]} P{r.page or '?'} {zt.splitlines()[0] if zt else r.key}"
+            bm = bm if len(bm) <= 60 else bm[:59] + "…"
+        else:
+            bm = f"{r.key}  {r.title[:60]}"
+        writer.add_outline_item(bm, page_no, parent=sev_nodes.get(r.severity, root), fit=fit)
         sidecar["rows"][r.key] = {"n": rowno[r.key], "dest": r.dest, "pdf_page": page_no + 1, "bbox": bbox,
                                   "missing": info["missing"], "found": [b[4] for b in info["boxes"]],
                                   "view": vout if bbox else None,

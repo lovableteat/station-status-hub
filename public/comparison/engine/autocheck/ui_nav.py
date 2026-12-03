@@ -70,6 +70,12 @@ def ui_datasheets_dir(cfg: dict) -> Path:
     return datasheets_dir({"i2c": {"datasheets_dir": v}}) if v else datasheets_dir(cfg)
 
 
+# st.session_state: messages of the LAST single-board run of this session, one key for pages/2 and pages/3. The run
+# overwrites both drawings of its tag whichever page started it, so per-page keys showed board A's "no BOM" error
+# above board B's drawing on the other page (Codex 2026-12-03).
+SINGLE_DONE = "single_done"
+
+
 def single_board_panel(kind: str) -> None:
     """「只畫單板圖」expander on pages/2 and pages/3 (2026-10-19, owner): draw the power tree + I2C map of A or B alone
     (paths / labels / options = this session's main-page fields, else .autocheck_ui.json: ui_prefs / board_prefs) or of
@@ -83,14 +89,27 @@ def single_board_panel(kind: str) -> None:
     def clean(v) -> str:
         return str(v or "").strip().strip('"').strip("'")
 
-    with st.expander("只畫單板圖 (不跑比對)", expanded=False):
+    with st.expander("只畫單板圖 (不跑比對)", expanded=bool(st.session_state.get(SINGLE_DONE))):
         st.caption(f"用「{MAIN_LABEL}」頁目前欄位裡的 A / B 路徑與選用設定 (這次沒開過主頁則用上次「開始檢查」存的)，"
                    "算 power tree、I2C map；控制訊號 PU / PD 也一起算，結果在「控制訊號 PU / PD」頁。"
                    "不出追蹤表 / PDF 報告。圖上的 RefDes 不帶連結。結果存在 static/單板_<標籤>/，每次覆蓋。")
-        done = st.session_state.get(f"single_{kind}_done")
+        done = st.session_state.get(SINGLE_DONE)
         if done:                # 2026-12-02 (owner): the 乙 result lives on its own page, only a link here
             from .ui_ctrl_pull import PAGE
             st.page_link(PAGE, label=done["link"], icon=":material/rule:")
+            # 2026-12-03 (Codex N4): the messages of the run were shown and wiped by st.rerun() in the same click;
+            # a missing BOM (every part counted as built) must stay readable next to the drawing
+            # 2026-12-03 (owner: "點產生都沒反應"): a board without I2C / converters redraws the same empty page, and these
+            # messages sit above the fold. Floating toasts are sent in the click's own run (start + done, they survive
+            # st.rerun(); a toast sent from the rerun itself did not show in Chrome); the summary line stays here.
+            if done.get("ok"):
+                st.success(done["ok"])
+            if done.get("summary"):
+                st.info(done["summary"])
+            for lv, msg in done.get("issues", []):
+                (st.error if lv == "ERROR" else st.warning)(msg)
+            for w in done.get("warnings", []):
+                st.warning(w)
         # QA F2: show the folders in plain text (help is a tooltip only); a path typed on the main page without Enter can
         # be lost if Streamlit coalesces two reruns, and this line makes that visible before drawing
         st.caption("目前路徑：" + "　".join(
@@ -118,6 +137,7 @@ def single_board_panel(kind: str) -> None:
                 continue
             out_root = clean(prefs.get("out_dir"))
             out = (Path(out_root) if out_root else PREFS.parent / "out") / f"{SINGLE_PREFIX}{label}"
+            _toast(f"開始畫 {label}，請稍候...")
             with st.spinner(f"解析 {label} 並畫圖..."):
                 try:
                     res = run_single(files, label, clean(prefs.get("config")) or None, clean(prefs.get("rail_map")) or None,
@@ -134,10 +154,40 @@ def single_board_panel(kind: str) -> None:
             from .ui_ctrl_pull import STATE_KEY, state, warn_table
             cp = state(res, paths)                     # same run, shown on pages/5 (survives the rerun below)
             st.session_state[STATE_KEY] = cp
-            st.session_state[f"single_{kind}_done"] = {
-                "link": f"{label} 的控制訊號 PU / PD 審查結果 (待確認 WARN {len(warn_table(cp))} 筆) 在「控制訊號 PU / PD」頁"}
-            st.session_state.pop(f"{kind}_run", None)      # drop the stale selectbox choice, the rerun picks the newest file
+            summary = single_summary(label, res)
+            st.session_state[SINGLE_DONE] = {
+                "summary": summary,
+                "link": f"{label} 的控制訊號 PU / PD 審查結果 (待確認 WARN {len(warn_table(cp))} 筆) 在「控制訊號 PU / PD」頁",
+                "ok": f"{label} 的圖已產生：{out}　({', '.join(sorted(x.name for x in paths.values()))})",
+                "issues": [(lv, msg) for lv, msg in res.input_issues], "warnings": list(res.warnings)}
+            # Point the page's run selectbox at this run. 2026-12-03: popping the key left the browser showing the old
+            # choice (單板_EVT) above the new run's heading (單板：DVT); the pages drop a value that is not an option.
+            from .cli import ROOT as _ROOT
+            _static = _ROOT / (((getattr(res, "cfg", None) or {}).get("publish", {}) or {}).get("static_dir", "static")) / f"{SINGLE_PREFIX}{label}"
+            for _key, _name in (("pt_run", f"power_tree_{label}.html"), ("i2c_run", f"i2c_map_{label}.html")):
+                if (_static / _name).is_file():
+                    st.session_state[_key] = str(_static / _name)
+                else:
+                    st.session_state.pop(_key, None)
+            _toast(summary)
             st.rerun()
+
+
+def single_summary(label: str, res) -> str:
+    """One line saying what the run found, so an empty drawing reads as a result and not as a dead button."""
+    from datetime import datetime
+    pt, im = getattr(res, "power_tree", None) or {}, getattr(res, "i2c_map", None) or {}
+    n_rail, n_conv, n_bus = len(pt.get("rails") or {}), len(pt.get("rows") or []), len(im.get("buses") or [])
+    pt_txt = f"power tree {n_rail} 個 rail / {n_conv} 個轉換器" if n_rail or n_conv else "power tree 沒有可畫的 rail (圖會是空的)"
+    i2c_txt = f"I2C bus {n_bus} 條" if n_bus else "沒有 I2C bus (I2C map 頁只會有說明文字)"
+    return f"{label} 畫完了 ({datetime.now():%H:%M:%S})：{pt_txt}；{i2c_txt}。"
+
+
+def _toast(msg: str) -> None:
+    try:
+        st.toast(msg, duration="long")
+    except TypeError:               # Streamlit without the duration argument
+        st.toast(msg)
 
 
 def single_ctrl_pull_note(res, paths: dict) -> dict:
@@ -159,6 +209,19 @@ def single_ctrl_pull_note(res, paths: dict) -> dict:
     elif cov.get("N1"):
         line += " | 沒出標註線路圖 (N1 都已由 OD 規則涵蓋、只進表，或標註失敗見警告)"
     return {"line": line, "files": files}
+
+
+def run_source(run_path: Path) -> str:
+    """One line under the heading of pages/2 and pages/3: which folder(s) the drawing of this run came from
+    (static/<run>/source.json, written by cli.note_source since 2026-12-03). A label is free text, so the folder is
+    the only proof of which board is on screen."""
+    from .cli import SOURCE_FILE
+    try:
+        src = json.loads((Path(run_path) / SOURCE_FILE).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return "來源資料夾：沒有紀錄 (2026-12-03 以前產生的圖；標籤相同的不同板子會互相覆蓋，重跑一次就會記錄)"
+    a, b = str(src.get("a") or ""), str(src.get("b") or "")
+    return "來源資料夾：" + (f"A = {a}　B = {b}" if a else b or "(未知)")
 
 
 def run_heading(run_dir: str) -> str:

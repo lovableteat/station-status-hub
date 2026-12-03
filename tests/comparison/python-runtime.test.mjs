@@ -172,9 +172,10 @@ test('Public engine manifest includes only original Python source and safe confi
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
   assert.equal(manifest.version, '0.2.0');
   assert.equal(manifest.origin, 'User-provided AutoCheck.7z');
-  assert.equal(manifest.revision, '2026-12-02');
-  assert.equal(manifest.files.length, 53);
+  assert.equal(manifest.revision, '2026-12-03');
+  assert.equal(manifest.files.length, 55);
   assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
+  for (const name of ['wording_zh.py', 'ui_results.py']) assert.ok(manifest.files.some(file => file.path === 'autocheck/' + name));
   for (const { path, sha256 } of manifest.files) {
     assert.match(path, /^(autocheck\/.+\.py|config\/(default|i2c_devices|i2c_devices_user|power_parts)\.yaml)$/);
     const bytes = await readFile(new URL(`engine/${path}`, publicRoot));
@@ -330,6 +331,10 @@ assert any(c.comment and '12.345 V' in c.comment.text for row in sheet for c in 
   assert.equal(single.result.rows.length, 0);
   assert.equal(single.result.findings.length, 0);
   assert.ok(single.result.i2cMap.buses.length);
+  const withoutBomHtml = new TextDecoder().decode(single.result.artifacts.find(file => file.key === 'i2c_html').bytes);
+  assert.match(withoutBomHtml, /沒有 BOM 資料，視為上件/);
+  assert.doesNotMatch(withoutBomHtml, /BOM: - \(DNP\)/);
+  assert.ok(single.result.inputIssues.some(([, message]) => /every part treated as stuffed/.test(message)));
   assert.ok(single.result.artifacts.some(artifact => artifact.key === 'ptree_html'));
   // 2026-12-02 engine: a single board also gets its control-signal table; without a schematic PDF there is no annotated one.
   assert.ok(single.result.artifacts.some(artifact => artifact.key === 'ctrl_pull' && /\.xlsx$/.test(artifact.name)));
@@ -371,6 +376,10 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
   const controlPdf = { path: 'MB/schematic.pdf', bytes: python.FS.readFile('/fixture/control.pdf').slice().buffer };
   const board = await bridge.dispatch('single', { a: [], b: [...controlKit('MB'), controlPdf], bLabel: 'MB', options: {} });
   assert.equal(board.type, 'result', board.message);
+  const noI2cFiles = new Map(board.result.artifacts.map(item => [item.key, item]));
+  assert.match(new TextDecoder().decode(noI2cFiles.get('i2c_html').bytes), /data-autocheck-no-i2c='1'.*沒有 I2C map 可以畫/);
+  for (const key of ['i2c_block_html', 'i2c_csv', 'i2c_drawio_b']) assert.ok(!noI2cFiles.has(key));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(noI2cFiles.get('source').bytes)), board.result.source);
   const control = board.result.ctrlPull;
   assert.equal(control.label, 'MB');
   assert.equal(control.coverage.hit_nodes, 4);
@@ -413,7 +422,11 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
       result, savedAt: '2026-12-03T00:00:00.000Z', replies: {}, history: [],
     };
     assert.doesNotThrow(() => parseSessionSnapshot(snapshot), 'actual worker payload can be opened');
+    const backup = await exportBackup(snapshot);
+    assert.deepEqual(await importBackup(new File([backup], 'paper.autocheck.zip')), snapshot);
     const legacy = structuredClone(snapshot);
+    for (const field of ['wordingMode', 'findingWording', 'pdfWording', 'source']) delete legacy.result[field];
+    for (const row of legacy.result.rows) delete row.wording;
     delete legacy.result.engineNotes;
     delete legacy.result.i2cMissing;
     delete legacy.result.ctrlPull.gpioComplete;
@@ -445,8 +458,35 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
     assert.ok(artifacts.get(key)?.bytes.byteLength > 0, key);
   }
   assert.equal(Buffer.from(artifacts.get('pdf').bytes).subarray(0, 4).toString(), '%PDF');
-  assert.ok(Buffer.from(artifacts.get('pdf').bytes).includes(Buffer.from('MSung-Light')));
-  assert.ok(Buffer.from(artifacts.get('pdf').bytes).includes(Buffer.from('UniCNS-UCS2-H')), 'Traditional Chinese glyphs must use CNS encoding');
+  // Pyodide has no TrueType Chinese font: the bridge's CID fallback keeps both PDFs in Chinese, as before 2026-12-03.
+  for (const key of ['pdf', 'schematic']) {
+    assert.ok(Buffer.from(artifacts.get(key).bytes).includes(Buffer.from('MSung-Light')), key + ' uses the Traditional Chinese CID font');
+    assert.ok(Buffer.from(artifacts.get(key).bytes).includes(Buffer.from('UniCNS-UCS2-H')), key + ': Traditional Chinese glyphs must use CNS encoding');
+  }
+  assert.equal(run.result.pdfWording, 'zh');
+  assert.equal(run.result.pdfFont, 'cid');
+  assert.equal(run.result.wordingMode, 'zh');
+  for (const key of ['pdf', 'schematic']) {
+    python.FS.writeFile('/fixture/' + key + '-1203.pdf', new Uint8Array(artifacts.get(key).bytes));
+  }
+  assert.equal(python.runPython(`
+from pypdf import PdfReader
+from autocheck.report.pdf_report import _CJK_CANDIDATES, _FONT
+import os
+def read_pdf(key):
+    return "\\n".join(page.extract_text() for page in PdfReader("/fixture/" + key + "-1203.pdf").pages)
+assert not any(os.path.exists(path) for path, _ in _CJK_CANDIDATES), "this check needs an environment without a TrueType Chinese font"
+assert _FONT["cjk"] and _FONT["name"] == "MSung-Light"
+report = read_pdf("pdf")
+assert "AutoCheck 改版檢查報告" in report and "no CJK TrueType font" not in report, report[:300]
+assert "??" not in report, "Chinese text replaced by ? in the PDF report"
+index = PdfReader("/fixture/schematic-1203.pdf").pages[0].extract_text()
+assert "AutoCheck 檢查結果" in index, index[:300]
+header = index.split("【備查】看過就好。", 1)[-1].split()[:7]
+assert header == ["#", "標籤", "嚴重度", "狀態", "頁", "RefDes", "說明"], index
+assert "?" not in index, "Chinese text replaced by ? on the annotated index page"
+True`), true);
+  assert.ok(run.result.rows.some(row => row.wording.tag && row.wording.title.includes('【')));
   assert.equal(Buffer.from(artifacts.get('xlsx').bytes).subarray(0, 2).toString(), 'PK');
   assert.ok(!artifacts.has('reviewDb'));
   const sidecar = JSON.parse(new TextDecoder().decode(artifacts.get('annotations').bytes));
@@ -589,7 +629,14 @@ w.save('/fixture/agile-reordered.xlsx')
       assert.equal(source.status, 0, source.stderr);
       archived.set(file, source.stdout);
     }
-    assert.deepEqual(JSON.parse(archived.get('engine/manifest.json')), JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8')));
+    const oldManifest = JSON.parse(archived.get('engine/manifest.json'));
+    assert.equal(oldManifest.revision, '2026-12-02');
+    for (const { path } of oldManifest.files) {
+      const file = 'engine/' + path;
+      const source = spawnSync('git', ['show', '238902ad:public/comparison/' + file]);
+      assert.equal(source.status, 0, source.stderr.toString());
+      archived.set(file, source.stdout);
+    }
     const oldWorker = worker(startPython, archived);
     const previous = await oldWorker.dispatch('run', { a: controlKit('A1'), b: controlKit('B1'), aLabel: 'A1', bLabel: 'B1', options: {} });
     assert.equal(previous.type, 'result', previous.message);

@@ -21,7 +21,9 @@ from reportlab.platypus import (Flowable, KeepTogether, PageBreak, Paragraph, Si
                                 Table, TableStyle)
 
 from ..checks.drc import present
+from .. import wording_zh as _W
 from ..findings import CATEGORIES, RULE_HELP, SEVERITIES
+from ..rules_zh import RULES as _RULES_ZH
 
 SEV_COLOR = {"ERROR": colors.HexColor("#C62828"), "WARN": colors.HexColor("#E08A00"),
              "INFO": colors.HexColor("#607D8B")}
@@ -128,8 +130,19 @@ def _net_members(res, net: str, max_pins: int = 24) -> str:
     return ""
 
 
+def _zh(res) -> bool:
+    """RD wording (wording_zh, owner 2026-12-03 round 2) when config wording.mode is zh and a CJK font exists."""
+    return _W.enabled(getattr(res, "cfg", None))[0] and bool(_FONT["cjk"])
+
+
+def _ft(f, zh: bool) -> str:
+    """Finding title for display: 【標籤】說明 in zh mode, the tool's own title otherwise."""
+    return _W.render(f)[0] if zh else f.title
+
+
 def build_pdf(res, out: Path) -> None:
     _setup_font()
+    zh = _zh(res)
     S = _styles()
     W = landscape(A4)[0] - 24 * mm
     story = []
@@ -137,8 +150,9 @@ def build_pdf(res, out: Path) -> None:
     by_id = {f.id: f for f in res.findings}
 
     # ---------------------------------------------------------------- summary
-    story += [Bookmark("summary", "Summary", 0),
-              Paragraph(_t(f"AutoCheck revision report: {a.label} -> {b.label}"), S["h1"]),
+    story += [Bookmark("summary", "摘要" if zh else "Summary", 0),
+              Paragraph(_t(f"AutoCheck 改版檢查報告：{a.label} → {b.label}" if zh else
+                           f"AutoCheck revision report: {a.label} -> {b.label}"), S["h1"]),
               Paragraph(_t(f"Generated {res.generated} | tool {res.tool_version} | rules "
                            f"{res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}"), S["small"]),
               Spacer(1, 4)]
@@ -158,9 +172,10 @@ def build_pdf(res, out: Path) -> None:
 
     # what this revision introduced
     hot = [f for f in res.findings if f.status == "NEW" and f.severity in ("ERROR", "WARN")]
-    story.append(Paragraph(f"Introduced in {_t(b.label)} (NEW, ERROR/WARN): {len(hot)}", S["h2"]))
+    story.append(Paragraph(f"{_t(b.label)} 新增的錯誤 / 警告：{len(hot)} 筆" if zh else
+                           f"Introduced in {_t(b.label)} (NEW, ERROR/WARN): {len(hot)}", S["h2"]))
     for f in hot:
-        story.append(Paragraph(f'{_badge(f.severity, "")} {_link(f.id, f.id)} p{f.page or "?"} {_t(f.title)}', S["b"]))
+        story.append(Paragraph(f'{_badge(f.severity, "")} {_link(f.id, f.id)} p{f.page or "?"} {_t(_ft(f, zh))}', S["b"]))
 
     # counts
     cnt = Counter((f.category, f.severity) for f in res.findings)
@@ -232,19 +247,21 @@ def build_pdf(res, out: Path) -> None:
             story += [Bookmark(f"cat_{c}_{sev}", f"{sev} ({len(group)})", 1),
                       Paragraph(_badge(sev, "") + f" {len(group)}", S["h2"])]
             for f in sorted(group, key=lambda x: (0 if x.status == "NEW" else 1, x.page or 999, x.title)):
-                label = f"{'[NEW] ' if f.status == 'NEW' else ''}p{f.page or '?'} {f.title}"
+                label = f"{'[NEW] ' if f.status == 'NEW' else ''}p{f.page or '?'} {_ft(f, zh)}"
                 bm = Bookmark(f.id, label[:120], 2)
                 if sev == "INFO":
-                    story += [bm, Paragraph(f'<b>{f.id}</b> p{f.page or "?"} {_t(f.title)}'
-                                            + (f' <font color="#607D8B">| {_t(f.detail.splitlines()[0][:160])}</font>'
-                                               if f.detail else ""), S["small"])]
+                    det = _W.render(f)[1] if zh else f.detail
+                    story += [bm, Paragraph(f'<b>{f.id}</b> p{f.page or "?"} {_t(_ft(f, zh))}'
+                                            + (f' <font color="#607D8B">| {_t(det.splitlines()[0][:160])}</font>'
+                                               if det else ""), S["small"])]
                 else:
                     story += _finding_block(f, S, W, bm, res, by_id)
 
     # ---------------------------------------------------------------- index by page
-    story += [PageBreak(), Bookmark("by_page", "Index by schematic page", 0),
-              Paragraph("Index by schematic page", S["h1"]),
-              Paragraph("Walk the schematic page by page; every entry links to its finding.", S["b"])]
+    story += [PageBreak(), Bookmark("by_page", "依線路圖頁碼索引" if zh else "Index by schematic page", 0),
+              Paragraph("依線路圖頁碼索引" if zh else "Index by schematic page", S["h1"]),
+              Paragraph("照線路圖一頁一頁看；每一筆都可以點到它的說明。" if zh else
+                        "Walk the schematic page by page; every entry links to its finding.", S["b"])]
     pages = sorted({f.page for f in res.findings} | {o["page"] for o in res.overview},
                    key=lambda p: (p is None, p or 0))
     for pg in pages:
@@ -256,7 +273,7 @@ def build_pdf(res, out: Path) -> None:
                                    "Appendix A for per-capacitor rows)", S["small"]))
         for f in sorted(fs, key=lambda x: (SEVERITIES.index(x.severity), x.category)):
             story.append(Paragraph(f'{_badge(f.severity, f.status if f.status == "NEW" else "")} '
-                                   f'{_link(f.id, f.id)} {_t(f.title)}', S["small"]))
+                                   f'{_link(f.id, f.id)} {_t(_ft(f, zh))}', S["small"]))
 
     # ---------------------------------------------------------------- appendices
     story += [PageBreak(), Bookmark("app_caps", "Appendix A: capacitor voltage table", 0),
@@ -307,10 +324,11 @@ def _plain(s: str) -> str:
 
 
 def _finding_block(f, S, W, bm, res, by_id):
-    head = Paragraph(f'{_badge(f.severity, f.status)} <b>{f.id}</b>  {_t(f.title)}', S["h3"])
-    kv = [("Rule", f.rule), ("Page", f"{f.page or '?'}  {f.page_title}"),
+    zh = _zh(res)
+    head = Paragraph(f'{_badge(f.severity, f.status)} <b>{f.id}</b>  {_t(_ft(f, zh))}', S["h3"])
+    kv = [("Rule", f"{_W.rule_name(f.rule)} ({f.rule})" if zh else f.rule), ("Page", f"{f.page or '?'}  {f.page_title}"),
           ("RefDes", ", ".join(f.refdes)), ("Nets", ", ".join(f.nets[:12]) + (" ..." if len(f.nets) > 12 else "")),
-          ("Pins", ", ".join(f.pins)), ("Detail", f.detail)]
+          ("Pins", ", ".join(f.pins)), ("Detail", _W.render(f)[1] if zh else f.detail)]
     if f.evidence and f.category in ("CONN", "BOM"):
         kv.append(("Evidence", "  |  ".join(f"{k}: {v}" for k, v in f.evidence.items())))
     data = [[Paragraph(f"<b>{k}</b>", S["cell"]), Paragraph(_t(v), S["cell"])] for k, v in kv if v]
@@ -319,9 +337,11 @@ def _finding_block(f, S, W, bm, res, by_id):
         if mem:
             data.append([Paragraph("<b>Net members</b>", S["cell"]), Paragraph("<br/>".join(_t(m) for m in mem), S["cell"])])
     if f.related:
-        links = "<br/>".join(f'{_link(i, i)} {_t(by_id[i].title)}' for i in f.related if i in by_id)
+        links = "<br/>".join(f'{_link(i, i)} {_t(_ft(by_id[i], zh))}' for i in f.related if i in by_id)
         data.append([Paragraph("<b>Related</b>", S["cell"]), Paragraph(links, S["cell"])])
-    if f.rule in RULE_HELP:
+    if zh and f.rule in _RULES_ZH:
+        data.append([Paragraph("<b>Why / check</b>", S["cell"]), Paragraph(_t(_RULES_ZH[f.rule][3]), S["cell"])])
+    elif f.rule in RULE_HELP:
         data.append([Paragraph("<b>Why / check</b>", S["cell"]), Paragraph(_t(RULE_HELP[f.rule]), S["cell"])])
     t = _grid(data, [24 * mm, W - 24 * mm], header=False)
     # long groups may exceed one page: only keep short blocks together

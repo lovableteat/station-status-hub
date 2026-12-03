@@ -12,7 +12,7 @@ import { build } from "vite";
 import * as XLSX from "xlsx";
 import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
 import { runToken } from "../../src/components/comparison/filters.ts";
-import { findingSession, reviewSession, shortKey } from "./fixtures/controlReview.mjs";
+import { findingSession, reviewSession, shortKey, wordedFindingSession } from "./fixtures/controlReview.mjs";
 import { createDiagramFromResult } from "../../src/components/comparison/diagramModel.ts";
 import { engineReports } from "./fixtures/diagramReports.mjs";
 
@@ -55,8 +55,11 @@ async function buildFixture() {
 
 async function importSession(page, session) {
   const blob = await exportBackup(session);
+  await page.waitForFunction(() => document.querySelector(".comparison-workspace") && !document.querySelector(".comparison-loading"));
   await page.getByLabel("匯入 AutoCheck 備份").setInputFiles({ name: "test.autocheck.zip", mimeType: "application/zip", buffer: Buffer.from(await blob.arrayBuffer()) });
-  await page.locator(".comparison-session-picker").waitFor();
+  await page.locator(".comparison-session-picker").waitFor().catch(async error => {
+    throw new Error("備份匯入未開啟結果：" + (await page.locator(".comparison-alert").allTextContents()).join(" "), { cause: error });
+  });
   await page.waitForFunction(() => !document.querySelector(".comparison-progress"));
 }
 
@@ -544,7 +547,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         }, { report, result });
         await page.goto(origin + "/?workspace=comparison");
         if (phone) await page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
-        await page.getByText("引擎 0.2.0 · 2026-12-02", { exact: true }).waitFor();
+        await page.getByText("引擎 0.2.0 · 2026-12-03", { exact: true }).waitFor();
         if (phone) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
         assert.equal(manifests, 1);
         assert.equal(await page.evaluate(() => window.jobs.length), 0);
@@ -724,7 +727,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
 test("finding drilldown, old sessions, PDF positioning and durable per-key replies work on both layouts", { timeout: 180000 }, async t => {
   const assets = await buildFixture();
   const evidence = await mkdtemp(path.join(os.tmpdir(), "comparison-finding-ui-"));
-  const paper = findingSession();
+  const paper = wordedFindingSession();
   const workbook = note => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["追蹤 Key", "備註"], ["pin-two", note]]), "追蹤表");
@@ -777,16 +780,21 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await page.goto(origin + "/?workspace=comparison&module=comparison");
         await importSession(page, paper);
         await importSession(page, other);
+        await page.getByText(/這份結果由舊版引擎產生/).waitFor();
         await button("下一頁結果").click();
         await page.getByText("測試發現 51", { exact: true }).waitFor();
         await button("上一頁結果").click();
         await page.getByText("測試發現 1", { exact: true }).waitFor();
         await assertMenu();
         const results = page.getByRole("region", { name: "檢查結果" });
-        assert.equal(await results.getByRole("button", { name: "審查", exact: true }).count(), 2);
+        const findingButtons = results.locator(".comparison-finding-title, .mobile-record-card__head--button");
+        const ids = ["拆開兩條誤接的測試線", "確認假板接腳的接法"];
+        assert.deepEqual(await findingButtons.evaluateAll(items => items.map(item => item.querySelector(".mobile-record-card__title")?.textContent ?? item.textContent)), ids);
+        await page.getByText(/沒有可用的中文字型（內嵌字型與後備字型都無法使用），PDF 報告與標註索引的說明改用工具原文，其中的中文字會顯示成「\?」/).waitFor();
+        await results.getByText("U1, U2, U3, U4, U5, U6, U7, U8 等 10 顆", { exact: true }).waitFor();
         if (phone) {
           await button("表格").click();
-          assert.deepEqual(await results.locator("thead th").allTextContents(), ["ID", "嚴重度", "狀態", "類別", "規則", "頁", "說明", "RefDes", "操作"]);
+          assert.deepEqual(await results.locator("thead th").allTextContents(), ["標籤", "嚴重度", "狀態", "頁", "說明", "RefDes", "規則"]);
           await button("卡片").click();
         }
         const query = page.getByRole("textbox", { name: "搜尋比對結果" });
@@ -800,36 +808,49 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await page.getByLabel("接腳孤立 · PIN_ISOLATED", { exact: true }).check();
         await page.keyboard.press("Escape");
         await chips.getByRole("button", { name: "清除規則條件：接腳孤立" }).click();
-        await button("嚴重度").click();
-        await page.getByLabel("INFO", { exact: true }).check();
-        await page.keyboard.press("Escape");
-        await chips.getByRole("button", { name: "清除嚴重度條件：INFO" }).click();
+        const errorPill = button("ERROR 錯誤 (1)"), warnPill = button("WARN 警告 (1)"), infoPill = button("INFO 提示 (1)");
+        const newPill = button("新增 NEW (1)"), changePill = button("改版差異 CHANGE (1)"), oldPill = button("舊版就有 EXISTING (1)");
+        assert.equal(await errorPill.getAttribute("aria-pressed"), "true");
+        assert.equal(await infoPill.getAttribute("aria-pressed"), "false");
+        await infoPill.click();
+        await oldPill.click();
+        await results.getByText("記錄假板既有元件", { exact: true }).waitFor();
+        await oldPill.click();
+        await infoPill.click();
+        if (phone) {
+          await query.focus();
+          await page.setViewportSize({ width, height: 500 });
+        }
         await query.fill("U10");
-        assert.equal(await results.getByRole("button", { name: "審查", exact: true }).count(), 1);
+        assert.equal(await findingButtons.count(), 1);
         await chips.getByRole("button", { name: "清除搜尋條件" }).click();
-        await button("狀態").click();
-        await page.getByLabel("新增問題", { exact: true }).uncheck();
-        await page.getByLabel("改版差異", { exact: true }).uncheck();
-        await page.keyboard.press("Escape");
+        if (phone) await page.setViewportSize({ width, height });
+        await newPill.click();
+        await changePill.click();
         assert.equal(new URL(page.url()).searchParams.get("compareStatus"), "none");
         await page.reload();
-        assert.equal(await results.getByRole("button", { name: "審查", exact: true }).count(), 0);
+        assert.equal(await findingButtons.count(), 0);
         await results.getByText("目前篩選條件沒有符合的比對結果", { exact: true }).waitFor();
-        assert.ok(await results.locator("th").count() >= 9);
+        await results.getByText("目前的篩選沒有結果。全部共 3 筆：錯誤 1、警告 1、提示 1；新增 1、改版差異 1、舊版就有 1。請點上面的按鈕把它們加進來。", { exact: true }).waitFor();
+        assert.equal(await results.locator("th").count(), 7);
         await chips.getByRole("button", { name: "清除狀態條件：未選取任何狀態" }).click();
-        await button("嚴重度").click();
-        for (const severity of ["ERROR", "WARN"]) await page.getByLabel(severity, { exact: true }).uncheck();
-        await page.keyboard.press("Escape");
+        await errorPill.click();
+        await warnPill.click();
         assert.equal(new URL(page.url()).searchParams.get("compareSeverity"), "none");
         await page.reload();
         await results.getByText("目前篩選條件沒有符合的比對結果", { exact: true }).waitFor();
-        assert.equal(await results.getByRole("button", { name: "審查", exact: true }).count(), 0);
+        assert.equal(await findingButtons.count(), 0);
         await chips.getByRole("button", { name: "清除嚴重度條件：未選取任何嚴重度" }).click();
-        await button("嚴重度").click();
-        await page.getByLabel("INFO", { exact: true }).uncheck();
-        await page.keyboard.press("Escape");
-        await chips.getByRole("button", { name: "清除嚴重度條件：ERROR" }).click();
-        const groupButton = results.getByRole("button", { name: "審查", exact: true });
+        await infoPill.click();
+        await chips.getByRole("button", { name: "清除嚴重度條件：ERROR 錯誤" }).click();
+        await findingButtons.first().click();
+        const details = results.getByRole("region", { name: "檢查結果細節" });
+        const groupButton = details.getByRole("button", { name: "審查", exact: true });
+        await details.getByText("查閱假板接腳的實際用途。", { exact: true }).waitFor();
+        await details.getByText("工具原文", { exact: true }).click();
+        await details.getByText("ID F-1 · 規則 PIN_ISOLATED", { exact: true }).waitFor();
+        await details.getByText("請核對測試板的接腳", { exact: true }).waitFor();
+        await details.getByText("工具原文", { exact: true }).click();
         assert.ok((await groupButton.boundingBox()).height >= 44);
         await page.locator(".comparison-multi-filter").waitFor({ state: "hidden" });
         await groupButton.scrollIntoViewIfNeeded();
@@ -848,6 +869,17 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
           assert.ok(progress.endsWith("同根因的子項不計入進度；子項的處置仍要各自填。"));
         };
         await verify();
+        const inspector = page.getByRole("region", { name: "目前審查項目" });
+        await inspector.getByRole("heading", { name: "【請確認】確認假板接腳的接法" }).waitFor();
+        await inspector.getByText("工具原文", { exact: true }).click();
+        await inspector.getByText("請核對測試板的接腳 pin-two", { exact: true }).waitFor();
+        await inspector.getByText("工具原文", { exact: true }).click();
+        await button("結果清單").click();
+        const list = phone ? page.getByTestId("comparison-result-cards") : page.locator('[data-view="tracking"]');
+        await list.getByText("工具原文", { exact: true }).first().click();
+        await list.getByText("兩條測試線相連 outside", { exact: true }).waitFor();
+        await list.getByText("工具原文", { exact: true }).first().click();
+        await button("並排瀏覽").click();
         await page.goBack();
         await results.waitFor();
         await page.goForward();
@@ -892,7 +924,8 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await compose.getByText(/測試磁碟暫時無法寫入/).waitFor();
         assert.equal(await picker.inputValue(), "pin-two");
         await nav("比對檢查");
-        await results.getByRole("button", { name: "審查", exact: true }).first().click();
+        await findingButtons.filter({ hasText: ids[1] }).click();
+        await groupButton.click();
         assert.equal(await compose.getByLabel("備註").inputValue(), "子項回覆");
         await button("儲存並下一筆").click();
         await compose.getByText(/已儲存 2 格（\d\d:\d\d:\d\d）/).waitFor();
@@ -906,7 +939,11 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         if (phone) await page.setViewportSize({ width, height });
         await button("批次填寫").click();
         const batch = page.locator(".comparison-batch-table");
-        assert.deepEqual(await batch.locator("th").allTextContents(), ["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節", "追蹤 Key"]);
+        assert.deepEqual(await batch.locator("th").allTextContents(), ["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明（工具）", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節（工具）", "追蹤 Key"]);
+        const rawBatch = batch.getByText("工具原文", { exact: true }).first();
+        await rawBatch.click();
+        await batch.getByText("兩條測試線相連 outside", { exact: true }).waitFor();
+        await rawBatch.click();
         await batch.getByText(/含 \d+ 筆摺起的子項/).first().waitFor();
         await page.getByLabel("摺疊同根因子項", { exact: true }).uncheck();
         await query.fill("保留原備註");

@@ -9,6 +9,24 @@ import type { ComparisonSession } from "../../src/components/comparison/types.ts
 
 const MiB = 1024 * 1024;
 
+test("new backups keep both original findings when their tool IDs coincide", async () => {
+  const snapshot = session();
+  const { result } = snapshot;
+  result.wordingMode = "zh";
+  result.pdfWording = "no-cjk";
+  result.source = { a: "Paper/Before", b: "Paper/After", generated: result.meta.generated };
+  result.findings = [{ id: "DRC-123ABC", title: "first original" }, { id: "DRC-123ABC", title: "second original" }];
+  result.findingWording = [
+    { index: 1, tag: "請修改", title: "移除測試短路", detail: "測試線分開。" },
+    { index: 0, tag: "請確認", title: "確認測試接腳", detail: "核對接腳用途。" },
+  ];
+  const backup = await exportBackup(snapshot);
+  assert.deepEqual(await importBackup(new File([backup], "paper.autocheck.zip")), snapshot);
+  assert.throws(() => parseSessionSnapshot({ ...snapshot, result: {
+    ...result, findingWording: [result.findingWording![0], result.findingWording![0]],
+  } }), /顯示文字/);
+});
+
 function input(path: string, size = 4): File {
   return { name: path.split("/").at(-1), webkitRelativePath: path, size, arrayBuffer: async () => new ArrayBuffer(size) } as File;
 }
