@@ -60,6 +60,103 @@ def run_result(client):
     return response.json()
 
 
+def test_classify_matches_desktop_and_run_uses_the_selected_sources(client, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck.loader import classify_report, files_in
+    from hashlib import sha256
+
+    refs, kit = control_kit("Paper")
+    originals = {Path(name).name: data for _, (name, data, _) in kit}
+    candidates = {}
+    for name in ("pstxnet.dat", "pstxprt.dat", "pstchip.dat"):
+        candidates[f"Kit/Main/{name}"] = originals[name]
+        candidates[f"Kit/Spare/{name}"] = originals[name]
+        candidates[f"Kit/Loose/{name[:-4]}/{name}"] = originals[name]
+    candidates["Kit/Spare/pstxprt.dat"] = b"PART_NAME\nX91 'PAPER':;\n"
+    candidates.update({"Kit/notes.csv": b"letter,weight\nx,2", "Kit/parts.csv": originals["bom.csv"],
+                       "Kit/other.pdf": originals["schematic.pdf"], "Kit/Main/sch_paper.pdf": originals["schematic.pdf"],
+                       "Kit/far.dsn": b"", "Kit/Main/paper.dsn": b"",
+                       "Kit/i2c_map_declared_z.csv": b"kind,refdes,net,label\ndevice,X9,PAPER_Z,PaperZ",
+                       "Kit/i2c_map_declared_a.csv": b"kind,refdes,net,label\ndevice,X9,PAPER_A,PaperA"})
+
+    def packet(items, classify=False):
+        refs, uploads = [], []
+        for i, (path, data) in enumerate(items):
+            part = f"p{i}"
+            refs.append({"path": path, "part": part, "size": len(data)})
+            content = b"" if classify and (path.endswith((".pdf", ".dsn", "pstxnet.dat", "pstchip.dat")) or "i2c_map_declared" in path) else data
+            uploads.append((part, (path, content, "application/octet-stream")))
+        return refs, uploads
+
+    for path, data in candidates.items():
+        target = tmp_path / path
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(data)
+    found, why = classify_report(files_in(tmp_path))
+    relative = {role: path.relative_to(tmp_path).as_posix() for role, path in found.items()}
+    inputs, uploads = packet(reversed(candidates.items()), classify=True)
+    response = post(client, "classify", {"files": inputs}, uploads)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["selected"] == relative and report["reasons"] == why
+    assert set(relative) == {"pstxnet", "pstxprt", "pstchip", "bom", "pdf", "dsn", "i2c_declared"}
+    assert "請確認" in why["pstxnet"] and relative["pstxprt"] == "Kit/Main/pstxprt.dat"
+    assert relative["i2c_declared"] == "Kit/i2c_map_declared_a.csv"
+    assert report["bomParents"] == ["Kit"]
+    assert not post(client, "classify", {"files": []}, headers={}).is_success
+    # Override just the parts netlist on B. The hashes are those recorded by the engine parser.
+    a_refs, a_uploads = control_kit("Paper")
+    for picked in (relative["pstxprt"], "Kit/Spare/pstxprt.dat"):
+        choices = {**relative, "pstxprt": picked}
+        b_refs, b_uploads = packet((p, candidates[p]) for k, p in choices.items() if k in ("pstxnet", "pstxprt", "pstchip", "bom", "i2c_declared"))
+        options = {}
+        declared_name = "i2c_map_declared_a.csv"
+        if picked != relative["pstxprt"]:
+            declared_name = "manual.csv"
+            options["i2cDeclared"] = {"path": declared_name, "part": "explicit"}
+            b_uploads.append(("explicit", (declared_name, candidates["Kit/i2c_map_declared_z.csv"], "text/csv")))
+        run = post(client, "run", {"a": a_refs, "b": b_refs, "options": options}, a_uploads + b_uploads)
+        assert run.status_code == 200, run.text
+        result = run.json()
+        assert Path(result["i2cMap"]["declared_file"]).name == declared_name
+        sources = {s["role"]: s for s in result["meta"]["b"]["sources"]}
+        assert sources["pstxprt"]["sha256"] == sha256(candidates[picked]).hexdigest()
+        assert sources["bom"]["sha256"] == sha256(candidates[relative["bom"]]).hexdigest()
+
+
+@pytest.mark.parametrize(("a_pdf", "b_pdf", "dsn"), [
+    (False, False, False), (False, True, False), (True, False, False),
+    (False, False, True), (True, True, False),
+])
+def test_compare_optional_input_matrix(client, a_pdf, b_pdf, dsn):
+    def side(label, pdf):
+        refs, uploads = control_kit(label, with_diagrams=dsn)
+        suffixes = (".dat",) + ((".pdf",) if pdf else ()) + ((".dsn",) if dsn else ())
+        return [r for r in refs if r["path"].endswith(suffixes)], [f for f in uploads if f[1][0].endswith(suffixes)]
+    result = checked_job(client, "run", side("Paper", a_pdf), side("Cloth", b_pdf), ("", " "))
+    assert [result["meta"][key]["label"] for key in ("a", "b")] == ["A", "B"]
+    assert artifact_bytes(result, "pdf").startswith(b"%PDF")
+    assert "追蹤表" in load_workbook(io.BytesIO(artifact_bytes(result, "xlsx"))).sheetnames
+    keys = {a["key"] for a in result["artifacts"]}
+    assert {"json", "caps", "circuit_a", "circuit_b", "ptree_html"} <= keys
+    assert result["hasSchematicPdfB"] is b_pdf
+    assert ("schematic" in keys) is b_pdf and ("annotations" in keys) is b_pdf
+    assert ("schematic_a" in keys) is a_pdf
+    assert not any("報表輸出未完整完成" in warning for warning in result["warnings"])
+
+
+def test_classification_preflight_checks_original_sizes_and_paths(tmp_path):
+    for paths, sizes, message in [
+        (["../bad.pdf"], [1], "路徑"), (["a.dsn", "A.dsn"], [1, 1], "重複"),
+        (["big.pdf"], [64 * 1024 ** 2 + 1], "限制"),
+        (["a.pdf", "b.dsn", "c.pdf"], [64 * 1024 ** 2, 64 * 1024 ** 2, 1], "限制"),
+        ([f"{i}.pdf" for i in range(1001)], [0] * 1001, "限制"),
+    ]:
+        refs = [{"path": p, "size": size, "part": "empty"} for p, size in zip(paths, sizes)]
+        with pytest.raises(RequestError, match=message):
+            materialize("classify", {"files": refs}, {"empty": b""}, tmp_path)
+
+
 def test_health_reports_engine_limits_and_auth(client):
     response = client.get("/api/autocheck/health")
     assert response.status_code == 200

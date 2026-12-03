@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import * as files from "../../src/components/comparison/files.ts";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
 import vm from "node:vm";
 import ts from "typescript";
@@ -68,7 +69,7 @@ function workspace(tab = "diagram", stored = []) {
     "./runtime": { ComparisonRuntime: class { cancel() {} }, createRuntime: () => ({ generation: 0, cancel() {}, async request() { return {}; } }) },
     "./engineSettings": { readEngineSettings: () => ({ mode: "browser", url: "", token: "" }), writeEngineSettings() {}, engineHost: url => url },
     "./storage": { async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; } },
-    "./files": { inspectRevision: () => ({}), validateRevision: () => [], revisionProgress: () => ({ ready: 0, total: 5 }), sameRevisionSources: () => false, formatBytes: bytes => `${bytes} B` },
+    "./files": files,
     "./datasheetSelection": {},
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.
     "./controlSignals": { missingAddressSummary },

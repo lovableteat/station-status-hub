@@ -20,7 +20,7 @@ function validPath(path) {
   return normalized;
 }
 
-function validateFiles(files, totals) {
+function validateFiles(files, totals, classification = false) {
   if (!Array.isArray(files)) throw new Error('檔案清單格式無效');
   const seen = new Set();
   return files.map(file => {
@@ -29,9 +29,11 @@ function validateFiles(files, totals) {
     const key = path.toLowerCase();
     if (seen.has(key)) throw new Error(`重複檔案路徑：${path}`);
     seen.add(key);
+    const size = classification ? file.size ?? file.bytes.byteLength : file.bytes.byteLength;
+    if (!Number.isSafeInteger(size) || size < file.bytes.byteLength) throw new Error('檔案大小無效');
     totals.count += 1;
-    totals.bytes += file.bytes.byteLength;
-    if (file.bytes.byteLength > LIMITS.file || totals.bytes > LIMITS.total || totals.count > LIMITS.count) {
+    totals.bytes += size;
+    if (size > LIMITS.file || totals.bytes > LIMITS.total || totals.count > LIMITS.count) {
       throw new Error('輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）');
     }
     return { path, bytes: file.bytes };
@@ -41,6 +43,7 @@ function validateFiles(files, totals) {
 function validateRequest(type, payload) {
   if (!payload || typeof payload !== 'object') throw new Error('工作內容格式無效');
   const totals = { count: 0, bytes: 0 };
+  if (type === 'classify') return { files: validateFiles(payload.files, totals, true) };
   if (type === 'run' || type === 'single') {
     const a = validateFiles(type === 'single' ? [] : payload.a, totals);
     const b = validateFiles(payload.b, totals);
@@ -126,6 +129,10 @@ function writeInputs(pyodide, root, type, payload) {
     pyodide.FS.writeFile(path, new Uint8Array(file.bytes));
     return path;
   };
+  if (type === 'classify') {
+    for (const file of payload.files) write(file, 'candidates');
+    return { root };
+  }
   if (type === 'run' || type === 'single') {
     const options = { ...payload.options };
     for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'library']) {

@@ -1,3 +1,5 @@
+import { classificationReadsContent } from "./files.ts";
+
 /** The page talks to the AutoCheck engine through this interface, whether it runs in a worker here or on a server. */
 export interface EngineRuntime {
   readonly generation: number;
@@ -20,7 +22,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-02`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-02&inputs=2`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
@@ -67,12 +69,13 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
   const form = new FormData();
   const totals = { count: 0, bytes: 0 };
   let parts = 0;
+  let omittedBytes = 0;
   const account = (size: number, single = true) => {
     totals.count += 1; totals.bytes += size;
     if ((single && size > ENGINE_LIMITS.file) || totals.bytes > ENGINE_LIMITS.total || totals.count > ENGINE_LIMITS.count) throw new Error(LIMIT_MESSAGE);
   };
   const attach = (bytes: ArrayBuffer, name: string) => { const part = `f${parts++}`; form.append(part, new Blob([bytes]), name); return part; };
-  const files = (list: unknown) => {
+  const files = (list: unknown, classification = false) => {
     if (!Array.isArray(list)) throw new Error("檔案清單格式無效");
     const seen = new Set<string>();
     return list.map(file => {
@@ -82,13 +85,19 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
       const key = path.toLowerCase();
       if (seen.has(key)) throw new Error(`重複檔案路徑：${path}`);
       seen.add(key);
-      account(bytes.byteLength);
-      return { path, part: attach(bytes, path) };
+      const size = classification ? file.size ?? bytes.byteLength : bytes.byteLength;
+      if (!Number.isSafeInteger(size) || size < bytes.byteLength) throw new Error("檔案大小無效");
+      account(size);
+      const content = classification && !classificationReadsContent(path) ? new ArrayBuffer(0) : bytes;
+      omittedBytes += size - content.byteLength;
+      return { path, part: attach(content, path), ...(classification && { size }) };
     });
   };
   const body = payload as Record<string, unknown>;
   let request: unknown;
-  if (type === "run" || type === "single") {
+  if (type === "classify") {
+    request = { files: files(body.files, true) };
+  } else if (type === "run" || type === "single") {
     const options = (body.options ?? {}) as Record<string, unknown>;
     const out: Record<string, unknown> = { ...options, datasheets: files(options.datasheets ?? []) };
     for (const key of ["config", "railMap", "railDomain", "i2cDeclared", "library"]) {
@@ -115,7 +124,7 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     request = body;
   } else throw new Error("不支援的 AutoCheck 工作");
   form.append("request", JSON.stringify(request));
-  return { form, count: totals.count, bytes: totals.bytes };
+  return { form, count: totals.count, bytes: totals.bytes - omittedBytes };
 }
 
 function fromBase64(text: unknown): ArrayBuffer {

@@ -70,7 +70,8 @@ test("native combinations of severity, revision state, rule and disposition filt
 test("single board requires only the three netlist files, OrCAD BOM text remains selectable, and backups retain mode", async () => {
   const files = ["pstxnet.dat", "pstxprt.dat", "pstchip.dat"].map(name => new File(["test"], name));
   assert.equal(validateRevision(inspectRevision(files), {}, NETLIST_ROLES).length, 0);
-  assert.ok(validateRevision(inspectRevision(files)).length >= 2);
+  assert.deepEqual(validateRevision(inspectRevision(files)), []);
+  assert.deepEqual((await readRevision(inspectRevision(files))).map(file => file.path), files.map(file => file.name));
   assert.equal((await readRevision(inspectRevision(files), {}, NETLIST_ROLES)).length, 3);
   assert.equal(inspectRevision([new File(["Capture Bill of Materials"], "board.BOM")]).roles.bom.length, 1);
   const saved = session(); saved.result.mode = "single"; saved.result.rows = []; saved.result.bomCheck = { BOARD: { stats: {} } };

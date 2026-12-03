@@ -1,4 +1,4 @@
-export type InputRole = "pstxnet" | "pstxprt" | "pstchip" | "bom" | "dsn" | "pdf";
+export type InputRole = "pstxnet" | "pstxprt" | "pstchip" | "bom" | "dsn" | "pdf" | "i2c_declared";
 
 export interface InputFile { path: string; bytes: ArrayBuffer }
 
@@ -98,6 +98,7 @@ export interface ComparisonResult {
   powerTreeA: Record<string, unknown>;
   i2cMap: Record<string, unknown>;
   i2cMapA: Record<string, unknown>;
+  hasSchematicPdfB?: boolean;
   inputIssues: [string, string][];
   warnings: string[];
   library: Record<string, unknown>[];

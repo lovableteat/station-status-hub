@@ -74,6 +74,26 @@ test('Python worker enforces file count, file bytes and YAML bounds', async () =
   assert.match(yaml.message, /大小無效/);
 });
 
+test('worker prepares the five optional-input combinations and validates classification sizes before Python loads', () => {
+  const instance = worker();
+  const fs = { mkdirTree() {}, writeFile() {} };
+  const trio = ['pstxnet.dat', 'pstxprt.dat', 'pstchip.dat'].map(path => file(path, 'paper'));
+  for (const [aPdf, bPdf, dsn] of [[0,0,0], [0,1,0], [1,0,0], [0,0,1], [1,1,0]]) {
+    const side = pdf => [...trio, ...(pdf ? [file('paper.pdf')] : []), ...(dsn ? [file('paper.dsn')] : [])];
+    const prepared = instance.prepare('run', { a: side(aPdf), b: side(bPdf) }, fs);
+    for (const [key, pdf] of [['a', aPdf], ['b', bPdf]]) {
+      assert.deepEqual(Array.from(prepared[key]), side(pdf).map(f => '/work/test/' + key + '/' + f.path));
+    }
+  }
+  const prepare = files => instance.prepare('classify', { files }, fs);
+  assert.equal(prepare([file('Kit/sch.pdf')]).root, '/work/test');
+  assert.throws(() => prepare([file('../x.csv')]), /路徑/);
+  assert.throws(() => prepare([file('x.csv'), file('X.csv')]), /重複/);
+  assert.throws(() => prepare(Array.from({ length: 1001 }, (_, i) => file(i + '.dat'))), /限制/);
+  assert.throws(() => prepare([{ ...file('x.pdf'), size: 64 * 1024 ** 2 + 1 }]), /限制/);
+  assert.throws(() => prepare(['a.pdf','b.dsn','c.pdf'].map(path => ({ ...file(path), size: 44 * 1024 ** 2 }))), /限制/);
+});
+
 test('Folder datasheets preserve nested paths and duplicate basenames without weakening payload limits', () => {
   const fsFiles = new Map();
   const fs = { mkdirTree() {}, writeFile(path, bytes) { fsFiles.set(path, bytes); } };
@@ -193,6 +213,12 @@ await micropip.install(['emfs:' + str(p) for p in Path('/test-wheels').glob('*.w
   assert.equal(library.type, 'result', library.message);
   assert.ok(library.result.entries.length > 20);
   assert.deepEqual(library.result.errors, []);
+  const synthetic = ['pstxnet.dat', 'pstxprt.dat', 'pstchip.dat'].map(name => file('Paper/set/' + name, "PART_NAME\nU97 'PAPER':;"));
+  const classified = await bridge.dispatch('classify', { files: [...synthetic, file('Paper/i2c_map_declared_2.csv'), file('Paper/i2c_map_declared_1.csv')] });
+  assert.equal(classified.type, 'result', classified.message);
+  assert.equal(classified.result.selected.pstxprt, 'Paper/set/pstxprt.dat');
+  assert.equal(classified.result.reasons.pstxprt, '1 顆零件');
+  assert.equal(classified.result.selected.i2c_declared, 'Paper/i2c_map_declared_1.csv');
   const invalidLibrary = await bridge.dispatch('library', { yaml: 'devices: [bad]' });
   assert.ok(invalidLibrary.result.errors.length);
   const circular = await bridge.dispatch('library', { yaml: 'devices: &a [*a]' });

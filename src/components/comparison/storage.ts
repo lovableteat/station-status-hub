@@ -97,10 +97,11 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   }
   require(record(value) && keys(value, ["version", "projectName", "id", "result", "replies", "history", "savedAt"], ["libraryYaml", "lastReviewKey"]), "缺少欄位或含有未知欄位");
   require(value.lastReviewKey === undefined || text(value.lastReviewKey, false, 1024), "上次審查位置");
-  require(value.version === 1 && text(value.projectName, true, 120) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
+  require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB"]), "比對結果結構");
+  require(result.hasSchematicPdfB === undefined || typeof result.hasSchematicPdfB === "boolean", "B 版線路圖來源");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
   require(result.ctrlPull === undefined || controlSignals(result.ctrlPull, result.mode === "single"), "控制訊號 PU／PD 資料");
   const notes = result.engineNotes;
@@ -122,6 +123,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   }
   const a = meta.a as { label: string };
   const b = meta.b as { label: string };
+  require(value.projectName.length <= 120 || (a.label.length <= 80 && b.label.length <= 80 && value.projectName === `${a.label} → ${b.label}`), "比對名稱長度");
   require(value.id === JSON.stringify([value.projectName, a.label, b.label]), "識別碼與比對名稱／版本不一致");
   for (const field of ["findings", "overview", "capRows", "railTodo", "railDomain", "library"]) require(records(result[field]), `${field} 清單`);
   for (const field of ["powerTree", "powerTreeA", "i2cMap", "i2cMapA"]) require(jsonRecord(result[field]), `${field} 圖表`);

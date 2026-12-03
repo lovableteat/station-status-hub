@@ -730,6 +730,19 @@
 .comparison-file-name[data-empty] { color: hsl(var(--muted-foreground)); }
 .comparison-input-file[data-state=missing] .comparison-file-name[data-empty] { color: hsl(var(--warning)); font-weight: 500; }
 .comparison-input-file[data-state=missing] .comparison-file-source { border-color: hsl(var(--warning) / .75); }
+.comparison-file-evidence { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.comparison-file-evidence .comparison-file-source { flex: 1 1 110px; width: auto; gap: 3px; padding-inline: 6px; overflow: hidden; }
+.comparison-file-evidence .comparison-file-name { flex: 0 1 auto; }
+.comparison-file-meta, .comparison-file-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: hsl(var(--muted-foreground)); font-size: 11px; }
+.comparison-file-meta { flex: none; font-variant-numeric: tabular-nums; }
+.comparison-file-reason { flex: 0 2 auto; max-width: 26%; }
+@media (min-width: 701px) {
+  .comparison-file-role > span:first-child { white-space: nowrap; }
+  @container (max-width: 759px) {
+    .comparison-input-file { grid-template-columns: 18px 150px minmax(0,1fr) auto; }
+    .comparison-file-role .comparison-role-filename { display: none; }
+  }
+}
 .comparison-slot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
 .comparison-workspace .comparison-slot-pick { min-width: 84px; padding-inline: 10px; font-size: 13px; }
 /* An empty version points at the drop zone; once it has files, the slots still open become the loud ones. */
@@ -762,6 +775,9 @@
   .comparison-input-heading .comparison-revision-label { width: 116px; min-height: 44px; height: 44px; }
 }
 @media (max-width: 700px) {
+  .comparison-input-file { grid-template-columns: 18px minmax(0,1fr) auto; }
+  .comparison-file-evidence { grid-column: 2 / 4; grid-row: 2; }
+  .comparison-file-evidence:has(> .comparison-file-name[data-empty]:only-child) { display: none; }
   .comparison-slot-actions { grid-column: 3; grid-row: 1; }
   .comparison-file-name[data-empty] { display: none; }
 }

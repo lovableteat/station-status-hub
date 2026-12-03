@@ -24,7 +24,7 @@ LIMITS = {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
 LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）"
 TEXT_LIMIT = 2 * 1024 * 1024
 ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "browser_bridge.py")
-KINDS = ("run", "single", "tracker", "library", "datasheet")
+KINDS = ("classify", "run", "single", "tracker", "library", "datasheet")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "library")
 TEXT_OPTIONS = ("config", "library")
 log = logging.getLogger("autocheck_api")
@@ -58,7 +58,7 @@ class Inputs:
         if (single and size > LIMITS["file"]) or self.bytes > LIMITS["total"] or self.count > LIMITS["count"]:
             raise RequestError(LIMIT_MESSAGE)
 
-    def files(self, value: Any) -> list[tuple[str, bytes]]:
+    def files(self, value: Any, *, classification: bool = False) -> list[tuple[str, bytes]]:
         if not isinstance(value, list):
             raise RequestError("檔案清單格式無效")
         seen: set[str] = set()
@@ -72,7 +72,10 @@ class Inputs:
             if key in seen:
                 raise RequestError(f"重複檔案路徑：{path}")
             seen.add(key)
-            self._add(len(data))
+            size = item.get("size", len(data)) if classification else len(data)
+            if type(size) is not int or size < len(data):
+                raise RequestError("檔案大小無效")
+            self._add(size)
             resolved.append((path, data))
         return resolved
 
@@ -96,6 +99,10 @@ def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) ->
     if not isinstance(payload, dict):
         raise RequestError("工作內容格式無效")
     inputs = Inputs(parts)
+    if kind == "classify":
+        for path, data in inputs.files(payload.get("files"), classification=True):
+            _write(root, "candidates", path, data)
+        return {"root": str(root)}
     if kind in ("run", "single"):
         a = [_write(root, "a", path, data) for path, data in inputs.files([] if kind == "single" else payload.get("a"))]
         b = [_write(root, "b", path, data) for path, data in inputs.files(payload.get("b"))]

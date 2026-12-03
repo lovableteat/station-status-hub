@@ -115,6 +115,25 @@ test("the report list is open by default, so the Excel tracker is found without 
   assert.match(await read("src/components/comparison/ComparisonGuide.tsx"), /「報表與完整資料」下載（預設展開）/);
 });
 
+test("the comparison header loads just the version manifest and the datasheet shortcut opens the address library", async () => {
+  const workspace = await read("src/components/comparison/ComparisonWorkspace.tsx");
+  const version = await read("src/components/comparison/ComparisonEngineVersion.tsx");
+  assert.match(workspace, /comparison-page-header[\s\S]*?<ComparisonEngineVersion \/>/);
+  assert.match(version, /comparison\/engine\/manifest\.json/);
+  assert.match(version, /引擎 \$\{[^}]*version\} · \$\{[^}]*revision\}/);
+  assert.doesNotMatch(version, /new Worker|createRuntime|loadPackage/);
+  for (const entry of ["src/App.tsx", "src/pages/Index.tsx"]) assert.doesNotMatch(await read(entry), /engine\/manifest\.json|ComparisonEngineVersion/);
+  assert.match(workspace, /IC Datasheet 規格書 PDF（選用）[\s\S]{0,220}title="[^"]+" onClick=\{\(\) => update\("tab", "library"\)\}>前往位址庫/);
+});
+
+test("a comparison without a B annotation explains missing input separately from report failure", async () => {
+  const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
+  const message = "B 資料夾沒有線路圖 PDF，這次沒有產生框選標註檔。把 OrCAD 匯出的 PDF 放進 B 資料夾再跑即可。";
+  assert.ok(source.includes(message));
+  assert.match(source, /filters\.tab === "compare" && session\.result\.mode !== "single" && !schematic/);
+  assert.match(source, /hasSchematicPdfB \?\? session\.result\.ctrlPull\?\.hasPdf/);
+});
+
 test("the optional tools are open by default too, below the run button", async () => {
   // 2026-11-19, the same request: a folded 選用工具 is not found either. It stays optional and can be folded by hand.
   const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
@@ -144,7 +163,7 @@ test("a failed job is explained and recorded; a prompt for missing input and a s
   assert.ok(runJob.includes("stillCheckingInput() || !shouldRecordFailure(message) || !(job || summarizeEngineError(message).traceback)"), "prompts, a stopped job and plain messages of unnamed jobs keep the one-line alert");
   assert.ok(runJob.includes("await reportFailure(job ||"), "everything else is explained and recorded");
   const start = source.slice(source.indexOf("const start = async"), source.indexOf("const mutateCurrent"));
-  assert.ok(start.indexOf('jobStage.current = "input"') < start.indexOf("請填寫比對名稱"), "checking what was picked is not a failure");
+  assert.ok(start.indexOf('jobStage.current = "input"') < start.indexOf("if (names.error)"), "checking what was picked is not a failure");
   const handed = start.indexOf('jobStage.current = "work"');
   assert.ok(start.indexOf("readRevision(inspectRevision(a.files)") < handed && start.indexOf("readOption(") < handed, "a file that is too large or cannot be read is still a prompt");
   assert.ok(handed < start.indexOf("runtimeRef.current.request<ComparisonResult>"), "once the engine has the files, a message is a failure");
@@ -172,10 +191,12 @@ test("restored results start with sources collapsed while new comparisons keep i
   assert.match(source, /展開來源檔案，重新比對/);
   assert.ok(source.indexOf('className="comparison-run-actions"') < source.indexOf('className="comparison-optional"'));
   const controls = source.slice(source.indexOf('className="comparison-setup-controls"'), source.indexOf('className="comparison-revision-grid"'));
-  assert.match(controls, /className="comparison-project-name" data-empty=\{!projectName\.trim\(\)\}/);
+  assert.match(controls, /className="comparison-project-name"/);
+  assert.match(controls, /placeholder=\{names\.suggested\}/);
   assert.match(controls, /\{!compact && runActions\}/, "desktop run controls stay on the 比對名稱 row");
   assert.ok(source.indexOf('{compact && runActions}') > source.indexOf('className="comparison-revision-grid"'), "mobile run controls follow both revision inputs");
-  assert.match(controls, />必填</);
+  assert.match(controls, /比對名稱（選填）/);
+  assert.doesNotMatch(controls, /必填|aria-required="true"/);
   const inputs = await readFile(new URL("../../src/components/comparison/ComparisonInputs.tsx", import.meta.url), "utf8");
   assert.match(inputs, /onDrop=\{handleDrop\}/);
   assert.match(inputs, /readDroppedFiles\(event\.dataTransfer\)/);
@@ -185,7 +206,7 @@ test("restored results start with sources collapsed while new comparisons keep i
   assert.doesNotMatch(source, /<p key=\{index\}><Badge/);
 });
 
-test("optional input warnings are compact while blocking input errors start expanded", async () => {
+test("input integrity opens for WARN and ERROR, with a native summary to fold it by hand", async () => {
   const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
   const ast = ts.createSourceFile("Workspace.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let opening;
@@ -196,10 +217,9 @@ test("optional input warnings are compact while blocking input errors start expa
   }
   visit(ast);
   assert.ok(opening, "input warnings must be a disclosure, not a tall always-open panel");
-  const expression = opening.attributes.properties.find(attribute => attribute.name?.getText(ast) === "open").initializer.expression.getText(ast);
-  for (const [inputIssues, expected] of [[[['WARN', 'Optional DSN missing']], false], [[['ERROR', 'Invalid input']], true], [[['WARN', 'Optional'], ['ERROR', 'Invalid']], true]]) {
-    assert.equal(vm.runInNewContext(expression, { session: { result: { inputIssues } } }), expected);
-  }
+  const open = opening.attributes.properties.find(attribute => attribute.name?.getText(ast) === "open");
+  assert.ok(open && !open.initializer, "all severities start expanded");
+  assert.match(opening.parent.getText(ast), /<summary[^>]*>輸入完整性/);
 });
 
 test("the input page reads as a checklist: one tool row, numbered steps and a picker on every file slot", async () => {

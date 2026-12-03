@@ -37,7 +37,8 @@ test("recognizes original loader roles and excludes generated PDFs and declared 
   assert.equal(inventory.roles.pstxnet.length, 1);
   assert.equal(inventory.roles.bom[0].name, "ERP.xlsx");
   assert.equal(inventory.roles.pdf[0].name, "main.pdf");
-  assert.equal(inventory.ignored, 2);
+  assert.equal(inventory.ignored, 1);
+  assert.equal(inventory.roles.i2c_declared[0].name, "i2c_map_declared.csv");
   assert.deepEqual(validateRevision(inventory, {}), []);
 });
 
@@ -54,9 +55,9 @@ test("blocks missing netlists and requires choosing among role candidates", asyn
   assert.match(validateRevision(inventory, { pstxnet: "missing.dat" }).join(" "), /不存在/);
 });
 
-test("requires Netlist, BOM and circuit PDF while DSN stays optional", async () => {
+test("requires precisely the three netlists and allows omitting each optional file", async () => {
   const complete = revision();
-  for (const name of ["bom.csv", "schematic.pdf", "pstxnet.dat", "pstxprt.dat", "pstchip.dat"]) {
+  for (const name of ["pstxnet.dat", "pstxprt.dat", "pstchip.dat"]) {
     const missing = inspectRevision(complete.filter(file => file.name !== name));
     assert.match(validateRevision(missing).join(" "), /缺少/);
     await assert.rejects(() => readRevision(missing), /缺少/);
@@ -68,18 +69,18 @@ test("requires Netlist, BOM and circuit PDF while DSN stays optional", async () 
   assert.ok(read.some(file => file.path === "board/schematic.pdf"));
   assert.ok(!read.some(file => file.path.endsWith(".dsn") || file.path.endsWith(".md")));
   for (const role of ["bom", "pdf"] as const) {
-    assert.match(validateRevision(inventory, { [role]: "" }).join(" "), /一定要選/);
-    await assert.rejects(() => readRevision(inventory, { [role]: "" }), /一定要選/);
+    assert.deepEqual(validateRevision(inventory, { [role]: "" }), []);
+    assert.equal((await readRevision(inventory, { [role]: "" })).length, 5);
   }
   assert.equal(filePath({ name: "pstchip.dat" } as File), "pstchip.dat");
 });
 
-test("required BOM and PDF ambiguities must be resolved and are never recognized as DAT netlists", async () => {
+test("ambiguous optional BOMs and PDFs can be omitted or explicitly selected and cannot fill DAT slots", async () => {
   const inventory = inspectRevision([...revision(), input("board/other.csv"), input("board/other.pdf"), input("board/bom.dat"), input("board/pdf.dat")]);
   assert.equal(inventory.roles.bom.length, 2);
   assert.equal(inventory.roles.pdf.length, 2);
-  assert.match(validateRevision(inventory).join(" "), /BOM.*好幾份/);
-  assert.match(validateRevision(inventory).join(" "), /PDF.*好幾份/);
+  assert.deepEqual(validateRevision(inventory), []);
+  assert.deepEqual((await readRevision(inventory)).map(f => f.path), ["board/pstxnet.dat", "board/pstxprt.dat", "board/pstchip.dat"]);
   const selected = { bom: "board/other.csv", pdf: "board/other.pdf" };
   assert.deepEqual(validateRevision(inventory, selected), []);
   const read = await readRevision(inventory, selected);
@@ -140,10 +141,10 @@ test("bounds every file that is actually selected before reading it", async () =
 test("files picked one batch at a time add up instead of replacing each other", () => {
   let value = { files: [] as File[], selected: {} };
   value = addRevisionFiles(value, ["pstxnet.dat", "pstxprt.dat", "pstchip.dat"].map(name => input(name)));
-  assert.deepEqual(revisionProgress(value), { ready: 3, total: 5 });
+  assert.deepEqual(revisionProgress(value), { ready: 3, total: 3 });
   value = addRevisionFiles(value, [input("bom.csv")]);
   value = addRevisionFiles(value, [input("schematic.pdf")]);
-  assert.deepEqual(revisionProgress(value), { ready: 5, total: 5 });
+  assert.deepEqual(revisionProgress(value), { ready: 3, total: 3 });
   assert.deepEqual(validateRevision(inspectRevision(value.files), value.selected), []);
   // A new file for a filled slot takes the slot and lets go of the old file, so no second candidate is left to choose from.
   value = addRevisionFiles(value, [input("revB/schematic.pdf")]);
@@ -164,8 +165,9 @@ test("adding to a folder keeps its other candidates and several new files for on
   assert.deepEqual(inspectRevision(replaced.files).roles.pdf.map(filePath).sort(), ["board/datasheets/u1.pdf", "new.pdf"]);
   const ambiguous = addRevisionFiles({ files: revision(), selected: {} }, [input("x.pdf"), input("y.pdf")]);
   assert.equal(ambiguous.selected.pdf, undefined);
-  assert.match(validateRevision(inspectRevision(ambiguous.files), ambiguous.selected).join(" "), /PDF.*好幾份/);
-  assert.deepEqual(revisionProgress(ambiguous), { ready: 4, total: 5 });
+  assert.deepEqual(validateRevision(inspectRevision(ambiguous.files), ambiguous.selected), []);
+  assert.equal(selectedRevisionFiles(inspectRevision(ambiguous.files), ambiguous.selected).some(file => file.name.endsWith(".pdf")), false);
+  assert.deepEqual(revisionProgress(ambiguous), { ready: 3, total: 3 });
 });
 
 test("slot checks, removal and the same-folder warning describe what the panel shows", () => {
@@ -177,12 +179,29 @@ test("slot checks, removal and the same-folder warning describe what the panel s
   const removed = removeRevisionFile(withDsn, "board/main.dsn");
   assert.equal(removed.files.length, 5);
   assert.equal(removed.selected.dsn, undefined);
-  assert.deepEqual(revisionProgress(removed), { ready: 5, total: 5 });
+  assert.deepEqual(revisionProgress(removed), { ready: 3, total: 3 });
   const stamp = (files: File[], time: number) => files.map(file => Object.assign(file, { lastModified: time }));
   const a = { files: stamp(revision(), 1000), selected: {} };
   assert.equal(sameRevisionSources(a, { files: stamp(revision(), 1000), selected: {} }), true);
   assert.equal(sameRevisionSources(a, { files: stamp(revision(), 2000), selected: {} }), false);
   assert.equal(sameRevisionSources(a, { files: [], selected: {} }), false);
+});
+
+test("long automatic names and the optional B schematic source flag survive a backup round trip", async () => {
+  const saved = session();
+  const a = "a".repeat(80), b = "b".repeat(80);
+  saved.result.meta.a.label = a;
+  saved.result.meta.b.label = b;
+  saved.projectName = a + " → " + b;
+  saved.id = JSON.stringify([saved.projectName, a, b]);
+  for (const flag of [undefined, true, false]) {
+    if (flag === undefined) delete saved.result.hasSchematicPdfB;
+    else saved.result.hasSchematicPdfB = flag;
+    const restored = await importBackup(await exportBackup(saved));
+    assert.equal(restored.projectName, saved.projectName);
+    assert.equal(restored.result.hasSchematicPdfB, flag);
+  }
+  assert.throws(() => parseSessionSnapshot({ ...saved, result: { ...saved.result, hasSchematicPdfB: "false" } }), /資料無效/);
 });
 
 test("validates complete snapshots and preserves replies for keys removed by a rerun", () => {

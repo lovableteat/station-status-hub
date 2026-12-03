@@ -78,6 +78,59 @@ python -m pytest -q -p no:cacheprovider tests
 
 本輪在本機離線驗證。指定 Node 測試 231 項通過，含真實 Pyodide 測試 6 項，另跑伺服器測試 19 項通過。`238902ad` 的 worker 實際產出了含控制訊號與規則名稱的假板結果，新版成功開啟並完成備份來回。Chrome 在 1440 × 900 及模擬手機 390 × 844 都完成點按、重新整理、清除條件與下載。手機鍵盤情境以輸入框取得焦點後縮短可視高度到 500 像素驗證。
 
+## 2026-12-03 輸入與選檔對齊桌面版
+
+五組合成板都由伺服器原引擎產生 PDF 報表、Excel 追蹤表和 JSON。組合涵蓋兩邊只有三份 netlist、只有 B 有線路圖 PDF、只有 A 有 PDF、有 DSN 沒 BOM，以及兩邊有 PDF 但沒有 DSN 或 BOM。測試逐側核對標註檔與 B 的標註紀錄；另用 worker 的驗證與寫檔流程核對相同五組輸入。
+
+| 稽核項次 | 改動檔案 | 可重現的測試 |
+| --- | --- | --- |
+| A1、A2 | `files.ts`、`ComparisonInputs.tsx`、`ComparisonWorkspace.tsx`、`browser_bridge.py`、`storage.ts` | `inputSelection.test.ts`、`data.test.ts`、`reviewTools.test.ts` 驗證三個必要角色、版本名 80 字、同名原因、自動名稱與單板板名。`server/tests/test_api.py` 的 `test_compare_optional_input_matrix` 讀回報表，`python-runtime.test.mjs` 逐側檢查 worker 收到的檔案。 |
+| A缺2、A缺3 | `files.ts`、`ComparisonInputs.tsx`、`browser_bridge.py` | `inputSelection.test.ts` 以桌面原句核對四種提示。上一層提示須由引擎在已選範圍確認完整 netlist 與可辨識的 BOM，選擇「不使用」仍可查到原候選。 |
+| A3–A7 | `autocheck.worker.js`、`browser_bridge.py`、`server/autocheck_api/engine.py`、`runtime.ts`、`files.ts` | `test_classify_matches_desktop_and_run_uses_the_selected_sources` 將七個角色的相對路徑、原始理由逐一對照 `classify_report(files_in(folder))`。再以引擎記錄的 SHA-256 驗證自動與手選來源，以 I²C Map 的來源檔核對另行指定的 CSV。Pyodide 也實際執行 `classify`。 |
+| A8 | `types.ts`、`ComparisonInputs.tsx`、`comparison.css`、`ComparisonWorkspace.tsx` | `inputSelection.test.ts` 和 `controlReview.ui.mjs` 核對修改時間、KB、完整理由、同資料夾提醒、手動改選、分類失敗回退與過期回應。Chrome 實際點按兩種處理模式，核對只有點了該邊按鈕才會送分類請求。單板來回沿用相同的 A／B 檔案也遵守此規則；版本名留空時沿用 A 或 B。 |
+| A缺5、A12、A13、A18 | `ComparisonWorkspace.tsx`、`ComparisonEngineVersion.tsx`、`types.ts`、`storage.ts`、`browser_bridge.py` | `ui.test.mjs`、`controlReview.ui.mjs` 驗證無 B 圖說明、輸入提醒展開與收合、規格書旁跳到位址庫，以及進入工作區時單獨載入 manifest。`hasSchematicPdfB` 是選用欄位，可辨別已提供 PDF 但標註失敗。舊結果仍可開啟及備份還原。 |
+| 使用說明 | `ComparisonGuide.tsx`、`UI設計風格與互動規則.md` §8、`系統功能與使用手冊.md` 4.1 | 三處都列出必要、強烈建議與選用檔案，並說明名稱、處理位置、預選與手動選檔。 |
+
+分類先檢查一邊候選檔的原始大小與路徑。完整組的 `pstxprt` 與 BOM 候選需要內容；其餘 netlist、PDF、DSN 和圖對照 CSV 以同路徑空檔提供。正式比對再讀取實際選用的完整檔案。各次工作維持 1000 份、單檔 64 MiB、合計 128 MiB。原引擎的理由表沒有 I²C 對照理由，網站於多份對照檔旁另說明依路徑排序取第一份。
+
+自訂比對名稱維持 120 字。兩個 80 字版本名組成的預設名稱最多 163 字，儲存驗證只接受與兩個版本名稱完整相符的長名稱。`data.test.ts` 驗證這種結果，以及有、無新欄位的備份來回。Pyodide 測試可用本機 Git 的 `238902ad` 產生舊版結果並交給新版開啟。
+
+### 舊斷言的規格變更
+
+- `data.test.ts` 的略過數從 2 改為 1，並直接核對原先被略過的 declared CSV 現在進入專屬角色。必要進度原本會因 BOM、PDF 有無而出現 3／5、4／5、5／5，現在三份 netlist 齊全都須為 3／3。缺任一必要 netlist 的拒絕斷言仍逐檔執行。
+- 同一檔案中，缺 BOM／PDF、主動選擇不使用及多份選用候選尚未指定，原本都預期拒絕。現在驗證可開始，並逐項核對引擎輸入確實省略該檔；有明選時仍須使用指定來源。`reviewTools.test.ts` 原先預期 A／B 比單板多兩個缺檔錯誤，現在核對兩種模式都讀入相同三個路徑。
+- `ui.test.mjs` 原先檢查名稱空白的警示外觀、必填標記和「請填寫比對名稱」。現在檢查選填標籤、動態預設名稱，以及名稱驗證仍發生在交給引擎之前。原先純 WARN 預期收合，現在要求所有嚴重度都展開，並保留可手動收合的 summary。
+- `diagram-navigation.test.mjs` 的工作區測試改用實際檔案選擇函式，供新的名稱與來源邏輯使用；帳號切換、權限及導覽斷言照原樣執行。`controlReview.ui.mjs` 的離線頁面提供本機 manifest，並另外測試輸入區。
+
+### 本輪複驗
+
+從儲存庫根目錄執行。將 `AUDIT_QA_DIR` 指向桌面的 `qa-tools`，將 `AUTOCHECK_PYTHON` 指向有原生引擎套件的 Python，將 `AUTOCHECK_PYODIDE_WHEELS` 指向離線 wheels。Pyodide 的執行環境與套件需已在本機。伺服器測試使用有 `server/requirements-dev.txt` 相依套件的 Python。Windows 本機用 `npx.cmd`。
+
+```powershell
+$env:npm_config_offline = 'true'
+$env:PYTHONUTF8 = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:AUDIT_QA_DIR = Join-Path (Split-Path (Get-Location)) 'qa-tools'
+$env:AUTOCHECK_PYODIDE = '1'
+$env:AUTOCHECK_TEST_238902AD = '1'
+$changed = @(git -c core.quotePath=false diff --name-only --diff-filter=ACMRT)
+$added = @(git ls-files --others --exclude-standard -- src/components/comparison tests/comparison)
+$lintFiles = @(($changed + $added) | Where-Object { $_ -match '\.(tsx?|mjs|cjs|js)$' } | Sort-Object -Unique)
+npx.cmd tsc --noEmit -p tsconfig.app.json
+npx.cmd eslint @lintFiles
+node --test tests/comparison/*.test.ts tests/comparison/*.test.mjs tests/comparisonWorkspaceNavigation.test.mjs tests/auditComparisonResultsCards.integration.cjs
+& $env:AUTOCHECK_PYTHON -m pytest -q -p no:cacheprovider server/tests --basetemp "$(Join-Path $env:TEMP ('comparison-pytest-'+[guid]::NewGuid()))"
+node --test tests/comparison/python-runtime.test.mjs
+node --test tests/comparison/controlReview.ui.mjs
+node scripts/run-unit-tests.mjs
+```
+
+本輪離線實測結果如下。TypeScript 通過，所有改動的 JavaScript 與 TypeScript 檔案通過 ESLint，零警告。指定的 Node 測試 239／239 通過，伺服器 pytest 26／26 通過，真實 Pyodide 7／7 通過，Chrome 點按 6／6 通過，全套單元測試 3258／3258 通過，均無略過。pytest 另列一則 Starlette 測試客戶端相依套件的棄用提示。`238902ad` 的假板比對結果已實際開啟、匯出備份及還原。
+
+Chrome 使用 1440 × 900 桌面視窗與 390 × 844 的手機模擬，手機輸入欄取得焦點後另將可視高度縮到 500 像素。點按測試控制 worker 與本機 HTTP 的回應時間，驗證手選不被覆蓋、失敗回退與是否送出請求。引擎選檔及實際報表由 pytest 與 Pyodide 驗證。未使用實體手機。
+
+在這個 Windows 沙箱直接跑全套時，既有 Router 測試的 esbuild 讀取儲存庫上層目錄遇到權限限制。實測先用 `subst.exe V: (Get-Location).Path` 將同一個工作區映射到空閒的 `V:`，在 `V:\` 執行原指令 `node scripts/run-unit-tests.mjs`，保留 `AUDIT_QA_DIR` 的實際絕對路徑。回到原目錄後以 `subst.exe V: /D` 移除映射。
+
 ## 初次整合的驗證紀錄
 
 - 壓縮檔自己的 Python 測試（`uv sync --frozen --python 3.12` 後 pytest）：399 通過、30 略過（略過的需要公司實板資料或另外設定）。

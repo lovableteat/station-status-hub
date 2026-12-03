@@ -13,6 +13,7 @@ from autocheck import review
 from autocheck.checks import i2c_map as i2c
 from autocheck.cli import write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
+from autocheck.loader import classify_report, files_in
 from autocheck.i2c_lib import accept_entry, draft_from_pdf, entry_yaml, page_text, validate_entry
 from autocheck.pipeline import run, run_single
 from autocheck.report import pdf_report
@@ -63,7 +64,7 @@ def _plain(value):
 
 
 def _label(value, default):
-    value = str(value or default).strip()
+    value = str(value or '').strip() or default
     if len(value) > 80 or any(c in value for c in '/\\[]:*?\x00') or any(ord(c) < 32 for c in value):
         raise ValueError('版次名稱不可包含 / \\ [ ] : * ? 或控制字元，且不得超過 80 字')
     return value
@@ -150,6 +151,32 @@ def _role(path):
     if path.suffix.lower() == '.pdf' and name.startswith('autocheck'):
         return None
     return _ROLE_SUFFIX.get(path.suffix.lower())
+
+
+def _classify(root):
+    # files_in sorts before classify_report, including the first i2c_declared CSV.
+    folder = root / 'candidates'
+    paths = files_in(folder)
+    found, why = classify_report(paths)
+    # Desktop bom_hint scans the parent recursively. Only examine parents that
+    # exist inside the supplied tree, including for a manually selected trio.
+    parents = set()
+    if 'bom' in found and 'pstxnet' in found:
+        for path in paths:
+            if _role(path) != 'pstxnet' or path.parent == folder or path.parent.parent == folder:
+                continue
+            parents.add(path.parent.parent)
+    bom_parents = []
+    for parent in sorted(parents):
+        if found['bom'].is_relative_to(parent) and found['pstxnet'].is_relative_to(parent):
+            complete = True
+        else:
+            nearby, _ = classify_report([path for path in paths if path.is_relative_to(parent)])
+            complete = 'bom' in nearby and 'pstxnet' in nearby
+        if complete:
+            bom_parents.append(parent.relative_to(folder).as_posix())
+    return {'selected': {role: path.relative_to(folder).as_posix() for role, path in found.items()},
+            'reasons': why, 'bomParents': bom_parents}
 
 
 def _classified(paths, label):
@@ -440,6 +467,8 @@ def _single(payload, root, progress):
 
 def _run(payload, root, progress):
     a_label, b_label = _label(payload.get('aLabel'), 'A'), _label(payload.get('bLabel'), 'B')
+    if a_label == b_label:
+        raise ValueError('A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果。')
     a, b = _classified(payload['a'], a_label), _classified(payload['b'], b_label)
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
@@ -529,7 +558,7 @@ def _run(payload, root, progress):
         used.add(unique)
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
-    return {**_check_details(result, b_label, False), 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+    return {**_check_details(result, b_label, False), 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
             'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
@@ -576,7 +605,9 @@ def autocheck_dispatch(request_json, progress):
     request = json.loads(request_json)
     kind, payload = request['type'], request['payload']
     root = Path(payload['root'])
-    if kind == 'run':
+    if kind == 'classify':
+        result = _classify(root)
+    elif kind == 'run':
         result = _run(payload, root, progress)
     elif kind == 'single':
         result = _single(payload, root, progress)

@@ -1,31 +1,39 @@
 import type { InputFile, InputRole, RevisionInventory } from "./types.ts";
 
 export const NETLIST_ROLES: InputRole[] = ["pstxnet", "pstxprt", "pstchip"];
-export const INPUT_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "pdf", "dsn"];
-export const REQUIRED_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "pdf"];
+export const INPUT_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "dsn", "pdf", "i2c_declared"];
+export const REQUIRED_ROLES = NETLIST_ROLES;
 export const INPUT_ROLE_DETAILS: Record<InputRole, { label: string; hint: string }> = {
   pstxnet: { label: "Netlist 連線資料", hint: "pstxnet.dat" },
   pstxprt: { label: "Netlist 零件資料", hint: "pstxprt.dat" },
   pstchip: { label: "Netlist 接腳資料", hint: "pstchip.dat" },
   bom: { label: "零件用料表 BOM", hint: "Excel／CSV／HTML" },
   pdf: { label: "電路圖 PDF", hint: "電路圖 .pdf" },
-  dsn: { label: "電路設計原檔 DSN", hint: "OrCAD .dsn（選用）" },
+  dsn: { label: "電路設計原檔 DSN", hint: "OrCAD .dsn" },
+  i2c_declared: { label: "I²C 圖對照 CSV", hint: "i2c_map_declared*.csv" },
 };
 /** What the row picker of each slot offers in the file dialog. */
-export const INPUT_ROLE_ACCEPT: Record<InputRole, string> = { pstxnet: ".dat", pstxprt: ".dat", pstchip: ".dat", bom: ".xls,.xlsx,.csv,.htm,.html,.bom,.txt", pdf: ".pdf", dsn: ".dsn" };
+export const INPUT_ROLE_ACCEPT: Record<InputRole, string> = { pstxnet: ".dat", pstxprt: ".dat", pstchip: ".dat", bom: ".xls,.xlsx,.csv,.htm,.html,.bom,.txt", pdf: ".pdf", dsn: ".dsn", i2c_declared: ".csv" };
 const ROLE_NEEDS: Record<InputRole, string> = {
   pstxnet: "檔名含 pstxnet 的 .dat 檔", pstxprt: "檔名含 pstxprt 的 .dat 檔", pstchip: "檔名含 pstchip 的 .dat 檔",
-  bom: "BOM 用料表（.xlsx、.xls、.csv、.htm、.html、.bom、.txt）", pdf: "原始電路圖 PDF（檔名不以 AutoCheck 開頭）", dsn: "OrCAD .dsn 檔",
+  bom: "BOM 用料表（.xlsx、.xls、.csv、.htm、.html、.bom、.txt）", pdf: "原始電路圖 PDF（檔名不以 AutoCheck 開頭）", dsn: "OrCAD .dsn 檔", i2c_declared: "檔名以 i2c_map_declared 開頭的 CSV",
 };
 /** One version's picked files plus the file chosen for each slot. */
-export interface RevisionSelection { files: File[]; selected: Partial<Record<InputRole, string>>; }
+type RolePaths = Partial<Record<InputRole, string>>;
+export interface Classification { selected: RolePaths; reasons: RolePaths; bomParents: string[] }
+export interface RevisionSelection {
+  files: File[];
+  selected: RolePaths;
+  manual?: Partial<Record<InputRole, boolean>>;
+  classification?: Classification;
+}
 const MiB = 1024 * 1024;
 // Validation messages surface next to the run button, so name each role the way
 // the input panel labels it (ComparisonInputs). Required netlists keep their
 // filename because that is what people search their export folder for.
 const roleName = (role: InputRole) => `${INPUT_ROLE_DETAILS[role].label}（${INPUT_ROLE_DETAILS[role].hint}）`;
 
-export function filePath(file: File): string { return file.webkitRelativePath || file.name; }
+export function filePath(file: File): string { return (file.webkitRelativePath || file.name).normalize("NFC"); }
 
 export function isSafeRelativePath(path: unknown): path is string {
   return typeof path === "string" && path.length > 0 && path.length <= 1024
@@ -34,7 +42,7 @@ export function isSafeRelativePath(path: unknown): path is string {
 }
 
 export function inspectRevision(files: File[]): RevisionInventory {
-  const roles: Record<InputRole, File[]> = { pstxnet: [], pstxprt: [], pstchip: [], bom: [], dsn: [], pdf: [] };
+  const roles: Record<InputRole, File[]> = { pstxnet: [], pstxprt: [], pstchip: [], bom: [], dsn: [], pdf: [], i2c_declared: [] };
   let ignored = 0;
   for (const file of files) {
     const name = file.name.toLowerCase();
@@ -42,20 +50,30 @@ export function inspectRevision(files: File[]): RevisionInventory {
     for (const role of NETLIST_ROLES) {
       if (name.includes(role) && name.endsWith(".dat")) { roles[role].push(file); recognized = true; }
     }
-    if (/\.(xls|xlsx|htm|html|csv|bom|txt)$/.test(name) && !(name.startsWith("i2c_map_declared") && name.endsWith(".csv"))) {
+    if (name.startsWith("i2c_map_declared") && name.endsWith(".csv")) {
+      roles.i2c_declared.push(file); recognized = true;
+    } else if (/\.(xls|xlsx|htm|html|csv|bom|txt)$/.test(name)) {
       roles.bom.push(file); recognized = true;
     }
     if (name.endsWith(".dsn")) { roles.dsn.push(file); recognized = true; }
     if (name.endsWith(".pdf") && !name.startsWith("autocheck")) { roles.pdf.push(file); recognized = true; }
     if (!recognized) ignored++;
   }
+  // files_in sorts path components before taking the first declared CSV.
+  roles.i2c_declared.sort((a, b) => {
+    const left = filePath(a).split("/"), right = filePath(b).split("/");
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+    }
+    return left.length - right.length;
+  });
   return { files: [...files], roles, ignored, totalBytes: files.reduce((total, file) => total + file.size, 0) };
 }
 
-function chosenFile(inventory: RevisionInventory, role: InputRole, selected: Partial<Record<InputRole, string>>): File | undefined {
-  return selected[role] === undefined
-    ? inventory.roles[role].length === 1 ? inventory.roles[role][0] : undefined
-    : inventory.roles[role].find(file => filePath(file) === selected[role]);
+export function chosenFile(inventory: RevisionInventory, role: InputRole, selected: Partial<Record<InputRole, string>>): File | undefined {
+  const candidates = inventory.roles[role];
+  if (selected[role] !== undefined) return candidates.find(file => filePath(file) === selected[role]);
+  return role === "i2c_declared" || candidates.length === 1 ? candidates[0] : undefined;
 }
 
 export function validateRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES): string[] {
@@ -79,7 +97,7 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
     if (selection === "" && !required.includes(role)) continue;
     if (selection && !candidates.some(file => filePath(file) === selection)) errors.push(`${roleName(role)}：選的檔案不存在`);
     if (!candidates.length && required.includes(role)) errors.push(`缺少 ${roleName(role)}`);
-    if (candidates.length > 1 && !selection) errors.push(`${roleName(role)} 有好幾份，從下拉選單挑一份`);
+    if (required.includes(role) && candidates.length > 1 && !selection) errors.push(`${roleName(role)} 有好幾份，從下拉選單挑一份`);
     if (selection === "" && required.includes(role)) errors.push(`${roleName(role)} 一定要選一份`);
     const file = chosenFile(fresh, role, selected);
     if (file && chosen.has(filePath(file))) errors.push(`不同輸入角色使用重複的檔案路徑：${filePath(file)}`);
@@ -96,7 +114,8 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
 /** How many of the required slots already have a file. */
 export function revisionProgress(value: RevisionSelection, required: InputRole[] = REQUIRED_ROLES): { ready: number; total: number } {
   const inventory = inspectRevision(value.files);
-  return { ready: required.filter(role => chosenFile(inventory, role, value.selected)).length, total: required.length };
+  const choices = revisionChoices(value);
+  return { ready: required.filter(role => chosenFile(inventory, role, choices)).length, total: required.length };
 }
 
 /** Why a file cannot go into a slot, or "" when it fits. */
@@ -110,7 +129,7 @@ export function roleMismatch(role: InputRole, file: File): string {
  * A slot that receives exactly one new file switches to it and lets go of the
  * file it used before; several new files for one slot are kept for the user to choose.
  */
-export function addRevisionFiles(current: RevisionSelection, added: File[]): RevisionSelection {
+export function addRevisionFiles(current: RevisionSelection, added: File[], slot?: InputRole): RevisionSelection {
   const key = (file: File) => filePath(file).toLowerCase();
   const incoming = [...new Map(added.map(file => [key(file), file])).values()];
   const incomingRoles = inspectRevision(incoming).roles;
@@ -118,25 +137,33 @@ export function addRevisionFiles(current: RevisionSelection, added: File[]): Rev
   const replaced = new Set(incoming.map(key));
   const selected = { ...current.selected };
   for (const role of INPUT_ROLES) {
+    if (current.manual?.[role] && slot !== role) continue;
     if (incomingRoles[role].length > 1) delete selected[role];
     if (incomingRoles[role].length !== 1) continue;
     const previous = chosenFile(before, role, current.selected);
-    if (previous) replaced.add(key(previous));
-    selected[role] = filePath(incomingRoles[role][0]);
+    if (previous && (slot === role || (!current.classification && role !== "i2c_declared"))) replaced.add(key(previous));
+    if (role === "i2c_declared" && !slot) delete selected[role];
+    else selected[role] = filePath(incomingRoles[role][0]);
   }
-  return { files: [...current.files.filter(file => !replaced.has(key(file))), ...incoming], selected };
+  return { files: [...current.files.filter(file => !replaced.has(key(file))), ...incoming], selected, manual: slot ? { ...current.manual, [slot]: true } : current.manual };
 }
 
 /** Takes one file out of a version and forgets any slot that pointed at it. */
 export function removeRevisionFile(current: RevisionSelection, path: string): RevisionSelection {
-  const selected = { ...current.selected };
-  for (const role of INPUT_ROLES) if (selected[role] === path) delete selected[role];
-  return { files: current.files.filter(file => filePath(file) !== path), selected };
+  const selected = { ...current.selected }, manual = { ...current.manual };
+  for (const role of INPUT_ROLES) if (selected[role] === path) {
+    delete selected[role];
+    delete manual[role];
+  }
+  return { files: current.files.filter(file => filePath(file) !== path), selected, manual };
 }
 
 /** True when both sides use netlists with the same name, size and modified time: usually one folder picked twice. */
 export function sameRevisionSources(a: RevisionSelection, b: RevisionSelection): boolean {
-  const [left, right] = [a, b].map(value => { const inventory = inspectRevision(value.files); return NETLIST_ROLES.map(role => chosenFile(inventory, role, value.selected)); });
+  const [left, right] = [a, b].map(value => {
+    const inventory = inspectRevision(value.files), choices = revisionChoices(value);
+    return NETLIST_ROLES.map(role => chosenFile(inventory, role, choices));
+  });
   return left.every((file, index) => { const other = right[index]; return Boolean(file && other && file.name === other.name && file.size === other.size && file.lastModified === other.lastModified); });
 }
 
@@ -155,6 +182,105 @@ export async function readRevision(inventory: RevisionInventory, selected: Parti
     result.push({ path: filePath(file), bytes });
   }
   return result;
+}
+
+export function revisionChoices(value: RevisionSelection): RolePaths {
+  if (!value.classification) return value.selected;
+  const choices = { ...value.selected };
+  for (const role of INPUT_ROLES) {
+    if (!value.manual?.[role]) choices[role] = value.classification.selected[role] ?? "";
+  }
+  return choices;
+}
+
+export function selectRevisionRole(value: RevisionSelection, role: InputRole, path: string): RevisionSelection {
+  return { ...value, selected: { ...value.selected, [role]: path }, manual: { ...value.manual, [role]: true } };
+}
+
+export function roleReason(value: RevisionSelection, role: InputRole, inventory = inspectRevision(value.files)): string {
+  if (value.manual?.[role]) return value.selected[role] ? "已手動指定這份檔案。" : "已手動選擇不使用這份檔案。";
+  if (role === "i2c_declared" && inventory.roles[role].length > 1) return `共有 ${inventory.roles[role].length} 份圖對照 CSV，依路徑排序取第一份。`;
+  return value.classification?.reasons[role] ?? "";
+}
+
+export function revisionHints(value: RevisionSelection, inventory = inspectRevision(value.files)) {
+  const choices = revisionChoices(value);
+  const selected = (role: InputRole) => chosenFile(inventory, role, choices);
+  const dirs = NETLIST_ROLES.map(role => selected(role)).filter((f): f is File => Boolean(f)).map(f => filePath(f).split("/").slice(0, -1).join("/"));
+  let mixed = "";
+  if (new Set(dirs.filter(Boolean)).size > 1) mixed = "目前選取的 netlist 來自不同資料夾。請確認這三份檔案屬於同一版，再開始比對。";
+  // Files added one by one carry no folder path: nothing is known to differ, so no warning is shown for that normal way of picking.
+  const parent = !mixed && dirs.length === 3 ? dirs[0].split("/").slice(0, -1).join("/") : "";
+  const why = value.classification?.reasons.pstxnet ?? "";
+  const pick = why.includes("請確認") ? "這個資料夾底下有不只一組 netlist，目前取零件數最多的那組：" + why + "。要比另一組就把路徑填到那一版的資料夾。" : "";
+  let bom = "";
+  if (value.files.length && !selected("bom")) {
+    if (parent && value.classification?.bomParents.includes(parent)) bom = `這個資料夾沒有 BOM。上一層 ${parent} 有完整的 netlist + BOM，是不是要填上一層？ 沒有 BOM 時 DNP 判斷會失效，所有零件都被當成有上件。`;
+    else if (selected("dsn")) bom = "沒有找到 BOM：DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。";
+    else bom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
+  }
+  return { bom, pick, mixed };
+}
+
+/** loader.classify_report only opens pstxprt and BOM candidates outside its generated-report exclusions. */
+export function classificationReadsContent(path: string): boolean {
+  const name = path.split("/").at(-1)!.toLowerCase();
+  if (name.endsWith(".dat")) return name.includes("pstxprt");
+  return /\.(xls|xlsx|htm|html|csv|bom|txt)$/.test(name)
+    && !/^(?:autocheck|rail_map|rail_domain|cap_table|i2c_map)[_.]|^i2c_map_declared/.test(name)
+    && !/(?:^|\/)sch[^/]*\/page\d+\.csv$/i.test(path);
+}
+
+export async function readClassificationFiles(files: File[]) {
+  const { roles } = inspectRevision(files);
+  // loader.classify_report calls _refdes_of only on pstxprt in complete trios, and
+  // sniff_bom/parse_bom on BOM candidates. PDF, DSN, declared CSV and the other
+  // netlist files only need paths. Generated tables and schematic pages are never BOM candidates.
+  const directory = (file: File) => filePath(file).split("/").slice(0, -1).join("/").toLowerCase();
+  const nets = new Set(roles.pstxnet.map(directory));
+  const chips = new Set(roles.pstchip.map(directory));
+  const bom = roles.bom.filter(file => classificationReadsContent(filePath(file)));
+  const contents = new Set([...bom, ...roles.pstxprt.filter(file => nets.has(directory(file)) && chips.has(directory(file)))]);
+  const candidates = new Set([...roles.pstxnet, ...roles.pstxprt, ...roles.pstchip, ...bom, ...roles.dsn, ...roles.pdf, ...roles.i2c_declared]);
+  const paths = new Set<string>();
+  let total = 0;
+  for (const file of candidates) {
+    const path = filePath(file);
+    if (!isSafeRelativePath(path) || paths.has(path.toLowerCase())) throw new Error(`檔案路徑無效或重複：${path}`);
+    paths.add(path.toLowerCase());
+    total += file.size;
+    if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * MiB || total > 128 * MiB || candidates.size > 1000) {
+      throw new Error("候選檔案超過限制（1000 份、單檔 64 MiB、合計 128 MiB）。");
+    }
+  }
+
+  const result = [];
+  for (const file of candidates) {
+    const bytes = contents.has(file) ? await file.arrayBuffer() : new ArrayBuffer(0);
+    if (contents.has(file) && bytes.byteLength !== file.size) throw new Error(`檔案讀取大小不符：${filePath(file)}`);
+    result.push({ path: filePath(file), size: file.size, bytes });
+  }
+  return result;
+}
+
+export function fileMetadata(file: File): string {
+  const d = new Date(file.lastModified);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${time} · ${(file.size / 1024).toFixed(1)} KB`;
+}
+
+export function comparisonNames(mode: "compare" | "single", labelA: string, labelB: string, board: string, project: string) {
+  const single = mode === "single";
+  const a = single ? board.trim() || "BOARD" : labelA.trim() || "A";
+  const b = single ? a : labelB.trim() || "B";
+  const suggested = single ? b : `${a} → ${b}`;
+  const name = project.trim() || suggested;
+  let error = "";
+  if ([a, b].some(label => label.length > 80 || Array.from(label).some(char => "/\\[]:*?".includes(char) || char.charCodeAt(0) < 32))) error = "版本名稱最多 80 字，請移除斜線、方括號、冒號、星號、問號或控制字元。";
+  else if (!single && a === b) error = "A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果。";
+  else if (name !== suggested && name.length > 120) error = "自訂比對名稱最多可填 120 字。";
+  return { a, b, name, suggested, error };
 }
 
 export function formatBytes(bytes: number): string {

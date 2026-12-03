@@ -25,8 +25,8 @@ type FlowStep = {
 };
 
 const PREPARE: FlowStep[] = [
-  { icon: PenLine, title: "填比對名稱", sub: "通常填板名", phase: "before", shape: "terminal", notes: [{ tone: "info", text: "有舊結果時，換板按「新比對」，同板展開來源檔案" }] },
-  { icon: FolderOpen, title: "選 A 舊版、B 新版", sub: "每版都放 Netlist、BOM、電路圖 PDF", phase: "before", notes: [{ tone: "info", text: "卡片右上角的版本名稱可改，例如 EVT、DVT" }, { tone: "info", text: "瀏覽器問要不要上傳，按「上傳」，檔案不會離開電腦" }, { tone: "info", text: "檔案不在同一個資料夾，就用各列的「選擇檔案」逐份放入，已選的會保留" }, { tone: "warn", text: "重選資料夾會整版換掉" }] },
+  { icon: PenLine, title: "確認比對名稱（選填）", sub: "留空時會用欄位內提示的名稱。", phase: "before", shape: "terminal", notes: [{ tone: "info", text: "有舊結果時，換板按「新比對」，同板展開來源檔案" }] },
+  { icon: FolderOpen, title: "選 A 舊版、B 新版", sub: "每版選同一個資料夾的三份 netlist。", phase: "before", notes: [{ tone: "info", text: "版本名稱可改。留空時分別使用 A、B。" }, { tone: "info", text: "瀏覽器模式會在這台電腦選檔。伺服器模式請按該版的自動選檔按鈕。" }, { tone: "info", text: "檔案不在同一個資料夾，就用各列的「選擇檔案」逐份放入，已選的會保留" }, { tone: "warn", text: "重選資料夾會整版換掉" }] },
 ];
 
 const RUN: FlowStep[] = [
@@ -37,16 +37,18 @@ const RUN: FlowStep[] = [
 ];
 
 const FILE_CHIPS: Array<{ level: "required" | "suggested" | "optional"; label: string; files: string[] }> = [
-  { level: "required", label: "兩版皆必要", files: ["Netlist 三份 .dat", "BOM 用料表", "電路圖 PDF"] },
-  { level: "optional", label: "選用", files: ["DSN 設計原檔", "IC Datasheet 規格書", "進階規則設定"] },
+  { level: "required", label: "兩版皆必要", files: ["Netlist 三份 .dat"] },
+  { level: "suggested", label: "強烈建議", files: ["BOM 用料表"] },
+  { level: "optional", label: "選用", files: ["電路圖 PDF", "DSN 設計原檔", "I²C 圖對照 CSV", "IC Datasheet 規格書", "進階規則設定"] },
 ];
 
 const FILE_RULES: Array<[string, string]> = [
   ["Netlist 連線資料（必要）", "pstxnet.dat：記錄哪些接腳連在同一條線上"],
   ["Netlist 零件資料（必要）", "pstxprt.dat：記錄元件名稱與零件資料"],
   ["Netlist 接腳資料（必要）", "pstchip.dat：記錄元件接腳定義"],
-  ["零件用料表 BOM（必要）", "每版皆需，支援 .xls、.xlsx、.htm、.html、.csv、.BOM、.txt"],
-  ["電路圖 PDF（必要）", "每版皆需電路圖 .pdf；審查可並排看 A／B 標註 PDF，也可另開原圖"],
+  ["零件用料表 BOM（強烈建議）", "引擎會辨識 .xls、.xlsx、.htm、.html、.csv、.bom、.txt 的表頭格式。"],
+  ["電路圖 PDF（選用）", "放入 B 版線路圖 PDF，就能產生 B 版框選標註檔。"],
+  ["I²C 圖對照 CSV（選用）", "使用 i2c_map_declared 開頭的 CSV。B 版有多份時依路徑排序取第一份，也可以在選用工具另行指定。"],
   ["電路設計原檔 DSN（選用）", "OrCAD .dsn，用來抓頁面標題和變更紀錄"],
 ];
 
@@ -65,7 +67,7 @@ const TABS: Array<[string, string]> = [
 
 const FAQ: Array<[string, string]> = [
   ["重新比對會蓋掉什麼", "比對名稱、A、B 版本名稱跟已存的某份一樣，就會蓋掉那份的結果和報表，救不回來，只有回覆會留著。沒把握就先匯出備份。"],
-  ["為什麼 BOM、電路圖 PDF 都是必要", "BOM 用來辨識用料與不上件零件，電路圖 PDF 用來對照問題位置。A、B 都要備齊這兩份與 Netlist 三份 .dat，少任何一份都不能開始比對。IC Datasheet 是額外的元件規格書，不是這裡的電路圖 PDF。"],
+  ["少了 BOM 或電路圖 PDF 還能比對嗎？", "三份 netlist 齊全就可以比對。缺 BOM 時會略過用料表檢查，有 DSN 可用 Optional=NI 判斷不上件。缺 B 版線路圖 PDF 時仍會產生比對報表。"],
   ["Excel 裡填的回覆能匯回來嗎", "不行，Excel 只能看。要 Excel 就到審查表下方的「報表與完整資料」下載（預設展開），回覆要在系統裡填。"],
   ["換電腦後位址規則不見了", "匯入備份不會帶回位址庫。換電腦前先到「位址庫」→「使用者位址庫 YAML／匯入匯出」按「匯出 YAML」，到新電腦匯入後按「驗證並儲存」。"],
   ["右上角寫「唯讀」", "這個帳號沒有編輯權限：能看這個瀏覽器存過的比對、能匯出備份，不能比對、回覆或匯入。"],
@@ -119,9 +121,9 @@ export function ComparisonGuide() {
         </section>
         <section className="comparison-guide-examples" aria-label="檔案準備範例圖">
           <h3>照這樣準備兩個版本的檔案</h3>
-          <p>依資料夾與檔案截圖整理的範例；資料夾名稱可不同，系統依檔名與副檔名辨識。點圖可放大。</p>
+          <p>依資料夾與檔案截圖整理的範例；資料夾名稱可以不同，系統會依內容與檔案路徑選檔。點圖可放大。</p>
           <div className="comparison-guide-example-grid">
-            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大版本資料夾範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} width="640" height="360" alt="EVT 版本資料夾內放 BOM、Netlist、Schematic 子資料夾，分別準備用料表、三份 DAT、電路圖 PDF。" /></a><figcaption>每版各選一個資料夾，BOM、Netlist、電路圖 PDF 都要有。</figcaption></figure>
+            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大版本資料夾範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} width="640" height="360" alt="EVT 版本資料夾內放 BOM、Netlist、Schematic 子資料夾，分別準備用料表、三份 DAT、電路圖 PDF。" /></a><figcaption>每版各選一個資料夾。三份 netlist 必備，強烈建議另放 BOM。</figcaption></figure>
             <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大 Netlist 檔案範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} width="640" height="360" alt="Netlist 必須包含 pstxnet.dat 連線資料、pstxprt.dat 零件資料、pstchip.dat 接腳資料。" /></a><figcaption>Netlist 三份 .dat 都是必要；元件規格書 IC Datasheet 是選用。</figcaption></figure>
           </div>
         </section>
@@ -162,7 +164,7 @@ export function ComparisonGuide() {
               <dl className="comparison-guide-pairs">
                 {FILE_RULES.map(([role, rule]) => <div key={role}><dt>{role}</dt><dd>{rule}</dd></div>)}
               </dl>
-              <p className="comparison-guide-note">BOM 和 PDF 只看副檔名，資料夾裡有好幾份就會出現下拉選單讓你挑。資料夾裡用不到的檔案（板檔、壓縮檔、其他 PDF）不會讀取，也不算在上限裡。實際拿去比的檔案單檔不能超過 64 MiB、每版合計 128 MiB；A、B 加上進階設定和 Datasheet，總共也不能超過 128 MiB。</p>
+              <p className="comparison-guide-note">引擎會從同資料夾的完整 netlist 中選零件數最多的一組，依表頭與位號比對選 BOM，並依檔名及路徑選 PDF、DSN。每列列出修改時間、大小與選檔理由。可用下拉選單或「更換」手動指定。瀏覽器會自動選檔，伺服器模式需按各版的「依桌面版規則自動選檔」。每次選檔按該邊候選檔的原始大小檢查上限，正式比對則合計 A、B、進階設定與 Datasheet 的實際輸入。每次最多 1000 份，單檔 64 MiB，合計 128 MiB。</p>
             </section>
 
             <section aria-label="結果怎麼看">
@@ -202,7 +204,7 @@ export function ComparisonGuide() {
             <p><strong>電路符號與 Net Name</strong>：圖形庫可直接放置電阻、電容、接地與 Net Name 標籤。電阻與電容可在「名稱／說明」填 R1、10k 等資訊；「符號方向」可轉 90°，接線會跟著轉。Net Name 可改成 VCC_3V3 等名稱，也能在連線文字中標記。選取圖形或連線後，可用色盤或 #RRGGBB 色碼改線條／框線顏色；方框與標籤的填色可分開選，或恢復自動填色。</p>
             <p><strong>雙箭頭與跨線</strong>：工具列「雙箭頭」可直接畫雙向箭頭。繪製時可先選路徑、箭頭方向、線色與跨線方式；新連線預設顯示拱橋，既有連線可在屬性面板切換。拱橋表示兩條線交叉而沒有相連，共用端點不加拱橋。畫布與 SVG／PNG／PDF 匯出會保留相同的跨線表示。</p>
             <p><strong>圖稿存檔與匯出</strong>：可匯出 SVG、PNG、PDF，皆使用白底方便閱讀與列印；要保留編輯能力，請另存可編輯圖稿 JSON。圖稿會依帳號自動存於目前瀏覽器。換電腦或分享時，請另外匯出「可編輯圖稿 JSON」，再從「檔案 → 開啟圖稿檔」讀回；圖稿不包含在上方的 .autocheck.zip 備份中。改圖會保留原始比對結果。</p>
-            <p><strong>選用工具：IC Datasheet 與進階設定</strong>：在「開始比對」按鈕下面，可按「選擇 Datasheet 資料夾」一次加入整批 PDF，包含子資料夾；也能繼續加入其他資料夾，非 PDF 會略過。本次比對的 A、B、選用工具與 Datasheet 合計上限 128 MiB／1000 份。較大的資料夾可到位址庫按「批次產生候選規則」，逐份處理、核對與簽核。IC Datasheet 是選用資料，不會代替必要的電路圖 PDF。規則設定 YAML、電壓對照、電源域與 I²C 對照 CSV 仍可在這裡加入。</p>
+            <p><strong>選用工具：IC Datasheet 與進階設定</strong>：在「開始比對」按鈕下面，可按「選擇 Datasheet 資料夾」一次加入整批 PDF，包含子資料夾；也能繼續加入其他資料夾，非 PDF 會略過。本次比對的 A、B、選用工具與 Datasheet 合計上限 128 MiB／1000 份。較大的資料夾可到位址庫按「批次產生候選規則」，逐份處理、核對與簽核。可從規格書旁的「前往位址庫」核對位址規則。規則設定 YAML、電壓對照、電源域與 I²C 對照 CSV 仍可在這裡加入。</p>
             <p><strong>意見收集</strong>：回報問題或建議，可以截圖、選圖片或直接貼上，最多 5 張。這個會上傳到伺服器給管理員看，送出後自己刪不掉，截圖前確認畫面上沒有不能外流的線路圖。</p>
           </section>
         </details>
