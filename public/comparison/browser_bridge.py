@@ -307,6 +307,38 @@ def _rule_names(rules):
     return {rule: RULES[rule][2] for rule in sorted(set(rules)) if rule in RULES}
 
 
+def _check_details(result, label, single):
+    """Use B's calculation and the pipeline's own failure reason, including failures before graph creation."""
+    def outcome(enabled, complete, *failure_prefixes):
+        if not enabled:
+            return {'status': 'disabled'}
+        for warning in result.warnings:
+            for prefix in failure_prefixes:
+                if warning.startswith(prefix):
+                    return {'status': 'failed', 'reason': warning[len(prefix):].removesuffix(')')}
+        if complete:
+            return {'status': 'ran'}
+        return {'status': 'failed', 'reason': '引擎沒有回傳計算結果。'}
+
+    coverage = result.coverage.get('CTRL_PULL')
+    ctrl_prefix = 'control-signal PU / PD (CTRL_PULL)' + ('' if single else f' on {label}') + ' skipped ('
+    # A later power-tree failure does not invalidate an already completed control check.
+    prefixes = [ctrl_prefix]
+    if not single and not coverage:
+        prefixes.append('netlist rules / power tree skipped (')
+    ctrl = outcome('CTRL_PULL' in (result.cfg.get('netrules') or {}).get('enabled', []), coverage, *prefixes)
+    mapped = outcome((result.cfg.get('i2c') or {}).get('enabled', True), 'buses' in result.i2c_map, 'I2C map skipped (')
+    missing = []
+    if mapped['status'] == 'ran':
+        fields = ('bus', 'refdes', 'symbol', 'bom', 'states', 'note')
+        try:
+            missing = [{field: row[field] for field in fields} for row in i2c.table_rows(result.i2c_map)
+                       if row['note'] in ('庫裡還沒有位址表', '料號不在 I2C 庫')]
+        except Exception as error:
+            mapped = {'status': 'failed', 'reason': f'{type(error).__name__}: {error}'}
+    return {'engineNotes': {'ctrlPull': ctrl, 'i2c': mapped}, 'i2cMissing': missing}
+
+
 def _ctrl_pull(result, label, schematic, single):
     """控制訊號 PU / PD 審查 (2026-12-02 engine) as plain data for the page. The four tables are built by the engine's
     own ui_ctrl_pull functions, one row at a time, so the columns and wording are the desktop tool's; each row also
@@ -320,7 +352,8 @@ def _ctrl_pull(result, label, schematic, single):
     cfg = getattr(result, 'cfg', None) or {}
     tokens = list((((cfg.get('netrules', {}) or {}).get('ctrl_pull', {}) or {}).get('list_tokens')) or [])
     rows = [dict(row) for row in (getattr(result, 'ctrl_pull', None) or [])]
-    listed = [dict(row) for row in (getattr(result, 'ctrl_list', None) or [])]
+    listed = result.ctrl_list if single else getattr(result.b, '_browser_ctrl_list', None)
+    files = result.files if single else result.files.get('b', {})
     numbers = page._numbers(schematic)
 
     def state(table_rows=(), list_rows=()):
@@ -334,7 +367,7 @@ def _ctrl_pull(result, label, schematic, single):
         warn += tagged(row, page.warn_table(state([row])))
         unknown += tagged(row, page.unknown_table(state([row])))
         gpio += tagged(row, page.gpio_table(state([row])))
-    for row in listed:
+    for row in listed or []:
         gpio += tagged(row, page.gpio_table(state([], [row])))
     order = {'NONE': 0, '無法判定': 1, 'DIVIDER': 2, 'PU': 3, 'PD': 4}
     for row in sorted(rows, key=lambda r: (order.get(r.get('cls'), 9), r.get('grade') or '', r.get('key_net') or '')):
@@ -346,7 +379,7 @@ def _ctrl_pull(result, label, schematic, single):
             'summary': ctrl_pull_summary(coverage), 'coverage': coverage, 'intro': page.INTRO,
             'limits': list(CTRL_LIMITS), 'listTokens': tokens,
             'tables': {'warn': warn, 'unknown': unknown, 'gpio': gpio, 'all': full},
-            'hasPdf': bool(schematic) or bool((getattr(result, 'files', None) or {}).get('pdf')),
+            'hasPdf': bool(files.get('pdf')), 'gpioComplete': listed is not None, 'listTokensEmpty': not tokens,
             'annotated': {key: annotate.get(key, 0) for key in ('rows', 'located', 'boxed')} if schematic and single else {}}
 
 
@@ -402,7 +435,7 @@ def _single(payload, root, progress):
             'warnings': result.warnings, 'library': library['entries'],
             'artifacts': [_artifact(path, aliases.get(key, key)) for key, path in paths.items()
                           if path.is_file() and path.stat().st_size],
-            **({'ctrlPull': ctrl} if ctrl else {})}
+            **_check_details(result, label, True), **({'ctrlPull': ctrl} if ctrl else {})}
 
 
 def _run(payload, root, progress):
@@ -421,10 +454,13 @@ def _run(payload, root, progress):
     out = root / 'out'
     progress('產生原始 PDF、Excel、JSON、CSV、圖表與可編輯 draw.io')
     paths = {}
+    expected_b = out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{b_label}.pdf'
     failed_schematic = None
+    partial = False
     try:
         paths = write_outputs(result, out, schematic_pdf=None, base_url='/__autocheck_local__', publish=False)
     except Exception as error:
+        partial = True
         result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
         trace = error.__traceback__
         annotation_failed = False
@@ -432,7 +468,7 @@ def _run(payload, root, progress):
             annotation_failed |= trace.tb_frame.f_code.co_name == 'annotate_pdf'
             trace = trace.tb_next
         if annotation_failed:
-            failed_schematic = out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{b_label}.pdf'
+            failed_schematic = expected_b
             pdf = result.files['b'].pop('pdf', None)
             try:
                 paths = write_outputs(result, out, schematic_pdf=None, base_url=None, publish=False)
@@ -441,19 +477,25 @@ def _run(payload, root, progress):
             finally:
                 result.files['b']['pdf'] = pdf
     _drawio_outputs(result, out, paths)
-    schematic = next((p for p in out.glob('*.pdf') if '_schematic_' in p.name and p != failed_schematic and p.stat().st_size), None)
+    schematic = paths.get('schematic')
+    if schematic is None and partial and b.get('pdf'):
+        schematic = expected_b
+    if schematic == failed_schematic or not (schematic and schematic.is_file() and schematic.stat().st_size):
+        schematic = None
     if schematic:
-        prefix = f'/__autocheck_local__/{a_label}_vs_{b_label}/{schematic.name}'
-        for path in out.glob('*.html'):
-            path.write_text(path.read_text(encoding='utf-8').replace(prefix, schematic.name), encoding='utf-8')
-        for path in out.glob('*.drawio'):
-            path.write_text(path.read_text(encoding='utf-8').replace(escape(prefix, quote=True),
-                                                                   escape(schematic.name, quote=True)), encoding='utf-8')
+        paths['schematic'] = schematic
+        prefix = escape(f'/__autocheck_local__/{a_label}_vs_{b_label}/{schematic.name}')
+        # Fragment delimiters and literal percent signs belong to the filename, even in a downloaded HTML.
+        relative = escape(schematic.name.replace('%', '%25').replace('#', '%23'))
+        for path in (*out.glob('*.html'), *out.glob('*.drawio')):
+            content = path.read_text(encoding='utf-8')
+            if prefix in content:
+                path.write_text(content.replace(prefix, relative), encoding='utf-8')
     for path in out.glob('*.xlsx'):
         from openpyxl import load_workbook
+        from autocheck.report.xlsx_tracker import BASE_URL_CELL
         workbook = load_workbook(path, keep_links=False)
-        if schematic:
-            workbook['版本資訊']['B5'] = schematic.name
+        workbook['版本資訊'][BASE_URL_CELL.replace('$', '')] = schematic.name if schematic else ''
         _safe_workbook(workbook)
         workbook.save(path)
         review.store_xlsx(root / 'review.db', f'{a_label}_vs_{b_label}', path)
@@ -468,8 +510,11 @@ def _run(payload, root, progress):
     known.update({str(path): key for key, path in paths.items()})
     # The 2026-10-20+ engine writes a sidecar per annotated schematic (B and A); keys must stay unique because the
     # page uses them as React keys and looks artifacts up by key.
-    known[str(out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{b_label}.annotations.json')] = 'annotations'
-    known[str(out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{a_label}.annotations.json')] = 'annotations_a'
+    a_schematic = paths.get('schematic_a', out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{a_label}.pdf')
+    if a_label != b_label:
+        known[str(a_schematic.with_suffix('.annotations.json'))] = 'annotations_a'
+    if schematic:
+        known[str(schematic.with_suffix('.annotations.json'))] = 'annotations'
     artifacts = []
     used = set()
     for path in sorted(out.iterdir()):
@@ -477,14 +522,14 @@ def _run(payload, root, progress):
             continue
         if failed_schematic and path == failed_schematic.with_suffix('.annotations.json'):
             continue
-        key = known.get(str(path)) or ('annotations' if path.name.endswith('.annotations.json') else path.stem)
+        key = known.get(str(path), path.stem)
         unique, n = key, 2
         while unique in used:
             unique, n = f'{key}_{n}', n + 1
         used.add(unique)
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
-    return {'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+    return {**_check_details(result, b_label, False), 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(row.rule for row in rows),
             'rows': [dict(dataclasses.asdict(row), dest=row.dest) for row in rows], 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,

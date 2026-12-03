@@ -140,7 +140,7 @@ def test_run_returns_the_browser_contract(run_result):
     assert "控制訊號 PU_PD (DVT)" in workbook.sheetnames
 
 
-def control_kit(label: str):
+def control_kit(label: str, *, cover=False, with_diagrams=False):
     """An invented board: SLOT_PRSNT_N leaves through J1 with only a drawn, not fitted pull-up (R4 is not in the BOM),
     CARD_RST_N stays on the board, FAN_EN has a built pull-up, BMC_GPIO5 is GPIO-named."""
     parts = {
@@ -152,6 +152,9 @@ def control_kit(label: str):
         "R3": ("RES3", "10Kohm", [("1", "FAN_EN"), ("2", "P3V3")]),
         "R4": ("RES4", "10Kohm", [("1", "SLOT_PRSNT_N"), ("2", "P3V3")]),
     }
+    if with_diagrams:
+        parts["U1"][2].extend([("SDA", "TEST_SDA"), ("SCL", "TEST_SCL")])
+        parts["U3"] = ("TEST_REG", "TEST_REG", [("VIN", "P12V"), ("VOUT", "P3V3"), ("GND", "GND")])
     nets, chips, prts = {}, [], []
     for ref, (primitive, value, pins) in parts.items():
         pin_text = "\n".join(f"  '{name}':\n    PIN_NUMBER='({n + 1})';" for n, (name, _) in enumerate(pins))
@@ -170,8 +173,16 @@ def control_kit(label: str):
         pdf = Path(folder) / "schematic.pdf"
         make_fake_schematic(pdf, {1: "POWER"}, {1: [(ref, value) for ref, (_, value, _) in parts.items()]},
                             nets=["SLOT_PRSNT_N", "FAN_EN", "BMC_GPIO5", "CARD_RST_N", "P3V3", "GND"])
+        if cover:
+            from pypdf import PdfReader, PdfWriter
+            writer = PdfWriter()
+            writer.add_blank_page(width=600, height=800)
+            writer.append(PdfReader(io.BytesIO(pdf.read_bytes())))
+            writer.write(str(pdf))
         data = {**{name: text.encode("utf-8") for name, text in texts.items()}, "schematic.pdf": pdf.read_bytes()}
     refs, files = [], []
+    if with_diagrams:
+        data["test.dsn"] = (FIXTURES / "control-page.dsn").read_bytes()
     for name, content in data.items():
         part = f"{label}-{len(files)}"
         refs.append({"path": f"{label}/{name}", "part": part})
@@ -263,3 +274,173 @@ def test_library_and_datasheet_jobs(client):
     # The synthetic page has no address table, so the draft is empty but complete: entry, YAML, notes and page texts.
     assert body["entry"]["mpn"] == "TMP9999" and "entry_yaml" in body
     assert isinstance(body["pageTexts"], list) and isinstance(body["notes"], list) and isinstance(body["errors"], list)
+
+def checked_job(client, kind, a=(), b=(), labels=("A1", "B1"), config=None):
+    a_refs, a_files = a or ([], [])
+    b_refs, b_files = b or ([], [])
+    opts = {} if config is None else {"config": config}
+    response = post(client, kind, {"a": a_refs, "b": b_refs, "options": opts,
+                                   "aLabel": labels[0], "bLabel": labels[1]}, a_files + b_files)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def artifact_bytes(result, key):
+    artifact, = [item for item in result["artifacts"] if item["key"] == key]
+    return base64.b64decode(artifact["bytes"])
+
+
+@pytest.mark.parametrize("labels", [("A1", "B1"), ("A_schematic_1", "B_schematic_1")])
+def test_control_numbers_sidecar_and_workbook_all_point_to_b(client, labels):
+    a, b = (control_kit(labels[0], cover=True), control_kit(labels[1]))
+    result = checked_job(client, "run", a, b, labels)
+    a_name, b_name = labels
+    pdf = f"AutoCheck_{a_name}_vs_{b_name}_schematic_{b_name}.pdf"
+    assert next(item["name"] for item in result["artifacts"] if item["key"] == "schematic") == pdf
+    waiting, = result["ctrlPull"]["tables"]["warn"]
+    key = "CTRL_PULL_NONE|SLOT_PRSNT_N"
+    a_loc = json.loads(artifact_bytes(result, "annotations_a"))["rows"][key]
+    b_loc = json.loads(artifact_bytes(result, "annotations"))["rows"][key]
+    assert a_loc["pdf_page"] == b_loc["pdf_page"] + 1
+    assert waiting["_key"] == key and waiting["頁"] == b_loc["pdf_page"]
+    assert waiting["#"] == f"#{b_loc['n']}"
+    assert load_workbook(io.BytesIO(artifact_bytes(result, "xlsx")))["版本資訊"]["B5"].value == pdf
+    assert result["ctrlPull"]["hasPdf"] is True
+
+
+@pytest.mark.parametrize("labels", [("EVT&1", "DVT&1"), ("A%20", "B#2")])
+def test_special_characters_in_all_five_linked_diagrams(client, labels):
+    from html.parser import HTMLParser
+    from urllib.parse import unquote, urlsplit
+    from xml.etree import ElementTree
+
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.hrefs = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "a" and "href" in dict(attrs):
+                self.hrefs.append(dict(attrs)["href"])
+
+    result = checked_job(client, "run", control_kit("A", with_diagrams=True),
+                         control_kit("B", with_diagrams=True), labels)
+    expected = f"AutoCheck_{labels[0]}_vs_{labels[1]}_schematic_{labels[1]}.pdf"
+    for key in ("ptree_html", "i2c_html", "i2c_block_html", "power_drawio_b", "i2c_drawio_b"):
+        source = artifact_bytes(result, key).decode("utf-8")
+        assert "__autocheck_local__" not in source, key
+        if key.endswith("html"):
+            parser = Links()
+            parser.feed(source)
+            urls = parser.hrefs
+        else:
+            urls = [node.attrib["link"] for node in ElementTree.fromstring(source).iter() if "link" in node.attrib]
+        assert urls, key
+        for url in urls:
+            link = urlsplit(url)
+            assert not link.scheme and not link.netloc and unquote(link.path) == expected, (key, url)
+            assert link.fragment.startswith("page=") and link.fragment[5:].isdigit(), (key, url)
+
+
+@pytest.mark.parametrize("kind", ["single", "run"])
+def test_disabled_failed_and_empty_calculations_are_distinct(client, kind):
+    b = control_kit("B")
+    a = control_kit("A") if kind == "run" else ()
+    disabled = checked_job(client, kind, a, b, config="netrules: {enabled: []}\ni2c: {enabled: false}")
+    assert "ctrlPull" not in disabled
+    assert disabled["engineNotes"] == {"ctrlPull": {"status": "disabled"}, "i2c": {"status": "disabled"}}
+    for check, config, reason in [("ctrlPull", "netrules: {ctrl_pull: {output_roles: 1}}", "iterable"),
+                                  ("i2c", "i2c: {sda_pin: '['}", "unterminated character set")]:
+        failed = checked_job(client, kind, a, b, config=config)
+        note = failed["engineNotes"][check]
+        assert note["status"] == "failed" and reason in note["reason"]
+        assert any(note["reason"] in warning for warning in failed["warnings"])
+        if check == "ctrlPull":
+            assert "ctrlPull" not in failed and failed["engineNotes"]["i2c"]["status"] == "ran"
+    ran = checked_job(client, kind, a, b, config="netrules: {ctrl_pull: {list_tokens: []}}")
+    assert ran["engineNotes"] == {"ctrlPull": {"status": "ran"}, "i2c": {"status": "ran"}}
+    assert ran["ctrlPull"]["listTokensEmpty"] is True and ran["ctrlPull"]["gpioComplete"] is True
+    assert ran["ctrlPull"]["tables"]["gpio"] == []
+    assert ran["i2cMap"]["buses"] == [] and ran["i2cMissing"] == []
+
+
+def test_address_projection_preserves_table_rows_and_shared_devices(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison"))
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from browser_bridge import _check_details
+    from autocheck.checks.i2c_map import Bus, Device, table_rows
+
+    devices = {key: Device(key, "TEST_IO", f"TEST_{key}", True, pin_states=["A0=0"], addr_note=note)
+               for key, note in [("U2", "料號不在 I2C 庫"), ("U10", "庫裡還沒有位址表"), ("U1", "位址腳浮接")]}
+    buses = [Bus("Bus 1", [], [], [], ["U1", "U10"], [], []), Bus("Bus 2", [], [], [], ["U2", "U10"], [], [])]
+    m = {"devices": devices, "buses": buses}
+    result = SimpleNamespace(cfg={}, coverage={}, warnings=[], i2c_map=m)
+    rows = _check_details(result, "B1", False)["i2cMissing"]
+    fields = ["bus", "refdes", "symbol", "bom", "states", "note"]
+    assert rows == [{key: row[key] for key in fields} for row in table_rows(m)
+                    if row["note"] in ("庫裡還沒有位址表", "料號不在 I2C 庫")]
+    assert [(row["bus"], row["refdes"]) for row in rows] == [("Bus 1", "U10"), ("Bus 2", "U2"), ("Bus 2", "U10")]
+
+    # A bus referring to a missing device makes the desktop table builder fail.
+    # Preserve other checks and the reason rather than reporting a successful empty list.
+    del devices["U10"]
+    partial = _check_details(result, "B1", False)
+    assert partial["engineNotes"] == {"ctrlPull": {"status": "disabled"}, "i2c": {"status": "failed", "reason": "KeyError: 'U10'"}}
+    assert partial["i2cMissing"] == []
+
+
+def test_partial_outputs_recover_only_the_exact_b_pdf(client, monkeypatch):
+    # Simulate an error after the engine has written both PDFs and the workbook.
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck.report import xlsx_tracker
+    original = xlsx_tracker.write_tracker
+
+    def finish_then_fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise OSError("合成輸出中斷")
+
+    monkeypatch.setattr(xlsx_tracker, "write_tracker", finish_then_fail)
+    a, b = control_kit("A", cover=True), control_kit("B")
+    for b_pdf in (True, False):
+        b_inputs = b if b_pdf else ([f for f in b[0] if not f["path"].endswith(".pdf")],
+                                    [f for f in b[1] if not f[1][0].endswith(".pdf")])
+        result = checked_job(client, "run", a, b_inputs, ("A_schematic_1", "B1"))
+        assert any("合成輸出中斷" in warning for warning in result["warnings"])
+        assert result["ctrlPull"]["hasPdf"] is b_pdf
+        assert any(item["key"] == "schematic" for item in result["artifacts"]) is b_pdf
+        cell = load_workbook(io.BytesIO(artifact_bytes(result, "xlsx")))["版本資訊"]["B5"]
+        if b_pdf:
+            assert cell.value == "AutoCheck_A_schematic_1_vs_B1_schematic_B1.pdf"
+            waiting, = result["ctrlPull"]["tables"]["warn"]
+            entry = json.loads(artifact_bytes(result, "annotations"))["rows"][waiting["_key"]]
+            assert waiting["頁"] == entry["pdf_page"] and waiting["#"] == f"#{entry['n']}"
+        else:
+            assert not cell.value
+            assert not result["ctrlPull"]["tables"]["warn"][0]["#"]
+            assert all(item["key"] != "annotations" for item in result["artifacts"])
+
+
+def test_output_path_chosen_by_writer_and_failed_b_with_a_still_available(client, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
+    from autocheck import cli
+    original = cli._writable
+    expected = "AutoCheck_A1_vs_B1_schematic_B1.pdf"
+    chosen = "retained_B1_schematic.pdf"
+    monkeypatch.setattr(cli, "_writable", lambda p: p.with_name(chosen) if p.name == expected else original(p))
+    a, b = control_kit("A", cover=True), control_kit("B")
+    run = checked_job(client, "run", a, b)
+    assert next(item["name"] for item in run["artifacts"] if item["key"] == "schematic") == chosen
+    assert load_workbook(io.BytesIO(artifact_bytes(run, "xlsx")))["版本資訊"]["B5"].value == chosen
+    waiting, = run["ctrlPull"]["tables"]["warn"]
+    assert json.loads(artifact_bytes(run, "annotations"))["rows"][waiting["_key"]]["pdf_page"] == waiting["頁"]
+
+    monkeypatch.setattr(cli, "_writable", original)
+    invalid = [(part, (name, b"unreadable test PDF" if name.endswith(".pdf") else data, mime))
+               for part, (name, data, mime) in b[1]]
+    run = checked_job(client, "run", a, (b[0], invalid))
+    keys = {item["key"] for item in run["artifacts"]}
+    assert "schematic_a" in keys and "annotations_a" in keys
+    assert "schematic" not in keys and "annotations" not in keys
+    assert run["ctrlPull"]["hasPdf"] is True and run["ctrlPull"]["tables"]["warn"][0]["#"] == ""
+    assert not load_workbook(io.BytesIO(artifact_bytes(run, "xlsx")))["版本資訊"]["B5"].value

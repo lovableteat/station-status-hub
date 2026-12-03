@@ -226,3 +226,13 @@ test("old report extraction falls back to one SVG and does not invent an expande
   assert.equal(legacy.children[0].getAttribute("data-diagram-internal"), null);
   assert.equal(harness.sanitized.length, 1);
 });
+
+test("special characters in a local schematic filename still select its exact PDF page", () => {
+  const name = "A&1_B#2%20.pdf";
+  const literal = new SvgNode("a", { href: name + "#page=2" }); // previously saved report
+  const encoded = new SvgNode("a", { href: "A&1_B%232%2520.pdf#page=3" });
+  const other = new SvgNode("a", { href: "A&1_B%232%20.pdf#page=3" });
+  const harness = extractionHarness({ compact: new SvgFixture("compact", [literal, encoded, other]) });
+  harness.extract(artifact("power.html", ""), name);
+  assert.deepEqual([literal, encoded, other].map(node => node.getAttribute("data-pdf-page")), ["2", "3", null]);
+});

@@ -1,4 +1,9 @@
-import type { ControlSignalResult, ControlSignalRow, ControlSignalView } from "./types";
+import type { ComparisonResult, ControlSignalResult, ControlSignalRow, ControlSignalView, EngineCheck, MissingAddressPart } from "./types";
+
+// Also shown before the first run. A parity test compares this text to ui_ctrl_pull.INTRO.
+export const CONTROL_INTRO = "列出 net 名像控制訊號 (PRSNT、EN、RST、PG、ALERT、INT ... ) 的訊號在這塊板子上有沒有上件的上下拉。"
+  + "「待確認」= 訊號經 connector 出板而本板沒有上件的上下拉：是請人確認的候選，不是判定設計錯誤。"
+  + "對接板、模組或 IC 內建的上下拉，以及各電源狀態下是否有效，工具看不到。";
 
 /** 控制訊號 PU／PD 審查 (AutoCheck 2026-12-02): the four lists of the desktop page, in its order. */
 export const CONTROL_VIEWS: { key: ControlSignalView; label: string; title: string }[] = [
@@ -17,7 +22,7 @@ export const CONTROL_COLUMNS: Record<ControlSignalView, string[]> = {
 };
 
 export const CONTROL_VIEW_NOTES: Record<ControlSignalView, string> = {
-  warn: "第一欄的編號 = 標註線路圖上框旁的 #n，有編號的列「頁」是標註線路圖 PDF 的頁碼（沒有編號 = 已由 open-drain 規則涵蓋，或沒有線路圖 PDF）。IC 連接端點：工具不知道哪一支是驅動、哪一支是接收。",
+  warn: "第一欄是標註線路圖的項次。有定位時，「頁」顯示 PDF 的實體頁碼。沒有編號可能是已由其他規則報告、沒有線路圖 PDF，或沒有定位到這條訊號。IC 連接端點只列出相連的腳位，驅動端與接收端需自行確認。",
   unknown: "網路上有工具讀不懂的零件（阻值寫法、電阻陣列等），不能確認有沒有上下拉；不算「沒有」，請人工看。",
   gpio: "名稱含 GPIO 的訊號全部列出現況，不出 WARN（等 GPIO table 才能分級）。「已列待確認」= 同時命中控制字樣且在待確認清單裡。",
   all: "每個命中控制字樣的訊號一列：PU／PD／DIVIDER／NONE／無法判定由上件電阻網路決定，不判斷該拉高或拉低。",
@@ -105,8 +110,41 @@ export function missingSchematicNote(data: ControlSignalResult, hasAnnotated: bo
   return `沒有標註線路圖：${data.hasPdf ? "待確認的列都已由 open-drain 規則涵蓋，或標註失敗（見解析與輸出提示）。" : "這次沒有放線路圖 PDF；把 PDF 一起放進單板資料再檢查，就會另出只框待確認訊號的線路圖。"}`;
 }
 
+export function missingControlNote(check?: EngineCheck): string {
+  if (!check) return "這份結果是舊版引擎產生的。重新執行一次就會算出來，原本的回覆會保留。";
+  if (check.status === "disabled") return "規則設定把 CTRL_PULL 關掉了。請在設定中啟用這條規則，再執行檢查。";
+  if (check.status === "failed") return `這次計算失敗：${check.reason}`;
+  return "這次已執行 CTRL_PULL，結果中沒有控制訊號表。";
+}
+
+export function incompleteGpioList(data: ControlSignalResult): boolean {
+  return !(data.gpioComplete ?? data.single);
+}
+
+export function controlEmptyText(data: ControlSignalResult, view: ControlSignalView): string {
+  if (view === "gpio") {
+    if (data.listTokensEmpty ?? (data.listTokens.length === 0)) return "規則設定沒有列出要辨識的 GPIO 字樣（list_tokens）。";
+    if (incompleteGpioList(data)) return "這份結果沒有保存完整的 GPIO 清單。";
+  }
+  return CONTROL_EMPTY[view];
+}
+
+export function missingAddressSummary(result?: Partial<Pick<ComparisonResult, "engineNotes" | "i2cMap" | "i2cMissing">>) {
+  const unavailable = (message: string) => ({ rows: [] as MissingAddressPart[], count: null, message });
+  if (!result) return unavailable("請先執行比對或單板檢查，這裡會列出缺位址表的料。");
+  const check = result.engineNotes?.i2c;
+  if (check?.status === "disabled") return unavailable("規則設定把 I²C 檢查關掉了。");
+  if (check?.status === "failed") return unavailable(`I²C 這次計算失敗：${check.reason}`);
+  const rows = missingAddressParts(result.i2cMap, result.i2cMissing);
+  const buses = result.i2cMap?.buses;
+  if (!rows.length && !Array.isArray(buses)) return unavailable("這份結果沒有保存 I²C bus 的計算紀錄。");
+  const message = Array.isArray(buses) && buses.length ? "這份結果的 I²C 裝置都查得到位址表。" : "這次檢查沒有找到 I²C bus。";
+  return { rows, count: new Set(rows.map(row => row.refdes)).size, message: rows.length ? "" : message };
+}
+
 /** Parts on an I²C bus the address library cannot decode yet (the desktop 位址庫 page, section 1). */
-export function missingAddressParts(i2cMap: Record<string, unknown> | undefined): { refdes: string; symbol: string; bom: string; strap: string; reason: string }[] {
+export function missingAddressParts(i2cMap: Record<string, unknown> | undefined, projected?: MissingAddressPart[]): MissingAddressPart[] {
+  if (projected !== undefined) return projected;
   const devices = i2cMap?.devices;
   if (!devices || typeof devices !== "object" || Array.isArray(devices)) return [];
   const rows = [];
@@ -115,7 +153,7 @@ export function missingAddressParts(i2cMap: Record<string, unknown> | undefined)
     const device = value as Record<string, unknown>;
     const reason = cell(device.addr_note);
     if (reason !== "庫裡還沒有位址表" && reason !== "料號不在 I2C 庫") continue;
-    rows.push({ refdes, symbol: cell(device.symbol), bom: cell(device.bom), strap: Array.isArray(device.pin_states) ? device.pin_states.map(cell).join(" ") : cell(device.states), reason });
+    rows.push({ bus: "", refdes, symbol: cell(device.symbol), bom: cell(device.bom), states: Array.isArray(device.pin_states) ? device.pin_states.map(cell).join(" ") : cell(device.states), note: reason });
   }
   return rows.sort((a, b) => a.refdes.localeCompare(b.refdes, "en", { numeric: true }));
 }

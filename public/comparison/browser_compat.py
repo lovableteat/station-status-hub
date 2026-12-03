@@ -93,13 +93,25 @@ def _compat_pdf_normalizer(original, pdf_module):
 
 
 def apply_browser_compat():
-    from autocheck import tracking
+    from autocheck import pipeline, tracking
     from autocheck.report import pdf_annotate
 
     if not getattr(tracking.expand_rows, '_autocheck_browser_compat', False):
         tracking.expand_rows = _compat_tracking_rows(tracking.expand_rows)
     if not getattr(pdf_annotate.normalize_pdf, '_autocheck_browser_compat', False):
         pdf_annotate.normalize_pdf = _compat_pdf_normalizer(pdf_annotate.normalize_pdf, pdf_annotate)
+    if not getattr(pipeline.ctrl_pull_out, '_autocheck_browser_compat', False):
+        original = pipeline.ctrl_pull_out
+
+        def ctrl_pull_out(graph, findings, status=""):
+            # run() keeps the B design but drops its graph. Carry the already computed
+            # list on that design so it belongs to this run, even in a shared process.
+            if not status:
+                graph.d._browser_ctrl_list = getattr(graph, "ctrl_pull_list_rows", None)
+            return original(graph, findings, status)
+
+        ctrl_pull_out._autocheck_browser_compat = True
+        pipeline.ctrl_pull_out = ctrl_pull_out
 
 
 apply_browser_compat()

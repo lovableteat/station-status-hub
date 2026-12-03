@@ -45,19 +45,33 @@ export type ControlSignalView = "warn" | "unknown" | "gpio" | "all";
 export interface ControlSignalResult {
   label: string;
   generated: string;
-  /** true = a single-board run (full GPIO list, annotated schematic of the waiting rows only); false = side B of a comparison. */
+  /** true = a single-board run with its own waiting-row schematic; false = side B of a comparison. */
   single: boolean;
   summary: string;
   coverage: Record<string, unknown>;
   intro: string;
   limits: string[];
   listTokens: string[];
+  gpioComplete?: boolean;
+  listTokensEmpty?: boolean;
   tables: Record<ControlSignalView, ControlSignalRow[]>;
   hasPdf: boolean;
   annotated: Record<string, number>;
 }
 
+export type EngineCheck = { status: "ran" | "disabled" } | { status: "failed"; reason: string };
+export interface MissingAddressPart {
+  bus: string;
+  refdes: string;
+  symbol: string;
+  bom: string;
+  states: string;
+  note: string;
+}
+
 export interface ComparisonResult {
+  engineNotes?: { ctrlPull: EngineCheck; i2c: EngineCheck };
+  i2cMissing?: MissingAddressPart[];
   /** A single board produces diagrams and the control-signal review; older snapshots are comparisons. */
   mode?: "single" | "compare";
   /** 2026-12-02 engine; absent in results saved by earlier engines and when the rule is switched off. */

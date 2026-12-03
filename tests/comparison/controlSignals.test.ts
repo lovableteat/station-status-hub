@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   CONTROL_COLUMNS, CONTROL_EMPTY, CONTROL_FILTERED_EMPTY, CONTROL_VIEWS, controlBreakdown, controlCounts, controlFilterFields, controlLeftOut,
-  filterControlRows, missingAddressParts, missingSchematicNote, readControlFilters,
+  filterControlRows, controlEmptyText, missingAddressParts, missingAddressSummary, missingControlNote, missingSchematicNote, readControlFilters,
 } from "../../src/components/comparison/controlSignals.ts";
 import { comparisonTabs, readComparisonFilters } from "../../src/components/comparison/filters.ts";
 import { parseSessionSnapshot } from "../../src/components/comparison/storage.ts";
@@ -34,7 +34,7 @@ function session(ctrlPull?: ControlSignalResult): ComparisonSession {
   return {
     version: 1, projectName: "TEST", id: JSON.stringify(["TEST", "MB", "MB"]), savedAt: "2026-12-03T01:00:00.000Z", replies: {}, history: [],
     result: {
-      mode: "single", meta: { tool_version: "0.2.0", generated: "2026-12-03", a: { label: "MB", sources: [] }, b: { label: "MB", sources: [] } },
+      mode: ctrlPull?.single === false ? "compare" : "single", meta: { tool_version: "0.2.0", generated: "2026-12-03", a: { label: "MB", sources: [] }, b: { label: "MB", sources: [] } },
       findings: [], rows: [], overview: [], capRows: [], railTodo: [], railDomain: [], powerTree: {}, powerTreeA: {}, i2cMap: {}, i2cMapA: {},
       inputIssues: [], warnings: [], library: [], artifacts: [], ...(ctrlPull ? { ctrlPull } : {}), ruleNames: { CTRL_PULL_NONE: "控制訊號沒有上下拉" },
     },
@@ -105,12 +105,12 @@ test("parts the address library cannot decode are listed from the I²C map", () 
   const map = { devices: {
     U10: { symbol: "ZZ9000", bom: "PN_U10 ZZ9000", pin_states: ["A0=0", "A1=1"], addr_note: "料號不在 I2C 庫" },
     U3: { symbol: "QQ1", bom: "", pin_states: [], addr_note: "庫裡還沒有位址表" },
-    U4: { symbol: "TMP451", bom: "PN_U4", pin_states: [], addr_note: "" },
+    U4: { symbol: "TEST_KNOWN", bom: "PN_U4", pin_states: [], addr_note: "" },
     U5: { symbol: "X", addr_note: "位址腳浮接" },
   } };
   assert.deepEqual(missingAddressParts(map), [
-    { refdes: "U3", symbol: "QQ1", bom: "", strap: "", reason: "庫裡還沒有位址表" },
-    { refdes: "U10", symbol: "ZZ9000", bom: "PN_U10 ZZ9000", strap: "A0=0 A1=1", reason: "料號不在 I2C 庫" },
+    { bus: "", refdes: "U3", symbol: "QQ1", bom: "", states: "", note: "庫裡還沒有位址表" },
+    { bus: "", refdes: "U10", symbol: "ZZ9000", bom: "PN_U10 ZZ9000", states: "A0=0 A1=1", note: "料號不在 I2C 庫" },
   ]);
   assert.deepEqual(missingAddressParts(undefined), []);
   assert.deepEqual(missingAddressParts({ devices: [] }), []);
@@ -127,6 +127,12 @@ test("saved results keep the control-signal data and rule names; malformed ones 
     data => { delete data.tables; },
     data => { data.extra = 1; },
     data => { data.single = "yes"; },
+    data => { data.single = false; },
+    data => { (data.tables as Record<string, unknown>).warn = [{}]; },
+    data => { (data.coverage as Record<string, unknown>).hit_nodes = "3"; },
+    data => { (data.coverage as Record<string, unknown>).N1 = 0.5; },
+    data => { (data.coverage as Record<string, unknown>).connectors = { J: -1 }; },
+    data => { data.annotated = { boxed: -3 }; },
     data => { (data.tables as Record<string, unknown>).warn = [{ Net: { nested: true } }]; },
     data => { (data.tables as Record<string, unknown>).other = []; },
     data => { data.limits = [1]; },
@@ -156,7 +162,7 @@ test("the workspace wires the page: tab, single-board wording, review jump, feed
   // 意見收集 and the failure log keep the five tabs the cloud functions accept.
   assert.match(workspace, /feedbackTabNames: Partial<Record<keyof typeof tabLabels, string>> = \{ diagram: "圖表編輯器", control: "控制訊號 PU／PD" \}/);
   assert.match(workspace, /filters\.tab === "diagram" \|\| filters\.tab === "control" \? "compare" : filters\.tab/);
-  assert.match(workspace, /const reviewControlRow = \(key: string\) => \{ clear\(\); update\("query", key\); update\("tab", "review"\); \}/);
+  assert.match(workspace, /const reviewControlRow = \(key: string\) => \{ clear\(\); update\("key", key\); update\("tab", "review"\); \}/);
   const page = await read("ComparisonControlSignals.tsx");
   assert.match(page, /<details open className="comparison-control-extra comparison-control-limits">/, "known limits are shown without a click");
   assert.match(page, /className="comparison-filterbar"/);
@@ -165,8 +171,82 @@ test("the workspace wires the page: tab, single-board wording, review jump, feed
   assert.match(page, /colSpan=\{columns\.length/, "an empty list keeps its header row");
   assert.match(await read("runtime.ts"), /autocheck\.worker\.js\?revision=2026-12-02/);
   const results = await read("ComparisonResults.tsx");
-  assert.match(results, /const ruleText = \(rule: string\) => ruleNames\?\.\[rule\] \? `\$\{ruleNames\[rule\]\} · \$\{rule\}` : rule;/);
+  assert.match(results, /displayRuleName\(code, ruleNames\)/);
   const library = await read("ComparisonLibrary.tsx");
   assert.match(library, /目前這份結果缺位址表的料/);
-  assert.match(library, /這份結果的 I²C 裝置都查得到位址表/);
+  assert.match(library, /colSpan=\{6\} className="comparison-empty-result">\{missing\.message\}/);
+});
+
+test("each control table rejects missing columns, non-text cells and invalid page numbers", () => {
+  for (const { key } of CONTROL_VIEWS) {
+    const snapshot = session(control());
+    const row = Object.fromEntries(CONTROL_COLUMNS[key].map(column => [column, ""]));
+    Object.assign(row, { _key: "", _status: "", Net: "FAN_EN" });
+    snapshot.result.ctrlPull!.tables[key] = [row];
+    assert.doesNotThrow(() => parseSessionSnapshot(snapshot));
+    for (const column of CONTROL_COLUMNS[key]) {
+      const invalid = structuredClone(snapshot);
+      delete invalid.result.ctrlPull!.tables[key][0][column];
+      assert.throws(() => parseSessionSnapshot(invalid), /控制訊號 PU／PD 資料/, key + " " + column);
+    }
+    snapshot.result.ctrlPull!.tables[key][0].Net = 5;
+    assert.throws(() => parseSessionSnapshot(snapshot), /控制訊號 PU／PD 資料/);
+    snapshot.result.ctrlPull!.tables[key][0].Net = "FAN_EN";
+    snapshot.result.ctrlPull!.tables[key][0]["頁"] = "3";
+    assert.throws(() => parseSessionSnapshot(snapshot), /控制訊號 PU／PD 資料/);
+  }
+});
+
+test("a 25,000-character GPIO cell survives validation and a backup byte for byte", async () => {
+  const old = session(control(false));
+  delete old.result.mode; // 238902ad comparison with ctrlPull + ruleNames and no newer fields.
+  assert.deepEqual(parseSessionSnapshot(old), old);
+  const current = structuredClone(old);
+  const data = current.result.ctrlPull!;
+  data.tables.gpio[0]["node 內 net"] = "訊號ABC".repeat(5000);
+  data.gpioComplete = true;
+  data.listTokensEmpty = false;
+  current.result.engineNotes = { ctrlPull: { status: "ran" }, i2c: { status: "ran" } };
+  current.result.i2cMissing = [];
+  const value = data.tables.gpio[0]["node 內 net"];
+  assert.equal(value.length, 25000);
+  assert.equal(parseSessionSnapshot(current).result.ctrlPull?.tables.gpio[0]["node 內 net"], value);
+  const restored = await importBackup(new File([await exportBackup(current)], "synthetic.autocheck.zip"));
+  assert.deepEqual(restored, current);
+});
+
+test("check outcomes and GPIO settings distinguish missing calculations from zero matches", () => {
+  assert.match(missingControlNote(), /舊版引擎.*重新執行一次就會算出來/);
+  assert.match(missingControlNote({ status: "ran" }), /已執行/);
+  assert.match(missingControlNote({ status: "disabled" }), /規則設定把 CTRL_PULL 關掉了/);
+  assert.equal(missingControlNote({ status: "failed", reason: "設定格式錯誤" }), "這次計算失敗：設定格式錯誤");
+  const data = control(false);
+  assert.match(controlEmptyText(data, "gpio"), /沒有保存完整/);
+  assert.match(controlEmptyText({ ...data, gpioComplete: true }, "gpio"), /沒有名稱含 GPIO 的訊號/);
+  assert.match(controlEmptyText({ ...data, listTokens: [], listTokensEmpty: true }, "gpio"), /設定沒有列出.*GPIO/);
+  const result = session().result;
+  assert.match(missingAddressSummary().message, /請先執行/);
+  assert.match(missingAddressSummary(result).message, /沒有保存.*計算紀錄/);
+  assert.match(missingAddressSummary({}).message, /沒有保存.*計算紀錄/);
+  result.engineNotes = { ctrlPull: { status: "ran" }, i2c: { status: "disabled" } };
+  assert.match(missingAddressSummary(result).message, /I²C 檢查關掉了/);
+  assert.equal(missingAddressSummary(result).count, null);
+  result.engineNotes.i2c = { status: "failed", reason: "設定格式錯誤" };
+  assert.equal(missingAddressSummary(result).message, "I²C 這次計算失敗：設定格式錯誤");
+  result.engineNotes.i2c = { status: "ran" };
+  result.i2cMap = { buses: [] };
+  assert.match(missingAddressSummary(result).message, /沒有找到 I²C bus/);
+  assert.equal(missingAddressSummary(result).count, 0);
+  result.i2cMap = { buses: [{ bid: "Bus 1" }] };
+  assert.equal(missingAddressSummary(result).message, "這份結果的 I²C 裝置都查得到位址表。");
+});
+
+test("the engine projection keeps duplicate devices on different buses and an authoritative empty list", () => {
+  const make = (bus: string, refdes: string) => ({ bus, refdes, symbol: "TEST_IO", bom: "", states: "A0=0", note: "庫裡還沒有位址表" });
+  const rows = [make("Bus 1", "U10"), make("Bus 2", "U2"), make("Bus 2", "U10")];
+  const oldMap = { devices: { U1: { addr_note: "料號不在 I2C 庫" } } };
+  assert.deepEqual(missingAddressSummary({ i2cMap: oldMap, i2cMissing: rows }), { rows, count: 2, message: "" });
+  assert.deepEqual(missingAddressParts(oldMap, rows), rows);
+  assert.deepEqual(missingAddressParts(oldMap, []), []);
+  assert.deepEqual(missingAddressParts(oldMap).map(row => row.refdes), ["U1"]);
 });

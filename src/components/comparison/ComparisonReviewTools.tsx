@@ -1,3 +1,4 @@
+import { ruleName } from "./ruleNames";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -71,7 +72,7 @@ export function ComparisonSideBySide({ session, rows, selectedKey, onSelect, loc
       <div className="comparison-review-stepper">
         <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
         <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
-        <select aria-label="審查項目" title={row.title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ")} · {item.title}</option>)}</select>
+        <select aria-label="審查項目" title={row.title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
         <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
         <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
       </div>
@@ -100,7 +101,7 @@ export function ComparisonSideBySide({ session, rows, selectedKey, onSelect, loc
       </div>}
       <div className="comparison-review-inspector">
         <section className="comparison-review-current" aria-label="目前審查項目">
-          <div className="comparison-review-kicker"><span>#{numbers.get(row.key)}</span><span className={`comparison-severity is-${row.severity.toLowerCase()}`}>{row.severity}</span><span title={row.rule}>{session.result.ruleNames?.[row.rule] ?? row.rule}</span></div>
+          <div className="comparison-review-kicker"><span>#{numbers.get(row.key)}</span><span className={`comparison-severity is-${row.severity.toLowerCase()}`}>{row.severity}</span><span title={row.rule}>{ruleName(row.rule, session.result.ruleNames)}</span></div>
           <h3>{row.title}</h3>
           {row.refdes.length > 0 && <div className="comparison-review-refs">{row.refdes.join("、")}</div>}
           {(row.detail || row.nets.length > 0 || row.pins.length > 0) && <details className="comparison-review-evidence" key={`evidence:${row.key}`}><summary>差異詳情</summary>{row.detail && <p>{row.detail}</p>}{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>}
@@ -153,7 +154,7 @@ export function ComparisonBatchReview({ session, rows, canEdit, busy, onSave, on
       const reply = { ...EMPTY_REPLY, ...session.replies[row.key], ...patches[row.key] };
       const edit = (field: keyof ReplyPatch, value: string) => { setMessage(""); setPatches(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); };
       const commit = (field: keyof ReplyPatch) => { if (patches[row.key]?.[field] !== undefined) save({ [row.key]: { [field]: patches[row.key][field] } }); };
-      return <tr key={row.key}><td>#{numbers.get(row.key)}</td><td>{row.severity}</td><td><strong>{row.title}</strong><small title={row.rule}>{session.result.ruleNames?.[row.rule] ?? row.rule}</small></td><td>{row.parent ? `#${numbers.get(row.parent)}` : "—"}</td><td>{row.refdes.join(", ")}<small>{row.nets.join(", ")}</small></td><td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={reply.disp} onChange={event => { edit("disp", event.target.value); save({ [row.key]: { disp: event.target.value } }); }}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={reply[field]} disabled={!canEdit || busy} maxLength={field === "note" ? 10000 : 120} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td><Button variant="outline" onClick={() => onOpen(row)}>看圖／檢視</Button></td></tr>;
+      return <tr key={row.key}><td>#{numbers.get(row.key)}</td><td>{row.severity}</td><td><strong>{row.title}</strong><small title={row.rule}>{ruleName(row.rule, session.result.ruleNames)}</small></td><td>{row.parent ? `#${numbers.get(row.parent)}` : "—"}</td><td>{row.refdes.join(", ")}<small>{row.nets.join(", ")}</small></td><td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={reply.disp} onChange={event => { edit("disp", event.target.value); save({ [row.key]: { disp: event.target.value } }); }}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={reply[field]} disabled={!canEdit || busy} maxLength={field === "note" ? 10000 : 120} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td><Button variant="outline" onClick={() => onOpen(row)}>看圖／檢視</Button></td></tr>;
     })}{!rows.length && <tr><td colSpan={11} className="comparison-empty-result">目前篩選條件沒有符合的比對結果</td></tr>}</tbody></table></div>
     <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1}／{pages} 頁 · 草稿不因篩選或翻頁遺失</span><div><Button variant="outline" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一頁</Button><Button variant="outline" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一頁</Button></div></footer>
   </section>;

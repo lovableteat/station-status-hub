@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { webcrypto } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 import test from 'node:test';
+import { exportBackup, importBackup } from '../../src/components/comparison/backup.ts';
+import { parseSessionSnapshot } from '../../src/components/comparison/storage.ts';
 
 const publicRoot = new URL('../../public/comparison/', import.meta.url);
 const workerSource = await readFile(new URL('autocheck.worker.js', publicRoot), 'utf8');
 
-function worker(load = () => { throw new Error('Validation must run before Python download'); }) {
+function worker(load = () => { throw new Error('Validation must run before Python download'); }, archived = new Map()) {
   let next = 0;
   const pending = new Map();
   const messages = [];
@@ -29,10 +32,10 @@ function worker(load = () => { throw new Error('Validation must run before Pytho
     importScripts: () => {}, loadPyodide: load,
     fetch: async url => {
       const relative = new URL(url).pathname.replace('/comparison/', '');
-      return new Response(await readFile(new URL(relative, publicRoot)));
+      return new Response(archived.get(relative) ?? await readFile(new URL(relative, publicRoot)));
     },
   });
-  vm.runInContext(workerSource, context);
+  vm.runInContext(archived.get('autocheck.worker.js') ?? workerSource, context);
   return {
     messages,
     prepare: vm.runInContext('(type, payload, FS) => writeInputs({ FS }, "/work/test", type, validateRequest(type, payload))', context),
@@ -163,13 +166,29 @@ test('Public engine manifest includes only original Python source and safe confi
 
 test('Original AutoCheck runs through worker and exports actual PDF/Excel/library/datasheet results', {
   skip: process.env.AUTOCHECK_PYODIDE !== '1', timeout: 180000,
-}, async () => {
+}, async (t) => {
+  const wheelDir = process.env.AUTOCHECK_PYODIDE_WHEELS;
+  if (wheelDir) {
+    // The worker reads project assets from disk. Any other fetch in offline mode is a test failure.
+    t.mock.method(globalThis, 'fetch', url => { throw new Error('Unexpected network request in offline Pyodide: ' + url); });
+  }
   const { loadPyodide } = await import(process.env.AUTOCHECK_PYODIDE_MODULE || new URL('../../tmp/autocheck-runtime/node_modules/pyodide/pyodide.mjs', import.meta.url));
-  let python;
-  const bridge = worker(async () => {
-    python = await loadPyodide({ stdout: () => {} });
+  async function startPython() {
+    const python = await loadPyodide({ stdout: () => {} });
+    if (wheelDir) {
+      await python.loadPackage('micropip');
+      python.FS.mkdirTree('/test-wheels');
+      for (const name of (await readdir(wheelDir)).filter(name => name.endsWith('.whl'))) {
+        python.FS.writeFile('/test-wheels/' + name, await readFile(join(wheelDir, name)));
+      }
+      await python.runPythonAsync(`from pathlib import Path
+import micropip
+await micropip.install(['emfs:' + str(p) for p in Path('/test-wheels').glob('*.whl')], deps=False)`);
+    }
     return python;
-  });
+  }
+  let python;
+  const bridge = worker(async () => { python = await startPython(); return python; });
   const library = await bridge.dispatch('library', {});
   assert.equal(library.type, 'result', library.message);
   assert.ok(library.result.entries.length > 20);
@@ -314,7 +333,26 @@ make_fake_schematic(Path('/fixture/control.pdf'), {1:'POWER'}, {1:[('U1','MCU8')
   assert.equal(controlRun.result.ctrlPull.tables.warn.find(row => row.Net === 'SLOT_PRSNT_N')._status, 'EXISTING');
   assert.ok(controlRun.result.rows.some(row => row.key === 'CTRL_PULL_NONE|SLOT_PRSNT_N' && row.severity === 'WARN'), 'the waiting row is also a review row');
   assert.equal(controlRun.result.ruleNames.CTRL_PULL_NONE, '控制訊號沒有上下拉');
-  assert.deepEqual(controlRun.result.ctrlPull.tables.gpio, [], 'the full GPIO list is a single-board output');
+  const gpioCells = data => data.tables.gpio.map(({ _status, ...cells }) => cells);
+  assert.equal(control.gpioComplete, true);
+  assert.equal(controlRun.result.ctrlPull.gpioComplete, true);
+  for (const result of [board.result, controlRun.result]) {
+    assert.equal(result.ctrlPull.listTokensEmpty, false);
+    assert.deepEqual(result.engineNotes, { ctrlPull: { status: 'ran' }, i2c: { status: 'ran' } });
+    const snapshot = {
+      version: 1, projectName: 'TEST', id: JSON.stringify(['TEST', result.meta.a.label, result.meta.b.label]),
+      result, savedAt: '2026-12-03T00:00:00.000Z', replies: {}, history: [],
+    };
+    assert.doesNotThrow(() => parseSessionSnapshot(snapshot), 'actual worker payload can be opened');
+    const legacy = structuredClone(snapshot);
+    delete legacy.result.engineNotes;
+    delete legacy.result.i2cMissing;
+    delete legacy.result.ctrlPull.gpioComplete;
+    delete legacy.result.ctrlPull.listTokensEmpty;
+    if (!legacy.result.ctrlPull.single) legacy.result.ctrlPull.tables.gpio = [];
+    assert.doesNotThrow(() => parseSessionSnapshot(legacy), '238902ad control and rule-name layout still opens');
+  }
+  assert.deepEqual(gpioCells(controlRun.result.ctrlPull), gpioCells(control), 'every B-side GPIO cell matches the single-board list');
   python.FS.writeFile('/fixture/control-run.xlsx', new Uint8Array(controlRun.result.artifacts.find(artifact => artifact.key === 'xlsx').bytes));
   assert.equal(python.runPython(`w=load_workbook('/fixture/control-run.xlsx')\nassert '控制訊號 PU_PD (DVT)' in w.sheetnames\nassert all(c.data_type != 'f' for row in w['控制訊號 PU_PD (DVT)'] for c in row)\nassert any(str(row[0].value).startswith('規則覆蓋率 CTRL_PULL') for row in w['統計'].iter_rows())\nassert any(c.data_type == 'f' for row in w['統計'] for c in row)\nTrue`), true);
   assert.ok(single.result.inputIssues.some(([level]) => level === 'ERROR'), 'missing BOM is retained as an input issue, not silently treated as complete');
@@ -422,4 +460,28 @@ w.save('/fixture/agile-reordered.xlsx')
   assert.ok(!brokenPdf.result.artifacts.some(artifact => artifact.key === 'schematic'));
   assert.ok(bridge.messages.some(message => message.type === 'progress'));
   assert.deepEqual(python.FS.readdir('/work'), ['.', '..']);
+
+  if (process.env.AUTOCHECK_TEST_238902AD === '1') {
+    const archived = new Map();
+    for (const file of ['autocheck.worker.js', 'browser_bridge.py', 'browser_compat.py', 'power_tree_compat.py', 'engine/manifest.json']) {
+      const source = spawnSync('git', ['show', '238902ad:public/comparison/' + file], { encoding: 'utf8' });
+      assert.equal(source.status, 0, source.stderr);
+      archived.set(file, source.stdout);
+    }
+    assert.deepEqual(JSON.parse(archived.get('engine/manifest.json')), JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8')));
+    const oldWorker = worker(startPython, archived);
+    const previous = await oldWorker.dispatch('run', { a: controlKit('A1'), b: controlKit('B1'), aLabel: 'A1', bLabel: 'B1', options: {} });
+    assert.equal(previous.type, 'result', previous.message);
+    const result = previous.result;
+    assert.ok(result.ctrlPull.tables.warn.length > 0 && result.ruleNames.CTRL_PULL_NONE);
+    assert.ok(!('engineNotes' in result) && !('i2cMissing' in result) && !('gpioComplete' in result.ctrlPull) && !('listTokensEmpty' in result.ctrlPull));
+    const snapshot = {
+      version: 1, projectName: 'TEST', id: JSON.stringify(['TEST', 'A1', 'B1']), result,
+      savedAt: '2026-12-03T00:00:00.000Z', replies: {}, history: [],
+    };
+    const validated = parseSessionSnapshot(snapshot);
+    const backup = await exportBackup(validated);
+    assert.deepEqual(await importBackup(new File([backup], 'old.autocheck.zip')), snapshot);
+    t.diagnostic('Opened and restored the actual 238902ad worker result for the synthetic board.');
+  }
 });

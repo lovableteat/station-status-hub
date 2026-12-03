@@ -14,6 +14,7 @@ import { MobileRecordCard } from "@/components/layout/mobile";
 import { filterTrackingRows, type ComparisonFilters } from "./filters";
 import type { ComparisonSession, ReviewReply, TrackRow } from "./types";
 import { ComparisonBatchReview, ComparisonSideBySide } from "./ComparisonReviewTools";
+import { ruleName as displayRuleName } from "./ruleNames";
 import { readPdfLocations, rootCauseView, type ReplyPatches } from "./reviewTools";
 
 const dispositions = ["修改", "刻意設計", "誤報", "待討論", "N/A"];
@@ -34,8 +35,11 @@ export function ComparisonResults({ session, filters, update, clear, canEdit, on
   const compact = useIsCompactLayout();
   // Chinese rule names as the desktop tool shows them; results saved before 2026-12-02 only have the rule code.
   const ruleNames = session.result.ruleNames;
-  const ruleName = (rule: string) => ruleNames?.[rule] ?? rule;
-  const ruleText = (rule: string) => ruleNames?.[rule] ? `${ruleNames[rule]} · ${rule}` : rule;
+  const ruleName = (code: string) => displayRuleName(code, ruleNames);
+  const ruleText = (code: string) => {
+    const name = ruleName(code);
+    return name === code ? code : `${name} · ${code}`;
+  };
   const [mobileView, setMobileView] = useState<"cards" | "table">("cards");
   const [selected, setSelected] = useState<TrackRow | null>(null);
   const [draft, setDraft] = useState<ReviewReply>(emptyReply);
@@ -45,15 +49,16 @@ export function ComparisonResults({ session, filters, update, clear, canEdit, on
   const [page, setPage] = useState(0);
   const [reviewMode, setReviewMode] = useState<"list" | "side" | "batch">("side");
   const [fold, setFold] = useState(true);
-  const [reviewKey, setReviewKey] = useState(session.lastReviewKey ?? "");
+  const [reviewKey, setReviewKey] = useState(filters.key || session.lastReviewKey || "");
   const [revealKey, setRevealKey] = useState("");
   const reviewAnchor = useRef<HTMLDivElement>(null);
   const locationsA = useMemo(() => readPdfLocations(session.result.artifacts, "a"), [session.result.artifacts]);
   const locationsB = useMemo(() => readPdfLocations(session.result.artifacts, "b"), [session.result.artifacts]);
   const matched = useMemo(() => filterTrackingRows(session.result.rows, session.replies, filters), [session.result.rows, session.replies, filters]);
-  const rows = useMemo(() => review ? rootCauseView(session.result.rows, matched, fold, locationsB, revealKey) : matched, [review, session.result.rows, matched, fold, locationsB, revealKey]);
+  const rows = useMemo(() => review ? rootCauseView(session.result.rows, matched, fold, locationsB, filters.key ? matched[0]?.key : revealKey) : matched, [review, session.result.rows, matched, fold, locationsB, filters.key, revealKey]);
   const selectReview = (key: string) => { setReviewKey(key); setRevealKey(key); };
   useEffect(() => { setRevealKey(""); }, [filters]);
+  useEffect(() => { if (filters.key) setReviewKey(filters.key); }, [filters.key]);
   // Row numbers (#n) follow the engine's row order, the same numbers the Excel 父項 column and the PDF index use.
   const rowNumbers = useMemo(() => new Map(session.result.rows.map((row, index) => [row.key, index + 1])), [session.result.rows]);
   const parentLabel = (row: TrackRow) => row.parent && rowNumbers.has(row.parent) ? `同根因 → #${rowNumbers.get(row.parent)}` : "";
@@ -70,6 +75,7 @@ export function ComparisonResults({ session, filters, update, clear, canEdit, on
     { key: "severity" as const, field: "嚴重度", label: filters.severity, value: filters.severity, fallback: "all" },
     { key: "category" as const, field: "類別", label: categoryLabels[filters.category] ?? filters.category, value: filters.category, fallback: "all" },
     { key: "page" as const, field: "頁碼", label: filters.page === "unknown" ? "未知頁" : filters.page, value: filters.page, fallback: "all" },
+    { key: "key" as const, field: "追蹤 Key", label: filters.key, value: filters.key ?? "", fallback: "" },
     { key: "rule" as const, field: "規則", label: filters.rule?.split(",").map(ruleName).join("、"), value: filters.rule || "all", fallback: "all" },
     { key: "disposition" as const, field: "處置", label: filters.disposition, value: filters.disposition || "all", fallback: "all" },
     { key: "revisionStatus" as const, field: "版本狀態", label: filters.revisionStatus?.split(",").map(value => statusLabels[value] ?? value).join("、"), value: filters.revisionStatus || "all", fallback: "all" },
@@ -99,7 +105,7 @@ export function ComparisonResults({ session, filters, update, clear, canEdit, on
     <div className="comparison-section-heading"><div><h2>{filters.tab === "review" ? "審查追蹤" : "檢查結果"}</h2><p>{session.projectName} · {session.result.meta.a.label} → {session.result.meta.b.label} · {session.result.meta.generated}</p></div><Badge variant="secondary">{rows.length} / {session.result.rows.length} 筆</Badge>{compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}</div>
     {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽"], ["batch", "批次填寫"], ["list", "結果清單"]] as const).map(([key, title]) => <Button key={key} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}<label><input type="checkbox" checked={fold} onChange={event => setFold(event.target.checked)} />摺疊同根因子項</label></div>}
     <div className="comparison-filterbar"><label className="comparison-search"><Search /><Input value={filters.query} onChange={event => update("query", event.target.value)} placeholder="搜尋 RefDes、Net、規則或說明" aria-label="搜尋比對結果" /></label><FilterSelect label="狀態" value={filters.status} onChange={value => update("status", value)} options={Object.entries(statusLabels).map(([value, label]) => ({ value, label }))} /><FilterSelect label="負責人" value={filters.owner} onChange={value => update("owner", value)} options={[{ value: "all", label: "全部負責人" }, { value: "unassigned", label: "未指派" }, ...owners.map(value => ({ value, label: value }))]} /><FilterMulti label="嚴重度" value={filters.severity} onChange={value => update("severity", value)} options={["ERROR", "WARN", "INFO"].map(value => ({ value, label: value }))} /><FilterSelect label="類別" value={filters.category} onChange={value => update("category", value)} options={[{ value: "all", label: "全部類別" }, ...categories.map(value => ({ value, label: categoryLabels[value] ?? value }))]} /><FilterMulti label="版本狀態" value={filters.revisionStatus || "all"} onChange={value => update("revisionStatus", value)} options={["NEW", "EXISTING", "CHANGE"].map(value => ({ value, label: statusLabels[value] }))} /><FilterMulti label="檢查規則" value={filters.rule || "all"} onChange={value => update("rule", value)} options={[...new Set(session.result.rows.map(row => row.rule))].sort().map(value => ({ value, label: ruleText(value) }))} /><FilterSelect label="處置篩選" value={filters.disposition || "all"} onChange={value => update("disposition", value)} options={[{ value: "all", label: "全部處置" }, ...dispositions.map(value => ({ value, label: value }))]} /><FilterSelect label="線路圖頁碼" value={filters.page} onChange={value => update("page", value)} options={[{ value: "all", label: "全部頁碼" }, ...pages.map(value => ({ value, label: value === "unknown" ? "未知頁" : `第 ${value} 頁` }))]} /></div>
-    {!!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={chip.key} variant="outline" size="sm" aria-label={`清除${chip.field}條件`} onClick={() => update(chip.key, chip.fallback)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" onClick={clear}>全部清除</Button></div>}
+    {!!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={chip.key} variant="outline" size="sm" title={`移除「${chip.field}」條件並更新結果。`} aria-label={`清除${chip.field}條件`} onClick={() => update(chip.key, chip.fallback)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="移除所有條件並顯示全部追蹤項目。" onClick={clear}>全部清除</Button></div>}
     {review && onSaveReplies && <>
       <div ref={reviewAnchor} className="comparison-review-anchor" hidden={reviewMode !== "side"}><ComparisonSideBySide session={session} rows={rows} selectedKey={reviewKey} onSelect={selectReview} locationsA={locationsA} locationsB={locationsB} urls={{ a: pdfUrlA, b: pdfUrl }} canEdit={canEdit} busy={busy} onSave={onSaveReplies} onRemember={onRemember ?? (async () => {})} /></div>
       <div hidden={reviewMode !== "batch"}><ComparisonBatchReview session={session} rows={rows} canEdit={canEdit} busy={busy} onSave={onSaveReplies} onOpen={openInReview} /></div>

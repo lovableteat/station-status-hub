@@ -17,10 +17,13 @@ export function readDiagramViews(artifact?: Artifact, schematicName?: string, in
       node.removeAttribute("data-pdf-page");
       node.removeAttribute("data-diagram-internal");
     }
+    const encodedName = schematicName?.replace(/%/g, "%25").replace(/#/g, "%23");
     for (const anchor of svg.querySelectorAll("a")) {
       const href = anchor.getAttribute("href") || anchor.getAttribute("xlink:href") || "";
-      const prefix = `${schematicName}#page=`;
-      const page = schematicName && href.startsWith(prefix) ? href.slice(prefix.length) : "";
+      const split = href.lastIndexOf("#page=");
+      const filename = href.slice(0, split);
+      const page = split >= 0 && schematicName && (filename === schematicName || filename === encodedName)
+        ? href.slice(split + "#page=".length) : "";
       if (/^[1-9]\d*$/.test(page) && Number(page) <= 10000) {
         anchor.setAttribute("data-pdf-page", page);
         anchor.setAttribute("tabindex", "0");

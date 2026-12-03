@@ -19,8 +19,8 @@ import { ComparisonLibrary } from "./ComparisonLibrary";
 import { DatasheetFiles } from "./DatasheetFiles";
 import { downloadLocal } from "./downloads";
 import { ComparisonCharts } from "./ComparisonCharts";
-import { ComparisonControlSignals } from "./ComparisonControlSignals";
-import { missingAddressParts } from "./controlSignals";
+import { ComparisonControlSignals, ControlSignalsStart } from "./ComparisonControlSignals";
+import { missingAddressSummary } from "./controlSignals";
 import { createRuntime, type EngineRuntime } from "./runtime";
 import { engineHost, readEngineSettings, writeEngineSettings, type EngineSettings } from "./engineSettings";
 import { EngineSettingsControl } from "./EngineSettingsControl";
@@ -124,6 +124,7 @@ export default function ComparisonWorkspace() {
   const epoch = useRef(0);
   const importInput = useRef<HTMLInputElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  const openSources = useRef(false);
   const mutations = useRef<Promise<void>>(Promise.resolve());
   const allArtifacts = session?.result.artifacts;
   const setCurrent = useCallback((next: ComparisonSession | null) => { sessionRef.current = next; setSession(next); }, []);
@@ -398,7 +399,12 @@ export default function ComparisonWorkspace() {
     needReplyFilled: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent && session.replies[row.key]?.disp).length,
     childRows: session.result.rows.filter(row => row.parent).length,
     fixes: session.result.rows.filter(row => session.replies[row.key]?.disp === "修改").length } : null, [session]);
-  useEffect(() => { if (mode === "single" && filters.tab === "compare") document.querySelector<HTMLDetailsElement>(".comparison-source-settings")?.setAttribute("open", ""); }, [mode, filters.tab]);
+  useEffect(() => {
+    if (filters.tab === "compare" && (mode === "single" || openSources.current)) {
+      workspace.current?.querySelector<HTMLDetailsElement>(".comparison-source-settings")?.setAttribute("open", "");
+      openSources.current = false;
+    }
+  }, [mode, filters.tab]);
   const schematic = session?.result.artifacts.find(artifact => artifact.key === "schematic");
   const downloadArtifact = (artifact: Artifact) => { if (artifact.key !== "xlsx") downloadLocal(artifact.bytes, artifact.name, artifact.mime); else if (session) void runJob(async () => { const updated = await tracker(session); downloadLocal(updated.bytes, updated.name, updated.mime); return true; }, "下載 Excel 追蹤表"); };
   const editorSession = restoredAccountId === accountId ? session : null;
@@ -419,11 +425,9 @@ export default function ComparisonWorkspace() {
   const startSingle = (returnTab: "power" | "control") => {
     singleReturnTab.current = returnTab;
     setMode("single"); update("tab", "compare");
-    document.querySelector<HTMLDetailsElement>(".comparison-source-settings")?.setAttribute("open", "");
   };
-  // The review list accepts a tracking key as its search text, so the jump is a visible, removable condition in the URL.
-  const reviewControlRow = (key: string) => { clear(); update("query", key); update("tab", "review"); };
-  const missingAddresses = useMemo(() => missingAddressParts(session?.result.i2cMap), [session]);
+  const reviewControlRow = (key: string) => { clear(); update("key", key); update("tab", "review"); };
+  const missingAddresses = useMemo(() => missingAddressSummary(session?.result), [session]);
 
   const runActions = <div className="comparison-run-actions" data-ready={canEdit && !busy && nextStep === "run"}>
     <ol className="comparison-steps" aria-label="比對步驟">{sideSteps.map(step => <li key={step.key} data-state={step.done ? "done" : nextStep === step.key ? "next" : "todo"}><button type="button" title={step.done ? `${step.label}的必要檔案已齊` : step.errors.join("；") || `前往${step.label}`} onClick={() => focusPanel(step.side)}><span className="comparison-step-no">{step.done ? <Check /> : step.no}</span><span>{step.label}</span><strong>{step.done ? "已齊" : `${step.ready}／${step.total}`}</strong></button></li>)}</ol>
@@ -469,7 +473,7 @@ export default function ComparisonWorkspace() {
         {!!session.result.inputIssues.length && <details className="comparison-input-issues" open={session.result.inputIssues.some(([level]) => level === "ERROR")}><summary>輸入完整性 · {session.result.inputIssues.length} 項提醒</summary>{session.result.inputIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
         {(filters.tab === "compare" || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={session} filters={filters} update={update} clear={clear} canEdit={canEdit} onSaveReply={saveReply} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "power" && typeof ((chartSide === "a" ? session.result.powerTreeA : session.result.powerTree).bom_check as { banner?: unknown } | undefined)?.banner === "string" && <p className="comparison-notice">{String(((chartSide === "a" ? session.result.powerTreeA : session.result.powerTree).bom_check as { banner: string }).banner)}</p>}
-        {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle("control")} onRerun={() => { setMode("compare"); update("tab", "compare"); document.querySelector<HTMLDetailsElement>(".comparison-source-settings")?.setAttribute("open", ""); }} />}
+        {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle("control")} onRerun={() => { openSources.current = true; setMode("compare"); update("tab", "compare"); }} />}
         {(filters.tab === "power" || filters.tab === "i2c") && <ComparisonCharts key={filters.tab} kind={filters.tab} artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)} blockArtifact={filters.tab === "i2c" ? session.result.artifacts.find(artifact => artifact.key === `i2c_block_html${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`) : undefined} drawioArtifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "power" : "i2c"}_drawio_${session.result.mode === "single" ? "b" : chartSide}`)} pdfUrl={chartSide === "b" ? urls.schematic : undefined} schematicName={chartSide === "b" ? schematic?.name : undefined} canEdit={canEdit && !busy} onEdit={editChart} />}
         {/* Open by default (2026-11-19, a colleague: 「Default設定不要縮排, 大家會找不到」): folded, people did not find the Excel
             tracker and the other reports. It can still be folded by hand; another result, a finished comparison (also one
@@ -477,7 +481,8 @@ export default function ComparisonWorkspace() {
             does not: the key must not follow savedAt. */}
         <details key={`reports:${session.id}:${reportRuns}`} open className="comparison-section comparison-reports"><summary title="這次比對產出的報表都在這裡，Excel 追蹤表也在裡面；點標題可以收合或再展開"><FileText />報表與完整資料 · {session.result.artifacts.length} 份</summary><div className="comparison-report-list">{session.result.artifacts.map(artifact => <div key={artifact.key}><div><strong>{artifact.name}</strong><small>{formatBytes(artifact.bytes.byteLength)}</small></div><Button variant="outline" disabled={busy} onClick={() => downloadArtifact(artifact)}><Download />{artifact.key === "xlsx" ? "下載（含回覆）" : "下載"}</Button>{artifact.mime === "application/pdf" && <Button asChild variant="ghost"><a href={urls[artifact.key]} target="_blank" rel="noopener noreferrer">開啟</a></Button>}</div>)}</div>{!!session.result.warnings.length && <details open className="comparison-report-hints"><summary title="引擎略過或沒有完成的部分寫在這裡；點標題可以收合">解析與輸出提示 · {session.result.warnings.length}</summary>{session.result.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</details>}</details>
       </>}
-      {!session && filters.tab !== "compare" && filters.tab !== "library" && filters.tab !== "diagram" && <section className="comparison-section comparison-start-empty"><GitCompareArrows /><h2>先建立一份比對</h2><p>選擇 A／B 資料後執行檢查，結果會出現在審查表與圖表中。也可以匯入之前的備份。</p><Button onClick={() => update("tab", "compare")}>前往比對檢查</Button></section>}
+      {!session && filters.tab === "control" && <ControlSignalsStart disabled={!canEdit || busy} onSingle={() => startSingle("control")} />}
+      {!session && filters.tab !== "control" && filters.tab !== "compare" && filters.tab !== "library" && filters.tab !== "diagram" && <section className="comparison-section comparison-start-empty"><GitCompareArrows /><h2>先建立一份比對</h2><p>選擇 A／B 資料後執行檢查，結果會出現在審查表與圖表中。也可以匯入之前的備份。</p><Button onClick={() => update("tab", "compare")}>前往比對檢查</Button></section>}
       {filters.tab === "library" && <ComparisonLibrary key={accountId} missing={missingAddresses} missingSource={session ? `${session.projectName} · ${session.result.mode === "single" ? `單板 ${session.result.meta.b.label}` : `${session.result.meta.a.label} → ${session.result.meta.b.label}`}` : ""} runtime={runtimeRef.current} yaml={libraryYaml} entries={libraryEntries} onEntries={setLibraryEntries} onSave={saveUserLibrary} canEdit={canEdit} signedBy={user?.displayName ?? ""} busy={busy} runJob={runJob} />}
     </>}
     {/* Keep the same account's draft mounted while permission changes refresh comparison records. */}

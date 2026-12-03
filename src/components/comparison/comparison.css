@@ -831,7 +831,9 @@
 .comparison-control-table tr[data-state=NONE] td[data-column="狀態"] { color: hsl(var(--warning, 40 96% 64%)); font-weight: 550; }
 .comparison-control-none { color: hsl(var(--muted-foreground)); }
 .comparison-control-missing-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.comparison-control-actions { display: flex; flex-wrap: nowrap; gap: 6px; }
+.comparison-control-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.comparison-control-actions small { flex-basis: 100%; white-space: normal; }
+.mobile-record-card__actions.comparison-control-actions :is(a, button) { min-height: 44px; }
 .comparison-control-extra { padding: 12px 18px; border-top: 1px solid hsl(var(--border)); font-size: 12px; line-height: 1.7; }
 .comparison-control-extra > summary { cursor: pointer; font-size: 13px; font-weight: 550; }
 .comparison-control-extra ul { display: grid; gap: 4px; max-width: 110ch; margin-top: 8px; padding-left: 18px; list-style: disc; color: hsl(var(--muted-foreground)); }

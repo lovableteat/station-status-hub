@@ -1,3 +1,4 @@
+import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
 import type { ComparisonSession } from "./types.ts";
 
@@ -54,16 +55,40 @@ function records(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.length <= MAX_ROWS && value.every(jsonRecord);
 }
 
-/** 2026-12-02 engine: the four control-signal tables are rows of text / numbers under the desktop tool's column names. */
-function controlSignals(value: unknown): boolean {
-  if (!jsonRecord(value) || !keys(value, ["label", "generated", "single", "summary", "coverage", "intro", "limits", "listTokens", "tables", "hasPdf", "annotated"])) return false;
-  if (!text(value.label, true, 120) || !text(value.generated, false, 80) || typeof value.single !== "boolean" || typeof value.hasPdf !== "boolean") return false;
+function nonnegativeInt(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validCoverage(value: unknown): boolean {
+  return record(value) && nonnegativeInt(value.hit_nodes) && Object.entries(value).every(([key, item]) => {
+    if (key === "connectors") return record(item) && Object.values(item).every(nonnegativeInt);
+    if (key === "near_miss" || key === "rail_hits") return strings(item);
+    return nonnegativeInt(item);
+  });
+}
+
+function validCheck(value: unknown): boolean {
+  if (!record(value)) return false;
+  if (value.status === "failed") return keys(value, ["status", "reason"]) && text(value.reason, true);
+  return keys(value, ["status"]) && (value.status === "ran" || value.status === "disabled");
+}
+
+function controlSignals(value: unknown, single: boolean): boolean {
+  if (!jsonRecord(value) || !keys(value, ["label", "generated", "single", "summary", "coverage", "intro", "limits", "listTokens", "tables", "hasPdf", "annotated"], ["gpioComplete", "listTokensEmpty"])) return false;
+  if (!text(value.label, true, 120) || !text(value.generated, false, 80) || value.single !== single || typeof value.hasPdf !== "boolean") return false;
   if (!text(value.summary, false, 4000) || !text(value.intro, false, 4000) || !strings(value.limits) || !strings(value.listTokens)) return false;
-  if (!record(value.coverage) || !record(value.annotated) || !Object.values(value.annotated).every(count => typeof count === "number")) return false;
+  if (value.gpioComplete !== undefined && typeof value.gpioComplete !== "boolean") return false;
+  if (value.listTokensEmpty !== undefined && value.listTokensEmpty !== (value.listTokens.length === 0)) return false;
+  if (!validCoverage(value.coverage) || !record(value.annotated) || !Object.values(value.annotated).every(nonnegativeInt)) return false;
   const tables = value.tables;
   if (!record(tables) || !keys(tables, ["warn", "unknown", "gpio", "all"])) return false;
-  return Object.values(tables).every(rows => Array.isArray(rows) && rows.length <= MAX_ROWS
-    && rows.every(row => record(row) && Object.values(row).every(cell => typeof cell === "number" || text(cell, false, 20000))));
+  return Object.entries(CONTROL_COLUMNS).every(([view, columns]) => {
+    const rows = tables[view];
+    const required = [...columns, "_key", "_status"];
+    return Array.isArray(rows) && rows.length <= MAX_ROWS && rows.every(row =>
+      record(row) && keys(row, required) && Object.entries(row).every(([column, cell]) =>
+        column === "頁" ? cell === "" || (typeof cell === "number" && Number.isSafeInteger(cell) && cell > 0) : text(cell)));
+  });
 }
 
 export function parseSessionSnapshot(value: unknown): ComparisonSession {
@@ -75,9 +100,14 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 120) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing"]), "比對結果結構");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
-  require(result.ctrlPull === undefined || controlSignals(result.ctrlPull), "控制訊號 PU／PD 資料");
+  require(result.ctrlPull === undefined || controlSignals(result.ctrlPull, result.mode === "single"), "控制訊號 PU／PD 資料");
+  const notes = result.engineNotes;
+  require(notes === undefined || (record(notes) && keys(notes, ["ctrlPull", "i2c"]) && validCheck(notes.ctrlPull) && validCheck(notes.i2c)), "引擎執行狀態");
+  require(result.i2cMissing === undefined || (Array.isArray(result.i2cMissing) && result.i2cMissing.length <= MAX_ROWS
+    && result.i2cMissing.every(row => record(row) && keys(row, ["bus", "refdes", "symbol", "bom", "states", "note"])
+      && Object.values(row).every(value => text(value)))), "缺位址表清單");
   require(result.mode === undefined || result.mode === "single" || result.mode === "compare", "工作模式");
   require(result.bomCheck === undefined || jsonRecord(result.bomCheck), "BOM 一致性檢查");
   require(result.rootcause === undefined || jsonRecord(result.rootcause), "根因摘要");

@@ -5,6 +5,7 @@ export type ComparisonTab = typeof comparisonTabs[number];
 export interface ComparisonFilters {
   tab: ComparisonTab;
   query: string;
+  key?: string;
   status: string;
   owner: string;
   severity: string;
@@ -16,7 +17,7 @@ export interface ComparisonFilters {
 }
 const statuses = ["all", "unfilled", "filled", "NEW", "EXISTING", "CHANGE"];
 const severities = ["all", "ERROR", "WARN", "INFO"];
-export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", page: "comparePage", rule: "compareRule", disposition: "compareDisposition", revisionStatus: "compareRevisionStatus" } as const;
+export const filterKeys = { key: "compareKey", query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", page: "comparePage", rule: "compareRule", disposition: "compareDisposition", revisionStatus: "compareRevisionStatus" } as const;
 
 export function readComparisonFilters(search: string): ComparisonFilters {
   const params = new URLSearchParams(search);
@@ -25,6 +26,7 @@ export function readComparisonFilters(search: string): ComparisonFilters {
   const severity = params.get("compareSeverity") ?? "all";
   return {
     tab: comparisonTabs.includes(tab as ComparisonTab) ? tab as ComparisonTab : "compare",
+    key: params.get(filterKeys.key) ?? "",
     query: params.get("compareSearch") ?? "",
     status: statuses.includes(status) || status.split(",").every(value => ["NEW", "EXISTING", "CHANGE"].includes(value)) ? status : "all",
     owner: params.get("compareOwner") || "all",
@@ -40,6 +42,7 @@ export function readComparisonFilters(search: string): ComparisonFilters {
 export function filterTrackingRows(rows: TrackRow[], replies: Record<string, ReviewReply>, filters: ComparisonFilters): TrackRow[] {
   const query = filters.query.trim().toLocaleLowerCase();
   return rows.filter(row => {
+    if (filters.key && row.key !== filters.key) return false;
     const reply = replies[row.key];
     const filled = Boolean(reply?.disp);
     if (filters.revisionStatus && filters.revisionStatus !== "all" && !filters.revisionStatus.split(",").includes(row.status)) return false;
