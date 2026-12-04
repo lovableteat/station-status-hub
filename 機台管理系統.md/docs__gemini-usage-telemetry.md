@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/gemini-usage-telemetry.md`；程式參考基準：`d9ae2cb70015d95924e84516bf97932102de4c74`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/gemini-usage-telemetry.md`；程式參考基準：`418536c7b05e5b0fb90aa0096faf5a7a5a986a51`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Gemini 本系統用量追蹤
 
