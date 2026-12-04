@@ -32,23 +32,24 @@ export interface CircuitPdfCapture { side: CircuitImageSide; file: File; source:
 export interface CircuitPdfCrop { id: string; side: CircuitImageSide; documentId: string; page: number; rect: CircuitCropRect }
 type Pane = "active" | "compare";
 /** What AI 比對 knows about a page: AI found differences still to judge, all judged with some confirmed, nothing found, not compared yet, no baseline page. */
-type AiPageState = "diff" | "confirmed" | "clear" | "none" | "new" | "unverified";
+type AiPageState = "diff" | "confirmed" | "clear" | "reference" | "none" | "new" | "unverified";
 /**
  * What AI 比對 says about a page, in the words of 線路比對檢查規範: the levels of its findings still standing (必修 2・檢查 1),
  * coloured by the most serious one, or the page's plain result.
  */
-function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; words: string; severity?: CircuitSeverity } {
+function drawingResult(result: CircuitPdfAiPageResult): { state: AiPageState; words: string; severity?: CircuitSeverity; fix?: boolean } {
   const { report, confirmed, seen } = result;
   const view = describeCircuitAiPage({ officialPage: report.officialPage, workingPage: report.workingPage, report });
   const coverage = hasUnverifiedCircuitGraphics(report);
   if (view.top) {
     const words = [view.label, confirmed && `${confirmed} 項已判定${CIRCUIT_DECISION_LABELS.confirmed}`, seen.length && `${seen.length} 項已看過`].filter(Boolean).join(" · ");
-    return { state: coverage ? "unverified" : "diff", words, severity: view.top };
+    return { state: coverage ? "unverified" : "diff", words, severity: view.top, fix: view.fix };
   }
   if (view.outcome === "unverified") return { state: "unverified", words: view.label };
-  return { state: "clear", words: view.label };
+  // Only items for reference: compared, nothing to handle, and not the green of a page with nothing listed at all.
+  return { state: view.outcome === "common" ? "reference" : "clear", words: view.label };
 }
-interface AiStrip { cells: Array<{ state: AiPageState; words: string; severity?: CircuitSeverity }>; title: string }
+interface AiStrip { cells: Array<{ state: AiPageState; words: string; severity?: CircuitSeverity; fix?: boolean }>; title: string }
 interface AiMark { id: string; title: string; rect: CircuitCropRect; certainty: "suspected" | "unclear"; decision: string; look: CircuitMarkLook; finding: CircuitPdfAiFinding }
 /**
  * The AI box whose card is open: its id (a mark's, or a group's from groupCircuitMarks), the drawing it was clicked on, and
@@ -60,8 +61,9 @@ function groupLook(group: CircuitMarkGroup<AiMark>): CircuitMarkLook {
   if (group.members.length === 1) return group.members[0].look;
   // Green only when every item in it was looked at (只是資訊); otherwise it is drawn as the most serious one still standing.
   const standing = group.members.filter(member => !member.look.seen), among = standing.length ? standing : group.members;
-  const top = [...among].sort((left, right) => CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity))[0];
-  return { ...top.look, confirmed: standing.length > 0 && standing.every(member => member.look.confirmed), tag: `${top.look.tag} 等 ${group.members.length} 項` };
+  // An item to be fixed comes first: the box is red because of it, so the tag and the words name it, not a milder one.
+  const top = [...among].sort((left, right) => Number(right.look.fix) - Number(left.look.fix) || CIRCUIT_SEVERITY_ORDER.indexOf(left.look.severity) - CIRCUIT_SEVERITY_ORDER.indexOf(right.look.severity))[0];
+  return { ...top.look, confirmed: standing.length > 0 && standing.every(member => member.look.confirmed), fix: standing.some(member => member.look.fix), tag: `${top.look.tag} 等 ${group.members.length} 項` };
 }
 interface Selection { pane: Pane; rect: CircuitCropRect }
 const SHORT_SIDE: Record<CircuitImageSide, string> = { before: "前", after: "後", reference: "補" };
@@ -178,7 +180,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const aiStrip = useMemo<AiStrip | null>(() => {
     if (mode !== "ai" || !active || !compare) return null;
     const matching = Boolean(pdfs.alignment?.aligning);
-    let compared = 0, unverified = 0;
+    let compared = 0, unverified = 0, toFix = 0;
     const levels: Record<CircuitSeverity, number> = { critical: 0, check: 0, judge: 0, reference: 0 };
     const cells = Array.from({ length: active.pages }, (_, index) => {
       const target = index + 1, basePage = comparePageAt(target), result = aiResults?.pages.get(target);
@@ -189,10 +191,11 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
       compared++;
       if (status.severity) levels[status.severity]++;
       if (status.state === "unverified") unverified++;
-      return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}`, severity: status.severity };
+      if (status.fix) toFix++;
+      return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}`, severity: status.severity, fix: status.fix };
     });
     const pages = CIRCUIT_SEVERITY_ORDER.filter(level => levels[level]).map(level => `${CIRCUIT_SEVERITY[level].short} ${levels[level]} 頁`).join("、");
-    return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}（紅：圖上有框要處理，黃：沒有框、但有地方沒辦法確認，綠：沒有要處理的，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
+    return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}。紅色 ${toFix} 頁（紅：有必須馬上修正的，或你判定「有問題」的；綠：兩版相同、沒有差異，或列出的項目你都判定「只是資訊」了；灰：其餘，只有要檢查、要判斷、參考或沒辦法確認的，以及還沒比對的；橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the page match is summed up by alignmentKey
   }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.alignment?.aligning, pdfs.compareOffset, aiResults?.pages]);
   const pageState = active ? circuitPdfPageState(registry, active.id, page) : "none";
@@ -549,7 +552,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     : aiResults?.error ? <span className="circuit-pdf-ai-status" data-kind="error" role="status" title={aiResults.error}>AI 結果讀不到<Button type="button" variant="ghost" title="重新讀取這兩個版本的 AI 比對結果" onClick={aiResults.retry}>重試</Button></span>
     : aiResults?.loading && !aiResults.pages.size ? <span className="circuit-pdf-ai-status" role="status"><CircuitSpinner />讀取 AI 結果…</span>
     : !pdfs.comparePage ? null
-    : <span className="circuit-pdf-ai-status" role="status" data-kind={aiPageStatus?.state ?? "none"}
+    : <span className="circuit-pdf-ai-status" role="status" data-kind={aiPageStatus?.state ?? "none"} data-fix={aiPageStatus?.fix || undefined}
       title={aiPage ? "這一頁比對的結果；點圖上的框可直接看該項的兩版證據，並在那裡判定、寫備註" : "這一頁還沒比對；按「AI 比對新舊版」開始"}>
       {aiPageStatus ? `本頁 ${aiPageStatus.words}` : "本頁還沒比對"}
     </span>;
@@ -629,7 +632,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
           {uploadButton && <div className="circuit-pdf-tool-group" data-group="files">{uploadButton}</div>}
           {aiStatus}
           {aiPage && !aiMarksHidden && aiMarkCount > 0 && <span className="circuit-pdf-ai-legend" role="note" aria-label="標註的意思"
-            title={`${CIRCUIT_SEVERITY_ORDER.map(level => `${CIRCUIT_SEVERITY[level].label}：${CIRCUIT_SEVERITY[level].action}`).join("；")}。編號前「!」是必須馬上修正、「?」是需要判斷；編號後「✓」是已判定${CIRCUIT_DECISION_LABELS.confirmed}、「待」是${CIRCUIT_DECISION_LABELS.pending}；綠色的框是判定${CIRCUIT_DECISION_LABELS.dismissed}、已看過的`}>
+            title={`${CIRCUIT_SEVERITY_ORDER.map(level => `${CIRCUIT_SEVERITY[level].label}：${CIRCUIT_SEVERITY[level].action}`).join("；")}。紅色的框是必須馬上修正的，或你判定${CIRCUIT_DECISION_LABELS.confirmed}的（參考項目除外）；灰色的框是要檢查、要判斷或參考的。編號前「!」是必須馬上修正、「?」是需要判斷；編號後「✓」是已判定${CIRCUIT_DECISION_LABELS.confirmed}、「待」是${CIRCUIT_DECISION_LABELS.pending}；綠色的框是判定${CIRCUIT_DECISION_LABELS.dismissed}、已看過的`}>
             {CIRCUIT_SEVERITY_ORDER.filter(level => level !== "reference" || aiReferenceMarks).map(level => <span key={level} className="circuit-pdf-ai-legend-item"><i aria-hidden="true" className="circuit-severity-swatch" data-severity={level} />{CIRCUIT_SEVERITY[level].short}</span>)}{aiPage.seen.length > 0 && <span className="circuit-pdf-ai-legend-item"><i aria-hidden="true" className="circuit-severity-swatch" data-seen="true" />已看過</span>}</span>}
           {aiPage && !aiMarksHidden && aiPage.reference.length > 0 && <Button type="button" variant="outline" data-circuit-tone="view" className="circuit-pdf-ai-reference-toggle" aria-pressed={aiReferenceMarks}
             title={aiReferenceMarks ? "參考（不是錯誤）的項目現在也框在圖上；按一下只留要處理的框" : `這一頁有 ${aiPage.reference.length} 項參考（不是錯誤），只列在清單、不畫在圖上；按一下把它們也框出來`} onClick={toggleAiReferenceMarks}>
@@ -809,7 +812,7 @@ const PageStrip = memo(function PageStrip({ registry, documentId, pages, current
       if (!target) return;
       event.preventDefault(); event.stopPropagation(); move(target);
     }}>
-    {cells.map(cell => <span key={cell.page} data-strip-page={cell.page} data-state={ai ? undefined : cell.state} data-changes={!ai && cell.changes.length > 0} data-ai={ai?.cells[cell.page - 1]?.state} data-severity={ai?.cells[cell.page - 1]?.severity} data-current={cell.page === shown || undefined} data-just={!ai && cell.page === justDone && cell.state === "here" || undefined}>
+    {cells.map(cell => <span key={cell.page} data-strip-page={cell.page} data-state={ai ? undefined : cell.state} data-changes={!ai && cell.changes.length > 0} data-ai={ai?.cells[cell.page - 1]?.state} data-severity={ai?.cells[cell.page - 1]?.severity} data-fix={ai?.cells[cell.page - 1]?.fix || undefined} data-current={cell.page === shown || undefined} data-just={!ai && cell.page === justDone && cell.state === "here" || undefined}>
       {cell.page === labelled && <span className="circuit-pdf-strip-label" aria-hidden="true">第 {cell.page} 頁 · {ai ? ai.cells[cell.page - 1]?.words : <>{STATE_LABEL[cell.state]}{cell.changes.length ? ` · 問題 ${cell.changes.map(change => `#${String(change.number).padStart(3, "0")}`).join("、")}` : ""}</>}</span>}
     </span>)}
   </div>;
@@ -838,9 +841,11 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
   // Boxes of one place drawn as one, holding all of them (groupCircuitMarks, owner 2026-12-02: 「框一個大的，然後把所有內容
   // 貼進去就好」); then the tags of neighbouring boxes step aside instead of piling up (2026-11-24).
   const shownMarks = useMemo(() => size ? groupCircuitMarks(aiMarks, size.width, size.height).map(group => ({ ...group, look: groupLook(group) })) : [],
-    // aiMarks is rebuilt on every render of the panel; what matters is which marks, where and what their tags say.
+    // aiMarks is rebuilt on every render of the panel; what matters is which marks, where, what their tags say and how
+    // they are drawn (a finding with no sign before its number keeps its tag when it is judged 只是資訊: F1 stays F1, and
+    // its box has to turn green all the same).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [size?.width, size?.height, aiMarks.map(mark => `${mark.id}:${mark.look.tag}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
+    [size?.width, size?.height, aiMarks.map(mark => `${mark.id}:${mark.look.tag}:${mark.look.severity}:${mark.look.seen ? 1 : 0}${mark.look.confirmed ? 1 : 0}${mark.look.fix ? 1 : 0}:${mark.rect.x}:${mark.rect.y}:${mark.rect.width}:${mark.rect.height}`).join("|")]);
   const tagOffsets = useMemo(() => size ? placeCircuitMarkTags(shownMarks.map(mark => ({ id: mark.id, rect: mark.rect, tag: mark.look.tag })), size.width, size.height) : new Map<string, CircuitMarkTagOffset>(),
     // The drawing's size is read by its width and height (a new size object with the same numbers changes nothing).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -957,7 +962,7 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
       {crops.map(crop => <span key={crop.id} className="circuit-pdf-crop" data-side={crop.side} style={box(crop.rect)}><span>{SHORT_SIDE[crop.side]}</span></span>)}
       {size && !rendering && !error && shownMarks.map(mark => {
         const first = mark.members[0], many = mark.members.length > 1, ids = mark.members.map(member => member.id);
-        return <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-mark-id={mark.id} data-mark-ids={ids.join(" ")} data-group={many || undefined} data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-seen={mark.look.seen || undefined}
+        return <button key={mark.id} type="button" className="circuit-pdf-ai-mark" data-mark-id={mark.id} data-mark-ids={ids.join(" ")} data-group={many || undefined} data-severity={mark.look.severity} data-confirmed={mark.look.confirmed || undefined} data-seen={mark.look.seen || undefined} data-fix={mark.look.fix || undefined}
           data-certainty={many ? undefined : first.certainty} data-decision={many ? undefined : first.decision}
           data-selected={ids.some(id => openSet.has(id)) || undefined} aria-haspopup="dialog" aria-expanded={openTarget === mark.id} style={{ ...box(mark.rect), ...circuitMarkTagStyle(tagOffsets.get(mark.id)) }}
           title={many ? `這一處有 ${ids.length} 項（${ids.join("、")}）：點一下看全部內容；按住拖曳可移動圖面；放大圖面可以分開成各自的框` : `${first.id}（${first.look.words}）：點一下看完整內容；按住拖曳可移動圖面`}

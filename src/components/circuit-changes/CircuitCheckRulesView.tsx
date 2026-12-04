@@ -32,7 +32,7 @@ export function CircuitCheckRulesView({ focus, onBack }: { focus?: string; onBac
         <i aria-hidden="true" className="circuit-severity-swatch" data-severity={level} />
         <p>{CIRCUIT_SEVERITY[level].meaning}<strong>{CIRCUIT_SEVERITY[level].action}</strong></p>
       </li>)}</ul>
-      <p className="circuit-check-rules-note">每一項的判定：{CIRCUIT_DECISION_ORDER.map(decision => CIRCUIT_DECISION_LABELS[decision]).join("、")}，點圖上的框就能直接選、直接寫備註。判定「{CIRCUIT_DECISION_LABELS.confirmed}」的保留原來的顏色，圖上編號後加「✓」；選了「{CIRCUIT_DECISION_LABELS.pending}」的編號後加「待」；判定「{CIRCUIT_DECISION_LABELS.dismissed}」的在圖上變成綠色（已看過），不算在數量裡。</p>
+      <p className="circuit-check-rules-note">每一項的判定：{CIRCUIT_DECISION_ORDER.map(decision => CIRCUIT_DECISION_LABELS[decision]).join("、")}，點圖上的框就能直接選、直接寫備註。紅色只給必須馬上修正的項目，必須檢查、需要判斷與參考都是灰色；判定「{CIRCUIT_DECISION_LABELS.confirmed}」的在圖上變成紅色（參考項目除外），編號後加「✓」；選了「{CIRCUIT_DECISION_LABELS.pending}」的編號後加「待」；判定「{CIRCUIT_DECISION_LABELS.dismissed}」的在圖上變成綠色（已看過），不算在數量裡。</p>
     </section>
     <section aria-labelledby="circuit-rules-steps">
       <h4 id="circuit-rules-steps" tabIndex={-1}>操作流程</h4>

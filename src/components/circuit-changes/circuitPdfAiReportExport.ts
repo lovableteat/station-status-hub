@@ -11,7 +11,7 @@ import type { Cell, Workbook, Worksheet } from "exceljs";
 import { unpairedCircuitBaselinePages } from "./circuitPdfAlign";
 import type { CircuitCropRect } from "./circuitPdf";
 import { buildCircuitAiReportData, type CircuitAiReportData, type CircuitAiReportFindingItem, type CircuitAiReportPage } from "./circuitPdfAiReport";
-import { CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_REFERENCE_COLUMNS, CIRCUIT_REVIEW_VERDICTS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, type CircuitSeverity } from "./circuitCheckRules";
+import { CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_REFERENCE_COLUMNS, CIRCUIT_REVIEW_VERDICTS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitNeedsFix, type CircuitSeverity } from "./circuitCheckRules";
 /** The rendered page's long edge: a small part label is still readable in a crop. */
 const PAGE_EDGE = 2400;
 /** A crop as shown in the cell (pixels) and as drawn (twice that, so it stays sharp when zoomed in Excel). */
@@ -59,7 +59,7 @@ export function circuitReportCropWidth(plan: CircuitCropPlan) {
  * colour and its tag (「!F3」). Everything is laid out on a 640 × 360 sheet scaled to the canvas, so the box and the tag
  * look the same at every size.
  */
-function drawCrop(canvas: HTMLCanvasElement, page: HTMLCanvasElement, box: CircuitCropRect, severity: CircuitSeverity, tag: string) {
+function drawCrop(canvas: HTMLCanvasElement, page: HTMLCanvasElement, box: CircuitCropRect, severity: CircuitSeverity, tag: string, state: "" | "fix" | "seen" = "") {
   const plan = planCircuitReportCrop(box, page.width, page.height);
   const sheet = { width: CROP.width * DRAWN, height: CROP.height * DRAWN }, width = circuitReportCropWidth(plan);
   canvas.width = width; canvas.height = Math.round(width * CROP.height / CROP.width);
@@ -69,7 +69,8 @@ function drawCrop(canvas: HTMLCanvasElement, page: HTMLCanvasElement, box: Circu
   context.fillStyle = "#ffffff"; context.fillRect(0, 0, sheet.width, sheet.height);
   const scale = Math.min(sheet.width / plan.sw, sheet.height / plan.sh), dx = (sheet.width - plan.sw * scale) / 2, dy = (sheet.height - plan.sh * scale) / 2;
   context.drawImage(page, plan.sx, plan.sy, plan.sw, plan.sh, dx, dy, plan.sw * scale, plan.sh * scale);
-  const look = CIRCUIT_SEVERITY[severity];
+  // As on the drawing: to be fixed, red and a full line whatever its level; judged 只是資訊, green.
+  const look = state ? { ...CIRCUIT_SEVERITY[severity], colour: state === "fix" ? CIRCUIT_SEVERITY.critical.colour : "#16a34a", dashed: false } : CIRCUIT_SEVERITY[severity];
   const x = dx + (box.x * page.width - plan.sx) * scale, y = dy + (box.y * page.height - plan.sy) * scale;
   const w = Math.max(10, box.width * page.width * scale), h = Math.max(10, box.height * page.height * scale);
   context.lineWidth = 4; context.strokeStyle = "#ffffff"; context.strokeRect(x - 4, y - 4, w + 8, h + 8);
@@ -266,7 +267,7 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
           let bytes: ArrayBuffer | null = null;
           if (rendered) {
             try {
-              drawCrop(canvas, rendered, target.box, target.item.severity, `${CIRCUIT_SEVERITY[target.item.severity].symbol}${target.item.finding.id}`);
+              drawCrop(canvas, rendered, target.box, target.item.severity, `${CIRCUIT_SEVERITY[target.item.severity].symbol}${target.item.finding.id}`, circuitNeedsFix(target.item.severity, target.item.finding) ? "fix" : target.item.finding.decision === "dismissed" ? "seen" : "");
               bytes = await jpegBytes(canvas);
             } catch { bytes = null; }
           }
@@ -310,9 +311,9 @@ export async function exportCircuitPdfAiReport({ official, working, pages, userN
   data.pageRows.forEach((values, index) => {
     const row = sheets.addRow(values), level = data.pageLevels[index], outcome = data.pageOutcomes[index];
     row.eachCell({ includeEmpty: true }, cell => { cell.font = text; cell.alignment = { vertical: "top", wrapText: true }; });
-    if (level) severityFill(row.getCell(3), level);
+    if (level) severityFill(row.getCell(3), data.pageFix[index] ? "critical" : level);
     else if (outcome === "failed") { row.getCell(3).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFDE68A" } }; row.getCell(3).font = { ...text, bold: true }; }
-    else if (outcome === "unverified") row.getCell(3).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF3E8FF" } };
+    else if (outcome === "unverified") row.getCell(3).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF1F5F9" } };
     else if (outcome === "pending" || outcome === "unmatched") row.getCell(3).font = { ...text, color: { argb: "FF6B7280" } };
   });
   sheets.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sheets.rowCount), column: data.pageHeader.length } };

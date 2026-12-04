@@ -118,7 +118,7 @@ function ZoomPane({ source, side, findings, looks, zoom, selected, onSelect, cen
           const rect = boxOf(finding, side) as CircuitCropRect | null;
           if (!rect) return null;
           const look = looks.get(finding.id);
-          return <button key={finding.id} type="button" className="circuit-pdf-ai-annotation-box" data-certainty={finding.certainty ?? "suspected"} data-severity={look?.severity} data-confirmed={look?.confirmed || undefined} data-selected={selected === finding.id}
+          return <button key={finding.id} type="button" className="circuit-pdf-ai-annotation-box" data-certainty={finding.certainty ?? "suspected"} data-severity={look?.severity} data-confirmed={look?.confirmed || undefined} data-fix={look?.fix || undefined} data-selected={selected === finding.id}
             aria-label={`放大圖 ${label} ${finding.id}：${circuitFindingTitle(finding.title)}`} aria-pressed={selected === finding.id} title={`${finding.id} · ${look?.words ?? ""}：${circuitFindingTitle(finding.title)}`}
             style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, minHeight: 0, ...circuitMarkTagStyle(tagOffsets?.get(finding.id)) }}
             onClick={() => onSelect(finding.id)}><span aria-hidden="true">{look?.tag ?? finding.id}</span></button>;
@@ -236,7 +236,7 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
     {findings.length > 0 && <nav className="circuit-pdf-ai-zoom-findings" aria-label="跳到差異">
       <span>跳到差異</span>
       {findings.map(item => <button key={item.id} type="button" aria-pressed={selected === item.id} data-certainty={item.certainty ?? "suspected"} disabled={!boxOf(item, "working") && !boxOf(item, "official")}
-        data-severity={looks.get(item.id)?.severity} title={!boxOf(item, "working") && !boxOf(item, "official") ? `${looks.get(item.id)?.words}：${item.title}（沒有標出位置）` : `放大到 ${item.id}（${looks.get(item.id)?.words}）：${item.title}`} onClick={() => focus(item.id)}><b>{looks.get(item.id)?.tag ?? item.id}</b>{item.title}</button>)}
+        data-severity={looks.get(item.id)?.severity} data-fix={looks.get(item.id)?.fix || undefined} title={!boxOf(item, "working") && !boxOf(item, "official") ? `${looks.get(item.id)?.words}：${item.title}（沒有標出位置）` : `放大到 ${item.id}（${looks.get(item.id)?.words}）：${item.title}`} onClick={() => focus(item.id)}><b>{looks.get(item.id)?.tag ?? item.id}</b>{item.title}</button>)}
     </nav>}
     {current && <section className="circuit-pdf-ai-zoom-detail" data-readonly={!onOpenFinding} aria-label={`${current.id} 的兩版證據`}>
       <strong>{looks.get(current.id) && <span className="circuit-severity" data-severity={looks.get(current.id)!.severity}>{CIRCUIT_SEVERITY[looks.get(current.id)!.severity].label}</span>}{current.id} · {current.title}</strong>

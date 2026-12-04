@@ -1,5 +1,5 @@
 import type { CircuitCropRect } from "./circuitPdf";
-import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, circuitFindingAnswer, circuitFindingSeverity, type CircuitSeverity } from "./circuitCheckRules";
+import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, circuitFindingAnswer, circuitFindingSeverity, circuitNeedsFix, type CircuitSeverity } from "./circuitCheckRules";
 
 /**
  * How a finding is drawn (2026-12-02, owner: 「不同的問題可以用不同的顏色來標示，例如location畫錯這種非常嚴重要把它特別標
@@ -9,12 +9,13 @@ import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, circuitFindingAnswer, circui
  * plain number: looked at, nothing to fix (「那個框框就在我的圖面上就變成綠色代表我已經看過」). The CSS reads data-severity,
  * data-confirmed and data-seen (circuitPdfMarks.css).
  */
-export interface CircuitMarkLook { severity: CircuitSeverity; confirmed: boolean; seen: boolean; tag: string; words: string }
+/** `fix`: to be fixed (circuitNeedsFix), the only thing drawn red. The CSS reads data-fix for it. */
+export interface CircuitMarkLook { severity: CircuitSeverity; confirmed: boolean; seen: boolean; fix: boolean; tag: string; words: string }
 export function circuitMarkLook(finding: { id: string; title: string; category?: string; decision?: string; certainty?: string; reviewedAt?: string }, report?: { source?: string; local?: unknown } | null): CircuitMarkLook {
   const severity = circuitFindingSeverity(finding, report), answer = circuitFindingAnswer(finding), look = CIRCUIT_SEVERITY[severity];
-  if (answer === "dismissed") return { severity, confirmed: false, seen: true, tag: finding.id, words: `已看過，判定${CIRCUIT_DECISION_LABELS.dismissed}` };
+  if (answer === "dismissed") return { severity, confirmed: false, seen: true, fix: false, tag: finding.id, words: `已看過，判定${CIRCUIT_DECISION_LABELS.dismissed}` };
   const confirmed = answer === "confirmed";
-  return { severity, confirmed, seen: false, tag: `${look.symbol}${finding.id}${confirmed ? "✓" : answer === "pending" ? "待" : ""}`,
+  return { severity, confirmed, seen: false, fix: circuitNeedsFix(severity, finding), tag: `${look.symbol}${finding.id}${confirmed ? "✓" : answer === "pending" ? "待" : ""}`,
     words: `${look.label}${confirmed ? `，已判定${CIRCUIT_DECISION_LABELS.confirmed}` : answer === "pending" ? `，${CIRCUIT_DECISION_LABELS.pending}` : ""}` };
 }
 

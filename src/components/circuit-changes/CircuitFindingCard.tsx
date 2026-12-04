@@ -160,7 +160,7 @@ export function CircuitFindingCard({ items, side, place, style, judging, onOpen,
   // The card is read where it opens; the keyboard goes to it so Esc and Tab act on it.
   useEffect(() => { card.current?.focus({ preventScroll: true }); }, [key]);
   const where = top.finding.location ? ` · ${top.finding.location}` : "";
-  return <section ref={card} className="circuit-finding-card" data-severity={top.look.severity} data-seen={top.look.seen || undefined} data-place={place} data-count={many ? sorted.length : undefined} style={style} role="dialog" aria-modal="false" aria-labelledby={heading} tabIndex={-1}
+  return <section ref={card} className="circuit-finding-card" data-severity={top.look.severity} data-seen={sorted.every(({ look }) => look.seen) || undefined} data-fix={sorted.some(({ look }) => look.fix) || undefined} data-place={place} data-count={many ? sorted.length : undefined} style={style} role="dialog" aria-modal="false" aria-labelledby={heading} tabIndex={-1}
     onPointerDown={event => event.stopPropagation()}>
     <header>
       <span className="circuit-finding-card-tag">{many ? `${sorted.length} 項` : top.look.tag}</span>
@@ -171,7 +171,7 @@ export function CircuitFindingCard({ items, side, place, style, judging, onOpen,
     {many ? <>
       <h4 id={heading}>這一處有 {sorted.length} 項（{sorted.map(item => item.look.tag).join("、")}）</h4>
       <ol className="circuit-finding-card-list">
-        {sorted.map(({ finding, look }) => <li key={finding.id} className="circuit-finding-card-item" data-severity={look.severity} data-seen={look.seen || undefined}>
+        {sorted.map(({ finding, look }) => <li key={finding.id} className="circuit-finding-card-item" data-severity={look.severity} data-seen={look.seen || undefined} data-fix={look.fix || undefined}>
           <div className="circuit-finding-card-item-head">
             <span className="circuit-finding-card-tag">{look.tag}</span>
             <span className="circuit-severity" data-severity={look.severity}>{CIRCUIT_SEVERITY[look.severity].label}</span>

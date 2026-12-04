@@ -4,6 +4,10 @@ const evidence=path.resolve(process.env.CIRCUIT_AI_EVIDENCE_DIR||'../circuit-pdf
 // 2026-11-25: what the model adds is its reading of the picture, listed for reference with this prefix and never counted.
 const findingTitle='參考：AI 補充：CON2A A1 差分 P/N 名稱不同';
 const chipName=number=>new RegExp(`^查看比對版第 ${number} 頁：`);
+// Red is only what must be fixed (owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」).
+const RED='rgb(225, 29, 72)',GREY='rgb(100, 116, 139)',GREEN='rgb(22, 163, 74)';
+// The site turns every transition into 0.01 ms under reduced motion, so a colour is read once it has settled.
+async function settles(read,expected,message){const end=Date.now()+10000;let last;while(Date.now()<end){last=await read();if(JSON.stringify(last)===JSON.stringify(expected))return;await new Promise(resolve=>setTimeout(resolve,100));}assert.deepEqual(last,expected,message);}
 const resultHeading=(working,official)=>({name:new RegExp(`^比對版第 ${working} 頁 · 基準版第 ${official} 頁`)});
 // 本機比對 lists the renamed net first (F1: 字改了：PCIE_RX_P → PCIE_RX_N); the model's own findings follow as F2…F4.
 const findingMarker=(region, side)=>region.getByRole('button',{name:`${side} F2：${findingTitle}`,exact:true});
@@ -212,6 +216,37 @@ async function runLocalFirst(browser,origin,width) {
     await dialog.getByRole('heading',resultHeading(2,2)).waitFor();
     assert.match(await dialog.locator('.circuit-pdf-ai-results > header .circuit-pdf-ai-result-summary').innerText(),/^電腦比對（沒用 AI）：這一頁有 1 個地方不一樣（字改了 1 個）。.*AI 說明：/s);
     assert.match(await dialog.locator('.circuit-pdf-ai-finding summary').first().innerText(),/F1 · 字改了：NET_2 → NET_2_NEW/);
+    // 2026-12-04: a page with only 必須檢查 is grey (its chip's edge, its result label, the finding row's edge). Judged 有問題
+    // the row and the label turn red at once and the chip once it is saved; judged 只是資訊 the row is green and, saved, the
+    // page is green; back to 待判定 everything is grey again. An identical page stays green.
+    const pressOn=locator=>phone?locator.tap():locator.click();
+    const row=()=>dialog.locator('.circuit-pdf-ai-finding').first();
+    const look=async()=>({chip:await chip(2).evaluate(node=>[node.hasAttribute('data-fix'),getComputedStyle(node).boxShadow]),
+      label:await dialog.locator('.circuit-pdf-ai-result-label').evaluate(node=>[node.hasAttribute('data-fix'),node.hasAttribute('data-severity')?getComputedStyle(node).backgroundColor:'no level']),
+      finding:await row().evaluate(node=>[node.hasAttribute('data-fix'),node.hasAttribute('data-seen'),getComputedStyle(node).borderLeftColor])});
+    const greyLook={chip:[false,`${GREY} 4px 0px 0px 0px inset`],label:[false,GREY],finding:[false,false,GREY]};
+    await settles(look,greyLook,'only 必須檢查: grey');
+    assert.equal(await chip(1).evaluate(node=>getComputedStyle(node).boxShadow),`${GREEN} 4px 0px 0px 0px inset`,'an identical page is green');
+    const findingTitleButton=dialog.locator('.circuit-pdf-ai-finding summary > b').first();
+    const decide=words=>pressOn(dialog.getByRole('group',{name:'F1 判定'}).getByRole('button',{name:words,exact:true}));
+    const save=()=>pressOn(dialog.getByRole('button',{name:'儲存判定',exact:true}));
+    await pressOn(findingTitleButton);
+    await decide('有問題');
+    await dialog.locator('.circuit-pdf-ai-finding[data-fix]').first().waitFor();
+    // The page's chip shows what is saved: still grey until 儲存判定, then red.
+    await settles(look,{chip:[false,`${GREY} 4px 0px 0px 0px inset`],label:[true,RED],finding:[true,false,RED]},'judged 有問題 (not saved yet): the row and the label are red');
+    await save();
+    await settles(look,{chip:[true,`${RED} 4px 0px 0px 0px inset`],label:[true,RED],finding:[true,false,RED]},'judged 有問題 and saved: the chip is red too');
+    await decide('只是資訊');
+    await dialog.locator('.circuit-pdf-ai-finding[data-seen]').first().waitFor();
+    await save();
+    await settles(look,{chip:[false,`${GREEN} 4px 0px 0px 0px inset`],label:[false,'no level'],finding:[false,true,GREEN]},'judged 只是資訊 and saved: the row and the page are green');
+    await decide('待判定');
+    await dialog.locator('.circuit-pdf-ai-finding[data-seen]').waitFor({state:'detached'});
+    await save();
+    await settles(look,greyLook,'back to 待判定 and saved: grey again');
+    await pressOn(findingTitleButton);
+    await dialog.locator('.circuit-pdf-ai-finding[open]').waitFor({state:'detached'});
 
     // 放大檢視: both versions large; choosing a difference zooms to it.
     await dialog.getByRole('button',{name:'放大檢視兩版',exact:true}).click();

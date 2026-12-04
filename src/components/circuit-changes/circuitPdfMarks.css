@@ -3,28 +3,35 @@
    orange and green, so these colours are set here exactly and kept out of the site palette
    (scripts/postcss-charcoal-palette.mjs leaves this file alone). Recoloured, the marks came out muted and blended into
    the drawing (2026-11-24 「標註的方式、範圍、顏色不夠清楚」).
-   Two colours since 2026-12-02 (owner: 「為何那麼多顏色，沒問題就綠色有問題就紅色，簡單點」): everything that is a problem is
-   red, whatever its level (the level stays in words and in the sign before the number: ! 必修, ? 判斷); a page with nothing to
-   look at is green; what is only for reference stays grey.
-   必須馬上修正 · 必須檢查 · 需要判斷：紅 · 參考（不是錯誤） #64748b · 沒有問題 #16a34a */
+   Since 2026-12-04 (owner: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」) red is only what must be
+   fixed: 必須馬上修正, and whatever somebody judged 有問題. 必須檢查, 需要判斷 and 參考 are grey (the level stays in words
+   and in the sign before the number: ! 必修, ? 判斷; 判斷 and 參考 dashed). A page with nothing to look at is green. Until
+   that day every level but 參考 was one red (2026-12-02 「沒問題就綠色有問題就紅色」), which made every difference look like
+   a fault.
+   必須馬上修正 #e11d48 · 必須檢查 · 需要判斷 · 參考（不是錯誤） #64748b · 沒有問題／已看過 #16a34a */
 
 /* AI marks you can read at any zoom. The whole marked area is outlined just outside its edge in its severity colour (owner
    2026-12-02: 「location畫錯這種非常嚴重要把它特別標起來用一個顏色代表…有一些是必須檢查的，有些是要判斷的」), with a white
    halo so it shows on lines and text too; a faint tint shows how far it reaches without hiding what is under it.
-   必須馬上修正 is red, thicker, with 「!」 before its number; 必須檢查 red; 需要判斷 red dashed with 「?」; 參考 grey
-   dashed. A finding judged 有問題 keeps its colour and its tag ends with 「✓」; 待判定 chosen ends with 「待」. A tiny mark is drawn at least 18 px wide so
+   必須馬上修正 is red, thicker, with 「!」 before its number; 必須檢查 grey; 需要判斷 grey dashed with 「?」; 參考 grey
+   dashed and thinner. A finding judged 有問題 turns red (an item for reference stays grey) and its tag ends with 「✓」; 待判定 chosen ends with 「待」. A tiny mark is drawn at least 18 px wide so
    it can be found at whole-page zoom. A click on the box or its number opens the card with everything about it (owner
    2026-12-02: 「我希望我點一下那個框就可以看到完整內容」); a drag that starts on a box still moves the drawing, and
    隱藏標註 (H) removes them all. */
-.circuit-pdf-ai-mark { --mark: #e11d48; --tint: #e11d4814; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; outline: none; }
+.circuit-pdf-ai-mark { --mark: #64748b; --tint: #64748b14; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; outline: none; }
 .circuit-pdf-ai-mark::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(calc(100% + 8px), 18px); height: max(calc(100% + 8px), 18px); transform: translate(-50%, -50%);
   box-sizing: border-box; border: 2px solid var(--mark); border-radius: 3px; background: var(--tint); box-shadow: 0 0 0 1.5px #ffffffd9, 0 0 0 3px #00000026; pointer-events: none; }
 .circuit-pdf-ai-mark[data-severity="critical"] { --mark: #e11d48; --tint: #e11d4814; z-index: 4; }
 .circuit-pdf-ai-mark[data-severity="critical"]::before { border-width: 3px; }
-.circuit-pdf-ai-mark[data-severity="judge"] { --mark: #e11d48; --tint: transparent; }
+.circuit-pdf-ai-mark[data-severity="judge"] { --mark: #64748b; --tint: transparent; }
 .circuit-pdf-ai-mark[data-severity="judge"]::before { border-style: dashed; }
 .circuit-pdf-ai-mark[data-severity="reference"] { --mark: #64748b; --tint: transparent; }
 .circuit-pdf-ai-mark[data-severity="reference"]::before { border-width: 1.5px; border-style: dashed; box-shadow: 0 0 0 1px #ffffffb3; }
+/* To be fixed (data-fix, circuitNeedsFix: 必須馬上修正 still standing, or judged 有問題 and not an item for reference; a box
+   of several, when one of them is): red and a full line, whatever the level. After the levels, so it wins; the width
+   stays the level's. */
+.circuit-pdf-ai-mark[data-fix] { --mark: #e11d48; --tint: #e11d4814; }
+.circuit-pdf-ai-mark[data-fix]::before { border-style: solid; }
 /* Judged 只是資訊 (owner 2026-12-04: 「如果我填寫過了，並且沒有問題了，那個框框就在我的圖面上就變成綠色代表我已經看過」): a plain
    green outline whatever its level was, nothing tinted, drawn under the marks still to look at. The number sits on a
    darker green so its white digits read (5:1). */
@@ -50,16 +57,18 @@
 
 /* The card of one mark (CircuitFindingCard): its level as the edge and the number tag, and the characters two names or
    values differ by marked in yellow, readable on the dark and the light theme alike. */
-.circuit-finding-card { --edge: #e11d48; }
-.circuit-finding-card[data-severity="critical"] { --edge: #e11d48; }
-.circuit-finding-card[data-severity="judge"] { --edge: #e11d48; }
+.circuit-finding-card { --edge: #64748b; }
+.circuit-finding-card[data-severity="judge"] { --edge: #64748b; }
 .circuit-finding-card[data-severity="reference"] { --edge: #64748b; }
 .circuit-finding-card-tag { background: var(--edge); color: #fff; }
-.circuit-finding-card-item { --item-edge: #e11d48; }
-.circuit-finding-card-item[data-severity="critical"] { --item-edge: #e11d48; }
-.circuit-finding-card-item[data-severity="judge"] { --item-edge: #e11d48; }
+.circuit-finding-card-item { --item-edge: #64748b; }
+.circuit-finding-card-item[data-severity="judge"] { --item-edge: #64748b; }
 .circuit-finding-card-item[data-severity="reference"] { --item-edge: #64748b; }
 .circuit-finding-card-item .circuit-finding-card-tag { background: var(--item-edge); }
+/* Something in the card is to be fixed (data-fix): red, whatever the level and whichever item was first when the card
+   opened; after the levels so it wins. Nothing else makes a card or a row of it red. */
+.circuit-finding-card[data-fix] { --edge: #e11d48; }
+.circuit-finding-card-item[data-fix] { --item-edge: #e11d48; }
 .circuit-finding-card-pair mark { background: #fde047; color: #111827; box-shadow: 0 0 0 1px #a16207; }
 /* A finding judged 只是資訊: its card and its row in a card of several take the green of its box. */
 .circuit-finding-card[data-seen] { --edge: #16a34a; }
@@ -70,15 +79,17 @@
 .circuit-finding-judge-choices > button[data-decision="dismissed"] { --choice: #16a34a; }
 
 /* The same marks on the review drawings and in 放大檢視. */
-.circuit-pdf-ai-annotation-box { --mark: #e11d48; --tint: #e11d4814; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: none; outline: none; }
+.circuit-pdf-ai-annotation-box { --mark: #64748b; --tint: #64748b14; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: none; outline: none; }
 .circuit-pdf-ai-annotation-box::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(calc(100% + 8px), 18px); height: max(calc(100% + 8px), 18px); transform: translate(-50%, -50%);
   box-sizing: border-box; border: 2px solid var(--mark); border-radius: 3px; background: var(--tint); box-shadow: 0 0 0 1.5px #ffffffd9, 0 0 0 3px #00000026; pointer-events: none; }
 .circuit-pdf-ai-annotation-box[data-severity="critical"] { --mark: #e11d48; --tint: #e11d4814; z-index: 4; }
 .circuit-pdf-ai-annotation-box[data-severity="critical"]::before { border-width: 3px; }
-.circuit-pdf-ai-annotation-box[data-severity="judge"] { --mark: #e11d48; --tint: transparent; }
+.circuit-pdf-ai-annotation-box[data-severity="judge"] { --mark: #64748b; --tint: transparent; }
 .circuit-pdf-ai-annotation-box[data-severity="judge"]::before { border-style: dashed; }
 .circuit-pdf-ai-annotation-box[data-severity="reference"] { --mark: #64748b; --tint: transparent; }
 .circuit-pdf-ai-annotation-box[data-severity="reference"]::before { border-width: 1.5px; border-style: dashed; box-shadow: 0 0 0 1px #ffffffb3; }
+.circuit-pdf-ai-annotation-box[data-fix] { --mark: #e11d48; --tint: #e11d4814; }
+.circuit-pdf-ai-annotation-box[data-fix]::before { border-style: solid; }
 .circuit-pdf-ai-annotation-box > span { position: absolute; bottom: calc(100% + 6px); left: -5px; min-width: 22px; padding: 0 5px; border-radius: 4px; background: var(--mark); color: #fff;
   font: 700 12px/18px system-ui, sans-serif; text-align: center; white-space: nowrap; box-shadow: 0 0 0 1.5px #fff, 0 2px 4px #0006; pointer-events: auto; cursor: pointer;
   /* A tag whose usual place is taken steps aside (circuitPdfMarkTags.ts sets the offset). */
@@ -90,9 +101,9 @@
 .circuit-pdf-ai-zoom-sheet .circuit-pdf-ai-annotation-box[data-selected="true"]::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 7px color-mix(in srgb, var(--mark) 35%, transparent); }
 
 /* What the colours mean: one swatch per level, beside the page status, above the review drawings and on the rules page. */
-.circuit-severity-swatch { --mark: #e11d48; display: inline-block; flex: none; width: 14px; height: 10px; border: 2px solid var(--mark); border-radius: 2px; background: color-mix(in srgb, var(--mark) 14%, transparent); vertical-align: -1px; }
+.circuit-severity-swatch { --mark: #64748b; display: inline-block; flex: none; width: 14px; height: 10px; border: 2px solid var(--mark); border-radius: 2px; background: color-mix(in srgb, var(--mark) 14%, transparent); vertical-align: -1px; }
 .circuit-severity-swatch[data-severity="critical"] { --mark: #e11d48; border-width: 3px; }
-.circuit-severity-swatch[data-severity="judge"] { --mark: #e11d48; border-style: dashed; background: transparent; }
+.circuit-severity-swatch[data-severity="judge"] { --mark: #64748b; border-style: dashed; background: transparent; }
 .circuit-severity-swatch[data-severity="reference"] { --mark: #94a3b8; border: 1.5px dashed var(--mark); background: transparent; }
 .circuit-severity-swatch[data-seen] { --mark: #16a34a; background: transparent; }
 /* When the row is full the legend gives way first, a whole entry at a time (an entry that no longer fits wraps under the
@@ -107,18 +118,18 @@
 .circuit-pdf-ai-key .circuit-severity-swatch { margin-right: 5px; }
 
 /* A severity badge: the level in words on its colour (white text, at least 4.5:1 on every level). */
-.circuit-severity { --severity: #e11d48; display: inline-flex; flex: none; align-items: center; gap: 3px; min-height: 22px; padding: 0 7px; border-radius: 4px; background: var(--severity); color: #fff;
+.circuit-severity { --severity: #64748b; display: inline-flex; flex: none; align-items: center; gap: 3px; min-height: 22px; padding: 0 7px; border-radius: 4px; background: var(--severity); color: #fff;
   font-size: 12px; font-weight: 700; line-height: 1; white-space: nowrap; }
 .circuit-severity[data-severity="critical"] { --severity: #e11d48; }
-.circuit-severity[data-severity="judge"] { --severity: #e11d48; }
+.circuit-severity[data-severity="judge"] { --severity: #64748b; }
 .circuit-severity[data-severity="reference"] { --severity: #64748b; }
 .circuit-severity > b { font-weight: 800; }
 /* A count of one level that filters the list by it (問題清單 of the review). */
-.circuit-severity-filter { --severity: #e11d48; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--severity) 55%, transparent);
+.circuit-severity-filter { --severity: #64748b; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--severity) 55%, transparent);
   border-radius: 6px; background: color-mix(in srgb, var(--severity) 10%, transparent); color: inherit; font-size: 13px; cursor: pointer; transition: background-color 150ms ease-out, border-color 150ms ease-out; }
 .circuit-severity-filter::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--severity); }
 .circuit-severity-filter[data-severity="critical"] { --severity: #e11d48; }
-.circuit-severity-filter[data-severity="judge"] { --severity: #e11d48; }
+.circuit-severity-filter[data-severity="judge"] { --severity: #64748b; }
 .circuit-severity-filter[data-severity="reference"] { --severity: #64748b; }
 .circuit-severity-filter:hover:not(:disabled) { background: color-mix(in srgb, var(--severity) 18%, transparent); }
 .circuit-severity-filter[aria-pressed="true"] { border-color: var(--severity); background: color-mix(in srgb, var(--severity) 24%, transparent); font-weight: 700; }
@@ -126,43 +137,46 @@
 .circuit-severity-filter:focus-visible { outline: 2px solid var(--severity); outline-offset: 2px; }
 .circuit-severity-filter > strong { font-variant-numeric: tabular-nums; }
 /* A finding row, a page chip and an item of the run summary carry their level as a coloured edge. */
-.circuit-pdf-ai-finding[data-severity] { border-left: 4px solid var(--edge, #e11d48); }
-.circuit-pdf-ai-finding[data-severity="critical"] { --edge: #e11d48; }
-.circuit-pdf-ai-finding[data-severity="judge"] { --edge: #e11d48; }
+.circuit-pdf-ai-finding[data-severity] { --edge: #64748b; border-left: 4px solid var(--edge); }
+.circuit-pdf-ai-finding[data-severity="judge"] { --edge: #64748b; }
 .circuit-pdf-ai-finding[data-severity="reference"] { --edge: #94a3b8; }
-.circuit-pdf-ai-batch-pages [data-severity] { box-shadow: inset 4px 0 0 var(--edge, #e11d48); }
+/* To be fixed: red. Judged 只是資訊: the green of its box. The frame on the row's crops takes the same colour, and the
+   grey of the boxes otherwise. */
+.circuit-pdf-ai-finding[data-fix] { --edge: #e11d48; --crop-edge: #e11d48; }
+.circuit-pdf-ai-finding[data-seen] { --edge: #16a34a; --crop-edge: #16a34a; }
+.circuit-pdf-ai-batch-pages [data-severity] { box-shadow: inset 4px 0 0 var(--edge, #64748b); }
 .circuit-pdf-ai-batch-pages [data-severity="critical"] { --edge: #e11d48; }
-.circuit-pdf-ai-batch-pages [data-severity="judge"] { --edge: #e11d48; }
-.circuit-pdf-ai-batch-pages button[data-severity] strong { color: color-mix(in srgb, var(--edge, #e11d48) 70%, hsl(var(--foreground))); font-weight: 700; }
-.circuit-pdf-ai-run-list [data-severity] > button { box-shadow: inset 4px 0 0 var(--edge, #e11d48); }
+.circuit-pdf-ai-batch-pages [data-severity="judge"] { --edge: #64748b; }
+.circuit-pdf-ai-batch-pages [data-fix] { --edge: #e11d48; }
+.circuit-pdf-ai-batch-pages button[data-severity] strong { color: color-mix(in srgb, var(--edge, #64748b) 70%, hsl(var(--foreground))); font-weight: 700; }
+.circuit-pdf-ai-run-list [data-severity] > button { box-shadow: inset 4px 0 0 var(--edge, #64748b); }
 .circuit-pdf-ai-run-list [data-severity="critical"] { --edge: #e11d48; }
-.circuit-pdf-ai-run-list [data-severity="judge"] { --edge: #e11d48; }
+.circuit-pdf-ai-run-list [data-severity="judge"] { --edge: #64748b; }
+.circuit-pdf-ai-run-list [data-fix] { --edge: #e11d48; }
 .circuit-pdf-ai-run-list [data-severity="failed"] { --edge: #b45309; }
 /* This page's result in words, on its level's colour. */
-.circuit-pdf-ai-results .circuit-pdf-ai-result-label[data-severity] { background: var(--edge, #e11d48); color: #fff; }
+.circuit-pdf-ai-results .circuit-pdf-ai-result-label[data-severity] { background: var(--edge, #64748b); color: #fff; }
 .circuit-pdf-ai-result-label[data-severity="critical"] { --edge: #e11d48; }
-.circuit-pdf-ai-result-label[data-severity="judge"] { --edge: #e11d48; }
+.circuit-pdf-ai-result-label[data-severity="judge"] { --edge: #64748b; }
+.circuit-pdf-ai-result-label[data-fix] { --edge: #e11d48; }
 /* 放大檢視's 跳到差異: each number on its level's colour. */
-.circuit-pdf-ai-zoom-findings button[data-severity][data-certainty] b { background: var(--edge, #e11d48); }
+.circuit-pdf-ai-zoom-findings button[data-severity][data-certainty] b { background: var(--edge, #64748b); }
 .circuit-pdf-ai-zoom-findings button[data-severity="critical"] { --edge: #e11d48; }
-.circuit-pdf-ai-zoom-findings button[data-severity="judge"] { --edge: #e11d48; }
+.circuit-pdf-ai-zoom-findings button[data-severity="judge"] { --edge: #64748b; }
 .circuit-pdf-ai-zoom-findings button[data-severity="reference"] { --edge: #64748b; }
+.circuit-pdf-ai-zoom-findings button[data-fix] { --edge: #e11d48; }
 
-/* The page overview under the drawing. Red is only a page with findings still to handle, each with its box on the
-   drawing; all three levels share the red. A page with nothing boxed where something could not be confirmed is amber,
-   never red (owner 2026-12-04: 「有問題有被框的頁面，才需要標紅色」). */
-.circuit-pdf-strip > [data-severity="critical"]:not([data-current]) { background: #e11d48; }
-.circuit-pdf-strip > [data-severity="check"]:not([data-current]) { background: #e11d48; }
-.circuit-pdf-strip > [data-severity="judge"]:not([data-current]) { background: #e11d48; }
+/* The page overview under the drawing (owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色
+   就好」). Red is only a page with something to fix: a finding that is 必須馬上修正, or one somebody judged 有問題
+   (data-fix). A page with only 必須檢查, 需要判斷 or 參考, and a page where something could not be confirmed, keep the
+   grey of the row. Green is a page compared with nothing listed at all. */
+.circuit-pdf-strip > [data-fix]:not([data-current]) { background: #e11d48; }
 /* Nothing to look at: green, on the page overview and on the pages of a run. */
 .circuit-pdf-strip > [data-ai="clear"]:not([data-current]), .circuit-pdf-strip > [data-ai="confirmed"]:not([data-current]) { box-shadow: none; background: #16a34a; }
-.circuit-pdf-ai-batch-pages [data-outcome="identical"], .circuit-pdf-ai-batch-pages [data-outcome="clean"], .circuit-pdf-ai-batch-pages [data-outcome="common"] { box-shadow: inset 4px 0 0 #16a34a; }
-.circuit-pdf-ai-batch-pages [data-outcome="identical"] strong, .circuit-pdf-ai-batch-pages [data-outcome="clean"] strong, .circuit-pdf-ai-batch-pages [data-outcome="common"] strong { color: #4ade80; }
+.circuit-pdf-ai-batch-pages [data-outcome="identical"], .circuit-pdf-ai-batch-pages [data-outcome="clean"] { box-shadow: inset 4px 0 0 #16a34a; }
+.circuit-pdf-ai-batch-pages [data-outcome="identical"] strong, .circuit-pdf-ai-batch-pages [data-outcome="clean"] strong { color: #4ade80; }
 .circuit-pdf-ai-batch-pages [data-outcome="failed"] { box-shadow: inset 4px 0 0 #e11d48; }
 .circuit-pdf-ai-batch-pages [data-outcome="failed"] strong { color: #fb7185; }
-.circuit-pdf-ai-batch-pages [data-outcome="unverified"] { box-shadow: inset 4px 0 0 hsl(var(--warning)); }
-.circuit-pdf-ai-batch-pages [data-outcome="unverified"] strong { color: hsl(var(--warning)); }
-.circuit-pdf-strip > [data-ai="unverified"]:not([data-severity]):not([data-current]) { background: hsl(var(--warning)); }
 
 /* The spot of a finding cut from both drawings, on the finding's own row: reference left, checked drawing right. */
 .circuit-finding-crops { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 2px; }
@@ -175,6 +189,6 @@
 .circuit-finding-crop:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
 .circuit-finding-crop-image { position: relative; display: block; width: 100%; }
 .circuit-finding-crop-image img { display: block; width: 100%; height: 100%; }
-.circuit-finding-crop-frame { position: absolute; border: 2px solid #e11d48; border-radius: 2px; box-shadow: 0 0 0 1px #ffffffcc; pointer-events: none; }
+.circuit-finding-crop-frame { position: absolute; border: 2px solid var(--crop-edge, #64748b); border-radius: 2px; box-shadow: 0 0 0 1px #ffffffcc; pointer-events: none; }
 .circuit-finding-crop-note { display: inline-flex; align-items: center; gap: 6px; padding: 8px; color: #475569; font-size: 12px; }
 .circuit-finding-crop-note svg { width: 14px; height: 14px; }

@@ -78,7 +78,7 @@ function AnnotatedPage({ source: { pdf, page }, side, report, onFinding, onZoom 
         if (!rect) return null;
         const look = circuitMarkLook(item, report);
         return <button key={item.id} type="button" className="circuit-pdf-ai-annotation-box"
-          data-certainty={item.certainty ?? "suspected"} data-severity={look.severity} data-confirmed={look.confirmed || undefined} aria-label={`${label} ${item.id}：${circuitFindingTitle(item.title)}`} title={`${look.words}：${circuitFindingTitle(item.title)}`}
+          data-certainty={item.certainty ?? "suspected"} data-severity={look.severity} data-confirmed={look.confirmed || undefined} data-fix={look.fix || undefined} aria-label={`${label} ${item.id}：${circuitFindingTitle(item.title)}`} title={`${look.words}：${circuitFindingTitle(item.title)}`}
           style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, minHeight: 0, ...circuitMarkTagStyle(tagOffsets?.get(item.id)) }}
           onClick={() => onFinding(item.id)}><span aria-hidden="true">{look.tag}</span></button>;
       })}

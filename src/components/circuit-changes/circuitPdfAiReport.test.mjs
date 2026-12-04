@@ -95,6 +95,42 @@ test("every page is described by what it turned out to be", () => {
   assert.equal(describe({ workingPage: 8, officialPage: 8, report: { ...alone, source: "ai" } }).outcome, "common");
 });
 
+test("only a page with something to fix is red: 必須馬上修正 standing, or a finding judged 有問題 (2026-12-04)", () => {
+  // Owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」.
+  const base = local(2, changed);
+  const pin = { id: "F9", title: "U1 第 1 腳接的地方不一樣", category: "connectivity", certainty: "suspected", decision: "pending" };
+  const page = findings => ({ workingPage: 2, officialPage: 2, report: { ...base, findings } });
+  const view = findings => { const { outcome, top, fix } = k.describeCircuitAiPage(page(findings)); return { outcome, top, fix }; };
+  const check = base.findings[0];
+  assert.equal(load("src/components/circuit-changes/circuitCheckRules.ts").circuitFindingSeverity(check, base), "check", "the fixture's finding is 必須檢查");
+  // A finding that must be fixed: red.
+  assert.deepEqual(view([check, pin]), { outcome: "different", top: "critical", fix: true });
+  // Only 必須檢查 still to judge: grey.
+  assert.deepEqual(view([check]), { outcome: "different", top: "check", fix: false });
+  assert.deepEqual(view([{ ...check, decision: "pending" }]), { outcome: "different", top: "check", fix: false });
+  // The same finding judged 有問題: red, whatever its level.
+  assert.deepEqual(view([{ ...check, decision: "confirmed" }]), { outcome: "different", top: "check", fix: true });
+  // Judged 只是資訊: nothing stands, so not red.
+  assert.equal(view([{ ...check, decision: "dismissed" }]).fix, false);
+  assert.equal(view([{ ...check, decision: "dismissed" }, { ...pin, decision: "dismissed" }]).fix, false);
+  // A 必須馬上修正 judged 只是資訊 no longer makes the page red; one judged 有問題 does.
+  assert.equal(view([check, { ...pin, decision: "dismissed" }]).fix, false);
+  assert.equal(view([check, { ...pin, decision: "confirmed" }]).fix, true);
+  // Only items for reference (outcome common): not red, also when one of them was marked 有問題.
+  const title = { kind: "changed", before: item("NVIDIA Corporation", 0.93, 0.935), after: item("PEGATRON Corp.", 0.93, 0.935) };
+  const alone = k.buildCircuitLocalReport({ official: side("official", 8), working: side("working", 8), userName: "RD", diff: { ...same, textChanges: [title] } });
+  const reference = { workingPage: 8, officialPage: 8, report: alone };
+  assert.equal(k.describeCircuitAiPage(reference).outcome, "common");
+  assert.equal(k.describeCircuitAiPage(reference).fix, false);
+  assert.ok(alone.findings.length > 0, "the reference fixture lists its item");
+  const marked = { ...alone, findings: alone.findings.map(finding => ({ ...finding, decision: "confirmed" })) };
+  assert.equal(k.describeCircuitAiPage({ ...reference, report: marked }).fix, false);
+  // Pages with no findings at all are never red either.
+  assert.equal(k.describeCircuitAiPage({ workingPage: 1, officialPage: 1, report: local(1, same) }).fix, false);
+  assert.equal(k.describeCircuitAiPage({ workingPage: 4, officialPage: 4 }).fix, false);
+  assert.equal(k.describeCircuitAiPage({ workingPage: 3, officialPage: 3, error: "AI 回應逾時" }).fix, false);
+});
+
 test("the report counts the pages, lists every difference with its judgement and names what was not compared", () => {
   const judged = local(2, changed);
   judged.findings[0] = { ...judged.findings[0], decision: "confirmed", reviewNote: "已核對", reviewedBy: "主管", reviewedAt: "2026-11-19T02:00:00.000Z" };
@@ -110,8 +146,12 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(summary["網站上的判定"], "待判定 1、有問題 1、只是資訊 0");
   assert.match(summary["AI 用量"], /輸入 5,000、輸出 400/);
   assert.equal(summary["這次比對提早停止"], "連續 3 頁比對失敗，已自動停止");
-  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.3（2026-12-04）/);
+  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.4（2026-12-04）/);
   assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 1"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 1"]]);
+  // Only page 2 (its 必須檢查 judged 有問題) is to be fixed, so only its result is filled red (2026-12-04); page 6 has the
+  // same level still to judge and is not.
+  assert.deepEqual(plain(data.pageFix), [false, true, false, false, false, false]);
+  assert.equal(data.pageFix.length, data.pageRows.length);
   // 各頁結果: what to do, and why a page failed in words with the system's own message kept.
   assert.deepEqual(plain(data.pageRows[1].slice(3, 8)), ["要逐項核對", 0, 1, 0, 0]);
   assert.match(data.pageRows[2][10], /AI 太久沒有回應。.*要不要處理：稍後再試。怎麼處理：.*（系統訊息：AI 回應逾時）/);
@@ -131,6 +171,8 @@ test("the report counts the pages, lists every difference with its judgement and
   // Every item is cropped (2026-12-02: 「截圖最多300項我覺得不行必須全部」), and 總覽 says so without a cap.
   assert.match(summary["怎麼看這份報告"], /每一項都附官方版本和自己畫的那一塊截圖（「參考（不是錯誤）」的項目也有）/);
   assert.doesNotMatch(summary["怎麼看這份報告"], /最多|300|網站查看/);
+  // Red is only 必須馬上修正 and what was judged 有問題 (2026-12-04); the crops say the same.
+  assert.match(summary["怎麼看這份報告"], /紅色是必須馬上修正；必須檢查和需要判斷是灰色。在網站上判定「有問題」的項目，截圖上的框也是紅色。/);
   assert.ok(data.ruleRows.some(row => row[1] === "C2 腳位接法"));
 });
 

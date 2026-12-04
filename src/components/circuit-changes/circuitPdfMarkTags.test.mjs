@@ -39,12 +39,20 @@ test("a mark shows what a person answered: ✓ for 有問題, 待 for 待判定 
   for (const [severity, symbol, finding, label] of levels) {
     const id = finding.id;
     // Nobody touched it: stored as 待判定 with no time, so no answer shows.
-    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: "" }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}`, words: label }, `${severity} untouched`);
-    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending" }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}`, words: label }, `${severity} untouched, older row`);
-    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: at }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}待`, words: `${label}，待判定` }, `${severity} 待判定 chosen`);
-    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "confirmed", reviewedAt: at }, report)), { severity, confirmed: true, seen: false, tag: `${symbol}${id}✓`, words: `${label}，已判定有問題` }, `${severity} 有問題`);
-    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "dismissed", reviewedAt: at }, report)), { severity, confirmed: false, seen: true, tag: id, words: "已看過，判定只是資訊" }, `${severity} 只是資訊`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: "" }, report)), { severity, confirmed: false, seen: false, fix: severity === "critical", tag: `${symbol}${id}`, words: label }, `${severity} untouched`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending" }, report)), { severity, confirmed: false, seen: false, fix: severity === "critical", tag: `${symbol}${id}`, words: label }, `${severity} untouched, older row`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: at }, report)), { severity, confirmed: false, seen: false, fix: severity === "critical", tag: `${symbol}${id}待`, words: `${label}，待判定` }, `${severity} 待判定 chosen`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "confirmed", reviewedAt: at }, report)), { severity, confirmed: true, seen: false, fix: true, tag: `${symbol}${id}✓`, words: `${label}，已判定有問題` }, `${severity} 有問題`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "dismissed", reviewedAt: at }, report)), { severity, confirmed: false, seen: true, fix: false, tag: id, words: "已看過，判定只是資訊" }, `${severity} 只是資訊`);
   }
+  // An item for reference is never to be fixed (2026-12-04): judged 有問題 its tag still ends ✓, but it stays grey.
+  const reference = { id: "F4", title: "參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5", category: "connectivity", certainty: "unclear" };
+  const confirmed = k.circuitMarkLook({ ...reference, decision: "confirmed", reviewedAt: at }, report);
+  assert.equal(confirmed.severity, "reference");
+  assert.equal(confirmed.confirmed, true);
+  assert.equal(confirmed.fix, false);
+  assert.equal(confirmed.tag, "F4✓");
+  assert.equal(k.circuitMarkLook({ ...reference, decision: "pending", reviewedAt: "" }, report).fix, false);
 });
 
 test("a mark at the top edge puts its tag beside the box; a lone mark keeps the usual place", () => {

@@ -66,6 +66,31 @@ test("a card of several lists each finding with its own answers, those already l
   assert.equal(looked.length, 1);
 });
 
+test("a card is red when any item is to be fixed and green only when every item was looked at (2026-12-04)", async () => {
+  const net = (id, extra = {}) => finding(id, { category: "net-name", priority: "medium", title: `字改了：QA_NET_${id.slice(1)} → QA_NET_${id.slice(1)}B`, ...extra });
+  const section = card => card.root.root.findAll(node => node.type === "section" && node.props.className === "circuit-finding-card")[0];
+  const items = card => Object.fromEntries(card.root.root.findAll(node => node.type === "li" && String(node.props.className).includes("circuit-finding-card-item"))
+    .map(node => [node.findAll(inner => inner.props.role === "group")[0].props["aria-label"].split(" ")[0], { fix: Boolean(node.props["data-fix"]), seen: Boolean(node.props["data-seen"]) }]));
+  // The first item dismissed, another judged 有問題: the card is red, not green.
+  const mixed = await render({ items: [item(net("F1", { decision: "dismissed", reviewedBy: "QA", reviewedAt: AT })), item(net("F2", { decision: "confirmed", reviewedBy: "QA", reviewedAt: AT }))] });
+  assert.equal(section(mixed).props["data-fix"], true);
+  assert.equal(section(mixed).props["data-seen"], undefined);
+  assert.deepEqual(items(mixed), { F1: { fix: false, seen: true }, F2: { fix: true, seen: false } });
+  // Only 必須檢查 untouched: grey (neither red nor green).
+  const grey = await render({ items: [item(net("F3"))] });
+  assert.equal(section(grey).props["data-fix"], undefined);
+  assert.equal(section(grey).props["data-seen"], undefined);
+  // 必須馬上修正 untouched is red; judged 只是資訊 it is green, not red.
+  assert.equal(section(await render({ items: [item(finding("F4"))] })).props["data-fix"], true);
+  const dismissed = section(await render({ items: [item(finding("F5", { decision: "dismissed", reviewedBy: "QA", reviewedAt: AT }))] }));
+  assert.equal(dismissed.props["data-fix"], undefined);
+  assert.equal(dismissed.props["data-seen"], true);
+  // Every item looked at: green.
+  const all = await render({ items: [item(net("F6", { decision: "dismissed", reviewedBy: "QA", reviewedAt: AT })), item(finding("F7", { decision: "dismissed", reviewedBy: "QA", reviewedAt: AT }))] });
+  assert.equal(section(all).props["data-seen"], true);
+  assert.equal(section(all).props["data-fix"], undefined);
+});
+
 test("a view-only account reads the judgement and cannot answer", async () => {
   const card = await render({ items: [item(finding("F1", { decision: "confirmed", reviewNote: "QA 要改", reviewedBy: "Alice", reviewedAt: AT }))], judging: null });
   assert.equal(card.group("F1").length, 0, "no answers to press");

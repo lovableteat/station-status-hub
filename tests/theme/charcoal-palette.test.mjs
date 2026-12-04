@@ -60,12 +60,17 @@ test("AI marks on the schematic keep their exact colours; the rest of 線路修�
   const marks = await readFile(new URL("../../src/components/circuit-changes/circuitPdfMarks.css", import.meta.url), "utf8");
   const kept = await postcss([charcoalPalette()]).process(marks, { from: "src/components/circuit-changes/circuitPdfMarks.css" });
   assert.equal(kept.css, marks);
-  // 2026-12-02: the marks take the colours of 線路比對檢查規範. Since the same evening every problem is one red, whatever
-  // its level (owner: 「為何那麼多顏色，沒問題就綠色有問題就紅色，簡單點」); a page with nothing to look at is green.
-  assert.match(marks, /\.circuit-pdf-ai-mark \{ --mark: #e11d48;/);
+  // 2026-12-02: the marks take the colours of 線路比對檢查規範. Since 2026-12-04 red is only what must be fixed (owner:
+  // 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」): 必須馬上修正 and whatever was judged 有問題 are red,
+  // every other level keeps the grey default; a page with nothing listed is green, one with only reference items is not.
+  assert.match(marks, /\.circuit-pdf-ai-mark \{ --mark: #64748b;/);
+  assert.doesNotMatch(marks, /\.circuit-pdf-ai-mark \{ --mark: #e11d48;/);
   assert.doesNotMatch(marks, /#c2410c|#9333ea/, "no orange or purple level colours are left");
-  assert.match(marks, /\[data-outcome="common"\] \{ box-shadow: inset 4px 0 0 #16a34a; \}/);
+  assert.match(marks, /\[data-outcome="identical"\], \.circuit-pdf-ai-batch-pages \[data-outcome="clean"\] \{ box-shadow: inset 4px 0 0 #16a34a; \}/);
+  assert.doesNotMatch(marks, /\[data-outcome="common"\][^{}]*\{[^}]*#16a34a/);
   assert.match(marks, /\.circuit-pdf-ai-mark\[data-severity="critical"\] \{ --mark: #e11d48;/);
+  assert.match(marks, /\.circuit-pdf-ai-mark\[data-fix\] \{ --mark: #e11d48;/);
+  assert.doesNotMatch(marks, /\[data-confirmed\]/, "a judged answer alone gives no colour; data-fix does");
   // Recoloured, the severity colours would become the site's own palette and no longer tell the levels apart.
   const recoloured = await postcss([charcoalPalette()]).process(marks, { from: "src/components/circuit-changes/circuitPdf.css" });
   assert.doesNotMatch(recoloured.css, /--mark: #e11d48;/);

@@ -269,6 +269,10 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), plain(k.CIRCUIT_DECISION_ORDER.map(decision => k.CIRCUIT_DECISION_LABELS[decision])), "the reviewer's words are the site's words in the same order");
   assert.deepEqual(Object.keys(k.CIRCUIT_DECISION_HINTS).sort(), ["confirmed", "dismissed", "pending"]);
   assert.match(k.CIRCUIT_DECISION_HINTS.dismissed, /綠色/);
+  // Since 2026-12-04 a finding judged 有問題 turns red on the drawing, whatever its level, except an item for reference.
+  assert.match(k.CIRCUIT_DECISION_HINTS.confirmed, /；選了以後圖上的框變成紅色（參考項目維持灰色）$/);
+  assert.doesNotMatch(k.renderCircuitCheckRulesMarkdown(), /保留原來的顏色/);
+  assert.match(k.renderCircuitCheckRulesMarkdown(), /判定「有問題」的項目.{0,20}變成紅色（參考項目除外）/);
   for (const hint of Object.values(k.CIRCUIT_DECISION_HINTS)) assert.doesNotMatch(hint, /確認要改|不是錯誤|待查/);
   const at = "2026-12-04T01:00:00.000Z";
   for (const [finding, answer] of [
@@ -287,7 +291,28 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
   assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
   for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
-  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.3（2026-12-04）");
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.4（2026-12-04）");
+});
+
+test("one rule says what is to be fixed (red): 必須馬上修正 not judged 只是資訊, or anything but reference judged 有問題 (2026-12-04)", () => {
+  const at = "2026-12-04T01:00:00.000Z";
+  const answers = {
+    untouched: { decision: "pending", reviewedAt: "" },
+    older: { decision: "pending" },
+    pending: { decision: "pending", reviewedAt: at },
+    confirmed: { decision: "confirmed", reviewedAt: at },
+    dismissed: { decision: "dismissed", reviewedAt: at },
+  };
+  const expected = {
+    critical: { untouched: true, older: true, pending: true, confirmed: true, dismissed: false },
+    check: { untouched: false, older: false, pending: false, confirmed: true, dismissed: false },
+    judge: { untouched: false, older: false, pending: false, confirmed: true, dismissed: false },
+    reference: { untouched: false, older: false, pending: false, confirmed: false, dismissed: false },
+  };
+  for (const level of k.CIRCUIT_SEVERITY_ORDER) for (const [name, finding] of Object.entries(answers)) {
+    assert.equal(k.circuitNeedsFix(level, finding), expected[level][name], `${level} × ${name}`);
+  }
+  assert.deepEqual(Object.keys(expected).sort(), [...k.CIRCUIT_SEVERITY_ORDER].sort(), "every level is in the table");
 });
 
 test("a failure says what happened, whether to act and how, from its kind or from the words of an older message", () => {
@@ -342,12 +367,78 @@ test("the drawing marks use the rulebook's exact colours", async () => {
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\]::before \{ border: 2px solid #16a34a;/);
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\] > span \{ background: #15803d; \}/);
   assert.match(css, /\.circuit-severity-swatch\[data-seen\] \{ --mark: #16a34a;/);
-  // The page overview (2026-12-04, owner: 「有問題有被框的頁面，才需要標紅色」): red only where findings stand; a page where
-  // something could not be confirmed and nothing is boxed is the warning colour, on the overview and among a run's pages.
-  for (const level of ["critical", "check", "judge"]) assert.match(css, new RegExp(`\\.circuit-pdf-strip > \\[data-severity="${level}"\\]:not\\(\\[data-current\\]\\) \\{ background: #e11d48; \\}`), level);
-  assert.match(css, /\.circuit-pdf-strip > \[data-ai="unverified"\]:not\(\[data-severity\]\):not\(\[data-current\]\) \{ background: hsl\(var\(--warning\)\); \}/);
-  assert.match(css, /\.circuit-pdf-ai-batch-pages \[data-outcome="unverified"\] \{ box-shadow: inset 4px 0 0 hsl\(var\(--warning\)\); \}/);
+  // Red is only what must be fixed (2026-12-04, owner: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」):
+  // 必須馬上修正 keeps the red, 必須檢查 and 需要判斷 take the grey of 參考.
+  assert.equal(k.CIRCUIT_SEVERITY.critical.colour, "#e11d48");
+  assert.equal(k.CIRCUIT_SEVERITY.critical.tint, "#ffe4ea");
+  for (const level of ["check", "judge", "reference"]) {
+    assert.equal(k.CIRCUIT_SEVERITY[level].colour, "#64748b", level);
+    assert.equal(k.CIRCUIT_SEVERITY[level].tint, "#f1f5f9", level);
+  }
+  for (const selector of ["circuit-pdf-ai-annotation-box", "circuit-finding-card", "circuit-finding-card-item", "circuit-severity-swatch", "circuit-severity", "circuit-severity-filter"]) {
+    assert.match(css, new RegExp(`\\.${selector} \\{ --[a-z-]+: #64748b;`), `${selector}: the default colour is grey`);
+    assert.match(css, new RegExp(`\\.${selector}\\[data-severity="judge"\\] \\{ --[a-z-]+: #64748b;`), `${selector}: 需要判斷 is grey`);
+  }
+  // A level badge, swatch, filter and a box on the drawing still name 必須馬上修正 in red by its level.
+  for (const selector of ["circuit-pdf-ai-mark", "circuit-pdf-ai-annotation-box", "circuit-severity-swatch", "circuit-severity", "circuit-severity-filter"]) {
+    assert.match(css, new RegExp(`\\.${selector}\\[data-severity="critical"\\] \\{ --[a-z-]+: #e11d48;`), `${selector}: 必須馬上修正 is red`);
+  }
+  // A card, a card item and a review row are red only through data-fix (a 必須馬上修正 judged 只是資訊 is green, not red).
+  for (const selector of ["circuit-finding-card", "circuit-finding-card-item", "circuit-pdf-ai-finding"]) {
+    assert.doesNotMatch(css, new RegExp(`\\.${selector}\\[data-severity="critical"\\][^{}]*\\{[^}]*#e11d48`), `${selector}: no red by level`);
+  }
+  // No level but 必須馬上修正 is given red anywhere in the file.
+  for (const level of ["check", "judge", "reference"]) assert.doesNotMatch(css, new RegExp(`\\[data-severity="${level}"\\][^{}]*\\{[^}]*#e11d48`), `${level} is never red`);
+  // Red is otherwise only given by data-fix (circuitNeedsFix); a judged 有問題 answer alone (data-confirmed) styles nothing,
+  // so an item for reference judged 有問題 stays grey.
+  assert.ok(!css.includes("[data-confirmed]"), "data-confirmed gives no colour");
+  const has = rule => assert.ok(css.includes(rule), rule);
+  has(".circuit-pdf-ai-mark[data-fix] { --mark: #e11d48; --tint: #e11d4814; }");
+  has(".circuit-pdf-ai-mark[data-fix]::before { border-style: solid; }");
+  has(".circuit-pdf-ai-annotation-box[data-fix] { --mark: #e11d48; --tint: #e11d4814; }");
+  has(".circuit-pdf-ai-annotation-box[data-fix]::before { border-style: solid; }");
+  has(".circuit-finding-card[data-fix] { --edge: #e11d48; }");
+  has(".circuit-finding-card-item[data-fix] { --item-edge: #e11d48; }");
+  has(".circuit-pdf-ai-finding[data-fix] { --edge: #e11d48; --crop-edge: #e11d48; }");
+  has(".circuit-pdf-ai-finding[data-seen] { --edge: #16a34a; --crop-edge: #16a34a; }");
+  has("border: 2px solid var(--crop-edge, #64748b);");
+  has(".circuit-pdf-ai-batch-pages [data-fix] { --edge: #e11d48; }");
+  has(".circuit-pdf-ai-run-list [data-fix] { --edge: #e11d48; }");
+  has(".circuit-pdf-ai-result-label[data-fix] { --edge: #e11d48; }");
+  has(".circuit-pdf-ai-zoom-findings button[data-fix] { --edge: #e11d48; }");
+  // The fix rule sets only the line style; the width stays the level's (必須馬上修正 3 px).
+  assert.ok(!/\[data-fix\]::before \{[^}]*border-width/.test(css), "data-fix does not change the width");
+  has('.circuit-pdf-ai-mark[data-severity="critical"]::before { border-width: 3px; }');
+  // Judged 只是資訊 wins over to-be-fixed on a card (green after red in the file).
+  assert.ok(css.indexOf(".circuit-finding-card[data-seen] {") > css.indexOf(".circuit-finding-card[data-fix] {"), "a card all looked at is green");
+  // The page overview: the only red rule is a page with something to fix (data-fix). No overview rule is keyed on a level
+  // or on a page that could not be confirmed; those keep the grey of the row. Green is a page with nothing listed.
+  assert.match(css, /\.circuit-pdf-strip > \[data-fix\]:not\(\[data-current\]\) \{ background: #e11d48; \}/);
+  const strip = css.match(/\.circuit-pdf-strip[^{}]*\{[^}]*\}/g) ?? [];
+  assert.deepEqual(strip.filter(rule => /#e11d48/.test(rule)), [".circuit-pdf-strip > [data-fix]:not([data-current]) { background: #e11d48; }"], "the only red overview rule is data-fix");
+  assert.ok(strip.length >= 2, "the overview rules were found");
+  for (const rule of strip) {
+    assert.doesNotMatch(rule.split("{")[0], /data-severity/, `no overview rule is keyed on a level: ${rule}`);
+    assert.doesNotMatch(rule.split("{")[0], /unverified/, `no overview rule is keyed on unverified: ${rule}`);
+  }
+  assert.match(css, /\.circuit-pdf-strip > \[data-ai="clear"\]:not\(\[data-current\]\), \.circuit-pdf-strip > \[data-ai="confirmed"\]:not\(\[data-current\]\) \{ box-shadow: none; background: #16a34a; \}/);
+  // Among the pages of a run, green is only identical and clean; a page with only reference items is not green any more.
+  assert.match(css, /\.circuit-pdf-ai-batch-pages \[data-outcome="identical"\], \.circuit-pdf-ai-batch-pages \[data-outcome="clean"\] \{ box-shadow: inset 4px 0 0 #16a34a; \}/);
+  assert.doesNotMatch(css, /\[data-outcome="common"\][^{}]*\{[^}]*#16a34a/, "a page with only reference items is not green");
   assert.doesNotMatch(css, /unverified"\][^{}]*\{[^}]*#e11d48/, "no rule paints a page that only could not be confirmed red");
+  assert.doesNotMatch(css, /unverified"\][^{}]*\{[^}]*--warning/, "nor in the warning colour");
+  // A failed page stays red among the pages of a run.
+  assert.match(css, /\.circuit-pdf-ai-batch-pages \[data-outcome="failed"\] \{ box-shadow: inset 4px 0 0 #e11d48; \}/);
+});
+
+test("the overview and the page status take no colour from a level or from unverified outside circuitPdfMarks.css", async () => {
+  const pdf = await readFile(new URL("./circuitPdf.css", import.meta.url), "utf8");
+  for (const rule of pdf.match(/\.circuit-pdf-strip > \[data-ai[^{}]*\{[^}]*\}/g) ?? []) {
+    assert.doesNotMatch(rule.split("{")[0], /"(diff|unverified|confirmed|clear|reference)"/, `circuitPdf.css colours the overview only for new and current: ${rule}`);
+  }
+  // The status chip is red only for a page with something to fix.
+  assert.match(pdf, /\.circuit-pdf-ai-status\[data-fix\] \{ color: #ff9a9e; \}/);
+  assert.doesNotMatch(pdf, /\.circuit-pdf-ai-status\[data-kind="(diff|unverified)"\]/);
 });
 
 test("the report explains every column, and the reviewer's columns are marked", () => {

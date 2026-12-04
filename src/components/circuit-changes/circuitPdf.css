@@ -408,9 +408,9 @@
 }
 .circuit-pdf-compare-bar .circuit-pdf-tool-group[data-group="files"] > button { width: auto; height: 32px; gap: 6px; padding-inline: 10px; }
 .circuit-pdf-ai-status { display: inline-flex; flex: none; align-items: center; gap: 6px; color: hsl(var(--muted-foreground)); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.circuit-pdf-ai-status[data-kind="diff"] { color: #ff9a9e; }
+.circuit-pdf-ai-status[data-fix] { color: #ff9a9e; }
 .circuit-pdf-ai-status[data-kind="confirmed"], .circuit-pdf-ai-status[data-kind="clear"] { color: hsl(var(--primary)); }
-.circuit-pdf-ai-status[data-kind="unverified"], .circuit-pdf-ai-status[data-kind="error"] { color: hsl(var(--warning)); }
+.circuit-pdf-ai-status[data-kind="error"] { color: hsl(var(--warning)); }
 .circuit-pdf-ai-status > button { height: 28px !important; padding-inline: 8px !important; }
 
 /* Each drawing's header: version picker, page, how the baseline page was found, swap. */
@@ -434,12 +434,8 @@ button.circuit-pdf-align { height: 28px; padding: 0 6px 0 8px; border: 1px solid
 button.circuit-pdf-align:hover { background: hsl(var(--warning) / .12); }
 button.circuit-pdf-align > svg { width: 14px; height: 14px; }
 
-/* The overview in AI 比對: red, AI found something still to judge; teal, judged with confirmed differences; hollow teal, nothing
-   found; orange outline, the baseline has no such page; grey, not compared yet. */
-.circuit-pdf-strip > [data-ai="diff"] { background: #e5484d; }
-.circuit-pdf-strip > [data-ai="confirmed"] { background: hsl(var(--primary) / .75); }
-.circuit-pdf-strip > [data-ai="clear"] { box-shadow: inset 0 0 0 1px hsl(var(--primary) / .7); background: hsl(var(--primary) / .14); }
-.circuit-pdf-strip > [data-ai="unverified"] { background: hsl(var(--warning)); }
+/* The overview in AI 比對 (colours in circuitPdfMarks.css): red, something to fix; green, nothing listed; orange outline,
+   the baseline has no such page; grey, everything else: not compared yet, only 檢查／判斷／參考, or could not be confirmed. */
 .circuit-pdf-strip > [data-ai="new"] { box-shadow: inset 0 0 0 1px hsl(var(--warning) / .85); background: transparent; }
 .circuit-pdf-strip > [data-ai][data-current] { background: hsl(var(--foreground)); box-shadow: 0 0 0 2px hsl(var(--card)); }
 

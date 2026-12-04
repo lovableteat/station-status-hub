@@ -9,7 +9,7 @@ import type { CircuitCropRect } from "./circuitPdf";
 import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 import {
   CIRCUIT_CHECK_RULES, CIRCUIT_CHECK_RULES_VERSION, CIRCUIT_DECISION_LABELS, CIRCUIT_PAGE_RESULTS, CIRCUIT_REPORT_COLUMNS, CIRCUIT_REPORT_PAGE_COLUMNS, CIRCUIT_REPORT_REFERENCE_COLUMNS, CIRCUIT_SEVERITY,
-  CIRCUIT_SEVERITY_ORDER, circuitFindingRule, circuitFindingSeverity, circuitFindingText, countCircuitSeverities, describeCircuitCheckRule, describeCircuitSeverityCounts,
+  CIRCUIT_SEVERITY_ORDER, circuitFindingRule, circuitFindingSeverity, circuitFindingText, circuitNeedsFix, countCircuitSeverities, describeCircuitCheckRule, describeCircuitSeverityCounts,
   emptyCircuitSeverityCounts, explainCircuitAiFailure, topCircuitSeverity, type CircuitSeverity, type CircuitSeverityCounts,
 } from "./circuitCheckRules";
 
@@ -36,6 +36,12 @@ export interface CircuitAiPageView {
   poor: boolean;
   /** What to do with the page next, in a few words. */
   action: string;
+  /**
+   * Something on the page is to be fixed (circuitNeedsFix): a finding still standing that is 必須馬上修正, or one, not an
+   * item for reference, that somebody judged 有問題.
+   * Only such a page is red (owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」).
+   */
+  fix: boolean;
 }
 
 const ACTIONS: Record<Exclude<CircuitSeverity, "reference">, string> = { critical: "要馬上改圖", check: "要逐項核對", judge: "要人工判斷" };
@@ -62,7 +68,7 @@ export const circuitReportMethod = (report: CircuitPdfAiReviewReport) => report.
 
 // A stored report never changes in place, so what it turned out to be is worked out once per report object.
 const views = new WeakMap<CircuitPdfAiReviewReport, CircuitAiPageView>();
-const plainView = (outcome: CircuitAiPageOutcome, label: string, method: string, action: string, counts = emptyCircuitSeverityCounts()): CircuitAiPageView => ({ outcome, label, method, counts, top: null, poor: false, action });
+const plainView = (outcome: CircuitAiPageOutcome, label: string, method: string, action: string, counts = emptyCircuitSeverityCounts()): CircuitAiPageView => ({ outcome, label, method, counts, top: null, poor: false, action, fix: false });
 
 /** What a page turned out to be, in the words of 線路比對檢查規範: on its chip, in 各頁結果 and in the report. */
 export function describeCircuitAiPage(page: CircuitAiReportPage): CircuitAiPageView {
@@ -92,7 +98,8 @@ function describeReport(report: CircuitPdfAiReviewReport): CircuitAiPageView {
   const unverifiedGraphics = hasUnverifiedCircuitGraphics(report);
   if (top) {
     const label = `${poor ? "讀不完整・" : ""}${describeCircuitSeverityCounts(counts)}${unverifiedGraphics ? report.local?.wiringUnread ? "（接線沒比到）" : "（圖形未能完整比對）" : ""}`;
-    return { outcome: "different", label, method, counts, top, poor, action: poor && top === "judge" ? "要人工核對這一頁的接線" : ACTIONS[top] };
+    const fix = findings.some(finding => circuitNeedsFix(circuitFindingSeverity(finding, report), finding));
+    return { outcome: "different", label, method, counts, top, poor, action: poor && top === "judge" ? "要人工核對這一頁的接線" : ACTIONS[top], fix };
   }
   const missing = Math.max(0, (report.local?.omitted ?? 0) - (report.additionalLocalFindings?.length ?? 0));
   if (missing) return plain("unverified", `舊報告有 ${missing} 項缺少明細，請重新比對`, method, "重新比對這一頁", counts);
@@ -126,6 +133,8 @@ export interface CircuitAiReportData {
   pageHeader: string[]; pageRows: Array<Array<string | number>>;
   /** The most serious level of each page row (null: none), for colouring 結果. */
   pageLevels: Array<CircuitSeverity | null>;
+  /** Per page: something on it is to be fixed, so its result is filled red whatever its top level. */
+  pageFix: boolean[];
   pageOutcomes: CircuitAiPageOutcome[];
   /** 問題清單: findings at 必須馬上修正, 必須檢查 and 需要判斷, most serious first; those judged 不是錯誤 last. */
   findingHeader: string[]; findingRows: Array<Array<string | number>>; findingItems: CircuitAiReportFindingItem[];
@@ -151,7 +160,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
   const pagesAt: Record<"critical" | "check" | "judge" | "failed" | "poor", number[]> = { critical: [], check: [], judge: [], failed: [], poor: [] };
   let readOnlyCount = 0, missingDetails = 0, failedOverEarlier = 0;
   const models = new Set<string>();
-  const pageRows: CircuitAiReportData["pageRows"] = [], pageLevels: CircuitAiReportData["pageLevels"] = [], pageOutcomes: CircuitAiPageOutcome[] = [];
+  const pageRows: CircuitAiReportData["pageRows"] = [], pageLevels: CircuitAiReportData["pageLevels"] = [], pageOutcomes: CircuitAiPageOutcome[] = [], pageFix: boolean[] = [];
   const items: Array<CircuitAiReportFindingItem & { index: number }> = [], referenceRows: CircuitAiReportData["referenceRows"] = [], referenceItems: CircuitAiReportFindingItem[] = [], markedPages: number[] = [];
   for (const page of [...pages].sort((left, right) => left.workingPage - right.workingPage)) {
     const view = describeCircuitAiPage(page), report = page.report;
@@ -169,7 +178,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     pageRows.push([page.workingPage, page.officialPage ?? "無", shownAs ? `${view.label}（${shownAs}）` : view.label, shownAs && failure ? `${view.action}；${failure.title}：${failure.action}` : view.action, view.counts.critical, view.counts.check, view.counts.judge, view.counts.reference,
       view.method, report?.summary ?? "", failureText, report ? taipei(report.createdAt) : "", report?.generatedBy ?? "",
       `${pairing.statusText}：${pairing.reasonText}`, pairing.official.title ?? "", pairing.official.printedPage ?? "", pairing.working.title ?? "", pairing.working.printedPage ?? ""].map(value => value ?? ""));
-    pageLevels.push(view.top); pageOutcomes.push(view.outcome);
+    pageLevels.push(view.top); pageOutcomes.push(view.outcome); pageFix.push(view.fix);
     if (!report) continue;
     models.add(report.modelLabel);
     totals.inputTokens += report.usage?.input ?? 0; totals.outputTokens += report.usage?.output ?? 0;
@@ -227,7 +236,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     ["比對方式", [...models].join("、") || "尚無結果"],
     ["AI 用量", totals.inputTokens + totals.outputTokens ? `輸入 ${totals.inputTokens.toLocaleString()}、輸出 ${totals.outputTokens.toLocaleString()} tokens（服務商回報的數字；相同的頁沒有送 AI）` : "沒有使用 AI，或服務商沒有回報用量"],
     ...(note ? [["這次比對提早停止", note] as [string, string]] : []),
-    ["怎麼看這份報告", `先看「問題清單」：紅色是必須馬上修正，橘色是必須檢查，紫色是需要判斷。每一項都附官方版本和自己畫的那一塊截圖（「參考（不是錯誤）」的項目也有），框起來的就是那一項；那一版沒有可以框的位置時，截圖欄會寫明。黃色欄位給主管覆檢填寫。每一欄的意思在「欄位說明」，每條規則怎麼查在「檢查規則」。`],
+    ["怎麼看這份報告", `先看「問題清單」：紅色是必須馬上修正；必須檢查和需要判斷是灰色。在網站上判定「有問題」的項目，截圖上的框也是紅色。每一項都附官方版本和自己畫的那一塊截圖（「參考（不是錯誤）」的項目也有），框起來的就是那一項；那一版沒有可以框的位置時，截圖欄會寫明。黃色欄位給主管覆檢填寫。每一欄的意思在「欄位說明」，每條規則怎麼查在「檢查規則」。`],
     ["限制", "程式比的是 PDF 上看得到的文字、線條與零件腳位；電氣連接仍需另行驗證。"],
   ];
   const columnRows: CircuitAiReportData["columnRows"] = [
@@ -241,7 +250,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     ...CIRCUIT_PAGE_RESULTS.map(([name, meaning]) => ["各頁結果", name, meaning, "", ""]),
   ];
   return { title: `線路圖比對報告：${workingName}`, summary,
-    pageHeader: CIRCUIT_REPORT_PAGE_COLUMNS.map(column => column.name), pageRows, pageLevels, pageOutcomes,
+    pageHeader: CIRCUIT_REPORT_PAGE_COLUMNS.map(column => column.name), pageRows, pageLevels, pageOutcomes, pageFix,
     findingHeader: CIRCUIT_REPORT_COLUMNS.map(column => column.name), findingRows, findingItems,
     referenceHeader: CIRCUIT_REPORT_REFERENCE_COLUMNS.map(column => column.name), referenceRows, referenceItems,
     columnRows, ruleRows, markedPages, totals };

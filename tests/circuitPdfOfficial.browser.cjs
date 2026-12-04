@@ -319,20 +319,40 @@ async function managerFits(page, label) {
     await aiDialog.waitFor({ state: 'hidden' });
     await panel(page).locator('.circuit-pdf-ai-status[data-kind="unverified"]').filter({hasText:'有地方沒辦法確認'}).waitFor();
     assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-ai'), 'unverified');
-    // 2026-12-04, owner: 「有問題有被框的頁面，才需要標紅色」. Red is a page with findings still standing; a page that could
-    // not be confirmed and has nothing boxed is the warning colour. Read on cells of each kind laid in the real overview.
+    // 2026-12-04, owner: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」. Red is only a page with
+    // something to fix (data-fix: 必須馬上修正 standing, or judged 有問題); a page with only 檢查／判斷／參考, one that could
+    // not be confirmed, and one not compared yet all keep the row's grey. Read on cells of each kind laid in the real overview.
+    assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-fix'), null, 'a page that only could not be confirmed is not to fix');
     const stripColours = await strip.evaluate(node => {
-      const paint = attributes => { const cell = document.createElement('span'); for (const [name, value] of Object.entries(attributes)) cell.setAttribute(name, value); node.append(cell); const colour = getComputedStyle(cell).backgroundColor; cell.remove(); return colour; };
+      // Each probe is a real overview cell (data-strip-page), so it takes the row's own grey when no colour rule applies.
+      const paint = attributes => { const cell = document.createElement('span'); cell.setAttribute('data-strip-page', '9999'); for (const [name, value] of Object.entries(attributes)) cell.setAttribute(name, value); node.append(cell); const colour = getComputedStyle(cell).backgroundColor; cell.remove(); return colour; };
       const probe = document.createElement('i'); probe.style.background = 'hsl(var(--warning))'; node.append(probe); const warning = getComputedStyle(probe).backgroundColor; probe.remove();
-      return { warning, unverified: paint({ 'data-ai': 'unverified' }), unverifiedWithFindings: paint({ 'data-ai': 'unverified', 'data-severity': 'check' }),
-        findings: paint({ 'data-ai': 'diff', 'data-severity': 'judge' }), clear: paint({ 'data-ai': 'clear' }) };
+      return { warning, none: paint({ 'data-ai': 'none' }), unverified: paint({ 'data-ai': 'unverified' }), unverifiedWithFindings: paint({ 'data-ai': 'unverified', 'data-severity': 'check' }),
+        check: paint({ 'data-ai': 'diff', 'data-severity': 'check' }), judge: paint({ 'data-ai': 'diff', 'data-severity': 'judge' }), critical: paint({ 'data-ai': 'diff', 'data-severity': 'critical' }),
+        reference: paint({ 'data-ai': 'reference' }), fix: paint({ 'data-ai': 'diff', 'data-severity': 'check', 'data-fix': 'true' }),
+        criticalFix: paint({ 'data-ai': 'diff', 'data-severity': 'critical', 'data-fix': 'true' }), clear: paint({ 'data-ai': 'clear' }), confirmed: paint({ 'data-ai': 'confirmed' }),
+        current: paint({ 'data-ai': 'diff', 'data-severity': 'critical', 'data-fix': 'true', 'data-current': 'true' }),
+        // A page the baseline has no match for: the warning colour as an outline, nothing filled.
+        unmatched: (() => { const cell = document.createElement('span'); cell.setAttribute('data-strip-page', '9999'); cell.setAttribute('data-ai', 'new'); node.append(cell); const style = getComputedStyle(cell), read = { background: style.backgroundColor, shadow: style.boxShadow }; cell.remove(); return read; })(),
+        warningOutline: (() => { const probe = document.createElement('i'); probe.style.color = 'hsl(var(--warning) / .85)'; node.append(probe); const colour = getComputedStyle(probe).color; probe.remove(); return colour; })() };
     });
-    assert.equal(stripColours.unverified, stripColours.warning, JSON.stringify(stripColours));
-    assert.notEqual(stripColours.warning, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
-    assert.equal(stripColours.unverifiedWithFindings, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
-    assert.equal(stripColours.findings, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
-    assert.equal(stripColours.clear, 'rgb(22, 163, 74)', JSON.stringify(stripColours));
-    assert.match(await strip.getAttribute('title') ?? '', /紅：圖上有框要處理，黃：沒有框、但有地方沒辦法確認，綠：沒有要處理的，橘框：基準版頁碼待確認/);
+    const colours = JSON.stringify(stripColours);
+    assert.notEqual(stripColours.none, 'rgba(0, 0, 0, 0)', `the probe takes the row's grey: ${colours}`);
+    assert.notEqual(stripColours.none, 'rgb(225, 29, 72)', colours);
+    assert.notEqual(stripColours.none, 'rgb(22, 163, 74)', colours);
+    assert.notEqual(stripColours.none, stripColours.warning, colours);
+    for (const kind of ['unverified', 'unverifiedWithFindings', 'check', 'judge', 'critical', 'reference']) assert.equal(stripColours[kind], stripColours.none, `${kind} keeps the row's grey: ${colours}`);
+    assert.equal(stripColours.fix, 'rgb(225, 29, 72)', colours);
+    assert.equal(stripColours.criticalFix, 'rgb(225, 29, 72)', colours);
+    assert.equal(stripColours.clear, 'rgb(22, 163, 74)', colours);
+    assert.equal(stripColours.confirmed, 'rgb(22, 163, 74)', colours);
+    assert.notEqual(stripColours.current, 'rgb(225, 29, 72)', `the page shown keeps its own marker colour: ${colours}`);
+    // The warning colour stays apart from the red; an unmatched page shows it as an inset outline on a transparent cell.
+    assert.notEqual(stripColours.warning, 'rgb(225, 29, 72)', colours);
+    assert.equal(stripColours.unmatched.background, 'rgba(0, 0, 0, 0)', colours);
+    assert.equal(stripColours.unmatched.shadow, `${stripColours.warningOutline} 0px 0px 0px 1px inset`, colours);
+    assert.doesNotMatch(stripColours.unmatched.shadow, /225, 29, 72/, colours);
+    assert.match(await strip.getAttribute('title') ?? '', /。紅色 0 頁（紅：有必須馬上修正的，或你判定「有問題」的；綠：兩版相同、沒有差異，或列出的項目你都判定「只是資訊」了；灰：其餘，只有要檢查、要判斷、參考或沒辦法確認的，以及還沒比對的；橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁$/);
     assert.match(await strip.getAttribute('aria-valuetext'), /有地方沒辦法確認/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
@@ -364,6 +384,13 @@ async function managerFits(page, label) {
     assert.ok(!(await panel(page).innerText()).includes('已判定，沒有要改的地方'));
     assert.match(await strip.getAttribute('aria-valuetext'), /檢查 208/);
     assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-severity'), 'check', 'the page overview takes the colour of the most serious level');
+    // Only 必須檢查 standing: not to fix, so the status and the marks are grey, not red (2026-12-04).
+    assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-fix'), null, 'only 必須檢查: the page is not red');
+    assert.equal(await remaining.getAttribute('data-fix'), null);
+    assert.notEqual(await remaining.evaluate(node => getComputedStyle(node).color), 'rgb(255, 154, 158)', 'the status of a page with only 必須檢查 is not red');
+    assert.match(await strip.getAttribute('title') ?? '', /。紅色 0 頁（紅：/);
+    assert.equal(await panel(page).locator('.circuit-pdf-ai-mark[data-fix], .circuit-pdf-ai-mark[data-confirmed]').count(), 0);
+    assert.equal(await panel(page).locator('[data-pane="active"] [data-mark-id="F41"]').evaluate(node => getComputedStyle(node, '::before').borderTopColor), 'rgb(100, 116, 139)', 'a 必須檢查 box is grey');
     assert.match(await remaining.innerText(), /40 項已看過/);
     assert.match(await panel(page).locator('.circuit-pdf-ai-legend').innerText(), /已看過/);
     for (const side of ['compare', 'active']) {

@@ -45,6 +45,157 @@ async function within(page, locator, what) {
   assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= view.width + 1 && box.y + box.height <= view.height + 1, `${what} inside the screen: ${JSON.stringify(box)}`);
   return box;
 }
+// Red is only what must be fixed (owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」).
+const RED = 'rgb(225, 29, 72)', GREY = 'rgb(100, 116, 139)', GREEN = 'rgb(22, 163, 74)';
+const outline = (page, id, pane = 'active') => mark(page, id, pane).evaluate(node => { const line = getComputedStyle(node, '::before'); return { colour: line.borderTopColor, style: line.borderTopStyle, width: node.hasAttribute('data-selected') || node.matches(':hover, :focus-within') ? 'selected' : parseFloat(line.borderTopWidth) < 2 ? 'thin' : line.borderTopWidth, tag: node.querySelector('span')?.textContent.trim() }; });
+// The card's coloured edge: the left border of the card beside the box, the top border of the bottom sheet the card becomes
+// at 1023 px and narrower (circuitPdf.css).
+const edge = page => card(page).evaluate(node => { const style = getComputedStyle(node); return matchMedia('(max-width: 1023px)').matches ? style.borderTopColor : style.borderLeftColor; });
+const strip = page => panel(page).locator('.circuit-pdf-strip');
+// An overview cell's colour, and the row's own grey read from a not-compared probe cell laid in the same overview.
+const cell = (page, n) => strip(page).evaluate((node, n) => {
+  const target = node.querySelector(`[data-strip-page="${n}"]`), probe = document.createElement('span'); probe.setAttribute('data-strip-page', '9999'); probe.setAttribute('data-ai', 'none'); node.append(probe);
+  const grey = getComputedStyle(probe).backgroundColor; probe.remove();
+  if (grey === 'rgba(0, 0, 0, 0)') throw Error('the probe cell took no colour');
+  return { colour: getComputedStyle(target).backgroundColor, grey, fix: target.hasAttribute('data-fix'), current: target.hasAttribute('data-current') };
+}, n);
+async function settles(read, expected, message) {
+  let last;
+  await eventually(async () => { last = await read(); return JSON.stringify(last) === JSON.stringify(expected); }, message, 10000).catch(() => { assert.deepEqual(last, expected, message); });
+}
+// Page 2 has nothing that must be fixed: F1 and F5 必須檢查, F2 需要判斷, F3 (必須檢查) and F4 (需要判斷) in one box, and F6 for
+// reference. Everything is grey on the drawing, the card and the overview until something is judged 有問題; 有問題 turns
+// the box, the card edge and the overview cell red, except on the reference item; 只是資訊 turns a box green; once nothing
+// stands the page is green. At desktop width the overview cells are read too; the phone layout has no page overview in
+// AI 比對, so there only the drawing and the bottom sheet are checked, and pages change with 上一頁／下一頁.
+async function judgeOnPageTwo(page, phone) {
+  const press = locator => phone ? locator.tap() : locator.click();
+  const goTo = async n => {
+    if (phone) {
+      await press(panel(page).getByRole('button', { name: n === 2 ? '下一頁' : '上一頁', exact: true }).filter({ visible: true }).first());
+      await eventually(async () => (await panel(page).locator('input[aria-label="目前頁碼"]').filter({ visible: true }).first().inputValue()) === String(n), `page ${n} is shown`);
+    } else {
+      // A click on a cell of the overview opens that page.
+      await press(strip(page).locator(`[data-strip-page="${n}"]`));
+      await page.waitForFunction(n => document.querySelector(`[data-strip-page="${n}"]`)?.hasAttribute('data-current'), n);
+    }
+    await rendered(page);
+  };
+  // What the page overview and the page status say: desktop only.
+  const overview = async check => { if (!phone) await check(); };
+  // Page 2's overview cell is read from page 1 (the page shown takes the marker colour).
+  const pageTwoCell = async (expected, message) => {
+    if (phone) return;
+    await goTo(1);
+    await settles(async () => { const read = await cell(page, 2); return { fix: read.fix, colour: read.colour === read.grey ? 'grey' : read.colour }; }, expected, message);
+    await goTo(2);
+  };
+  const open = async id => { const box = mark(page, id); await box.scrollIntoViewIfNeeded(); await press(box); await card(page).getByRole('group', { name: `${id} 判定` }).waitFor(); };
+  const answer = (id, words) => press(card(page).getByRole('group', { name: `${id} 判定` }).getByRole('button', { name: words, exact: true }));
+  const close = async () => { await press(card(page).getByRole('button', { name: /^關閉這一/ })); await card(page).waitFor({ state: 'hidden' }); };
+  const status = () => panel(page).locator('.circuit-pdf-ai-status').getAttribute('data-fix');
+  // The width of a box at rest. Mobile emulation keeps the tapped box in :hover, so on the phone only its colour, line and tag
+  // are compared.
+  const restingAs = expected => { const copy = { ...expected }; if (phone) delete copy.width; return copy; };
+  const resting = async id => restingAs(await outline(page, id));
+  // A box being pointed at or holding the keyboard is drawn 3 px; move both away to read its own width.
+  const rest = async () => {
+    if (!phone) await page.mouse.move(2, 2);
+    await eventually(() => page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); return !document.querySelector('.circuit-pdf-ai-mark:focus-within, .circuit-pdf-ai-mark:hover'); }), 'no box is pointed at or focused', 5000)
+      .catch(async error => { console.error(await page.evaluate(() => [document.activeElement?.outerHTML.slice(0, 200), [...document.querySelectorAll('.circuit-pdf-ai-mark:hover')].map(node => node.dataset.markId)])); throw error; });
+  };
+
+  await goTo(2);
+  await mark(page, 'F1').waitFor(); await rendered(page);
+  await overview(async () => { assert.equal((await cell(page, 2)).fix, false, 'page 2 has nothing to fix'); assert.equal(await status(), null); });
+  await settles(() => outline(page, 'F1'), { colour: GREY, style: 'solid', width: '2px', tag: 'F1' }, '必須檢查: a grey full line');
+  await settles(() => outline(page, 'F2'), { colour: GREY, style: 'dashed', width: '2px', tag: '?F2' }, '需要判斷: a grey dashed line');
+  await settles(() => outline(page, 'F3'), { colour: GREY, style: 'solid', width: '2px', tag: 'F3 等 2 項' }, 'a box of 必須檢查 and 需要判斷 nobody judged: grey, named by the more serious one');
+
+  // A reference box judged 有問題 stays grey, thin and dashed; its tag ends with ✓; the page is still not to fix.
+  const referenceToggle = panel(page).locator('.circuit-pdf-ai-reference-toggle').filter({ visible: true });
+  if (await referenceToggle.count()) {
+    if (await referenceToggle.getAttribute('aria-pressed') !== 'true') await press(referenceToggle);
+    await mark(page, 'F6').waitFor();
+    await settles(() => outline(page, 'F6'), { colour: GREY, style: 'dashed', width: 'thin', tag: 'F6' }, 'a reference box: grey, thin, dashed');
+    await open('F6'); await answer('F6', '有問題');
+    await eventually(async () => (await outline(page, 'F6')).tag === 'F6✓', 'the reference tag ends with ✓');
+    await settles(() => outline(page, 'F6'), { colour: GREY, style: 'dashed', width: 'selected', tag: 'F6✓' }, 'a reference item judged 有問題 stays grey and dashed');
+    assert.equal(await mark(page, 'F6').getAttribute('data-fix'), null);
+    await settles(() => edge(page), GREY, 'its card edge stays grey');
+    await close(); await rest();
+    await settles(() => resting('F6'), restingAs({ colour: GREY, style: 'dashed', width: 'thin', tag: 'F6✓' }), 'closed, the reference box judged 有問題 is still thin, grey and dashed');
+    await overview(async () => { assert.equal((await cell(page, 2)).fix, false, 'a reference item judged 有問題 does not make the page red'); assert.equal(await status(), null); });
+    await pageTwoCell({ fix: false, colour: 'grey' }, 'the overview cell stays grey after a reference item is judged 有問題');
+    await open('F6'); await answer('F6', '只是資訊');
+    await mark(page, 'F6').and(panel(page).locator('[data-seen]')).waitFor();
+    await close();
+  } else assert.ok(phone, 'the 參考框 switch is shown at desktop width');
+
+  // 必須檢查 judged 有問題: red, a full line, ✓; the card edge, the page status and the overview cell turn red.
+  await open('F1');
+  await settles(() => edge(page), GREY, 'the card of a 必須檢查 has a grey edge');
+  await answer('F1', '有問題');
+  await mark(page, 'F1').and(panel(page).locator('[data-fix]')).waitFor();
+  await settles(() => outline(page, 'F1'), { colour: RED, style: 'solid', width: 'selected', tag: 'F1✓' }, 'judged 有問題: red and a full line, the tag ends with ✓');
+  await settles(() => outline(page, 'F1', 'compare'), { colour: RED, style: 'solid', width: 'selected', tag: 'F1✓' }, 'red on the reference drawing too');
+  await settles(() => edge(page), RED, 'the card of a finding judged 有問題 has a red edge');
+  assert.equal(await card(page).getAttribute('data-fix'), 'true');
+  await overview(async () => {
+    await eventually(async () => (await cell(page, 2)).fix, 'the overview cell of page 2 is to fix');
+    assert.equal(await status(), 'true', 'the page status says there is something to fix');
+    assert.match(await strip(page).getAttribute('title'), /。紅色 2 頁（紅：/);
+  });
+  await close(); await rest();
+  await settles(() => resting('F1'), restingAs({ colour: RED, style: 'solid', width: '2px', tag: 'F1✓' }), 'closed: a 必須檢查 judged 有問題 keeps the 2 px of its level, red and solid');
+  await pageTwoCell({ fix: true, colour: RED }, 'the overview cell of page 2 is red after 有問題');
+  // Changed to 只是資訊: green; with only 檢查／判斷 standing the page is grey again.
+  await open('F1'); await answer('F1', '只是資訊');
+  await mark(page, 'F1').and(panel(page).locator('[data-seen]')).waitFor();
+  await settles(() => outline(page, 'F1'), { colour: GREEN, style: 'solid', width: 'selected', tag: 'F1' }, 'changed to 只是資訊: green');
+  await settles(() => edge(page), GREEN, 'the card turns green with it');
+  assert.equal(await mark(page, 'F1').getAttribute('data-fix'), null);
+  await close();
+  await overview(async () => { await eventually(async () => !(await cell(page, 2)).fix, 'page 2 is no longer to fix'); assert.equal(await status(), null); });
+  await pageTwoCell({ fix: false, colour: 'grey' }, 'with only 檢查／判斷 left the overview cell of page 2 is grey again');
+
+  // A box of several: 需要判斷 judged 有問題 makes the box red and names it; dismissing the other item keeps the card red.
+  await open('F3');
+  assert.equal(await card(page).locator('.circuit-finding-card-item').count(), 2);
+  await settles(() => edge(page), GREY, 'the card of a box of 必須檢查 and 需要判斷 is grey');
+  await answer('F4', '有問題');
+  await eventually(async () => (await outline(page, 'F3')).tag === '?F4✓ 等 2 項', 'the box is named by the item to be fixed');
+  await settles(() => outline(page, 'F3'), { colour: RED, style: 'solid', width: 'selected', tag: '?F4✓ 等 2 項' }, 'an untouched 必須檢查 and a 需要判斷 judged 有問題 in one box: red, named by the one judged');
+  await settles(() => edge(page), RED, 'the card of the box is red');
+  await answer('F3', '只是資訊');
+  await eventually(async () => (await card(page).locator('.circuit-finding-card-item[data-seen]').count()) === 1, 'F3 is looked at');
+  await settles(() => edge(page), RED, 'one item looked at, another still to fix: the card stays red, not green');
+  assert.equal(await card(page).getAttribute('data-seen'), null);
+  assert.equal(await card(page).getAttribute('data-fix'), 'true');
+  assert.deepEqual(await card(page).locator('.circuit-finding-card-item').evaluateAll(nodes => nodes.map(node => [node.querySelector('[role="group"]').getAttribute('aria-label').split(' ')[0], node.hasAttribute('data-fix'), node.hasAttribute('data-seen')]).sort()),
+    [['F3', false, true], ['F4', true, false]]);
+  await settles(() => outline(page, 'F3'), { colour: RED, style: 'solid', width: 'selected', tag: '?F4✓ 等 2 項' }, 'the box stays red while F4 is to fix');
+  await overview(async () => { assert.equal((await cell(page, 2)).fix, true, 'the page is to fix while F4 is'); });
+  await answer('F4', '只是資訊');
+  await mark(page, 'F3').and(panel(page).locator('[data-seen]')).waitFor();
+  await settles(() => edge(page), GREEN, 'every item looked at: the card is green');
+  await close();
+
+  // 需要判斷 judged 只是資訊.
+  await open('F2'); await answer('F2', '只是資訊');
+  await mark(page, 'F2').and(panel(page).locator('[data-seen]')).waitFor();
+  await close();
+  // The last finding standing, an untouched 必須檢查, judged 只是資訊 directly (no 有問題 first): its tag stays F5 and its box
+  // still turns green, with nothing else done.
+  await open('F5');
+  await settles(() => edge(page), GREY, 'an untouched 必須檢查 card is grey');
+  await answer('F5', '只是資訊');
+  await settles(() => outline(page, 'F5'), { colour: GREEN, style: 'solid', width: 'selected', tag: 'F5' }, 'the last untouched 必須檢查 judged 只是資訊 turns green at once');
+  await settles(() => outline(page, 'F5', 'compare'), { colour: GREEN, style: 'solid', width: 'selected', tag: 'F5' }, 'green on the reference drawing too');
+  await close();
+  await pageTwoCell({ fix: false, colour: GREEN }, 'nothing left standing on page 2: green');
+  await goTo(1);
+}
 // The saved review of the page as the storage mock holds it.
 const stored = page => page.evaluate(() => (window.__circuitAiReviews || []).map(row => ({ revision: row.revision, findings: row.report.findings.map(item => ({ id: item.id, decision: item.decision, note: item.reviewNote, by: item.reviewedBy, at: Boolean(item.reviewedAt) })) }))[0]);
 // Another person saves meanwhile: change the stored row and bump its revision, as a save from another tab would.
@@ -70,11 +221,27 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
     f(5, '參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5', { x: .22, y: .60, width: .06, height: .055 }, { priority: 'low', certainty: 'unclear' }),
     f(6, 'U9 第 1 腳接的地方不一樣', { x: .83, y: .76, width: .06, height: .055 }, { officialEvidence: long, workingEvidence: long }),
     f(7, 'U11 第 3 腳接的地方不一樣', { x: .68, y: .14, width: .06, height: .055 }),
+    // 需要判斷 (2026-12-04: grey and dashed, never red until somebody judges it 有問題).
+    f(8, '本頁未對到 R99，比對版第 6 頁有同名標示', { x: .40, y: .76, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
   ];
+  const checks = names => ['connectivity', 'net-name', 'label-name'].map(category => ({ category, state: names.includes(category) ? 'possible-issue' : 'no-visible-issue', note: 'QA' }));
   await saveCircuitPdfAiReview('series:qa', { version: 1, id: crypto.randomUUID(), key, officialVersionId: baselineId, workingVersionId: workingId, officialPage: 1, workingPage: 1,
     officialName: 'Reference.pdf', workingName: 'Own.pdf', createdAt: now, updatedAt: now, generatedBy: 'QA', modelLabel: '本機比對', summary: 'QA',
-    checks: ['connectivity', 'net-name', 'label-name'].map(category => ({ category, state: category === 'label-name' ? 'no-visible-issue' : 'possible-issue', note: 'QA' })), findings, source: 'local',
+    checks: checks(['connectivity', 'net-name', 'label-name']), findings, source: 'local',
     local: { identical: false, changed: 8, removed: 0, added: 0, moved: 0, graphic: 0, omitted: 0, common: 0, method: 14, fullPaint: 'different', graphicsComparable: true } }, 0);
+  // Page 2 has nothing that must be fixed: one 必須檢查 (F1) and one 需要判斷 (F2), so its overview cell is grey until one is judged 有問題.
+  await saveCircuitPdfAiReview('series:qa', { version: 1, id: crypto.randomUUID(), key: `v1:${baselineId}:${workingId}:2:2`, officialVersionId: baselineId, workingVersionId: workingId, officialPage: 2, workingPage: 2,
+    officialName: 'Reference.pdf', workingName: 'Own.pdf', createdAt: now, updatedAt: now, generatedBy: 'QA', modelLabel: '本機比對', summary: 'QA',
+    checks: checks(['connectivity', 'net-name', 'label-name']), source: 'local', findings: [
+      f(1, '字改了：QA_NET_2_00 → QA_NET_2_0O', { x: .16, y: .13, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
+      f(2, '本頁未對到 R98，比對版第 6 頁有同名標示', { x: .53, y: .45, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
+      // F3 and F4 share one place, so they are one box with a card of two.
+      f(3, '字改了：QA_NET_2_31 → QA_NET_2_3l', { x: .29, y: .60, width: .06, height: .055 }, { category: 'net-name', priority: 'medium' }),
+      f(4, '本頁未對到 R97，比對版第 6 頁有同名標示', { x: .295, y: .605, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
+      f(5, '字改了：QA_NET_2_14 → QA_NET_2_I4', { x: .75, y: .30, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
+      f(6, '參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C8、R6', { x: .10, y: .76, width: .06, height: .055 }, { priority: 'low', certainty: 'unclear' }),
+    ],
+    local: { identical: false, changed: 6, removed: 0, added: 0, moved: 0, graphic: 0, omitted: 0, common: 0, method: 14, fullPaint: 'different', graphicsComparable: true } }, 0);
 }, ids);
 
 (async () => {
@@ -129,6 +296,21 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       await seed(page, ids());
       await dialog(page).getByRole('tab', { name: /^AI 比對/ }).click();
       await marksShown(page, 5);
+      // 2026-12-04: 必須馬上修正 is red and thick with 「!」; 必須檢查 grey; 需要判斷 grey dashed with 「?」. Page 1 has findings
+      // that must be fixed, so its overview cell is to fix; page 2 has only 檢查／判斷 and is not.
+      await settles(() => outline(page, 'F1'), { colour: RED, style: 'solid', width: '3px', tag: '!F1' }, '必須馬上修正: red');
+      assert.equal(await mark(page, 'F1').evaluate(node => getComputedStyle(node, '::before').borderTopWidth), '3px', '必須馬上修正 is thicker');
+      await settles(() => outline(page, 'F2'), { colour: GREY, style: 'solid', width: '2px', tag: 'F2' }, '必須檢查: grey');
+      await settles(() => outline(page, 'F8'), { colour: GREY, style: 'dashed', width: '2px', tag: '?F8' }, '需要判斷: grey dashed');
+      assert.equal(await mark(page, 'F2').getAttribute('data-fix'), null);
+      assert.equal(await mark(page, 'F8').getAttribute('data-fix'), null);
+      assert.equal((await cell(page, 1)).fix, true, 'page 1 is to fix');
+      await settles(async () => { const read = await cell(page, 2); return { fix: read.fix, grey: read.colour === read.grey }; }, { fix: false, grey: true }, 'page 2 (only 檢查／判斷) keeps the grey of the row');
+      assert.notEqual((await cell(page, 2)).grey, RED);
+      assert.equal(await panel(page).locator('.circuit-pdf-ai-status').getAttribute('data-fix'), 'true');
+      assert.match(await strip(page).getAttribute('title'), /。紅色 1 頁（紅：有必須馬上修正的，或你判定「有問題」的；綠：兩版相同、沒有差異，或列出的項目你都判定「只是資訊」了；灰：其餘，只有要檢查、要判斷、參考或沒辦法確認的，以及還沒比對的；橘框：基準版頁碼待確認）。/);
+      assert.match(await panel(page).locator('.circuit-pdf-ai-legend').getAttribute('title'), /紅色的框是必須馬上修正的，或你判定有問題的（參考項目除外）；灰色的框是要檢查、要判斷或參考的。/);
+      ok('desktop: 必須馬上修正 red and thick with !, 必須檢查 grey, 需要判斷 grey dashed with ?; only page 1 (something to fix) is red in the overview');
 
       // One click on a box: the card, with the three answers and the note right there.
       await mark(page, 'F1').click(); await card(page).waitFor();
@@ -157,6 +339,8 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
 
       // 有問題: chosen, then written; 儲存備註 saves the words.
       await mark(page, 'F2').click(); await card(page).getByRole('group', { name: 'F2 判定' }).waitFor();
+      await settles(() => edge(page), GREY, 'the card of a 必須檢查 has a grey edge before anybody judged it');
+      assert.equal(await card(page).getAttribute('data-fix'), null);
       await card(page).getByRole('button', { name: '有問題', exact: true }).click();
       await eventually(async () => (await stored(page)).findings[1].decision === 'confirmed', 'F2 confirmed');
       assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'F2 判定備註', 'the note is ready to type into');
@@ -168,7 +352,9 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       await card(page).locator('.circuit-finding-judge-status[data-state="saved"]').waitFor();
       row = await stored(page); assert.deepEqual(row.findings[1], { id: 'F2', decision: 'confirmed', note: '線名打錯一碼，要改回 GP61', by: 'QA 目前使用者', at: true });
       assert.equal((await mark(page, 'F2').locator('span').innerText()).trim(), 'F2✓');
-      ok('desktop: 有問題 saves at once and puts the cursor in the note; 儲存備註 stores the words; the tag ends with ✓');
+      await settles(() => outline(page, 'F2'), { colour: RED, style: 'solid', width: 'selected', tag: 'F2✓' }, 'a 必須檢查 judged 有問題 is red and a full line');
+      await settles(() => edge(page), RED, 'its card edge turns red');
+      ok('desktop: 有問題 saves at once and puts the cursor in the note; 儲存備註 stores the words; the tag ends with ✓; the grey box and card edge turn red');
 
       // 待判定 + Ctrl+Enter, on a card with long evidence: the answers stay in reach.
       await mark(page, 'F6').click(); await card(page).getByRole('group', { name: 'F6 判定' }).waitFor();
@@ -269,6 +455,8 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       assert.equal(await review.getByLabel('F2 判定備註').inputValue(), '線名打錯一碼，要改回 GP61');
       await review.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click(); await review.waitFor({ state: 'hidden' });
       ok('desktop: 放大看兩版 opens the review at the item with the same three answers, the one chosen and the note');
+      await judgeOnPageTwo(page, false);
+      ok('desktop: a page with only 必須檢查／需要判斷 is grey (box, card edge, overview); a reference box judged 有問題 stays thin grey dashed with ✓ and the page grey; 有問題 turns a box, its card and the overview cell red; 只是資訊 green; a box of 檢查 + 判斷 judged 有問題 is red and named by it, and stays red with its other item looked at; the last untouched 必須檢查 judged 只是資訊 directly turns green; then the page is green');
     }
 
     // ---------- a view-only account ----------
@@ -320,6 +508,13 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       await card(page).getByRole('button', { name: /^關閉這一/ }).tap(); await card(page).waitFor({ state: 'hidden' });
       await first.and(panel(page).locator('[data-seen], [data-group]')).waitFor();
       ok('phone 390 (emulated): 只是資訊 is one tap; the sheet closes with its close button and the drawing shows the result');
+      await settles(() => outline(page, 'F2'), { colour: GREY, style: 'solid', width: '2px', tag: 'F2' }, 'phone: 必須檢查 grey');
+      await settles(() => outline(page, 'F8'), { colour: GREY, style: 'dashed', width: '2px', tag: '?F8' }, 'phone: 需要判斷 grey dashed');
+      await settles(() => outline(page, 'F7'), { colour: RED, style: 'solid', width: '3px', tag: '!F7' }, 'phone: 必須馬上修正 red');
+      await judgeOnPageTwo(page, true);
+      assert.equal(await strip(page).count(), 0, 'the phone shows no page overview (so its cells are checked at desktop width only)');
+      await mark(page, 'F6').waitFor(); await rendered(page);
+      ok('phone 390 (emulated): the same grey / red / green on the boxes, the box of several and the sheet edge, moving between pages with 上一頁／下一頁 (the phone has no page overview, so no overview cell is read there)');
       const second = mark(page, 'F6'); await second.scrollIntoViewIfNeeded(); await second.tap(); await card(page).waitFor();
       const openReview = card(page).getByRole('button', { name: '放大看兩版', exact: true }).first(); await openReview.scrollIntoViewIfNeeded();
       const openBox = await openReview.boundingBox(); assert.ok(openBox.height >= 44, '放大看兩版 is thumb-sized: ' + JSON.stringify(openBox));
