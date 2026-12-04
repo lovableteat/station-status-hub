@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/security/private-attachment-rollout.md`；程式參考基準：`044b81ecb6fa29082adcad438c3e8a043a287f6b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/security/private-attachment-rollout.md`；程式參考基準：`98becb548cb2807b336ea1356c652d917d908d57`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Private attachment compatibility preparation
 
