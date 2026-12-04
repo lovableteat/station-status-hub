@@ -8,9 +8,11 @@ import { isPdfFile, openCircuitPdf } from "./pdfRender";
 import { downloadCircuitPdf, loadCircuitPdfRegistry, saveCircuitPdfRegistry, uploadCircuitPdf } from "./pdfStorage";
 import { loadCircuitPdfOfficial, saveCircuitPdfOfficial, type CircuitPdfOfficial } from "./officialPdfStorage";
 import {
-  circuitAlignOffsets, invertCircuitAlignPins, matchCircuitPdfSheets, normalizeCircuitAlignPins,
+  circuitAlignOffsets, invertCircuitAlignPins, matchCircuitPdfSheets, normalizeCircuitAlignPins, pairIdenticalCircuitPdfSheets,
   resolveCircuitPagePairs, setCircuitAlignPin, type CircuitAlignPin, type CircuitAlignSource, type CircuitPdfSheetMatch,
 } from "./circuitPdfAlign";
+import { readCircuitSheetEvidence, writeCircuitSheetEvidence } from "./circuitPdfSheetCache";
+import { CIRCUIT_SHEET_CACHE_STAMP } from "./circuitPdfSheetCacheStamp";
 import { readCircuitPdfRawSheetIdentities } from "./circuitPdfSheetReader";
 import { applyCircuitPdfContentsTitles, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 import { circuitSheetClueRows, type CircuitPdfSheetClue } from "./circuitPdfSheetClues";
@@ -75,18 +77,41 @@ interface SheetAlignment {
   baseImages: CircuitPdfSheetImageEvidence[]; workImages: CircuitPdfSheetImageEvidence[];
 }
 const NO_PINS: CircuitAlignPin[] = [];
+// SHA-256 of the bytes each open PDF was read from. Two versions with the same digest are the same file: its sheets are
+// read once, and every sheet is its own counterpart (pairIdenticalCircuitPdfSheets).
+const contentDigests = new WeakMap<PDFDocumentProxy, string>();
+async function openWithDigest(bytes: ArrayBuffer) {
+  const [pdf, digest] = await Promise.all([openCircuitPdf(bytes), localPdfDigest(bytes).catch(() => "")]);
+  if (digest) contentDigests.set(pdf, digest);
+  return pdf;
+}
+const withArtwork = (raw: CircuitPdfSheetIdentity[], images: CircuitPdfSheetImageEvidence[]): SheetArtwork => ({ images, raw: raw.map((sheet, index) => {
+  const page = images[index];
+  const artwork = page?.page === index + 1 && page.state === "read" && page.images.length === 1 ? page.images[0].signature : undefined;
+  return artwork ? {...sheet, artwork} : sheet;
+}) });
 async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, signal: AbortSignal) {
-  const key = row.localOnly ? row.sha256 : row.path;
+  const digest = contentDigests.get(pdf);
+  const key = digest || (row.localOnly ? row.sha256 : row.path);
   const stored = key ? identityCache.get(key) : localIdentities.get(pdf);
   if (stored) return stored;
-  let complete = true;
-  const sheets = await readCircuitPdfRawSheetIdentities(pdf, signal, () => { complete = false; });
-  if (complete && !signal.aborted) {
+  const keep = (sheets: CircuitPdfSheetIdentity[]) => {
     if (key) {
       identityCache.set(key, sheets);
       while (identityCache.size > 12) identityCache.delete(identityCache.keys().next().value as string);
     } else localIdentities.set(pdf, sheets);
+  };
+  // What this build read from the same file before, on this computer: then the PDF is not read again (circuitPdfSheetCache).
+  const kept = digest ? await readCircuitSheetEvidence(digest, CIRCUIT_SHEET_CACHE_STAMP, pdf.numPages) : null;
+  signal.throwIfAborted();
+  if (kept) {
+    artworkCache.set(kept.sheets, withArtwork(kept.sheets, kept.images));
+    keep(kept.sheets);
+    return kept.sheets;
   }
+  let complete = true;
+  const sheets = await readCircuitPdfRawSheetIdentities(pdf, signal, () => { complete = false; });
+  if (complete && !signal.aborted) keep(sheets);
   return sheets;
 }
 async function sheetArtwork(pdf: PDFDocumentProxy, raw: CircuitPdfSheetIdentity[], signal: AbortSignal): Promise<SheetArtwork> {
@@ -101,16 +126,14 @@ async function sheetArtwork(pdf: PDFDocumentProxy, raw: CircuitPdfSheetIdentity[
     images = raw.map((_, index) => ({page: index + 1, state: "unavailable", images: []}));
   }
   signal.throwIfAborted();
-  const sheets = raw.map((sheet, index) => {
-    const page = images[index];
-    const artwork = page?.page === index + 1 && page.state === "read" && page.images.length === 1 ? page.images[0].signature : undefined;
-    return artwork ? {...sheet, artwork} : sheet;
-  });
-  const result = {raw: sheets, images};
+  const result = withArtwork(raw, images);
   // The raw-array key is shared only by immutable versions (path/fingerprint) or by the same open local PDF.
   // A temporary PDF.js decode failure must not permanently remove evidence for an otherwise readable sheet.
   if (images.every(page => page.state !== "unavailable" && page.images.every(image => image.kind === "mask" || image.sha256 !== null))) {
     artworkCache.set(raw, result);
+    // Kept only when whole (the write checks the words as well); a failure to keep it changes nothing here.
+    const digest = contentDigests.get(pdf);
+    if (digest) void writeCircuitSheetEvidence(digest, CIRCUIT_SHEET_CACHE_STAMP, { sheets: raw, images });
   }
   return result;
 }
@@ -331,11 +354,11 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
         if (row.localOnly) {
           const file = localFiles.get(row.id);
           if (!file) throw Object.assign(new Error("這份 PDF 超過雲端 50 MB 上限，只能從原檔開啟。請選擇同一個檔案。"), { localFile: true });
-          return openCircuitPdf(await file.arrayBuffer());
+          return openWithDigest(await file.arrayBuffer());
         }
         let bytes = downloaded.get(row.path);
         if (!bytes) { bytes = await downloadCircuitPdf(row.path); remember(row.path, bytes); }
-        return openCircuitPdf(bytes);
+        return openWithDigest(bytes);
       })();
       opened.current.set(row.id, promise);
       promise.catch(() => { if (opened.current.get(row.id) === promise) opened.current.delete(row.id); });
@@ -349,10 +372,15 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     if (!wanted.length) { setOpening(false); setOpenError(""); setLocalFileId(""); return; }
     let current = true;
     setOpening(true); setOpenError(""); setLocalFileId("");
-    Promise.allSettled(wanted.map(load)).then(results => {
+    // Each drawing is shown as soon as it is open: the checked drawing does not wait for the reference to download
+    // (2026-12-04: both were held until the slower of the two had arrived).
+    const loads = wanted.map(row => {
+      const promise = load(row);
+      promise.then(pdf => { if (current) setPdfs(previous => previous[row.id] === pdf ? previous : { ...previous, [row.id]: pdf }); }, () => {});
+      return promise;
+    });
+    Promise.allSettled(loads).then(results => {
       if (!current) return;
-      const entries = results.flatMap((result, index) => result.status === "fulfilled" ? [[wanted[index].id, result.value] as const] : []);
-      setPdfs(previous => ({ ...previous, ...Object.fromEntries(entries) }));
       const failedIndex = results.findIndex(result => result.status === "rejected");
       if (failedIndex === -1) return;
       const failure = (results[failedIndex] as PromiseRejectedResult).reason;
@@ -363,19 +391,25 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     return () => { current = false; };
   }, [open, active, compare, load, openRetry]);
 
-  // The comparison can start only after the content of these two immutable versions has been matched.
-  const aligning = Boolean(pairKey && activeProxy && compareProxy && !ready);
+  // The comparison can start only after the content of these two immutable versions has been matched. While one of the
+  // two is still opening the pair is not matched yet either (the other may already be on screen), which is not "unmatched".
+  const aligning = Boolean(pairKey && !ready && ((activeProxy && compareProxy) || opening));
   useEffect(() => {
     if (!open || !pairKey || !active || !compare || !activeProxy || !compareProxy) return;
     const controller = new AbortController(), { signal } = controller;
-    void Promise.all([identitiesOf(compare, compareProxy, signal), identitiesOf(active, activeProxy, signal)])
-      .then(async ([baseText, workText]) => {
+    // The same file on both sides (the official version and an own version uploaded from one PDF): read once, and every
+    // sheet is its own counterpart. Words alone leave its sparse sheets unmatched (pairIdenticalCircuitPdfSheets).
+    const digest = contentDigests.get(activeProxy);
+    const sameFile = Boolean(digest) && digest === contentDigests.get(compareProxy) && activeProxy.numPages === compareProxy.numPages;
+    const read = sameFile ? identitiesOf(active, activeProxy, signal).then(sheets => [sheets, sheets] as const)
+      : Promise.all([identitiesOf(compare, compareProxy, signal), identitiesOf(active, activeProxy, signal)]);
+    void read.then(async ([baseText, workText]) => {
         // Decode one document at a time so the native pixel buffers of both books do not compete for memory.
         const {raw: base, images: baseImages} = await sheetArtwork(compareProxy, baseText, signal);
         const {raw: work, images: workImages} = await sheetArtwork(activeProxy, workText, signal);
         signal.throwIfAborted();
         const byWork = matchCache.get(base) ?? new WeakMap<CircuitPdfSheetIdentity[], CircuitPdfSheetMatch[]>();
-        const matches = byWork.get(work) ?? matchCircuitPdfSheets(base, work);
+        const matches = byWork.get(work) ?? (sameFile ? pairIdenticalCircuitPdfSheets(work) : matchCircuitPdfSheets(base, work));
         if (!matches.some(match => match.readFailure)) {
           byWork.set(work, matches);
           matchCache.set(base, byWork);
@@ -468,7 +502,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     const bytes = await file.arrayBuffer();
     const localOnly = file.size > CIRCUIT_PDF_MAX_BYTES;
     const sha256 = localOnly ? await localPdfDigest(bytes) : undefined;
-    const pdf = await openCircuitPdf(bytes);
+    const pdf = await openWithDigest(bytes);
     const pages = pdf.numPages;
     if (pages > CIRCUIT_PDF_MAX_PAGES) { void pdf.destroy(); throw new Error(`PDF 共 ${pages} 頁，超過 ${CIRCUIT_PDF_MAX_PAGES} 頁上限。`); }
     const id = crypto.randomUUID(), at = now();
@@ -509,7 +543,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     const bytes = await file.arrayBuffer();
     if (target.sha256 && await localPdfDigest(bytes) !== target.sha256) throw new Error(`選擇的 PDF 內容與「${target.name}」原檔不同。請選原檔，或將修改過的圖紙新增為另一個版本。`);
     if (scopeRef.current !== captured) return;
-    const pdf = await openCircuitPdf(bytes);
+    const pdf = await openWithDigest(bytes);
     if (pdf.numPages !== target.pages || scopeRef.current !== captured) {
       void pdf.destroy();
       if (scopeRef.current === captured) throw new Error(`選擇的檔案頁數與「${target.name}」不同，請選擇同一個檔案。`);

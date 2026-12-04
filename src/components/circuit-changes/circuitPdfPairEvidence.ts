@@ -11,6 +11,8 @@ export interface PairSideView {
 }
 
 const reasons: Record<string, string> = {
+  "same-file": "兩邊是同一個 PDF 檔，每一頁對同一頁",
+  sequence: "這一頁的字與基準版同一位置的頁完全相同，前後的頁也都已配對",
   artwork: "主插圖多處線條與圖案吻合，兩版都只對應這一頁",
   "title-and-content": "圖名與圖內元件或訊號相符",
   "title-and-number": "圖名與圖上頁碼相符",

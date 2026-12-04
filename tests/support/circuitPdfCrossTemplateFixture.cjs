@@ -84,6 +84,13 @@ async function verifyCrossTemplate(page, panel, dialog, rendered, evidenceDir, g
     if (expected != null) assert.equal(await panel(page).getByLabel('基準版頁碼', { exact: true }).inputValue(), String(expected));
   };
   await go(1, 7); await go(2, 2); await go(3, 5);
+  // Where this person is reading is saved by itself about 2.4 s after the last page turn (1.5 s of rest, then the 0.9 s
+  // save delay). That save is not a pairing: it has to land before the writes are counted below, or it falls into the
+  // sampling check now and then (2026-12-04: 3 !== 2 once in six runs, the second width's check sits 2.4 s after the turn).
+  for (let seen = getRegistryWriteCount(), since = Date.now(); Date.now() - since < 2600;) {
+    await page.waitForTimeout(100);
+    if (getRegistryWriteCount() !== seen) { seen = getRegistryWriteCount(); since = Date.now(); }
+  }
   const aiButton = dialog(page).getByRole('button', { name: 'AI 比對新舊版', exact: true }).filter({ visible: true });
   const review = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'AI 比對新舊版', exact: true }) });
   const workbookChecks = [];

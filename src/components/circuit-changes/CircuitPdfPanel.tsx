@@ -170,11 +170,13 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const comparePageAt = (target: number) => pdfs.comparePageFor ? pdfs.comparePageFor(target) : compare && target + pdfs.compareOffset >= 1 && target + pdfs.compareOffset <= compare.pages ? target + pdfs.compareOffset : 0;
   const aiStrip = useMemo<AiStrip | null>(() => {
     if (mode !== "ai" || !active || !compare) return null;
+    const matching = Boolean(pdfs.alignment?.aligning);
     let compared = 0, unverified = 0;
     const levels: Record<CircuitSeverity, number> = { critical: 0, check: 0, judge: 0, reference: 0 };
     const cells = Array.from({ length: active.pages }, (_, index) => {
       const target = index + 1, basePage = comparePageAt(target), result = aiResults?.pages.get(target);
-      if (!basePage) return { state: "new" as const, words: "基準版頁碼待確認" };
+      // Not matched yet is not unmatched: while the two PDFs are still being opened and read, no page is 待確認.
+      if (!basePage) return matching ? { state: "none" as const, words: "正在配對基準版頁碼…" } : { state: "new" as const, words: "基準版頁碼待確認" };
       if (!result) return { state: "none" as const, words: `基準版第 ${basePage} 頁 · 還沒比對` };
       const status = drawingResult(result);
       compared++;
@@ -185,7 +187,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
     const pages = CIRCUIT_SEVERITY_ORDER.filter(level => levels[level]).map(level => `${CIRCUIT_SEVERITY[level].short} ${levels[level]} 頁`).join("、");
     return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}（紅：必須馬上修正，橘：必須檢查，紫：需要判斷，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the page match is summed up by alignmentKey
-  }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.compareOffset, aiResults?.pages]);
+  }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.alignment?.aligning, pdfs.compareOffset, aiResults?.pages]);
   const pageState = active ? circuitPdfPageState(registry, active.id, page) : "none";
   const changesHere = pageChanges.get(page) || [];
   const archived = registry.documents.filter(row => row.removedAt && row.id !== official?.id);
@@ -540,7 +542,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   const basePageField = mode === "ai" && compare ? <BasePageField value={pdfs.comparePage} pages={compare.pages} working={page} onCommit={target => { setFailure(""); (pdfs.setComparePage ?? ((value: number) => pdfs.setCompareOffset(value - page)))(target); }} /> : null;
   const alignment = pdfs.alignment;
   const alignNote = mode !== "ai" || !compare || !alignment ? null
-    : alignment.aligning ? <span className="circuit-pdf-align" data-kind="busy" role="status" title="正在核對兩份 PDF 的圖名、位號、訊號與主插圖"><CircuitSpinner />對齊中</span>
+    : alignment.aligning ? <span className="circuit-pdf-align" data-kind="busy" role="status" title={pdfs.comparePdf ? "正在核對兩份 PDF 的圖名、位號、訊號與主插圖" : "基準版 PDF 還在下載與開啟，開好後才開始配對頁面"}><CircuitSpinner />{pdfs.comparePdf ? "對齊中" : "開啟中"}</span>
     : alignment.source === "pin" ? <button type="button" className="circuit-pdf-align" data-kind="pin" aria-label="改回自動對齊" title="這一頁由你指定。點按可恢復自動配對" onClick={() => pdfs.clearComparePin?.()}>手動對齊<X aria-hidden="true" /></button>
     : alignment.match?.captionWarning ? <span className="circuit-pdf-align" data-kind="new" title={alignment.match.captionWarning}>已配對 · 圖名待核</span>
     : alignment.source === "auto" ? <span className="circuit-pdf-align" data-kind="auto" title={`比對版第 ${page} 頁配到基準版第 ${pdfs.comparePage} 頁，可展開「配對依據」查看原因`}>依內容對齊</span>
@@ -655,7 +657,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
             onAddInk={points => ink?.add(compare.id, pdfs.comparePage, points)} onRemoveInk={id => ink?.remove(compare.id, pdfs.comparePage, id)} onInkTarget={() => setInkPane("compare")}
             crops={crops.filter(crop => crop.documentId === compare.id && crop.page === pdfs.comparePage)} flash={flash && flash.documentId === compare.id && flash.page === pdfs.comparePage ? flash : null} selection={selection} cropMode={cropMode} onSelection={setSelection}
             stage={compareViewport} viewportRef={compareViewport} onScroll={linkedViews.onCompareScroll} onResize={() => linkedViews.afterResize("compare")} /> : <figure className="circuit-pdf-page circuit-pdf-unmatched" data-pane="compare">{compareHeader ? <figcaption className="circuit-pdf-pane-head">{compareHeader}</figcaption> : <figcaption>基準版 · 尚未對應頁面</figcaption>}<div role="status">
-            {alignment?.aligning ? <strong>正在依圖面內容配對頁面…</strong>
+            {alignment?.aligning ? <strong>{pdfs.comparePdf ? "正在依圖面內容配對頁面…" : "正在開啟基準版 PDF…"}</strong>
               : alignment?.conflict ? <><strong>基準版頁碼重複</strong><span>同一張基準版圖面已對應其他頁。請核對兩頁的頁碼，再繼續比對。</span></>
               : alignment?.match?.readFailure ? <><strong>有圖頁讀取失敗，配對待確認</strong><span>{alignment.match.readFailure}</span></>
               : alignment?.source === "unmatched" ? <><strong>這一頁需要確認對應頁碼</strong><span>比對版第 {page} 頁尚未配對。{alignment.match?.candidateDiagnostic ? `建議先核對基準版第 ${alignment.match.candidateDiagnostic.baselinePage} 頁。${alignment.match.candidateDiagnostic.reason}。` : "請核對圖面後輸入基準版頁碼。"}</span></>

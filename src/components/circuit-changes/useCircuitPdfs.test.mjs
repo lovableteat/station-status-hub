@@ -16,7 +16,7 @@ const json = value => JSON.parse(JSON.stringify(value));
 const wait = ms => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 
 /** The hook with an in-memory store standing in for the shared row and the PDF bucket. */
-async function mount({ stored = null, props: overrides = {}, store: shared, localPosition, pageTokens, openPdf } = {}) {
+async function mount({ stored = null, props: overrides = {}, store: shared, localPosition, pageTokens, openPdf, mocks: extra = {} } = {}) {
   const window = browser();
   if (localPosition) window.localStorage.setItem(`circuit-pdf-position:v1:${overrides.userId || "qa-A"}:board`, JSON.stringify(localPosition));
   const store = shared || { row: stored, saves: [], uploads: [], removed: [], failNext: null, files: new Map() };
@@ -28,7 +28,7 @@ async function mount({ stored = null, props: overrides = {}, store: shared, loca
       store.row = json(next); store.saves.push(json(next)); return next;
     },
     uploadCircuitPdf: async (_series, id, file) => { const path = `circuit-pdf/qa/${id}.pdf`; store.uploads.push(path); store.files.set(path, file); return path; },
-    downloadCircuitPdf: async path => { const file = store.files.get(path); if (!file) throw new Error("missing"); return file.arrayBuffer(); },
+    downloadCircuitPdf: async path => { await store.hold?.[path]; const file = store.files.get(path); if (!file) throw new Error("missing"); return file.arrayBuffer(); },
     removeCircuitPdfFile: async path => { store.removed.push(path); },
   };
   const render = {
@@ -49,7 +49,7 @@ async function mount({ stored = null, props: overrides = {}, store: shared, loca
       store.official = { documentId, document: json(document), revision: (store.official?.revision || 0) + 1, at: new Date().toISOString(), by: "qa-A", byName: "QA" }; return store.official;
     },
   };
-  const load = loader({ window, mocks: { "./pdfStorage": storage, "./pdfRender": render, "./officialPdfStorage": officialStorage, "pdfjs-dist": { OPS } }, globals: { File, Blob, TextDecoder, Error, localStorage: window.localStorage } });
+  const load = loader({ window, mocks: { "./pdfStorage": storage, "./pdfRender": render, "./officialPdfStorage": officialStorage, "pdfjs-dist": { OPS }, ...extra }, globals: { File, Blob, TextDecoder, Error, localStorage: window.localStorage } });
   const { useCircuitPdfs } = load("src/components/circuit-changes/useCircuitPdfs.ts");
   let latest, root, props = { open: true, seriesId: "board", canEdit: true, userId: "qa-A", userName: "QA", ...overrides };
   function Probe(value) { latest = useCircuitPdfs(value); return null; }
@@ -647,4 +647,86 @@ test("a subset cannot acquire another working sheet's electrical match when two 
     assert.equal(pending.candidateDiagnostic.baselinePage,1);
     assert.equal(accepted.page,2);
   } finally {await view.unmount();}
+});
+
+// 2026-12-04: a colleague opened one drawing as both the official version and the checked version. Its sparse sheets were
+// left 基準版頁碼待確認, both books were read in full before the reference appeared, and again on every opening.
+const pairStore = (work, base, files, more = {}) => ({ row: { version: 1, documents: [work, base], pages: {}, positions: {} }, saves: [], uploads: [], removed: [], files, ...more });
+// Sheets 2 and 5 carry nothing a drawing could be told by (a block diagram drawn as lines, a sheet named BLANK).
+const sparseBook = n => n === 2 || n === 5 ? ["PROJECT", "COPYRIGHT"] : [`REF_${n}`, `NET_${n}`, "PROJECT", "COPYRIGHT"];
+
+test("one PDF file as both the reference and the checked version pairs every sheet with itself and is read once", async () => {
+  const work = doc("own-copy", "2026-12-04", { pages: 6 }), base = doc("official-copy", "2026-12-03", { pages: 6 });
+  let reads = 0;
+  const pageTokens = (_count, n) => { reads++; return sparseBook(n); };
+  // The same bytes under two names: one file listed twice.
+  const same = await mount({ store: pairStore(work, base, new Map([[work.path, pdfFile("a.pdf", 6)], [base.path, pdfFile("b.pdf", 6)]])), pageTokens });
+  try {
+    await untilMatched(same);
+    assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => same.model.comparePageFor(n)), [1, 2, 3, 4, 5, 6], "sparse sheets included");
+    assert.ok([1, 2, 3, 4, 5, 6].every(n => same.model.matchFor(n).reason === "same-file" && same.model.matchFor(n).page === n));
+    assert.equal(reads, 6, "the file is read once, not once per side");
+  } finally { await same.unmount(); }
+  // Two different files with the very same words: nothing says the sparse sheets are the same drawings, and they stay open.
+  reads = 0;
+  const other = new File(["%PDF-1.4 pages=6 another export"], "c.pdf", { type: "application/pdf" });
+  const apart = await mount({ store: pairStore(work, base, new Map([[work.path, pdfFile("a.pdf", 6)], [base.path, other]])), pageTokens });
+  try {
+    await untilMatched(apart);
+    assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => apart.model.comparePageFor(n)), [1, 0, 3, 4, 0, 6]);
+    assert.ok([1, 3, 4, 6].every(n => apart.model.matchFor(n).reason !== "same-file"));
+    assert.equal(reads, 12);
+  } finally { await apart.unmount(); }
+});
+
+test("the checked drawing is on screen while the reference is still downloading, and the pair is not called unmatched meanwhile", async () => {
+  const work = doc("arrives-first", "2026-12-04", { pages: 3 }), base = doc("still-downloading", "2026-12-03", { pages: 3 });
+  let release;
+  const hold = { [base.path]: new Promise(resolve => { release = resolve; }) };
+  const files = new Map([[work.path, pdfFile("a.pdf", 3)], [base.path, new File(["%PDF-1.4 pages=3 reference"], "b.pdf", { type: "application/pdf" })]]);
+  const view = await mount({ store: pairStore(work, base, files, { hold }), pageTokens: (_count, n) => [`REF_${n}`, `NET_${n}`, "PROJECT"] });
+  try {
+    for (let i = 0; i < 80 && !view.model.activePdf; i++) await wait(10);
+    assert.equal(view.model.active.id, work.id);
+    assert.ok(view.model.activePdf, "shown as soon as its own file is open");
+    assert.equal(view.model.comparePdf, null);
+    assert.equal(view.model.opening, true);
+    assert.equal(view.model.alignment.aligning, true, "still being prepared: not 待指定頁碼");
+    assert.equal(view.model.comparePageFor(2), 0);
+    release();
+    await untilMatched(view);
+    assert.equal(view.model.opening, false);
+    assert.deepEqual([1, 2, 3].map(n => view.model.comparePageFor(n)), [1, 2, 3]);
+  } finally { release(); await view.unmount(); }
+});
+
+test("what was read from a drawing is kept on this computer: the next visit does not read the PDF again, another build does", async () => {
+  const work = doc("kept-work", "2026-12-04", { pages: 4 }), base = doc("kept-base", "2026-12-03", { pages: 4 });
+  const files = new Map([[work.path, pdfFile("a.pdf", 4)], [base.path, new File(["%PDF-1.4 pages=4 reference"], "b.pdf", { type: "application/pdf" })]]);
+  // Dense sheets (their pictures are not looked at), so everything about them is read and can be kept.
+  // (the stand-in page lays one entry per line: six signals per line keep all of them on the sheet)
+  const dense = n => [...Array.from({ length: 6 }, (_, row) => Array.from({ length: 6 }, (_, column) => `SIG${n}_R${row}C${column}`).join(" ")), `U${n}01`];
+  let reads = 0;
+  const pageTokens = (_count, n) => { reads++; return dense(n); };
+  const shelf = new Map();
+  const cache = {
+    readCircuitSheetEvidence: async (digest, stamp, pages) => { const row = shelf.get(digest); return row && stamp && row.stamp === stamp && row.sheets.length === pages ? structuredClone({ sheets: row.sheets, images: row.images }) : null; },
+    writeCircuitSheetEvidence: async (digest, stamp, evidence) => { if (stamp) shelf.set(digest, structuredClone({ stamp, ...evidence })); },
+  };
+  const visit = async stamp => {
+    // Every visit loads the page anew: only what the cache kept survives.
+    const view = await mount({ store: pairStore(work, base, files), pageTokens, mocks: { "./circuitPdfSheetCache": cache, "./circuitPdfSheetCacheStamp": { CIRCUIT_SHEET_CACHE_STAMP: stamp } } });
+    try { await untilMatched(view); return [1, 2, 3, 4].map(n => view.model.comparePageFor(n)); } finally { await view.unmount(); }
+  };
+  assert.deepEqual(await visit("/assets/CircuitChangesWorkspace-AAAA1111.js"), [1, 2, 3, 4]);
+  assert.equal(reads, 8, "the first visit reads both drawings");
+  assert.equal(shelf.size, 2, "one entry per file");
+  assert.ok([...shelf.values()].every(row => row.sheets.length === 4 && row.images.length === 4 && row.sheets.every(sheet => sheet.tokens.includes("U101") === (sheet === row.sheets[0]))));
+  assert.deepEqual(await visit("/assets/CircuitChangesWorkspace-AAAA1111.js"), [1, 2, 3, 4], "the same pairing from what was kept");
+  assert.equal(reads, 8, "nothing is read again");
+  assert.deepEqual(await visit("/assets/CircuitChangesWorkspace-BBBB2222.js"), [1, 2, 3, 4]);
+  assert.equal(reads, 16, "a build that may read differently reads the PDFs itself");
+  reads = 0;
+  assert.deepEqual(await visit(""), [1, 2, 3, 4]);
+  assert.equal(reads, 8, "with no stamp (development) nothing kept is used");
 });

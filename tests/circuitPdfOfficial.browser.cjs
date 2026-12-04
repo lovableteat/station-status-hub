@@ -243,12 +243,22 @@ async function managerFits(page, label) {
     await page.mouse.up();
     assert.ok(Number(scrubbed) > 250, 'Dragging the marker moves through the pages: ' + scrubbed);
     // 500 pages are ~1px each: hovering shows which page a click opens, and the click opens exactly that page.
-    await page.mouse.move(box.x + box.width * .2, box.y + box.height / 2);
+    // The tools beside the strip change with the page and squeeze it for a moment after the drag (649px, 658px, 649px
+    // measured): the label is read once the strip has stopped moving, so that the page it names is still the page under
+    // the pointer when the button goes down. Read while it moved, the click opened the page next to it and the wait below
+    // never ended (2026-12-04, two runs in a row).
+    await strip.evaluate(node => new Promise(resolve => {
+      let last = '', same = 0;
+      const look = () => { const rect = node.getBoundingClientRect(), now = rect.x + ':' + rect.width; same = now === last ? same + 1 : 0; last = now; if (same >= 12) resolve(); else requestAnimationFrame(look); };
+      look();
+    }));
+    const still = await strip.boundingBox();
+    await page.mouse.move(still.x + still.width * .2, still.y + still.height / 2);
     // The label follows the pointer on the next paint: read it once it shows the page under the pointer, never the one the
     // marker was just dragged to (read stale, the click below then waited for the wrong page; 2026-12-02).
     await page.waitForFunction(dragged => { const label = document.querySelector('[data-testid="circuit-pdf-panel"] .circuit-pdf-strip-label'); return Boolean(label) && !label.textContent.includes(`第 ${dragged} 頁`); }, scrubbed);
     const hovered = /第 (\d+) 頁/.exec(await strip.locator('.circuit-pdf-strip-label').innerText())[1];
-    await page.mouse.click(box.x + box.width * .2, box.y + box.height / 2);
+    await page.mouse.click(still.x + still.width * .2, still.y + still.height / 2);
     await page.waitForFunction(value => document.querySelector('input[aria-label="目前頁碼"]').value === value, hovered);
     await strip.focus(); await page.keyboard.press('ArrowRight');
     await page.waitForFunction(value => document.querySelector('input[aria-label="目前頁碼"]').value === String(Number(value) + 1), hovered);
@@ -256,11 +266,19 @@ async function managerFits(page, label) {
     await page.waitForFunction(() => document.querySelector('input[aria-label="目前頁碼"]').value === '1');
     // The same press held for a moment, as a hand does it, beside the comparison tools: they change with the page and
     // squeeze the strip, and the release must still open the page the button went down on (2026-12-04).
+    // Which page is under the pointer is read at the instant the button goes down, in the page itself: read a moment
+    // earlier from here, the tools could still be settling after the last page change and the strip a few pixels
+    // elsewhere (500 pages are about 1px each; the first press came out three pages off once, 2026-12-04).
+    await strip.evaluate(node => node.addEventListener('pointerdown', event => {
+      const cells = [...node.querySelectorAll('[data-strip-page]')];
+      window.__pressedStripPage = (cells.find(cell => event.clientX < cell.getBoundingClientRect().right) ?? cells.at(-1)).dataset.stripPage;
+    }, { capture: true }));
     for (const at of [.35, .8, .05, .999, .5]) {
       const now = await strip.boundingBox(), x = now.x + now.width * at;
-      const under = await strip.evaluate((node, x) => { for (const cell of node.querySelectorAll('[data-strip-page]')) if (x < cell.getBoundingClientRect().right) return cell.dataset.stripPage; return String(node.querySelectorAll('[data-strip-page]').length); }, x);
       await page.mouse.move(x, now.y + now.height / 2); await page.mouse.down(); await page.waitForTimeout(80); await page.mouse.up();
       await page.waitForTimeout(150);
+      const under = await page.evaluate(() => window.__pressedStripPage);
+      assert.ok(Math.abs(Number(under) - at * 500) <= 15, `the press at ${at} of the strip went down near page ${Math.round(at * 500)}: ${under}`);
       assert.equal(await page.locator('input[aria-label="目前頁碼"]').inputValue(), under, `a held press at ${at} of the strip opens the page under it`);
     }
     await strip.focus(); await page.keyboard.press('Home');

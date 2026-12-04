@@ -20,7 +20,7 @@ export interface CircuitComparePage {
   conflict?: boolean;
 }
 
-export type CircuitPdfSheetMatchReason = "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict" | "unreadable";
+export type CircuitPdfSheetMatchReason = "same-file" | "sequence" | "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict" | "unreadable";
 export interface CircuitPdfCandidateDiagnostic {
   baselinePage: number;
   reason: string;
@@ -150,6 +150,64 @@ export function alignCircuitPdfPages(base: readonly (readonly string[])[], work:
   if (!base.length || !work.length) return null;
   const mapped = matchCircuitPdfSheets(base.map(noSheetMetadata), work.map(noSheetMetadata)).map(pair => pair.page);
   return mapped.some(page => page !== null) ? mapped : null;
+}
+
+/**
+ * The same PDF file on both sides, byte for byte: every sheet is its own counterpart, whatever is or is not printed on it.
+ * matchCircuitPdfSheets has only the words of two drawings to go by, and a title with a page number is not a sheet identity
+ * there (between two different files such a sheet may be another drawing under a copied title block). Between a file and
+ * itself it cannot be, and there those sheets were left 基準版頁碼待確認 on a pair that was plainly the same (2026-12-04:
+ * 9 of 54 sheets of a real drawing compared with itself: block diagrams drawn as lines, a POWER SEQUENCE chart, sheets
+ * named BLANK). Between different files pairCircuitPdfSheetsInSequence now pairs such a sheet by its place when it reads
+ * the same; this covers what that cannot (a sheet with no words, a title block that disagrees with its own heading) and
+ * needs no reading of the second copy. The caller establishes that the files are the same; the words are only shown.
+ */
+export function pairIdenticalCircuitPdfSheets(sheets: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
+  return applyCircuitPdfContentsTitles(sheets).map((sheet, index) => ({ page: index + 1, reason: "same-file", title: sheet.title, titleSource: sheet.titleSource,
+    printedPage: sheet.printedPage, baselineTitle: sheet.title, baselineTitleSource: sheet.titleSource, baselinePrintedPage: sheet.printedPage }));
+}
+
+/**
+ * A sheet left without a reference page that reads word for word like the reference sheet at the same place in the
+ * sequence, between sheets that are already paired: a block diagram, a blank sheet, a notes sheet. Its title and sheet
+ * number alone are not a sheet identity (a title block is often copied, and matchCircuitPdfSheets keeps to that); its
+ * place between two paired neighbours, with the very same words on both sides, is. 2026-12-04: over 27 pairs of
+ * successive revisions of real drawings, the block diagram on page 2 was left 基準版頁碼待確認 in 26, with the same
+ * picture, title, sheet number and words in both revisions.
+ *
+ * The place is counted from the paired sheet before the run and from the one after it (or from the first and the last
+ * sheet of both drawings, never from those alone): both counts must give the same reference pages. A sheet the other
+ * rules hold back for a contradiction (`incompatible`: a title block that disagrees with its own heading, look-alike
+ * rail banks, …) stays for a person, and so does a sheet with no words.
+ */
+export function pairCircuitPdfSheetsInSequence(baseline: readonly CircuitPdfSheetIdentity[], working: readonly CircuitPdfSheetIdentity[],
+  matches: readonly CircuitPdfSheetMatch[], incompatible: (base: CircuitPdfSheetIdentity, work: CircuitPdfSheetIdentity) => boolean): CircuitPdfSheetMatch[] {
+  if (matches.length !== working.length || matches.some(match => match.readFailure)) return [...matches];
+  const claimed = new Set(matches.flatMap(match => match.page ?? []));
+  const words = (sheet: CircuitPdfSheetIdentity) => [...sheet.tokens].sort().join("\u0001");
+  const result = [...matches];
+  for (let start = 0; start < matches.length; start++) {
+    if (matches[start].page !== null) continue;
+    let end = start;
+    while (end + 1 < matches.length && matches[end + 1].page === null) end++;
+    const before = start - 1, after = end + 1;
+    const first = before >= 0 ? matches[before].page! + 1 : 1;
+    const last = after < matches.length ? matches[after].page! - 1 : baseline.length;
+    if ((before >= 0 || after < matches.length) && last - first === end - start) {
+      for (let index = start; index <= end; index++) {
+        const page = first + index - start, base = baseline[page - 1], work = working[index];
+        if (!base || claimed.has(page) || !work.tokens.length || work.tokens.length !== base.tokens.length) continue;
+        const title = circuitSheetTitleKey(work.title);
+        if (title !== circuitSheetTitleKey(base.title) || work.printedPage !== base.printedPage || (!title && work.printedPage === null)) continue;
+        if (words(work) !== words(base) || incompatible(base, work)) continue;
+        claimed.add(page);
+        result[index] = { page, reason: "sequence", title: matches[index].title, titleSource: matches[index].titleSource, printedPage: work.printedPage,
+          baselineTitle: base.title, baselineTitleSource: base.titleSource, baselinePrintedPage: base.printedPage };
+      }
+    }
+    start = end;
+  }
+  return result;
 }
 
 export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentity[], workInput: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
@@ -558,7 +616,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       baselinePrintedPage: verified ? baseline[i].printedPage : null };
   });
   const acceptedBySheet = new Map(working.map((sheet,j) => [sheet, matched[j].page === null ? undefined : baseline[matched[j].page!-1]] as const));
-  return matchCircuitArtwork(baseline, working, matched, (left, right) => {
+  const incompatible = (left: CircuitPdfSheetIdentity, right: CircuitPdfSheetIdentity) => {
     if (memory.conflictsWithArtwork(left, right)) return true;
     if (needsVoltageSenseProof(left, right)) return acceptedBySheet.get(right) !== left;
     // Similar or copied capacitor arrays can look identical on unrelated rails. The
@@ -574,7 +632,8 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
       circuitIdentifier(t) && !/^(?:NO_STUFF|NV_PN)$/.test(t));
     const l = new Set(identifiers(left)), r = identifiers(right);
     return l.size >= 2 && r.length >= 2 && r.every(t => !l.has(t));
-  });
+  };
+  return pairCircuitPdfSheetsInSequence(baseline, working, matchCircuitArtwork(baseline, working, matched, incompatible), incompatible);
 }
 
 /** Per working page (index page − 1): baseline page minus working page, or null for a sheet whose counterpart could not be verified. */

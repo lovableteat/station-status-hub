@@ -62,7 +62,7 @@ function loader({mocks={}, window=browser(), transform, globals={}}={}) {
     file = path.resolve(file);
     if(cache.has(file))return cache.get(file).exports;
     const module={exports:{}};cache.set(file,module);
-    let source=fs.readFileSync(file,'utf8').replaceAll('import.meta.env.DEV','false').replaceAll('import.meta.env.BASE_URL','"/"');
+    let source=fs.readFileSync(file,'utf8').replaceAll('import.meta.env.DEV','false').replaceAll('import.meta.env.BASE_URL','"/"').replaceAll('import.meta.url','"file:///render-harness.js"');
     if(transform)source=transform(source,file);
     const output=ts.transpileModule(source,{fileName:file.replace(/\.mjs$/,'.js'),compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
     const localRequire=spec=>{

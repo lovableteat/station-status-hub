@@ -257,3 +257,71 @@ test("a conflicting channel caption remains visible after independent circuit ne
   assert.equal(result.page,1);
   assert.match(result.captionWarning,/CH2.*CH1/);
 });
+
+test("one file compared with itself pairs every sheet with itself; its words alone leave the bare sheets open",()=>{
+  const {pairIdenticalCircuitPdfSheets}=load("src/components/circuit-changes/circuitPdfAlign.ts");
+  const {projectPairEvidence}=load("src/components/circuit-changes/circuitPdfPairEvidence.ts");
+  // A drawing, a block diagram drawn as lines, an empty sheet and a sheet with only its name: three have no body to go by.
+  const book=[drawing("UART SWITCH",1,["MUX_TX","U4401"],4),drawing("BLOCK DIAGRAM",2,[],4),drawing("",3,[],4),drawing("ANALOG IO BLOCK",4,[],4)];
+  const words=pure(matchCircuitPdfSheets(book,book).map(row=>row.page));
+  assert.equal(words[0],1);assert.deepEqual(words.slice(1),[null,null,null],"two different files with these words may hold different drawings");
+  const same=pairIdenticalCircuitPdfSheets(book);
+  assert.deepEqual(pure(same.map(row=>row.page)),[1,2,3,4]);
+  assert.ok(same.every(row=>row.reason==="same-file"&&!row.readFailure&&!row.candidateDiagnostic));
+  assert.deepEqual(pure(same.map(row=>[row.title,row.baselineTitle,row.printedPage,row.baselinePrintedPage])),
+    [["UART SWITCH","UART SWITCH",1,1],["BLOCK DIAGRAM","BLOCK DIAGRAM",2,2],["","",3,3],["ANALOG IO BLOCK","ANALOG IO BLOCK",4,4]]);
+  // A sheet whose words could not be read is still the same sheet of the same file.
+  assert.deepEqual(pure(pairIdenticalCircuitPdfSheets([{...book[0],textReadFailedPage:1},book[1]]).map(row=>row.page)),[1,2]);
+  const view=projectPairEvidence(2,2,same[1]);
+  assert.equal(view.statusText,"已配對");assert.equal(view.reasonCode,"same-file");
+  assert.equal(view.reasonText,"兩邊是同一個 PDF 檔，每一頁對同一頁");
+  assert.equal(view.official.title,"BLOCK DIAGRAM");assert.equal(view.working.printedPage,"2");
+});
+test("a sheet that reads like the reference sheet at its place, between paired sheets, is paired by that place",()=>{
+  const {pairCircuitPdfSheetsInSequence}=load("src/components/circuit-changes/circuitPdfAlign.ts");
+  const {projectPairEvidence}=load("src/components/circuit-changes/circuitPdfPairEvidence.ts");
+  const uart=drawing("UART SWITCH",1,["MUX_TX","U4401","UART_RX_3V3"],5),fan=drawing("FAN CONTROL",3,["FAN_PWM1","Q3301","FAN_TACH1"],5),power=drawing("POWER TREE",5,["P12V_AUX","U5501","PGOOD_3V3"],5);
+  // A block diagram as real drawings have it: beside the title block only the words of its own caption, no part and no net.
+  const diagram=(printed=2,extra=[])=>drawing("BLOCK DIAGRAM",printed,["BLOCK","DIAGRAM","NOTES",...extra],5);
+  const pages=(base,work)=>pure(matchCircuitPdfSheets(base,work).map(row=>[row.page,row.reason]));
+  const old=[uart,diagram(),fan,power];
+  assert.deepEqual(pages(old,[uart,diagram(),fan,power]),[[1,"title-and-number"],[2,"sequence"],[3,"title-and-number"],[4,"content"]]);
+  const row=matchCircuitPdfSheets(old,[uart,diagram(),fan,power])[1];
+  assert.deepEqual(pure([row.title,row.baselineTitle,row.printedPage,row.baselinePrintedPage,row.candidateDiagnostic??null]),["BLOCK DIAGRAM","BLOCK DIAGRAM",2,2,null]);
+  const view=projectPairEvidence(2,2,row);
+  assert.equal(view.statusText,"已配對");assert.equal(view.reasonCode,"sequence");
+  assert.equal(view.reasonText,"這一頁的字與基準版同一位置的頁完全相同，前後的頁也都已配對");
+  // The first and the last sheet of both drawings count from the paired sheet on their one side and the end on the other.
+  assert.deepEqual(pages([diagram(1),uart,fan],[diagram(1),uart,fan]).map(pair=>pair[0]),[1,2,3]);
+  assert.deepEqual(pages([uart,fan,diagram(3)],[uart,fan,diagram(3)]).map(pair=>pair[0]),[1,2,3]);
+  // One word more on the sheet: it is no longer the same reading, a person decides.
+  assert.deepEqual(pages(old,[uart,diagram(2,["REWORK"]),fan,power])[1],[null,"ambiguous"]);
+  // A sheet added in front of it: its place is no longer certain, and neither sheet is guessed.
+  const added=drawing("LED DRIVER",2,["LED_PWM7","U7701","LED_FAULT_N"],5);
+  assert.deepEqual(pages(old,[uart,added,diagram(3),fan,power]).map(pair=>pair[0]),[1,null,null,3,4]);
+  // Nothing paired around it (the 2026-11-30 rule): a title and a sheet number are not a sheet identity.
+  assert.deepEqual(pages([diagram()],[diagram()]).map(pair=>pair[0]),[null]);
+  assert.deepEqual(pages([diagram(1),diagram(2)],[diagram(1),diagram(2)]).map(pair=>pair[0]),[null,null]);
+  // No words at all beside the title block: nothing to read the same.
+  assert.deepEqual(pages([uart,drawing("BLOCK DIAGRAM",2,[],5),fan],[uart,drawing("BLOCK DIAGRAM",2,[],5),fan]).map(pair=>pair[0]),[1,null,3]);
+
+  // The rule on its own, with pairings as the other rules would hand them over.
+  const open=sheet=>({page:null,reason:"ambiguous",title:sheet.title,printedPage:sheet.printedPage,baselineTitle:"",baselinePrintedPage:null});
+  const paired=(page,sheet)=>({page,reason:"content",title:sheet.title,printedPage:sheet.printedPage,baselineTitle:sheet.title,baselinePrintedPage:sheet.printedPage});
+  const run=(base,work,matches,incompatible=()=>false)=>pure(pairCircuitPdfSheetsInSequence(base,work,matches,incompatible).map(match=>[match.page,match.reason]));
+  const book=[uart,diagram(),fan], given=[paired(1,uart),open(diagram()),paired(3,fan)];
+  assert.deepEqual(run(book,book,given),[[1,"content"],[2,"sequence"],[3,"content"]]);
+  assert.deepEqual(run(book,book,given,()=>true)[1],[null,"ambiguous"],"what the other rules hold back for a contradiction stays for a person");
+  assert.deepEqual(run(book,[uart,diagram(7),fan],[paired(1,uart),open(diagram(7)),paired(3,fan)])[1],[null,"ambiguous"],"another sheet number");
+  assert.deepEqual(run(book,[uart,drawing("CLOCK DIAGRAM",2,["BLOCK","DIAGRAM","NOTES"],5),fan],[paired(1,uart),open(diagram()),paired(3,fan)])[1],[null,"ambiguous"],"another title");
+  // The reference page at that place already belongs to another sheet of the checked drawing.
+  const moved=[uart,diagram(),fan,power];
+  assert.deepEqual(run([uart,diagram(),fan],moved,[paired(1,uart),open(diagram()),paired(3,fan),paired(2,power)])[1],[null,"ambiguous"]);
+  // A sheet whose words could not be read leaves every pairing as it was handed over.
+  const unread=[paired(1,uart),{...open(diagram()),readFailure:"第 2 頁"},paired(3,fan)];
+  assert.deepEqual(run(book,book,unread)[1],[null,"ambiguous"]);
+  // Two open sheets between the same neighbours are placed one by one; a longer or shorter run on the other side is not.
+  const two=[uart,diagram(2),drawing("BLOCK DIAGRAM",3,["BLOCK","DIAGRAM","INDEX"],5),power];
+  assert.deepEqual(run(two,two,[paired(1,uart),open(two[1]),open(two[2]),paired(4,power)]).map(pair=>pair[0]),[1,2,3,4]);
+  assert.deepEqual(run(two,[uart,two[1],power],[paired(1,uart),open(two[1]),paired(4,power)]).map(pair=>pair[0]),[1,null,4]);
+});
