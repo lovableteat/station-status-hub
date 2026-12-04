@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`public/comparison/README.md`；程式參考基準：`418536c7b05e5b0fb90aa0096faf5a7a5a986a51`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`public/comparison/README.md`；程式參考基準：`ae3424e802230edcdff43cfc9dcf5e60d9074f71`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Browser AutoCheck runtime
 
@@ -6,7 +6,7 @@
 
 The update adds Agile PLM BOM parsing (including approved substitutes and socketed `FOR J2` parts), power-converter/feedback voltage inference and its part library, I²C second-source checks and a simplified block diagram, plus rotated/cropped PDF normalization. The existing React workspace, required inputs, feedback, account storage and folder Datasheet workflows are retained. Power Tree shows the total number of converter-internal nets. The detailed and simplified I²C diagrams appear together with independent zoom and downloads. The page renders sanitized SVG and plain-text report notes. Downloaded HTML retains the standalone engine tools.
 
-Two explicit compatibility adapters run before `browser_bridge.py`. `browser_compat.py` preserves physical PDF dimensions when the source uses a non-default `/UserUnit` and gives the new unresolved/orphan BOM rows identities that survive BOM reordering; previous tracking keys are preserved. `power_tree_compat.py` adds previous-rail voltage evidence to removed boxes and fills missing source or diode details for older rail data. The engine formats voltages and groups candidates for both SVG and Excel. The bridge pins both I²C and power-library paths to bundled safe configuration, keeps recursive PDF discovery, and retains local PDF/Excel safety handling.
+Three explicit compatibility adapters run before `browser_bridge.py`. `browser_compat.py` preserves physical PDF dimensions when the source uses a non-default `/UserUnit` and gives the new unresolved/orphan BOM rows identities that survive BOM reordering; previous tracking keys are preserved. `power_tree_compat.py` adds previous-rail voltage evidence to removed boxes and fills missing source or diode details for older rail data. The engine formats voltages and groups candidates for both SVG and Excel. The bridge pins both I²C and power-library paths to bundled safe configuration, keeps recursive PDF discovery, and retains local PDF/Excel safety handling.
 
 In browser mode, `autocheck.worker.js` loads Pyodide 0.29.3 on the first command and handles the `classify`, `run`, `single`, `tracker`, `library` and `datasheet` protocols. The browser worker processes selected PDFs on this computer and removes its in-memory job directory afterwards. In server mode, running a comparison or extracting a candidate sends the selected PDFs to the configured host. The library, input panel and guide display the active processing location. Worker termination cancels execution. The worker validates relative paths, duplicates and file limits before initializing Python (1000 files, 64 MiB each, 128 MiB total). Rule/library YAML is limited to 2 MiB, uses `safe_load`, and rejects excessive nesting and circular aliases. Configuration cannot redirect the engine to arbitrary library/review/publication paths.
 
@@ -30,3 +30,11 @@ The 2026-11-04 web adapter adds the original single-board pipeline (three DAT in
 PDF.js CMaps, standard fonts and image decoders are emitted as local build assets and loaded on demand, including when opening older annotated PDFs. Their redistribution notices are included in `pdfjs-licenses/`.
 
 The 2026-12-03 result includes both tool wording and localized display wording, plus the selected Netlist folders in `source.json`. The runtime writes that file into the request's output folder. The browser retains the result with its backup and warns when the same version labels point to different known source folders.
+
+### 2026-12-04 兩版 DSN 比對
+
+兩版各放一份 DSN 可比較有屬性的圖上零件、位號增減與屬性變更。兩版都有 BOM 才比對用料，有原始電路圖 PDF 可為該版標註。若任一版只有 DSN，另一版也必須提供 DSN；只提供一或兩份 Netlist 仍會阻擋執行。完整線路檢查與單板檢查都需要 Netlist 三份。遠端伺服器需由管理者重新部署含新轉接層的版本。
+
+引擎合併時請重驗 `dsn_only.py`。它沿用 `parsers.dsn` 的字串表、位號與屬性標記，在前一候選位號到目前位號間尋找最近的有效屬性區塊，以計數前的型別位元組辨識放置物件（0x0d），排除圖框（0x41）。已用合成 OLE 頁面驗證這種排列。無屬性區塊的元件無法辨識，沒有線路連接資料。
+
+DSN 工作暫時替換 `pipeline.build_design`、`load_config`、`diff_designs`、`cap_check`、`drc`、`short_open`、`bom_checks`、`bom_consistency`、`NetGraph`、`netrules`、`domain_rows`、`power_tree`、`resolve_bom_tokens`、`input_issues`、`page_overview`、`checks.diff._diff_connectivity` 與 `parsers.dsn.read_part_props`（載入已辨識的放置元件屬性）。設定關閉 I²C 與控制訊號規則，離開工作即還原入口。屬性差異使用新增的 `DSN_PROP_CHANGED` 規則。輸出時限定 `xlsx_tracker.CAT_ZH/RULES`，調整 `pdf_report.build_pdf/SimpleDocTemplate/_RULES_ZH` 與 `cli.write_diagrams`。結果保留 `scope`、未檢查項目及兩個 `skipped` 狀態；PDF、Excel 和各結果分頁都標明範圍。

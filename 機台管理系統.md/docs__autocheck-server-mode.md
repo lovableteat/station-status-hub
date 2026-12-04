@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/autocheck-server-mode.md`；程式參考基準：`418536c7b05e5b0fb90aa0096faf5a7a5a986a51`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/autocheck-server-mode.md`；程式參考基準：`ae3424e802230edcdff43cfc9dcf5e60d9074f71`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # AutoCheck server mode
 
@@ -6,7 +6,8 @@ The 比對系統 page runs the AutoCheck engine in the browser (Pyodide worker) 
 
 ## One engine, two hosts
 
-- The server loads `public/comparison/engine` (verified against `manifest.json`), executes the same adapters (`browser_compat.py`, `power_tree_compat.py`, `browser_bridge.py`) in one namespace and calls `autocheck_dispatch(request_json, progress)` — exactly what `autocheck.worker.js` does in Pyodide. `server/autocheck_api/engine.py` mirrors the worker's `validateRequest` / `writeInputs` (path rules, 1000 files / 64 MiB / 128 MiB) and writes each request into a private temporary folder that is deleted afterwards.
+- The operator must redeploy the server with the 2026-12-04 adapter before DSN-only comparisons work in server mode. Updating the website updates the browser worker only.
+- The server loads `public/comparison/engine` (verified against `manifest.json`), executes the same adapters (`browser_compat.py`, `power_tree_compat.py`, `dsn_only.py`, `browser_bridge.py`) in one namespace and calls `autocheck_dispatch(request_json, progress)` — exactly what `autocheck.worker.js` does in Pyodide. `server/autocheck_api/engine.py` mirrors the worker's `validateRequest` / `writeInputs` (path rules, 1000 files / 64 MiB / 128 MiB) and writes each request into a private temporary folder that is deleted afterwards.
 - The page side is `RemoteRuntime` in `src/components/comparison/runtime.ts`: the same `request(type, payload, progress)` / `cancel()` surface as the worker wrapper, so `ComparisonWorkspace` and `ComparisonLibrary` are unchanged. `encodeRequest` turns `InputFile` buffers into multipart parts with `{path, part}` references; `decodeResult` restores the worker's `ArrayBuffer` artifacts from base64.
 - `src/components/comparison/engineSettings.ts` stores the choice per browser (`localStorage` key `comparison.engine.v1`); `VITE_AUTOCHECK_API` can preset a server for a build. `EngineSettingsControl.tsx` is the badge beside the tabs (「本機處理」 / 「伺服器處理 · host」) with the dialog that switches mode, tests the connection (`GET /api/autocheck/health`) and saves.
 - The busy hint and the notice after switching say where the files go, because server mode is the one case where engineering files leave the computer.

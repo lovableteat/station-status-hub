@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-30-chat-contact-grid.md`；程式參考基準：`418536c7b05e5b0fb90aa0096faf5a7a5a986a51`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-30-chat-contact-grid.md`；程式參考基準：`ae3424e802230edcdff43cfc9dcf5e60d9074f71`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Mobile Chat Contact Grid Implementation Plan
 
