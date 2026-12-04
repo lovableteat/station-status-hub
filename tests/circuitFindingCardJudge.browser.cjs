@@ -1,0 +1,342 @@
+// Judging an AI 比對 finding directly on its card, in the real workspace with isolated persistence: desktop 1440,
+// a view-only account, and phone 390 (Playwright mobile emulation with touch, not a real device).
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const { jsPDF } = require('jspdf');
+const { chromium } = createRequire(path.resolve(process.env.AUDIT_QA_DIR || '../qa-tools', 'package.json'))('playwright');
+const { createCircuitChangesServer } = require('./support/circuitChangesServer.cjs');
+const evidence = path.resolve(process.env.CIRCUIT_CARD_JUDGE_EVIDENCE_DIR || '../circuit-card-judge-evidence');
+const dialog = page => page.getByTestId('circuit-changes-dialog');
+const panel = page => page.getByTestId('circuit-pdf-panel');
+const card = page => panel(page).locator('.circuit-finding-card');
+const mark = (page, id, pane = 'active') => panel(page).locator(`[data-pane="${pane}"] .circuit-pdf-ai-mark[data-mark-ids~="${id}"]`);
+const reviewDialog = page => page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'AI 比對新舊版', exact: true }) });
+
+function sheet(label) {
+  const pdf = new jsPDF({ unit: 'pt', format: [1190, 842], orientation: 'landscape' });
+  for (let page = 1; page <= 2; page++) {
+    if (page > 1) pdf.addPage([1190, 842], 'landscape');
+    pdf.setFontSize(18); pdf.text(`QA SHEET ${page}`, 60, 50);
+    pdf.setFontSize(10);
+    for (let row = 0; row < 5; row++) for (let column = 0; column < 6; column++) {
+      const x = 90 + column * 180, y = 120 + row * 130;
+      pdf.rect(x, y, 70, 44); pdf.text(`U${page}${row}${column}`, x + 8, y + 18); pdf.line(x + 70, y + 22, x + 150, y + 22); pdf.text(`QA_NET_${page}_${row}${column}`, x + 74, y + 14);
+    }
+    pdf.text(label, 1000, 820);
+  }
+  return Buffer.from(pdf.output('arraybuffer'));
+}
+async function eventually(read, message, timeout = 30000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) { if (await read()) return; await new Promise(resolve => setTimeout(resolve, 100)); }
+  throw Error(message);
+}
+async function rendered(page) {
+  await page.waitForFunction(() => { const pages = [...document.querySelectorAll('.circuit-pdf-surface')]; return pages.length > 0 && pages.every(node => node.dataset.rendering === 'false'); }, null, { timeout: 120000 });
+}
+async function marksShown(page, count) {
+  await page.waitForFunction(minimum => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark').length >= minimum, count, { timeout: 120000 });
+  await rendered(page);
+}
+async function within(page, locator, what) {
+  const box = await locator.boundingBox(), view = page.viewportSize();
+  assert.ok(box && box.x >= -1 && box.y >= -1 && box.x + box.width <= view.width + 1 && box.y + box.height <= view.height + 1, `${what} inside the screen: ${JSON.stringify(box)}`);
+  return box;
+}
+// The saved review of the page as the storage mock holds it.
+const stored = page => page.evaluate(() => (window.__circuitAiReviews || []).map(row => ({ revision: row.revision, findings: row.report.findings.map(item => ({ id: item.id, decision: item.decision, note: item.reviewNote, by: item.reviewedBy, at: Boolean(item.reviewedAt) })) }))[0]);
+// Another person saves meanwhile: change the stored row and bump its revision, as a save from another tab would.
+const otherPersonSaves = (page, id, change) => page.evaluate(({ id, change }) => {
+  const row = window.__circuitAiReviews[0];
+  Object.assign(row.report.findings.find(item => item.id === id), change.reviewedBy ? { ...change, reviewedAt: new Date().toISOString() } : change);
+  row.revision++;
+}, { id, change });
+// One valid saved review, stored through the real saveCircuitPdfAiReview so it passes the same validation as a real one
+// (possible-issue checks have a finding of their category, no-visible-issue has none).
+const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
+  const { saveCircuitPdfAiReview } = await import('/src/components/circuit-changes/pdfAiReviewStorage.ts');
+  const now = new Date().toISOString(), key = `v1:${baselineId}:${workingId}:1:1`;
+  const f = (n, title, box, extra = {}) => ({ id: `F${n}`, title, category: 'connectivity', priority: 'high', certainty: 'suspected', location: '左上（橫 14%、直 23%）',
+    officialEvidence: `基準版：U${n} 第 2 腳和 U1.3 接在一起（線名 QA_NET_${n}）`, workingEvidence: `比對版：U${n} 第 2 腳和 U1.4 接在一起（線名 QA_NET_${n}B）`, suggestion: '打開兩版核對這支腳接到哪裡。',
+    officialBox: box, workingBox: box, decision: 'pending', reviewNote: '', reviewedAt: '', reviewedBy: '', ...extra });
+  const long = '這一段是很長的說明，用來確認卡片內容很長的時候，判定的三個按鈕和備註欄還是留在卡片下緣、不用捲動就按得到。'.repeat(6);
+  const findings = [
+    f(1, 'U5 第 2 腳接的地方不一樣', { x: .075, y: .14, width: .06, height: .055 }),
+    f(2, '字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA', { x: .29, y: .125, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
+    f(3, 'U7 第 4 腳接的地方不一樣', { x: .53, y: .45, width: .06, height: .055 }),
+    f(4, 'L3 有一端接的地方不一樣', { x: .535, y: .455, width: .06, height: .055 }),
+    f(5, '參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5', { x: .22, y: .60, width: .06, height: .055 }, { priority: 'low', certainty: 'unclear' }),
+    f(6, 'U9 第 1 腳接的地方不一樣', { x: .83, y: .76, width: .06, height: .055 }, { officialEvidence: long, workingEvidence: long }),
+    f(7, 'U11 第 3 腳接的地方不一樣', { x: .68, y: .14, width: .06, height: .055 }),
+  ];
+  await saveCircuitPdfAiReview('series:qa', { version: 1, id: crypto.randomUUID(), key, officialVersionId: baselineId, workingVersionId: workingId, officialPage: 1, workingPage: 1,
+    officialName: 'Reference.pdf', workingName: 'Own.pdf', createdAt: now, updatedAt: now, generatedBy: 'QA', modelLabel: '本機比對', summary: 'QA',
+    checks: ['connectivity', 'net-name', 'label-name'].map(category => ({ category, state: category === 'label-name' ? 'no-visible-issue' : 'possible-issue', note: 'QA' })), findings, source: 'local',
+    local: { identical: false, changed: 8, removed: 0, added: 0, moved: 0, graphic: 0, omitted: 0, common: 0, method: 14, fullPaint: 'different', graphicsComparable: true } }, 0);
+}, ids);
+
+(async () => {
+  fs.mkdirSync(evidence, { recursive: true });
+  const fixture = createCircuitChangesServer(), report = { result: 'running', checks: [] };
+  const ok = text => { report.checks.push(text); console.log('✓ ' + text); };
+  const at = '2026-12-04T00:00:00.000Z';
+  fixture.state.sets.set('qa-group-a', { id: 'qa-group-a', seriesId: 'series:qa', workspaceId: 'bom:qa-board:v2:qa0002', projectId: 'qa-project', title: 'QA', fromLabel: 'V1', toLabel: 'V2', createdAt: at, updatedAt: at, createdBy: '00000000-0000-4000-8000-000000000001' });
+  const materialMock = path.resolve('tests/support/materialWorkspaceMock.js');
+  const { createServer } = await import('vite');
+  let server, browser;
+  const contexts = [], errors = [];
+  try {
+    server = await createServer({ configFile: false, root: process.cwd(), logLevel: 'error', cacheDir: path.join(evidence, 'vite-cache'), resolve: { alias: [
+      { find: /^@\/(components\/auth\/UserContext|hooks\/usePermissions|components\/test-projects\/TestProjectProvider)$/, replacement: materialMock },
+      { find: '@/integrations/supabase/client', replacement: path.resolve('tests/support/circuitChangesSupabaseMock.js') },
+      { find: /^\.\/(materialBomStorage|useMaterialBomPresence|materialRequestAudit)$/, replacement: materialMock },
+      { find: '@', replacement: path.resolve('src') },
+    ] }, worker: { format: 'es' }, optimizeDeps: { entries: ['tests/support/circuitChangesFixture.jsx'], include: ['react/jsx-dev-runtime', 'exceljs', 'pdfjs-dist'] }, server: { host: '127.0.0.1', port: 0, watch: null, hmr: false, fs: { allow: [process.cwd(), evidence, fs.realpathSync('node_modules')] } }, plugins: [
+      { name: 'card-judge-storage', enforce: 'pre', resolveId(source, importer) { if (!importer?.replaceAll('\\', '/').includes('/circuit-changes/')) return; if (source === './storage') return path.resolve('tests/support/circuitChangesStorageMock.js'); if (source === './pdfStorage') return path.resolve('tests/support/circuitChangesPdfStorageMock.js'); if (source === './officialPdfStorage') return path.resolve('tests/support/circuitPdfOfficialMock.js'); } },
+      { name: 'card-judge-http', configureServer(vite) { vite.middlewares.use(fixture.middleware); vite.middlewares.use((req, res, next) => { if (req.url?.split('?')[0] !== '/') return next(); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html lang="zh-Hant"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/tests/support/circuitChangesFixture.jsx"></script></html>'); }); } },
+    ] });
+    await server.listen();
+    const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
+    browser = await chromium.launch({ channel: process.env.CI ? 'chromium' : 'chrome' });
+    const registry = () => fixture.state.pdfRegistries.get('series:qa');
+    const ids = () => { const documents = registry().documents; return { baselineId: documents.find(row => row.name === 'Reference.pdf').id, workingId: documents.find(row => row.name === 'Own.pdf').id }; };
+    const open = async (width, height, account, label) => {
+      const phone = width < 1024;
+      const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce', locale: 'zh-TW', ...(phone ? { hasTouch: true, isMobile: true } : {}) }); contexts.push(context);
+      await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+      const page = await context.newPage(); page.on('pageerror', error => errors.push(`${label}: ${error.message}`)); page.setDefaultTimeout(60000);
+      await page.goto(`${origin}/?qaMainRows&qaPages&qaUser=${account}`, { timeout: 180000 }); await page.getByTestId('material-table-card').waitFor();
+      if (phone) { await page.getByRole('button', { name: '排序與工具', exact: true }).tap(); await page.getByTestId('material-mobile-tools').waitFor(); }
+      await page.getByTestId('material-circuit-changes').filter({ visible: true }).click(); await dialog(page).waitFor();
+      return page;
+    };
+
+    // ---------- desktop 1440 ----------
+    {
+      const page = await open(1440, 884, 'A', 'desktop');
+      await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click(); await panel(page).waitFor();
+      const upload = (name, label) => ({ name, mimeType: 'application/pdf', buffer: sheet(label) });
+      await panel(page).locator('input[aria-label="選擇原理圖 PDF"]').setInputFiles(upload('Reference.pdf', 'REFERENCE')); await rendered(page);
+      await dialog(page).getByRole('tab', { name: /^官方版本/ }).click();
+      await dialog(page).getByRole('button', { name: '設為官方版本：Reference.pdf', exact: true }).click();
+      await dialog(page).getByRole('button', { name: '確定更換', exact: true }).click();
+      await eventually(() => fixture.state.pdfOfficials.get('series:qa')?.documentId === registry().documents[0].id, 'Reference.pdf becomes the official version');
+      await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click(); await rendered(page);
+      await panel(page).locator('input[aria-label="選擇原理圖 PDF"]').setInputFiles(upload('Own.pdf', 'OWN'));
+      await eventually(() => registry().documents.length === 2, 'Own.pdf is listed'); await rendered(page);
+      await seed(page, ids());
+      await dialog(page).getByRole('tab', { name: /^AI 比對/ }).click();
+      await marksShown(page, 5);
+
+      // One click on a box: the card, with the three answers and the note right there.
+      await mark(page, 'F1').click(); await card(page).waitFor();
+      const choices = card(page).getByRole('group', { name: 'F1 判定' }).getByRole('button');
+      assert.deepEqual((await choices.allTextContents()).map(text => text.trim()), ['有問題', '只是資訊', '待判定']);
+      assert.deepEqual(await choices.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed'))), ['false', 'false', 'false'], 'nothing chosen before anybody judged it');
+      assert.ok(await card(page).getByLabel('F1 判定備註').isVisible());
+      assert.equal((await card(page).locator('.circuit-finding-judge-status').innerText()).trim(), '還沒有人判定這一項');
+      for (const button of await choices.all()) assert.ok((await button.getAttribute('title')).length > 8, 'each answer says what it is for');
+      await within(page, card(page), 'the card');
+      await page.screenshot({ path: path.join(evidence, 'card-1440.png') });
+      ok('desktop: one click on a box opens the card with 有問題 / 只是資訊 / 待判定 and 判定備註, nothing chosen yet');
+
+      // 只是資訊: one click, saved, the box turns green on both drawings.
+      await card(page).getByRole('button', { name: '只是資訊', exact: true }).click();
+      await mark(page, 'F1').and(panel(page).locator('[data-seen]')).waitFor();
+      await card(page).locator('.circuit-finding-judge-status[data-state="saved"]').waitFor();
+      assert.equal(await mark(page, 'F1', 'compare').getAttribute('data-seen'), 'true', 'green on the reference drawing too');
+      // The site's reduced-motion rule makes every change a 0.01 ms transition, so the colour is read once it has settled.
+      await eventually(async () => (await mark(page, 'F1').evaluate(node => getComputedStyle(node, '::before').borderTopColor)) === 'rgb(22, 163, 74)', 'the box of F1 is green');
+      assert.equal((await mark(page, 'F1').locator('span').innerText()).trim(), 'F1');
+      let row = await stored(page); assert.deepEqual(row.findings[0], { id: 'F1', decision: 'dismissed', note: '', by: 'QA 目前使用者', at: true });
+      assert.match(await card(page).locator('.circuit-finding-judge-status').innerText(), /已儲存 · QA 目前使用者/);
+      assert.match(await panel(page).locator('.circuit-pdf-ai-status').innerText(), /1 項已看過/);
+      ok('desktop: 只是資訊 is one click: saved with who and when, the box is green on both drawings, the page says 1 項已看過');
+
+      // 有問題: chosen, then written; 儲存備註 saves the words.
+      await mark(page, 'F2').click(); await card(page).getByRole('group', { name: 'F2 判定' }).waitFor();
+      await card(page).getByRole('button', { name: '有問題', exact: true }).click();
+      await eventually(async () => (await stored(page)).findings[1].decision === 'confirmed', 'F2 confirmed');
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'F2 判定備註', 'the note is ready to type into');
+      await page.keyboard.type('線名打錯一碼，要改回 GP61');
+      await card(page).locator('.circuit-finding-judge-status[data-state="unsaved"]').waitFor();
+      const saveNote = card(page).getByRole('button', { name: '儲存備註', exact: true });
+      assert.ok((await saveNote.getAttribute('title')).includes('Ctrl + Enter'));
+      await saveNote.click();
+      await card(page).locator('.circuit-finding-judge-status[data-state="saved"]').waitFor();
+      row = await stored(page); assert.deepEqual(row.findings[1], { id: 'F2', decision: 'confirmed', note: '線名打錯一碼，要改回 GP61', by: 'QA 目前使用者', at: true });
+      assert.equal((await mark(page, 'F2').locator('span').innerText()).trim(), 'F2✓');
+      ok('desktop: 有問題 saves at once and puts the cursor in the note; 儲存備註 stores the words; the tag ends with ✓');
+
+      // 待判定 + Ctrl+Enter, on a card with long evidence: the answers stay in reach.
+      await mark(page, 'F6').click(); await card(page).getByRole('group', { name: 'F6 判定' }).waitFor();
+      const act = card(page).locator('.circuit-finding-card-act');
+      await within(page, act, 'the answers of a long card');
+      const cardBox = await card(page).boundingBox(), actBox = await act.boundingBox();
+      assert.ok(actBox.y + actBox.height <= cardBox.y + cardBox.height + 1, 'the answers are inside the card without scrolling');
+      assert.ok(await card(page).evaluate(node => node.scrollHeight > node.clientHeight + 20), 'the evidence is long enough to scroll');
+      await card(page).getByRole('button', { name: '待判定', exact: true }).click();
+      await page.keyboard.type('要問 layout 這支腳是不是改接');
+      await page.keyboard.press('Control+Enter');
+      await eventually(async () => { const item = (await stored(page)).findings[5]; return item.decision === 'pending' && item.note === '要問 layout 這支腳是不是改接' && item.at; }, 'F6 pending with its note');
+      assert.equal((await mark(page, 'F6').locator('span').innerText()).trim(), '!F6待');
+      ok('desktop: on a long card the answers stay at the bottom; 待判定 then Ctrl + Enter saves the note; the tag ends with 待');
+
+      // Esc while a note is half written: saved before the card goes.
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      await mark(page, 'F7').click(); await card(page).getByRole('group', { name: 'F7 判定' }).waitFor();
+      await card(page).getByLabel('F7 判定備註').click(); await page.keyboard.type('寫到一半就按 Esc');
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      await eventually(async () => (await stored(page)).findings[6].note === '寫到一半就按 Esc', 'F7 note saved on close');
+      assert.equal((await mark(page, 'F7').locator('span').innerText()).trim(), '!F7待');
+      ok('desktop: Esc with a note half written saves it first (nothing typed is lost)');
+
+      // A box of several: each item judged by itself.
+      const group = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-group]').first();
+      await group.click(); await card(page).waitFor();
+      assert.equal(await card(page).locator('.circuit-finding-card-item').count(), 2);
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 2, 'each item has its own answers');
+      await page.screenshot({ path: path.join(evidence, 'group-1440.png') });
+      const idsOf = tags => tags.map(tag => (tag.match(/F\d+/) || [''])[0]);
+      const orderAtOpen = idsOf(await card(page).locator('.circuit-finding-card-item .circuit-finding-card-tag').allTextContents());
+      const f3Note = card(page).getByLabel('F3 判定備註');
+      // Somebody else judges F3 meanwhile, nothing typed here: theirs is shown, nothing overwritten.
+      await otherPersonSaves(page, 'F3', { decision: 'dismissed', reviewNote: '同事寫的：這是故意改的', reviewedBy: 'QA 第二位同仁' });
+      await card(page).getByRole('group', { name: 'F3 判定' }).getByRole('button', { name: '有問題', exact: true }).click();
+      const alert = card(page).locator('.circuit-finding-judge-error');
+      await alert.waitFor();
+      assert.match(await alert.innerText(), /QA 第二位同仁剛剛也判定了 F3，所以你這次的沒有存進去，也沒有蓋掉他的。現在看到的判定是他的/);
+      await eventually(async () => (await f3Note.inputValue()) === '同事寫的：這是故意改的', 'their note is shown');
+      assert.deepEqual(await card(page).getByRole('group', { name: 'F3 判定' }).getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed'))), ['false', 'true', 'false'], 'their answer is the one pressed');
+      row = await stored(page); assert.deepEqual(row.findings[2], { id: 'F3', decision: 'dismissed', note: '同事寫的：這是故意改的', by: 'QA 第二位同仁', at: true }, 'theirs is not overwritten');
+      assert.deepEqual(idsOf(await card(page).locator('.circuit-finding-card-item .circuit-finding-card-tag').allTextContents()), orderAtOpen, 'the items keep their order while the card is open');
+      // The same again while something typed here is waiting: the typed words stay, theirs is shown above them, and nothing
+      // is saved until a button is pressed (leaving the field does not write over the other person's).
+      await f3Note.click(); await page.keyboard.press('Control+A'); await page.keyboard.type('我自己寫的一句');
+      await otherPersonSaves(page, 'F3', { decision: 'confirmed', reviewNote: '同事第二次寫的', reviewedBy: 'QA 第二位同仁' });
+      await page.keyboard.press('Control+Enter');
+      await card(page).locator('.circuit-finding-judge-said').waitFor();
+      assert.match(await card(page).locator('.circuit-finding-judge-said').innerText(), /QA 第二位同仁存的備註：同事第二次寫的/);
+      assert.equal(await f3Note.inputValue(), '我自己寫的一句', 'what was typed here stays');
+      const revisionBeforeBlur = (await stored(page)).revision;
+      await card(page).locator('h4').click();
+      await eventually(async () => !(await f3Note.evaluate(node => node === document.activeElement)), 'the note field is left');
+      // A save on leaving the field would be immediate in the mock; give it a moment to (wrongly) happen before checking.
+      await page.waitForTimeout(600);
+      row = await stored(page);
+      assert.equal(row.revision, revisionBeforeBlur, 'leaving the field saves nothing');
+      assert.deepEqual(row.findings[2], { id: 'F3', decision: 'confirmed', note: '同事第二次寫的', by: 'QA 第二位同仁', at: true }, 'leaving the field does not write over theirs');
+      await card(page).locator('.circuit-finding-judge-error').scrollIntoViewIfNeeded(); await page.screenshot({ path: path.join(evidence, 'other-person-1440.png') });
+      await card(page).getByRole('button', { name: '再存一次', exact: true }).click();
+      await eventually(async () => { const item = (await stored(page)).findings[2]; return item.note === '我自己寫的一句' && item.by === 'QA 目前使用者' && item.decision === 'confirmed'; }, 'pressing 再存一次 saves the typed note');
+      await card(page).locator('.circuit-finding-judge-said').waitFor({ state: 'hidden' });
+      await card(page).getByRole('group', { name: 'F3 判定' }).getByRole('button', { name: '只是資訊', exact: true }).click();
+      await eventually(async () => (await stored(page)).findings[2].decision === 'dismissed', 'F3 back to 只是資訊');
+      // Somebody else changed another finding of the page meanwhile: ours goes on top of theirs, silently.
+      await otherPersonSaves(page, 'F7', { reviewNote: '別人補的一句' });
+      await card(page).getByRole('group', { name: 'F4 判定' }).getByRole('button', { name: '只是資訊', exact: true }).click();
+      await eventually(async () => { const items = (await stored(page)).findings; return items[3].decision === 'dismissed' && items[6].note === '別人補的一句'; }, 'F4 saved on top of the other change');
+      await group.and(panel(page).locator('[data-seen]')).waitFor();
+      ok('desktop: a box of several judges each item in a fixed order; another person\'s judgement of the same item is shown and kept (nothing typed: their note shown; typed: the typed words stay, theirs above, leaving the field saves nothing, 再存一次 saves); a change elsewhere on the page is kept; the box turns green once every item in it is 只是資訊');
+      await card(page).getByRole('button', { name: '關閉這一處的內容', exact: true }).click(); await card(page).waitFor({ state: 'hidden' });
+
+      // 參考框: a reference item is judged the same way.
+      await panel(page).locator('.circuit-pdf-ai-reference-toggle').click();
+      await mark(page, 'F5').click(); await card(page).waitFor();
+      await card(page).getByRole('button', { name: '只是資訊', exact: true }).click();
+      await mark(page, 'F5').and(panel(page).locator('[data-seen]')).waitFor();
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      ok('desktop: a reference item (參考框 on) turns green the same way');
+      // The row of tools stays readable with the longer page result: no button is squeezed or lies over its neighbour.
+      const tools = await page.evaluate(() => ['.circuit-pdf-ai-status', '.circuit-pdf-ai-legend', '.circuit-pdf-ai-reference-toggle', '.circuit-pdf-ai-marks-toggle', '.circuit-pdf-ai-run'].map(selector => { const node = [...document.querySelectorAll('[data-testid="circuit-pdf-panel"] ' + selector)].find(item => item.getClientRects().length); if (!node) return { selector, missing: true }; const r = node.getBoundingClientRect(); return { selector, left: Math.round(r.left), right: Math.round(r.right), cut: node.scrollWidth > node.clientWidth + 1 }; }));
+      const shownTools = tools.filter(item => !item.missing);
+      assert.ok(shownTools.some(item => /toggle/.test(item.selector)), 'the tool row is shown: ' + JSON.stringify(tools));
+      for (let i = 1; i < shownTools.length; i++) assert.ok(shownTools[i].left >= shownTools[i - 1].right - 1, `${shownTools[i].selector} lies over ${shownTools[i - 1].selector}: ` + JSON.stringify(tools));
+      for (const item of shownTools.filter(item => /toggle/.test(item.selector))) assert.equal(item.cut, false, `${item.selector} is squeezed: ` + JSON.stringify(tools));
+      ok('desktop: the AI 比對 tool-row buttons do not overlap and the toggles are not squeezed');
+
+      // 放大看兩版 still opens the review at the item, with the same three answers and what was judged.
+      await mark(page, 'F2').click(); await card(page).waitFor();
+      await card(page).getByRole('button', { name: '放大看兩版', exact: true }).click();
+      const review = reviewDialog(page);
+      await review.waitFor();
+      const decisions = review.getByRole('group', { name: 'F2 判定' }).getByRole('button');
+      await decisions.first().waitFor();
+      assert.deepEqual((await decisions.allTextContents()).map(text => text.trim()), ['有問題', '只是資訊', '待判定']);
+      assert.deepEqual(await decisions.evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-pressed'))), ['true', 'false', 'false']);
+      assert.equal(await review.getByLabel('F2 判定備註').inputValue(), '線名打錯一碼，要改回 GP61');
+      await review.getByRole('button', { name: /^(關閉 AI 比對|Close)$/ }).first().click(); await review.waitFor({ state: 'hidden' });
+      ok('desktop: 放大看兩版 opens the review at the item with the same three answers, the one chosen and the note');
+    }
+
+    // ---------- a view-only account ----------
+    {
+      const page = await open(1440, 884, 'view', 'view-only');
+      await seed(page, ids());
+      await page.evaluate(() => { const item = window.__circuitAiReviews[0].report.findings[0]; Object.assign(item, { decision: 'confirmed', reviewNote: '線接錯了', reviewedBy: 'QA 目前使用者', reviewedAt: new Date().toISOString() }); });
+      await dialog(page).getByRole('tab', { name: /^AI 比對/ }).click();
+      await marksShown(page, 5);
+      await mark(page, 'F1').click(); await card(page).waitFor();
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 0, 'no answer buttons for a view-only account');
+      const said = (await card(page).locator('.circuit-finding-judge').innerText()).replace(/\s+/g, ' ');
+      assert.match(said, /判定： ?有問題 ?· QA 目前使用者/); assert.match(said, /線接錯了/); assert.match(said, /這個帳號在這裡只能看，不能判定。/);
+      await page.screenshot({ path: path.join(evidence, 'view-only-1440.png') });
+      ok('view-only account: no answer buttons; the card shows what was judged and 「這個帳號在這裡只能看，不能判定。」');
+    }
+
+    // ---------- phone 390 × 844 (mobile emulation with touch) ----------
+    {
+      const page = await open(390, 844, 'A', 'phone');
+      await seed(page, ids());
+      await dialog(page).getByRole('tab', { name: /^AI 比對/ }).tap();
+      await marksShown(page, 3);
+      const first = mark(page, 'F1'); await first.scrollIntoViewIfNeeded(); await first.tap(); await card(page).waitFor();
+      const sheetBox = await within(page, card(page), 'the phone sheet');
+      assert.ok(Math.abs(sheetBox.y + sheetBox.height - 844) <= 1 && sheetBox.x === 0 && Math.abs(sheetBox.width - 390) <= 1, 'a bottom sheet across the screen: ' + JSON.stringify(sheetBox));
+      const item = card(page).locator('.circuit-finding-card-item').filter({ has: page.getByRole('group', { name: 'F1 判定' }) });
+      const scope = (await item.count()) ? item : card(page);
+      const buttons = scope.getByRole('group', { name: 'F1 判定' }).getByRole('button');
+      assert.equal(await buttons.count(), 3);
+      for (const button of await buttons.all()) { await button.scrollIntoViewIfNeeded(); const box = await button.boundingBox(); assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, 'a thumb-sized answer inside the screen: ' + JSON.stringify(box)); }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, 'no sideways scrolling');
+      assert.equal(await scope.getByLabel('F1 判定備註').evaluate(node => getComputedStyle(node).fontSize), '16px', 'the phone does not zoom into the note');
+      // Nothing covers the answers: the element at the centre of each is the button itself.
+      for (const button of await buttons.all()) assert.equal(await button.evaluate(node => { const r = node.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return node === top || node.contains(top); }), true, 'nothing lies over an answer');
+      await page.screenshot({ path: path.join(evidence, 'card-390.png') });
+      await buttons.nth(0).tap();
+      await eventually(async () => (await stored(page)).findings[0].decision === 'confirmed', 'phone F1 confirmed');
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'F1 判定備註');
+      await page.keyboard.type('手機上寫的：這支腳接錯');
+      const save = scope.getByRole('button', { name: '儲存備註', exact: true }); await save.scrollIntoViewIfNeeded();
+      const saveBox = await save.boundingBox(); assert.ok(saveBox.height >= 44, '儲存備註 is thumb-sized: ' + JSON.stringify(saveBox));
+      await save.tap();
+      await scope.locator('.circuit-finding-judge-status[data-state="saved"]').waitFor();
+      assert.equal((await stored(page)).findings[0].note, '手機上寫的：這支腳接錯');
+      ok('phone 390 (emulated): a tap on a box opens a bottom sheet across the screen; the three answers are ≥ 44 px, inside the screen and uncovered; no sideways scroll; 有問題 puts the cursor in the 16 px note; 儲存備註 (≥ 44 px) saves it');
+      await buttons.nth(1).tap();
+      await eventually(async () => (await stored(page)).findings[0].decision === 'dismissed', 'phone F1 dismissed');
+      await card(page).getByRole('button', { name: /^關閉這一/ }).tap(); await card(page).waitFor({ state: 'hidden' });
+      await first.and(panel(page).locator('[data-seen], [data-group]')).waitFor();
+      ok('phone 390 (emulated): 只是資訊 is one tap; the sheet closes with its close button and the drawing shows the result');
+      const second = mark(page, 'F6'); await second.scrollIntoViewIfNeeded(); await second.tap(); await card(page).waitFor();
+      const openReview = card(page).getByRole('button', { name: '放大看兩版', exact: true }).first(); await openReview.scrollIntoViewIfNeeded();
+      const openBox = await openReview.boundingBox(); assert.ok(openBox.height >= 44, '放大看兩版 is thumb-sized: ' + JSON.stringify(openBox));
+      await openReview.tap();
+      await reviewDialog(page).waitFor();
+      ok('phone 390 (emulated): 放大看兩版 opens the review');
+    }
+    assert.deepEqual(errors, [], 'no page errors');
+    report.result = 'passed'; console.log(JSON.stringify(report));
+  } catch (error) {
+    report.result = 'failed'; report.failure = String(error.stack || error); console.error(error); process.exitCode = 1;
+    for (const [index, context] of contexts.entries()) for (const page of context.pages()) await page.screenshot({ path: path.join(evidence, `failure-${index}.png`) }).catch(() => {});
+  } finally {
+    fs.writeFileSync(path.join(evidence, 'browser-report.json'), JSON.stringify(report, null, 2));
+    for (const context of contexts) await context.close();
+    if (browser) await browser.close();
+    if (server) await server.close();
+    fixture.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
