@@ -639,3 +639,11 @@ Chrome 測得全站減少動態樣式仍保留一個極短的 transition，新�
 | 畫面 | `controlReview.ui.mjs` 新案例，1440×900 與 390×844 | 舊結果匯出後顯示提醒、在畫面內；手機面板的提醒不蓋住「匯出備份」「匯入備份」；新結果不顯示；兩者都下載成功且內容與保存的相同 |
 
 本次逐組結果：TypeScript 0 個診斷；ESLint 8 檔 0 錯誤 0 警告；比對、導航與結果卡片組 299 項，298 通過、1 項 Pyodide 案例預設略過（拿掉 3 個去路徑案例、加入 2 個無損與偵測案例）；`controlReview.ui.mjs` 21／21；`sourceLifecycle.ui.mjs` 29／29；伺服器 pytest 64／64（1 則既有棄用警告）；原生 `browser-compat` 與 `drawio-engine` 10／10；全站 `npm test` 3,331 項，3,318 通過、13 項略過（未設引擎 Python 的原生案例）、0 失敗。
+
+### 2026-12-04 兩版 DSN 比對
+
+兩版各放一份 DSN 可比較有屬性的圖上零件、位號增減與屬性變更。兩版都有 BOM 才比對用料，有原始電路圖 PDF 可為該版標註。若任一版只有 DSN，另一版也必須提供 DSN；只提供一或兩份 Netlist 仍會阻擋執行。完整線路檢查與單板檢查都需要 Netlist 三份。遠端伺服器需由管理者重新部署含新轉接層的版本。
+
+引擎合併時請重驗 `dsn_only.py`。它沿用 `parsers.dsn` 的字串表、位號與屬性標記，在前一候選位號到目前位號間尋找最近的有效屬性區塊，以計數前的型別位元組辨識放置物件（0x0d），排除圖框（0x41）。已用合成 OLE 頁面驗證這種排列。無屬性區塊的元件無法辨識，沒有線路連接資料。
+
+DSN 工作暫時替換 `pipeline.build_design`、`load_config`、`diff_designs`、`cap_check`、`drc`、`short_open`、`bom_checks`、`bom_consistency`、`NetGraph`、`netrules`、`domain_rows`、`power_tree`、`resolve_bom_tokens`、`input_issues`、`page_overview`、`checks.diff._diff_connectivity` 與 `parsers.dsn.read_part_props`（載入已辨識的放置元件屬性）。設定關閉 I²C 與控制訊號規則，離開工作即還原入口。屬性差異使用新增的 `DSN_PROP_CHANGED` 規則。輸出時限定 `xlsx_tracker.CAT_ZH/RULES`，調整 `pdf_report.build_pdf/SimpleDocTemplate/_RULES_ZH` 與 `cli.write_diagrams`。結果保留 `scope`、未檢查項目及兩個 `skipped` 狀態；PDF、Excel 和各結果分頁都標明範圍。

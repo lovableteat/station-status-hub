@@ -26,7 +26,7 @@ type FlowStep = {
 
 const PREPARE: FlowStep[] = [
   { icon: PenLine, title: "確認比對名稱（選填）", sub: "留空時會用欄位內提示的名稱。", phase: "before", shape: "terminal", notes: [{ tone: "info", text: "剛跑完可沿用來源重跑。切換已存結果、匯入備份或按「新比對」後，請為目前這份工作重新選檔。" }] },
-  { icon: FolderOpen, title: "選 A 舊版、B 新版", sub: "每版選同一個資料夾的三份 netlist。", phase: "before", notes: [{ tone: "info", text: "版本名稱留空時使用 A、B。兩版即使只有大小寫不同也算同名。請避開檔名禁用符號，結尾不能是句點或空白。" }, { tone: "info", text: "瀏覽器選檔完成後就能開始。伺服器模式可先按自動選檔查看結果，也可以直接按開始，讓伺服器先選檔再比對。" }, { tone: "info", text: "檔案不在同一個資料夾，就用各列的「選擇檔案」逐份放入，已選的會保留" }, { tone: "warn", text: "重選資料夾會整版換掉" }] },
+  { icon: FolderOpen, title: "選 A 舊版、B 新版", sub: "完整檢查請每版選同一資料夾的三份 Netlist。沒有 Netlist 時，兩版各放一份 DSN 可比零件與屬性。", phase: "before", notes: [{ tone: "info", text: "版本名稱留空時使用 A、B。兩版即使只有大小寫不同也算同名。請避開檔名禁用符號，結尾不能是句點或空白。" }, { tone: "info", text: "瀏覽器選檔完成後就能開始。伺服器模式可先按自動選檔查看結果，也可以直接按開始，讓伺服器先選檔再比對。" }, { tone: "info", text: "檔案不在同一個資料夾，就用各列的「選擇檔案」逐份放入，已選的會保留" }, { tone: "warn", text: "重選資料夾會整版換掉" }] },
 ];
 
 const RUN: FlowStep[] = [
@@ -37,19 +37,19 @@ const RUN: FlowStep[] = [
 ];
 
 const FILE_CHIPS: Array<{ level: "required" | "suggested" | "optional"; label: string; files: string[] }> = [
-  { level: "required", label: "兩版皆必要", files: ["Netlist 三份 .dat"] },
+  { level: "required", label: "完整檢查必要", files: ["Netlist 三份 .dat"] },
   { level: "suggested", label: "強烈建議", files: ["BOM 用料表"] },
   { level: "optional", label: "選用", files: ["電路圖 PDF", "DSN 設計原檔", "I²C 圖對照 CSV", "IC Datasheet 規格書", "進階規則設定"] },
 ];
 
 const FILE_RULES: Array<[string, string]> = [
-  ["Netlist 連線資料（必要）", "pstxnet.dat：記錄哪些接腳連在同一條線上"],
-  ["Netlist 零件資料（必要）", "pstxprt.dat：記錄元件名稱與零件資料"],
-  ["Netlist 接腳資料（必要）", "pstchip.dat：記錄元件接腳定義"],
+  ["Netlist 連線資料（完整檢查必要）", "pstxnet.dat：記錄哪些接腳連在同一條線上"],
+  ["Netlist 零件資料（完整檢查必要）", "pstxprt.dat：記錄元件名稱與零件資料"],
+  ["Netlist 接腳資料（完整檢查必要）", "pstchip.dat：記錄元件接腳定義"],
   ["零件用料表 BOM（強烈建議）", "引擎會辨識 .xls、.xlsx、.htm、.html、.csv、.bom、.txt 的表頭格式。"],
   ["電路圖 PDF（選用）", "每一版可放入從 OrCAD 匯出的線路圖 PDF。若標註失敗，請到「解析與輸出提示」查看版本、檔名及原因。"],
   ["I²C 圖對照 CSV（選用）", "使用 i2c_map_declared 開頭的 CSV。B 版有多份時依路徑排序取第一份，也可以在選用工具另行指定。"],
-  ["電路設計原檔 DSN（選用）", "OrCAD .dsn，用來抓頁面標題和變更紀錄"],
+  ["電路設計原檔 DSN（選用）", "OrCAD .dsn 提供頁面標題與變更紀錄。兩版只放 DSN 時，也可比零件增減與屬性。"],
 ];
 
 const STATUS_MEANINGS: Array<[string, string]> = [
@@ -69,7 +69,8 @@ const FAQ: Array<[string, string]> = [
   ["圖太大或看不清楚怎麼辦？", "按「符合寬度」調整圖面，或用放大與縮小按鈕在 20% 到 400% 間查看。游標放在圖面時也能按住 Ctrl 滾動滾輪。「100%」會還原原始大小。三種圖各自記住倍率。圖面上方的「圖例與讀圖說明」可以收合。"],
   ["如何只看一張板子的圖？", "在 Power Tree 或 I²C Map 按「只畫單板圖」選資料。版本名稱留空會使用資料夾名稱，只有個別檔案時使用 BOARD。完成後會回到發起頁，再按「控制訊號 PU／PD」即可查看這張板子的待確認項目。電源域 CSV 只在 A／B 比對時使用。"],
   ["重新比對會蓋掉什麼", "同名且報表完整時會更新結果，保留原有回覆及修改紀錄。這次輸出不完整或少了上次的報表時，兩份會分開保存。請依畫面提示的名稱從「已儲存的比對」開啟。"],
-  ["少了 BOM 或電路圖 PDF 還能比對嗎？", "三份必要 netlist 都要有內容，並且要能讀到零件。選為電路圖的檔案必須是 PDF。缺 BOM 時會略過用料表檢查，有 DSN 可用 Optional=NI 判斷不上件。缺 B 版線路圖 PDF 時仍會產生比對報表。"],
+  ["沒有 Netlist，只有 DSN 和電路圖 PDF 可以比嗎？", "可以。兩版各放一份 DSN，可比零件增減與屬性。兩版都有 BOM 時也比用料差異，有電路圖 PDF 就能標註。線路連接、基本 DRC、電容耐壓、短路／開路、BOM 與線路的一致性、Power Tree、I²C Map、控制訊號 PU／PD 都沒有檢查。"],
+  ["少了 BOM 或電路圖 PDF 還能比對嗎？", "可以。兩版各有完整 Netlist，或各有可讀的 DSN 就能比對。選為電路圖的檔案必須是 PDF。缺 BOM 時會略過用料表檢查，有 DSN 可用 Optional=NI 判斷不上件。缺 B 版線路圖 PDF 時仍會產生比對報表。"],
   ["Excel 裡填的回覆能匯回來嗎", "請在審查追蹤填寫回覆。到「報表與完整資料」下載（預設展開），可選原始 Excel 或附台北日期的含回覆副本。"],
   ["換電腦後位址規則不見了", "匯入備份不會帶回位址庫。換電腦前先到「位址庫」→「使用者位址庫 YAML／匯入匯出」按「匯出 YAML」，到新電腦匯入後按「驗證並儲存」。"],
   ["右上角寫「唯讀」", "這個帳號沒有編輯權限：能看這個瀏覽器存過的比對、能匯出備份，不能比對、回覆或匯入。"],
@@ -130,8 +131,8 @@ export function ComparisonGuide({ processing }: { processing: string }) {
           <h3>照這樣準備兩個版本的檔案</h3>
           <p>依資料夾與檔案截圖整理的範例；資料夾名稱可以不同，系統會依內容與檔案路徑選檔。點圖可放大。</p>
           <div className="comparison-guide-example-grid">
-            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大版本資料夾範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} width="640" height="360" alt="EVT 版本資料夾內放 BOM、Netlist、Schematic 子資料夾，分別準備用料表、三份 DAT、電路圖 PDF。" /></a><figcaption>每版各選一個資料夾。三份 netlist 必備，強烈建議另放 BOM。</figcaption></figure>
-            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大 Netlist 檔案範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} width="640" height="360" alt="Netlist 必須包含 pstxnet.dat 連線資料、pstxprt.dat 零件資料、pstchip.dat 接腳資料。" /></a><figcaption>Netlist 三份 .dat 都是必要；元件規格書 IC Datasheet 是選用。</figcaption></figure>
+            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大版本資料夾範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/revision-folders.svg`} width="640" height="360" alt="EVT 版本資料夾內放 BOM、Netlist、Schematic 子資料夾，分別準備用料表、三份 DAT、電路圖 PDF。" /></a><figcaption>每版各選一個資料夾。完整檢查需要三份 Netlist，只比零件與屬性可各放一份 DSN。強烈建議另放 BOM。</figcaption></figure>
+            <figure><a href={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} target="_blank" rel="noopener noreferrer" aria-label="放大 Netlist 檔案範例圖"><img src={`${import.meta.env.BASE_URL}comparison/guides/netlist-files.svg`} width="640" height="360" alt="Netlist 必須包含 pstxnet.dat 連線資料、pstxprt.dat 零件資料、pstchip.dat 接腳資料。" /></a><figcaption>完整檢查要放齊 Netlist 三份 .dat；元件規格書 IC Datasheet 是選用。</figcaption></figure>
           </div>
         </section>
 

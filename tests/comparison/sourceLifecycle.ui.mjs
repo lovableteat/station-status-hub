@@ -699,3 +699,45 @@ test("review lists the exact unmatched legacy BOM key and its saved reply", asyn
   assert.match(await ui.page.locator(".comparison-notice li").innerText(), /BOM_ALT_ORPHAN\|.*保留這筆舊回覆/);
   assert.deepEqual((await ui.snapshots())[0].replies, item.replies);
 });
+
+for (const width of [1900, 1280, 820, 390]) {
+  test("DSN selection, review and unchecked charts at " + width + "px", {
+    skip: !process.env.AUTOCHECK_PYTHON, timeout: 120000,
+  }, async t => {
+    const ui = await openBoard(t, "server", width, true);
+    const { page } = ui;
+    const { stdout } = await execute(process.env.AUTOCHECK_PYTHON, ["-B", "-c",
+      "import json,base64,runpy; make=runpy.run_path('tests/comparison/fixtures/dsn_revisions.py')['revision_dsn']; print(json.dumps([base64.b64encode(make(n)).decode() for n in (False,True)]))"]);
+    const [old, next] = JSON.parse(stdout).map(value => Buffer.from(value, "base64"));
+    const button = page.getByRole("button", { name: "選擇 A 版電路設計原檔 DSN", exact: true });
+    const chooser = page.waitForEvent("filechooser");
+    await button.click();
+    await (await chooser).setFiles(upload("old.dsn", old));
+    await ui.files("B", [upload("new.dsn", next)]);
+    for (const side of ["A", "B"]) {
+      const panel = page.getByRole("region", { name: side + " 版資料" });
+      await panel.getByText("只用 DSN 比", { exact: true }).waitFor();
+      const status = panel.getByText("沒有放，改用 DSN", { exact: true });
+      assert.equal(await status.count(), 3);
+      assert.ok(await status.first().isVisible());
+      const badSlots = await panel.locator(".comparison-input-file").evaluateAll(rows => rows.filter(row => {
+        const action = row.querySelector(".comparison-slot-pick").getBoundingClientRect();
+        const label = row.querySelector(".comparison-file-role > span").getBoundingClientRect();
+        return action.right > innerWidth || label.right > action.left;
+      }).length);
+      assert.equal(badSlots, 0);
+    }
+    await page.getByTitle("舊版 A只放了 DSN：會比零件與屬性").click();
+    await ui.run.click();
+    await ui.settled();
+    const notice = page.getByRole("status").filter({ hasText: /線路連接、基本 DRC.*補上兩版的 Netlist 三份/ });
+    await notice.waitFor();
+    for (const tab of ["審查追蹤", "控制訊號", "Power Tree", "I²C Map", "比對檢查"]) {
+      await ui.nav(tab);
+      await notice.waitFor();
+      if (tab === "控制訊號") await page.getByText("這次沒有 Netlist，控制訊號沒有檢查。補上兩版的 Netlist 三份再比一次。").waitFor();
+      if (["Power Tree", "I²C Map"].includes(tab)) await page.getByText("這次沒有 Netlist，" + tab + " 沒有檢查。").waitFor();
+    }
+    assert.equal((await ui.snapshots())[0].keys.length, 4);
+  });
+}

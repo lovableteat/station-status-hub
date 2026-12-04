@@ -128,6 +128,11 @@ export function explainFailure(summary: EngineErrorSummary): FailureExplanation 
     detail: "檔案太大，瀏覽器裡的比對引擎放不下。",
     steps: ["關掉其他分頁後再試。", "還是不行，請改用伺服器處理，或減少 Datasheet 的數量。"],
   };
+  const inputMessage = reason.replace(/^ValueError:\s*/, "");
+  if (/版 DSN（.+）讀不到放在圖上的零件|版有 Netlist 但沒有 DSN|版缺少必要 netlist：.*。/.test(inputMessage)) {
+    const split = inputMessage.indexOf("。");
+    return { headline: inputMessage.slice(0, split), detail: "", steps: [inputMessage.slice(split + 1)] };
+  }
   if (!summary.traceback) return ownWords(reason);
   if (/new-line character seen in unquoted field|line contains NUL|^_?csv\.Error|^Error: /m.test(reason) && /csv/i.test(summary.traceback ? summary.frames.join(" ") + reason : reason)) return {
     headline: "CSV 檔讀不出來",

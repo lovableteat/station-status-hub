@@ -3,7 +3,15 @@ import type { EngineRuntime } from "./runtime.ts";
 
 export const NETLIST_ROLES: InputRole[] = ["pstxnet", "pstxprt", "pstchip"];
 export const INPUT_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "dsn", "pdf", "i2c_declared"];
-export const REQUIRED_ROLES = NETLIST_ROLES;
+export function revisionBasis(inventory: RevisionInventory, selected: RolePaths = {}): "netlist" | "dsn" | "none" {
+  if (NETLIST_ROLES.every(role => chosenFile(inventory, role, selected))) return "netlist";
+  if (!NETLIST_ROLES.some(role => inventory.roles[role].length) && chosenFile(inventory, "dsn", selected)) return "dsn";
+  return "none";
+}
+
+export function requiredRoles(inventory: RevisionInventory, selected: RolePaths = {}): InputRole[] {
+  return revisionBasis(inventory, selected) === "dsn" ? ["dsn"] : NETLIST_ROLES;
+}
 export const INPUT_ROLE_DETAILS: Record<InputRole, { label: string; hint: string }> = {
   pstxnet: { label: "Netlist 連線資料", hint: "pstxnet.dat" },
   pstxprt: { label: "Netlist 零件資料", hint: "pstxprt.dat" },
@@ -80,8 +88,9 @@ export function chosenFile(inventory: RevisionInventory, role: InputRole, select
   return role === "i2c_declared" || candidates.length === 1 ? candidates[0] : undefined;
 }
 
-export function validateRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES, awaitingClassification = false): string[] {
+export function validateRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required?: InputRole[], awaitingClassification = false): string[] {
   const fresh = inspectRevision(inventory.files);
+  required ??= requiredRoles(fresh, selected);
   const errors: string[] = [];
   // Only files that can fill a slot are checked. Everything else in a picked folder
   // (board files, datasheets, archives) is never read or sent, so it must not block the run.
@@ -107,7 +116,10 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
     if (file && chosen.has(filePath(file))) errors.push(`不同輸入角色使用重複的檔案路徑：${filePath(file)}`);
     if (!file) continue;
     chosen.add(filePath(file));
-    if (required.includes(role) && file.size === 0) errors.push(`${filePath(file)} 是空檔，請重新匯出此份 Netlist。`);
+    if (required.includes(role) && file.size === 0) {
+      const kind = NETLIST_ROLES.includes(role) ? "Netlist" : role === "dsn" ? "DSN" : INPUT_ROLE_DETAILS[role].label;
+      errors.push(`${filePath(file)} 是空檔，請重新匯出此份 ${kind}。`);
+    }
     // The size limits bound what is actually read into the engine.
     if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * MiB) errors.push(`${filePath(file)}：單一檔案不可超過 64 MiB`);
     else chosenBytes += file.size;
@@ -117,9 +129,10 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
 }
 
 /** How many of the required slots already have a file. */
-export function revisionProgress(value: RevisionSelection, required: InputRole[] = REQUIRED_ROLES): { ready: number; total: number } {
+export function revisionProgress(value: RevisionSelection, required?: InputRole[]): { ready: number; total: number } {
   const inventory = inspectRevision(value.files);
   const choices = revisionChoices(value);
+  required ??= requiredRoles(inventory, choices);
   return { ready: required.filter(role => chosenFile(inventory, role, choices)).length, total: required.length };
 }
 
@@ -173,23 +186,24 @@ export function removeRevisionFile(current: RevisionSelection, path: string): Re
   return { files: current.files.filter(file => filePath(file) !== path), selected, manual, retained };
 }
 
-/** True when both sides use netlists with the same name, size and modified time: usually one folder picked twice. */
+/** Compare the sources used by this run by name, size and modification time. */
 export function sameRevisionSources(a: RevisionSelection, b: RevisionSelection): boolean {
-  const [left, right] = [a, b].map(value => {
-    const inventory = inspectRevision(value.files), choices = revisionChoices(value);
-    return NETLIST_ROLES.map(role => chosenFile(inventory, role, choices));
+  const sources = [a, b].map(value => ({ inventory: inspectRevision(value.files), choices: revisionChoices(value) }));
+  const roles: InputRole[] = sources.some(({ inventory, choices }) => revisionBasis(inventory, choices) === "dsn") ? ["dsn"] : NETLIST_ROLES;
+  const [left, right] = sources.map(({ inventory, choices }) => {
+    return roles.map(role => chosenFile(inventory, role, choices));
   });
   return left.every((file, index) => { const other = right[index]; return Boolean(file && other && file.name === other.name && file.size === other.size && file.lastModified === other.lastModified); });
 }
 
-export function selectedRevisionFiles(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES): File[] {
+export function selectedRevisionFiles(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required?: InputRole[]): File[] {
   const fresh = inspectRevision(inventory.files);
   const errors = validateRevision(fresh, selected, required);
   if (errors.length) throw new Error(errors.join("\n"));
   return INPUT_ROLES.map(role => chosenFile(fresh, role, selected)).filter((file): file is File => Boolean(file));
 }
 
-export async function readRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required: InputRole[] = REQUIRED_ROLES): Promise<InputFile[]> {
+export async function readRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required?: InputRole[]): Promise<InputFile[]> {
   const result: InputFile[] = [];
   for (const file of selectedRevisionFiles(inventory, selected, required)) {
     const bytes = await file.arrayBuffer();
@@ -246,7 +260,9 @@ export function revisionHints(value: RevisionSelection, inventory = inspectRevis
     else if (selected("dsn")) bom = "沒有找到 BOM：DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。";
     else bom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
   }
-  return { bom, pick, mixed };
+  const dsn = revisionBasis(inventory, choices) === "dsn"
+    ? "這一版沒有 Netlist：只比 DSN 裡的零件與屬性，線路連接、Power Tree、I²C、控制訊號不會檢查。補上三份 Netlist 就會完整檢查。" : "";
+  return { bom, pick, mixed, dsn };
 }
 
 /** A known mix of complete netlist directories needs consent for the exact paths about to run. */

@@ -112,6 +112,7 @@ export function missingSchematicNote(data: ControlSignalResult, hasAnnotated: bo
 
 export function missingControlNote(check?: EngineCheck): string {
   if (!check) return "這份結果沒有記錄控制訊號的計算狀態，無法確認當時是否執行。";
+  if (check.status === "skipped") return "這次沒有 Netlist，控制訊號沒有檢查。補上兩版的 Netlist 三份再比一次。";
   if (check.status === "disabled") return "規則設定把 CTRL_PULL 關掉了。請在設定中啟用這條規則，再執行檢查。";
   if (check.status === "failed") return `這次計算失敗：${check.reason}`;
   return "這次已執行 CTRL_PULL，結果中沒有控制訊號表。";
@@ -139,6 +140,7 @@ export function missingAddressSummary(result?: Partial<Pick<ComparisonResult, "e
   const unavailable = (message: string) => ({ rows: [] as MissingAddressPart[], count: null, message });
   if (!result) return unavailable("請先執行比對或單板檢查，這裡會列出缺位址表的料。");
   const check = result.engineNotes?.i2c;
+  if (check?.status === "skipped") return unavailable("這次沒有 Netlist，I²C 沒有檢查。");
   if (check?.status === "disabled") return unavailable("規則設定把 I²C 檢查關掉了。");
   if (check?.status === "failed") return unavailable(`I²C 這次計算失敗：${check.reason}`);
   const buses = result.i2cMap?.buses;

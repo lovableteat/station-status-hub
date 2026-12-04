@@ -23,7 +23,7 @@ from typing import Any, Callable
 LIMITS = {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
 LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）"
 TEXT_LIMIT = 2 * 1024 * 1024
-ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "browser_bridge.py")
+ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
 KINDS = ("classify", "run", "single", "tracker", "library", "datasheet")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library")
 TEXT_OPTIONS = ("config", "library")

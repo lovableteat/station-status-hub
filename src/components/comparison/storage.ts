@@ -80,7 +80,7 @@ function validCoverage(value: unknown): boolean {
 
 function validCheck(value: unknown): boolean {
   if (!record(value)) return false;
-  if (value.status === "failed") return keys(value, ["status", "reason"]) && text(value.reason, true);
+  if (value.status === "skipped" || value.status === "failed") return keys(value, ["status", "reason"]) && text(value.reason, true);
   return keys(value, ["status"]) && (value.status === "ran" || value.status === "disabled");
 }
 
@@ -111,7 +111,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source", "scope"]), "比對結果結構");
   require(result.wordingMode === undefined || result.wordingMode === "zh" || result.wordingMode === "raw", "說明語言設定");
   require(result.pdfWording === undefined || result.pdfWording === "zh" || result.pdfWording === "raw" || result.pdfWording === "no-cjk", "PDF 字型狀態");
   require(result.pdfFont === undefined || result.pdfFont === "embedded" || result.pdfFont === "cid" || result.pdfFont === "none", "PDF 字型來源");
@@ -122,8 +122,22 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(result.hasSchematicPdfB === undefined || typeof result.hasSchematicPdfB === "boolean", "B 版線路圖來源");
   require(result.ruleNames === undefined || (record(result.ruleNames) && Object.keys(result.ruleNames).length <= 1000 && Object.entries(result.ruleNames).every(([rule, name]) => text(rule, true, 120) && !["__proto__", "constructor", "prototype"].includes(rule) && text(name, false, 400))), "規則名稱");
   require(result.ctrlPull === undefined || controlSignals(result.ctrlPull, result.mode === "single"), "控制訊號 PU／PD 資料");
+  const scope = result.scope;
+  if (scope !== undefined) {
+    require(record(scope) && keys(scope, ["kind", "parts", "notChecked"]) && scope.kind === "dsn"
+      && result.mode !== "single" && record(scope.parts) && keys(scope.parts, ["a", "b"])
+      && [scope.parts.a, scope.parts.b].every(n => nonnegativeInt(n) && n !== 0)
+      // The names are shown as written by the engine; only their shape is checked, so a later rewording still loads.
+      && Array.isArray(scope.notChecked) && scope.notChecked.length >= 1 && scope.notChecked.length <= 40
+      && scope.notChecked.every(name => text(name, true, 80))
+      && Array.isArray(result.inputIssues) && result.inputIssues[0]?.[0] === "ERROR", "DSN 比對範圍");
+  }
   const notes = result.engineNotes;
   require(notes === undefined || (record(notes) && keys(notes, ["ctrlPull", "i2c"]) && validCheck(notes.ctrlPull) && validCheck(notes.i2c)), "引擎執行狀態");
+  if (scope !== undefined) {
+    require(record(notes) && [notes.ctrlPull, notes.i2c].every(check => record(check) && check.status === "skipped")
+      && result.ctrlPull === undefined, "DSN 未檢查狀態");
+  }
   require(result.i2cMissing === undefined || (Array.isArray(result.i2cMissing) && result.i2cMissing.length <= MAX_ROWS
     && result.i2cMissing.every(row => record(row) && keys(row, ["bus", "refdes", "symbol", "bom", "states", "note"])
       && Object.values(row).every(value => text(value)))), "缺位址表清單");

@@ -1369,3 +1369,21 @@ def test_agile_legacy_answers_verify_subjects_and_surface_unmatched_rows(client,
     book = load_workbook(io.BytesIO(artifact_bytes(uncertain, "xlsx")))
     assert {r[0] for r in list(book["沒有對到列的舊回覆"].values)[1:]} == set(replies)
     assert not any(r[headers.index("備註")] for r in list(book["追蹤表"].values)[1:])
+
+def test_dsn_only_api_and_empty_side(client, monkeypatch, run_result):
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    from dsn_revisions import revision_dsn
+
+    def side(key, new):
+        return ([{"path": "design/drawing.dsn", "part": key}],
+                [(key, ("drawing.dsn", revision_dsn(new), "application/octet-stream"))])
+
+    result = checked_job(client, "run", side("old", False), side("new", True))
+    assert result["scope"]["parts"] == {"a": 4, "b": 4}
+    assert result["engineNotes"]["i2c"] == {"status": "skipped", "reason": "沒有 Netlist"}
+    assert result["ruleNames"]["DSN_PROP_CHANGED"] == "零件屬性變更（DSN）"
+    assert "scope" not in run_result and "DSN_PROP_CHANGED" not in run_result["ruleNames"]
+    assert all(check["status"] != "skipped" for check in run_result["engineNotes"].values())
+    missing = post(client, "run", {"a": [], "b": []})
+    assert missing.status_code == 400
+    assert missing.json()["error"] == "A 版缺少必要 netlist：pstxnet, pstxprt, pstchip。沒有 Netlist 時，放這一版的 DSN 設計原檔也可以比零件與屬性。"

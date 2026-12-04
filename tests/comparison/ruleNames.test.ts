@@ -6,7 +6,7 @@ import { CONTROL_INTRO } from "../../src/components/comparison/controlSignals.ts
 
 const engine = (file: string) => readFile(new URL("../../public/comparison/engine/autocheck/" + file, import.meta.url), "utf8");
 
-test("every frontend rule name equals RULES[code][2] in the shipped desktop dictionary", async () => {
+test("every frontend rule name equals RULES[code][2] in the shipped desktop dictionary, plus the one DSN-only rule the bridge adds", async () => {
   const source = await engine("rules_zh.py");
   const entries = source.split("RULES = OrderedDict([")[1].split("\n])")[0];
   const rows = entries.split("\n").filter(line => line.trimStart().startsWith("("));
@@ -15,7 +15,7 @@ test("every frontend rule name equals RULES[code][2] in the shipped desktop dict
     assert.ok(match, line);
     return [match[1], match[2]];
   }));
-  assert.deepEqual(RULE_NAMES, expected);
+  assert.deepEqual(RULE_NAMES, { ...expected, DSN_PROP_CHANGED: "零件屬性變更（DSN）" });
   assert.equal(ruleName("CTRL_PULL_NONE"), "控制訊號沒有上下拉");
   assert.equal(ruleName("CTRL_PULL_NONE", { CTRL_PULL_NONE: "測試規則名稱" }), "測試規則名稱");
   assert.equal(ruleName("TEST_UNKNOWN"), "TEST_UNKNOWN");

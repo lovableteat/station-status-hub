@@ -496,3 +496,10 @@ test("administrators can list only the automatic records, or only what people wr
   assert.deepEqual(filterFeedbackReports([auto, manual], { ...filters, source: "manual" }), [manual]);
   assert.deepEqual(filterFeedbackReports([auto, manual], { ...filters, source: "all" }), [auto, manual]);
 });
+
+test("DSN input errors keep the side and filename and present the recovery step separately", () => {
+  const message = "B 版 DSN（drawing.dsn）讀不到放在圖上的零件。請確認這是 OrCAD Capture 存檔的設計原檔（.DSN），或改放 Netlist 三份。";
+  const failure = explainFailure({ reason: "ValueError: " + message, kind: "ValueError", frames: [], traceback: true });
+  assert.equal(failure.headline, "B 版 DSN（drawing.dsn）讀不到放在圖上的零件");
+  assert.deepEqual(failure.steps, ["請確認這是 OrCAD Capture 存檔的設計原檔（.DSN），或改放 Netlist 三份。"]);
+});

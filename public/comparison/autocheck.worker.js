@@ -116,7 +116,7 @@ await micropip.install('pdfplumber==0.11.7', deps=False)
       pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
       pyodide.FS.writeFile(path, bytes);
     }));
-    const adapters = await Promise.all(['browser_compat.py', 'power_tree_compat.py', 'browser_bridge.py'].map(async name => {
+    const adapters = await Promise.all(['browser_compat.py', 'power_tree_compat.py', 'dsn_only.py', 'browser_bridge.py'].map(async name => {
       const response = await fetch(new URL(name, base), { cache: 'no-cache' });
       if (!response.ok) throw new Error(`無法載入 Python 瀏覽器橋接：${name}`);
       return response.text();

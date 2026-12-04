@@ -64,7 +64,7 @@ export interface ControlSignalResult {
   annotated: Record<string, number>;
 }
 
-export type EngineCheck = { status: "ran" | "disabled" } | { status: "failed"; reason: string };
+export type EngineCheck = { status: "ran" | "disabled" } | { status: "failed" | "skipped"; reason: string };
 export interface MissingAddressPart {
   bus: string;
   refdes: string;
@@ -86,6 +86,7 @@ export interface ComparisonResult {
   replyEvidence?: Record<string, string>;
   /** The engine or a comparison with the preceding run found an incomplete output. */
   partial?: boolean;
+  scope?: { kind: "dsn"; parts: { a: number; b: number }; notChecked: string[] };
   engineNotes?: { ctrlPull: EngineCheck; i2c: EngineCheck };
   i2cMissing?: MissingAddressPart[];
   /** A single board produces diagrams and the control-signal review; older snapshots are comparisons. */

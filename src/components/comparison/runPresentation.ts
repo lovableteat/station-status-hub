@@ -2,10 +2,15 @@ import type { ComparisonResult, InputFile, RunSource } from "./types";
 
 export const latestChartTabs = ["power", "i2c"];
 
-export function selectedNetlistFolder(files: InputFile[]) {
-  const path = files.find(file => /pstxnet[^/]*\.dat$/i.test(file.path.split("/").at(-1) ?? ""))?.path;
+export function selectedNetlistFolder(files: InputFile[], useDsn = false) {
+  const netlist = !useDsn && files.find(file => /pstxnet[^/]*\.dat$/i.test(file.path.split("/").at(-1) ?? ""))?.path;
+  const path = netlist || files.find(file => /\.dsn$/i.test(file.path))?.path;
   if (!path) return "";
   return path.slice(0, Math.max(0, path.lastIndexOf("/"))) || ".";
+}
+
+export function dsnScopeNotice(result: ComparisonResult) {
+  return result.scope?.kind === "dsn" ? result.inputIssues[0][1] + " 補上兩版的 Netlist 三份再比一次，就會完整檢查。" : "";
 }
 
 export function changedRunSources(previous?: Pick<RunSource, "a" | "b">, current?: Pick<RunSource, "a" | "b">) {
@@ -40,7 +45,8 @@ export function diagramSourceLabel(result: ComparisonResult) {
     const folder = result.source?.[key];
     if (folder && folder !== ".") return folder;
     if (folder !== ".") return "";
-    const netlist = result.meta[key].sources.find(file => file.role === "pstxnet")?.path;
+    const netlist = result.meta[key].sources.find(file => file.role === (result.scope?.kind === "dsn" ? "dsn" : "pstxnet"))?.path
+      ?? result.meta[key].sources.find(file => file.role === "dsn")?.path;
     return typeof netlist === "string" ? netlist : "";
   };
   const a = result.mode === "single" ? "" : label("a"), b = label("b");
@@ -93,6 +99,7 @@ export function singleBomNotice(issues: ComparisonResult["inputIssues"]) {
 }
 
 export function omitsUnavailableDrawing(result: ComparisonResult, key: string) {
+  if (result.scope?.kind === "dsn" && /^(?:caps|todo|domains|circuit_[ab]|i2c_html(?:_a)?)$/.test(key)) return true;
   if (!result.source) return false;
   if (/^(?:i2c_csv|i2c_block_html(?:_a)?|i2c_drawio_[ab])$/.test(key)) {
     const map = key.endsWith("_a") ? result.i2cMapA : result.i2cMap;

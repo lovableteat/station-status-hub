@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { singleBoardFolder, addRevisionFiles, chosenFile, classifyRevision, filePath, fileMetadata, formatBytes, inspectRevision, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, REQUIRED_ROLES, type RevisionSelection } from "./files";
+import { singleBoardFolder, addRevisionFiles, chosenFile, classifyRevision, filePath, fileMetadata, formatBytes, inspectRevision, removeRevisionFile, revisionChoices, revisionHints, roleReason, selectRevisionRole, roleMismatch, INPUT_ROLES, INPUT_ROLE_ACCEPT, INPUT_ROLE_DETAILS, NETLIST_ROLES, revisionBasis, type RevisionSelection } from "./files";
 import type { EngineRuntime } from "./runtime";
 import type { EngineMode } from "./engineSettings";
 import type { InputRole } from "./types";
@@ -13,8 +13,6 @@ import { isFileDrag, readDroppedFiles } from "@/lib/droppedFiles";
 export type RevisionInput = RevisionSelection;
 
 export function ComparisonInputs({ side, step, label, onLabel, value, onChange, disabled, runtime, engineMode, canClassify, declaredOverride, single = false }: { side: "A" | "B"; step?: number; label: string; onLabel: (value: string) => void; value: RevisionInput; onChange: Dispatch<SetStateAction<RevisionInput>>; disabled: boolean; runtime: EngineRuntime; engineMode: EngineMode; canClassify: boolean; declaredOverride?: File; single?: boolean }) {
-  const required = REQUIRED_ROLES;
-  const roles = INPUT_ROLES.map(key => ({ key, ...INPUT_ROLE_DETAILS[key], required: required.includes(key) }));
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   // One hidden input serves every slot; the slot asking for a file is remembered until the dialog closes.
@@ -53,13 +51,16 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
     return () => { requestId.current += 1; };
   }, [classify, canClassify, needsBrowserPick, onChange, sourceFiles]);
   const choices = revisionChoices(value);
+  const dsnSide = !single && inventory.data && revisionBasis(inventory.data, choices) === "dsn";
+  const required: InputRole[] = dsnSide ? ["dsn"] : NETLIST_ROLES;
+  const roles = INPUT_ROLES.map(key => ({ key, ...INPUT_ROLE_DETAILS[key], required: required.includes(key) }));
   const hints = inventory.data && revisionHints(value, inventory.data);
   const rows = roles.map(role => {
     const candidates = inventory.data?.roles[role.key] ?? [];
     const chosen = inventory.data && chosenFile(inventory.data, role.key, choices);
     const selected = chosen ? filePath(chosen) : choices[role.key];
     const state = chosen ? "ready" : role.required ? "missing" : "optional";
-    const status = chosen ? "已選取" : candidates.length > 1 && selected !== "" ? "待選來源" : role.required ? (value.files.length ? "這一版缺這份" : "尚未選擇") : selected === "" && value.manual?.[role.key] ? "不使用" : role.key === "bom" ? "強烈建議提供" : "選用，可不放";
+    const status = chosen ? "已選取" : dsnSide && NETLIST_ROLES.includes(role.key) ? "沒有放，改用 DSN" : candidates.length > 1 && selected !== "" ? "待選來源" : role.required ? (value.files.length ? "這一版缺這份" : "尚未選擇") : selected === "" && value.manual?.[role.key] ? "不使用" : role.key === "bom" ? "強烈建議提供" : "選用，可不放";
     const selectionReason = inventory.data ? roleReason(value, role.key, inventory.data) : "";
     const reason = role.key === "i2c_declared" && declaredOverride
       ? `本次使用選用工具指定的 ${declaredOverride.name}。${selectionReason}` : selectionReason;
@@ -124,7 +125,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
     <div className="comparison-input-heading">
       <span className="comparison-revision-mark">{single ? "單" : side}</span>
       <div className="comparison-revision-title"><h2>{single ? "單板資料" : side === "A" ? "舊版資料" : "新版資料"}</h2><p>{step ? `步驟 ${step} · ` : ""}{single ? "畫這張板子的 Power Tree、I²C Map，並審查控制訊號 PU／PD" : side === "A" ? "作為比對基準的版本" : "要檢查的改版內容"}</p></div>
-      {!inventory.error && <p className="comparison-required-summary" data-ready={readyCount === required.length} role="status">{readyCount === required.length ? <Check /> : <AlertCircle />}<span>必要檔案 <strong>{readyCount}／{required.length}</strong></span><span>{readyCount === required.length ? "已選齊" : `還需 ${required.length - readyCount} 份`}</span></p>}
+      {!inventory.error && <p className="comparison-required-summary" data-ready={readyCount === required.length} role="status">{readyCount === required.length ? <Check /> : <AlertCircle />}<span>{dsnSide ? "只用 DSN 比" : <>{single || readyCount === required.length ? "必要檔案" : "Netlist"} <strong>{readyCount}／{required.length}</strong></>}</span><span>{dsnSide ? "只比零件與屬性" : readyCount === required.length ? "已選齊" : `還需 ${required.length - readyCount} 份${single ? "" : "，或只放 DSN"}`}</span></p>}
       <div className="comparison-revision-name"><Label htmlFor={labelId}><PenLine />版本名稱（可改）</Label><Input id={labelId} aria-label={single ? "單板版本名稱" : `${side} 版名稱`} title={single ? "版本名稱會寫進報表。留空時使用選入的資料夾名稱，逐檔加入時使用 BOARD。" : "版本名稱會寫進報表檔名與比對紀錄，例如 EVT、DVT。"} value={label} onChange={event => onLabel(event.target.value)} placeholder={single ? singleBoardFolder(value.files) : side} maxLength={80} disabled={disabled} className="comparison-revision-label" /></div>
     </div>
     <div className="comparison-dropzone">
@@ -139,21 +140,21 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
     <input ref={files} type="file" multiple className="sr-only" aria-label={`選取 ${side} 版檔案`} accept=".dat,.xls,.xlsx,.csv,.htm,.html,.bom,.txt,.dsn,.pdf" onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ""; }} disabled={disabled} />
     <input ref={slot} type="file" className="sr-only" tabIndex={-1} aria-label={`選取 ${side} 版單一檔案`} onChange={event => { fillSlot(event.target.files); event.target.value = ""; }} disabled={disabled} />
     {inventory.error ? <p className="comparison-alert" role="alert">{inventory.error}</p> : <div className="comparison-input-inventory">{rows.map(({ role, candidates, selected, chosen, state, status, reason }) => {
-      return <div key={role.key} className="comparison-input-file" data-slot={role.key} data-state={state} data-required={Boolean(role.required)}>
+      return <div key={role.key} className="comparison-input-file" data-slot={role.key} data-dsn-fallback={dsnSide && NETLIST_ROLES.includes(role.key) || undefined} data-state={state} data-required={Boolean(role.required)}>
         <span className={chosen ? "comparison-good" : state === "missing" ? "comparison-missing" : "text-muted-foreground"}>{chosen ? <Check /> : state === "missing" ? <AlertCircle /> : <Minus />}</span>
-        <div className="comparison-file-role" title={role.hint}><span>{role.label}<small>{role.required ? "必要" : role.key === "bom" ? "強烈建議" : "選用"}</small></span><span className="comparison-role-filename">{role.hint}</span></div>
+        <div className="comparison-file-role" title={role.hint}><span>{role.label}<small>{NETLIST_ROLES.includes(role.key) ? (single ? "必要" : "完整檢查必要") : role.key === "dsn" && dsnSide ? "這次用它比" : role.key === "bom" ? "強烈建議" : "選用"}</small></span><span className="comparison-role-filename">{role.hint}</span></div>
         <div className="comparison-file-evidence">{(candidates.length > 1 || candidates.length === 1 && (!role.required || !chosen)) ? <Select value={selected === "" && !role.required ? "skip" : selected || "choose"} onValueChange={path => onChange(selectRevisionRole(value, role.key, path === "skip" ? "" : path))} disabled={disabled}><SelectTrigger title={chosen ? `更換目前的來源檔案 ${filePath(chosen)}` : "從已加入的檔案中指定來源。"} aria-label={`${side} 版${role.label}來源`} className="comparison-file-source"><SelectValue placeholder="選擇來源">{chosen ? chosen.name : selected === "" && !role.required ? "不使用" : "選擇來源"}</SelectValue></SelectTrigger><SelectContent>{!role.required && <SelectItem value="skip" title="這個角色在本次比對中不使用檔案。">不使用</SelectItem>}<SelectItem value="choose" disabled>有 {candidates.length} 份，請選一份</SelectItem>{candidates.map(file => <SelectItem value={filePath(file)} key={filePath(file)} title={`使用 ${filePath(file)} 作為這個角色的來源。`}>{filePath(file)}</SelectItem>)}</SelectContent></Select> : <span className="comparison-file-name" data-empty={!chosen || undefined} title={chosen ? filePath(chosen) : ""}>{chosen ? chosen.name : role.required && !candidates.length ? `${role.hint}（${status}）` : status}</span>}
-          {chosen && filePath(chosen) !== chosen.name && <small className="comparison-source-path">{filePath(chosen)}</small>}
+          {chosen && filePath(chosen) !== chosen.name && <small className="comparison-source-path" title={filePath(chosen)}>{filePath(chosen)}</small>}
           {chosen && <small className="comparison-file-meta" title={`修改時間與檔案大小：${fileMetadata(chosen)}`}>{fileMetadata(chosen)}</small>}
           {reason && <small className="comparison-file-reason" title={reason}>{reason}</small>}
         </div>
         <div className="comparison-slot-actions">
           <Button type="button" size="sm" variant={chosen ? "ghost" : "outline"} className="comparison-slot-pick" disabled={disabled} title={`選擇要作為${role.label}的檔案。`} aria-label={`${chosen ? "更換" : "選擇"} ${side} 版${role.label}`} onClick={() => pickSlot(role.key)}>{chosen ? "更換" : candidates.length > 1 ? "另選檔案" : "選擇檔案"}</Button>
-          {chosen && !role.required && <Button type="button" size="icon" variant="ghost" className="comparison-slot-remove" disabled={disabled} aria-label={`移除 ${side} 版${role.label}`} title="從這一版的候選檔案移除這份檔案。" onClick={() => changeFiles(removeRevisionFile(value, filePath(chosen)))}><X /></Button>}
+          {chosen && (!role.required || role.key === "dsn") && <Button type="button" size="icon" variant="ghost" className="comparison-slot-remove" disabled={disabled} aria-label={`移除 ${side} 版${role.label}`} title="從這一版的候選檔案移除這份檔案。" onClick={() => changeFiles(removeRevisionFile(value, filePath(chosen)))}><X /></Button>}
         </div>
       </div>;
     })}</div>}
-    {hints && [hints.pick, hints.bom, hints.mixed].filter(Boolean).map(hint => <p key={hint} className="comparison-input-warning" role="status"><AlertCircle /><span>{hint === hints.pick && REQUIRED_ROLES.some(role => value.manual?.[role]) && "桌面版預選時的說明："}{hint}</span></p>)}
-    <p className="comparison-input-footnote">{value.files.length ? `${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : "請選同一資料夾內的三份 netlist。強烈建議提供 BOM。DSN、電路圖 PDF 和 I²C 圖對照 CSV 都可選用。"}</p>
+    {hints && [hints.pick, hints.bom, hints.mixed, !single && hints.dsn].filter(Boolean).map(hint => <p key={hint} className="comparison-input-warning" role="status"><AlertCircle /><span>{hint === hints.pick && NETLIST_ROLES.some(role => value.manual?.[role]) && "桌面版預選時的說明："}{hint}</span></p>)}
+    <p className="comparison-input-footnote">{value.files.length ? `${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : !single ? "請選同一資料夾內的三份 netlist；沒有 Netlist 時，只放 DSN 也能比零件與屬性。強烈建議提供 BOM。電路圖 PDF 和 I²C 圖對照 CSV 都可選用。" : "請選同一資料夾內的三份 netlist。強烈建議提供 BOM。DSN、電路圖 PDF 和 I²C 圖對照 CSV 都可選用。"}</p>
   </section>;
 }

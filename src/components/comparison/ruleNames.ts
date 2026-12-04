@@ -1,5 +1,6 @@
 /** Desktop defaults for snapshots without a saved name. Kept in sync with autocheck/rules_zh.py. */
 export const RULE_NAMES: Readonly<Record<string, string>> = {
+  DSN_PROP_CHANGED: "零件屬性變更（DSN）",
   GROUND_ISLAND: "地沒有接到主 GND",
   SINGLE_PIN_NET: "只接一支腳的 net",
   AUTO_NET_NAME: "沒有 net 名的線",

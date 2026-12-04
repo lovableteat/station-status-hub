@@ -110,3 +110,31 @@ test("blank labels, explicit names, duplicates and 80-character boundaries use t
   assert.equal(inputs.comparisonNames("compare", long, "布", "", "").error, "");
   assert.match(inputs.comparisonNames("compare", long + "紙", "布", "", "").error, /80/);
 });
+
+test("DSN requires a chosen source and no Netlist candidates; single-board validation still needs the trio", async () => {
+  const drawing = fake("Kit/shape.dsn"), pdf = fake("Kit/shape.pdf");
+  const board = { files: [drawing, pdf], selected: {} };
+  const inventory = inputs.inspectRevision(board.files);
+  assert.equal(inputs.revisionBasis(inventory), "dsn");
+  assert.deepEqual(inputs.requiredRoles(inventory), ["dsn"]);
+  assert.deepEqual(inputs.revisionProgress(board), { ready: 1, total: 1 });
+  assert.deepEqual(inputs.validateRevision(inventory), []);
+  assert.deepEqual((await ready(board)).map(f => f.path), ["Kit/shape.dsn", "Kit/shape.pdf"]);
+  assert.equal(inputs.validateRevision(inventory, {}, inputs.NETLIST_ROLES).length, 3);
+  assert.deepEqual(inputs.revisionProgress(board, inputs.NETLIST_ROLES), { ready: 0, total: 3 });
+  assert.equal(inputs.revisionBasis(inventory, { dsn: "" }), "none");
+  assert.match(inputs.validateRevision(inputs.inspectRevision([fake("empty.dsn", "")])).join(" "), /空檔，請重新匯出此份 DSN/);
+  const trio = paths("N").map(p => fake(p));
+  for (const n of [1, 2]) {
+    const files = [...board.files, ...trio.slice(0, n)];
+    const partial = inputs.inspectRevision(files);
+    assert.equal(inputs.revisionBasis(partial), "none");
+    assert.equal(inputs.revisionBasis(partial, { pstxnet: "" }), "none");
+    assert.deepEqual(inputs.revisionProgress({ files, selected: {} }), { ready: n, total: 3 });
+    assert.equal(inputs.validateRevision(partial).length, 3 - n);
+  }
+  const full = { files: [...trio, drawing], selected: {} };
+  assert.equal(inputs.revisionBasis(inputs.inspectRevision(full.files)), "netlist");
+  assert.equal(inputs.sameRevisionSources(board, full), true);
+  assert.equal(inputs.sameRevisionSources(board, { ...full, selected: { dsn: "" } }), false);
+});

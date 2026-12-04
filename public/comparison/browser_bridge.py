@@ -261,7 +261,7 @@ def _classify(root):
             'reasons': why, 'bomParents': bom_parents}
 
 
-def _classified(paths, side):
+def _classified(paths, side, *, single=False):
     seen = {}
     for value in paths:
         path = Path(value)
@@ -273,8 +273,16 @@ def _classified(paths, side):
         seen[role] = path
     missing = [name for name in ('pstxnet', 'pstxprt', 'pstchip') if name not in seen]
     if missing:
-        raise ValueError(f'{side} 版缺少必要 netlist：{", ".join(missing)}')
+        message = f'{side} 版缺少必要 netlist：{", ".join(missing)}'
+        if single:
+            raise ValueError(message + '。單板檢查的 Power Tree、I²C Map 與控制訊號都要 Netlist；只有 DSN 時請改用兩版比對。')
+        if len(missing) != 3:
+            raise ValueError(message)
+        if 'dsn' not in seen:
+            raise ValueError(message + '。沒有 Netlist 時，放這一版的 DSN 設計原檔也可以比零件與屬性。')
     for role in ('pstxnet', 'pstxprt', 'pstchip'):
+        if role not in seen:
+            continue
         path = seen[role]
         if not path.stat().st_size:
             raise ValueError(f'{side} 版必要 netlist（{path.name}）是空檔，請重新匯出後比對')
@@ -517,9 +525,10 @@ def _result_text(result, rows, artifacts, font):
 
 def _write_source(result, root, files_a, files_b):
     def source(files, side):
-        if 'pstxnet' not in files:
+        path = files.get('pstxnet') or files.get('dsn')
+        if not path:
             return ''
-        path = Path(files['pstxnet'])
+        path = Path(path)
         base = root / side
         return path.relative_to(base).parent.as_posix() if path.is_relative_to(base) else '.'
 
@@ -718,7 +727,7 @@ def _annotation_warnings(warnings, readable):
 def _single(payload, root, progress):
     font = _pdf_font()
     label = _label(payload.get('bLabel'), 'BOARD')
-    files = _classified(payload['b'], 'B')
+    files = _classified(payload['b'], 'B', single=True)
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
@@ -763,10 +772,25 @@ def _run(payload, root, progress):
     a, b = _classified(payload['a'], 'A'), _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
-    progress('解析 A/B netlist、BOM、DSN 並執行原始檢查')
-    with _validated_designs({a_label: 'A', b_label: 'B'}):
-        result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
-                     option('i2cDeclared'), root / 'datasheets')
+    scope = None
+    if 'pstxnet' not in a or 'pstxnet' not in b:
+        warnings = []
+        for side, files in (('A', a), ('B', b)):
+            if 'dsn' not in files:
+                raise ValueError(f'{side} 版有 Netlist 但沒有 DSN，另一版只有 DSN。兩版要用同一種資料才能比：'
+                                 f'請補上 {side} 版的 DSN，或補上另一版的 Netlist 三份。')
+            if 'pstxnet' in files:
+                warnings.append(f'{side} 版的 Netlist 這次沒有使用：另一版只有 DSN，兩版都用 DSN 裡的零件資料來比。')
+                for role in ('pstxnet', 'pstxprt', 'pstchip'):
+                    del files[role]
+        progress('讀取兩版 DSN 裡的零件與屬性')
+        result, scope = dsn_compare(a, b, (a_label, b_label), config)
+        result.warnings.extend(warnings)
+    else:
+        progress('解析 A/B netlist、BOM、DSN 並執行原始檢查')
+        with _validated_designs({a_label: 'A', b_label: 'B'}):
+            result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
+                         option('i2cDeclared'), root / 'datasheets')
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     rows = expand_rows(result.findings, result.cap_rows, result.b)
@@ -781,8 +805,14 @@ def _run(payload, root, progress):
     expected_b = out / f'AutoCheck_{a_label}_vs_{b_label}_schematic_{b_label}.pdf'
     failed_schematic = None
     partial = False
+    def reports(base_url):
+        if not scope:
+            return write_outputs(result, out, schematic_pdf=None, base_url=base_url, publish=False)
+        with dsn_report_rules(result):
+            return write_outputs(result, out, schematic_pdf=None, base_url=base_url, publish=False)
+
     try:
-        paths = write_outputs(result, out, schematic_pdf=None, base_url='/__autocheck_local__', publish=False)
+        paths = reports('/__autocheck_local__')
     except Exception as error:
         partial = True
         trace = error.__traceback__
@@ -795,14 +825,20 @@ def _run(payload, root, progress):
             failed_schematic = expected_b
             pdf = result.files['b'].pop('pdf', None)
             try:
-                paths = write_outputs(result, out, schematic_pdf=None, base_url=None, publish=False)
+                paths = reports(None)
             except Exception as fallback_error:
                 result.warnings.append(f'其餘報表輸出失敗（{type(fallback_error).__name__}: {fallback_error}）')
             finally:
                 result.files['b']['pdf'] = pdf
         else:
             result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
-    _drawio_outputs(result, out, paths)
+    if not scope:
+        _drawio_outputs(result, out, paths)
+    if scope and paths.get('json') and paths['json'].is_file():
+        path = paths['json']
+        document = json.loads(path.read_text(encoding='utf-8'))
+        document.update(scope=scope, inputIssues=result.input_issues)
+        path.write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding='utf-8')
     source = _write_source(result, root, a, b)
     paths['source'] = out / SOURCE_FILE
     partial = _annotation_warnings(result.warnings, readable) or partial
@@ -825,6 +861,13 @@ def _run(payload, root, progress):
         from autocheck.report.xlsx_tracker import BASE_URL_CELL
         workbook = load_workbook(path, keep_links=False)
         workbook['版本資訊'][BASE_URL_CELL.replace('$', '')] = schematic.name if schematic else ''
+        if scope:
+            sheet = workbook['統計']
+            sheet.append(['檢查範圍', result.input_issues[0][1]])
+            sheet.merge_cells(start_row=sheet.max_row, end_row=sheet.max_row, start_column=2, end_column=7)
+            from openpyxl.styles import Alignment
+            sheet.cell(sheet.max_row, 2).alignment = Alignment(wrap_text=True, vertical='center')
+            sheet.row_dimensions[sheet.max_row].height = 18 * (1 + len(result.input_issues[0][1]) // 32)
         if payload.get('replies'):
             _fill_workbook(workbook, payload['replies'], aliases)
         _safe_workbook(workbook)
@@ -854,13 +897,20 @@ def _run(payload, root, progress):
         if failed_schematic and path == failed_schematic.with_suffix('.annotations.json'):
             continue
         key = known.get(str(path), path.stem)
+        if scope and key in ('caps', 'todo', 'domains', 'circuit_a', 'circuit_b', 'i2c_html'):
+            continue
         unique, n = key, 2
         while unique in used:
             unique, n = f'{key}_{n}', n + 1
         used.add(unique)
         artifacts.append(_artifact(path, unique))
     ctrl = _ctrl_pull(result, b_label, schematic, False)
-    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **_check_details(result, b_label, False), 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
+    if scope:
+        skipped = {'status': 'skipped', 'reason': '沒有 Netlist'}
+        checks = {'scope': scope, 'engineNotes': {'ctrlPull': skipped, 'i2c': skipped}, 'i2cMissing': []}
+    else:
+        checks = _check_details(result, b_label, False)
+    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(f.rule for f in [*rows, *result.findings]),
             'source': source, **_result_text(result, rows, artifacts, font), 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,

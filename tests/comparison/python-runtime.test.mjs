@@ -219,8 +219,45 @@ await micropip.install(['emfs:' + str(p) for p in Path('/test-wheels').glob('*.w
   assert.equal(library.type, 'result', library.message);
   assert.ok(library.result.entries.length > 20);
   assert.deepEqual(library.result.errors, []);
+  await python.runPythonAsync(await readFile(new URL('./fixtures/dsn_revisions.py', import.meta.url), 'utf8'));
+  await python.runPythonAsync(`
+from pathlib import Path
+from autocheck.fakeschem import make_fake_schematic
+Path('/dsn-a').write_bytes(revision_dsn())
+Path('/dsn-b').write_bytes(revision_dsn(True))
+make_fake_schematic(Path('/dsn.pdf'), {1:'Parts'}, {1:[('R1','Sample'), ('C1','3u'), ('TP1','Sample')]}, nets=['SampleNet'])
+`);
+  const dsnFile = path => ({ path: 'Kit/drawing.dsn', bytes: python.FS.readFile(path).slice().buffer });
+  const reduced = await bridge.dispatch('run', { a: [dsnFile('/dsn-a')], b: [dsnFile('/dsn-b'),
+    { path: 'Kit/drawing.pdf', bytes: python.FS.readFile('/dsn.pdf').slice().buffer }], options: {} });
+  assert.equal(reduced.type, 'result', reduced.message);
+  assert.deepEqual(reduced.result.scope, { kind: 'dsn', parts: { a: 4, b: 4 }, notChecked:
+    ['線路連接', '基本 DRC', '電容耐壓', '短路／開路', 'BOM 與線路的一致性', 'Power Tree', 'I²C Map', '控制訊號 PU／PD'] });
+  assert.deepEqual(reduced.result.rows.map(row => row.key).sort(),
+    ['DSN_PROP_CHANGED|C1', 'DSN_PROP_CHANGED|R1', 'PART_ADDED|TP1', 'PART_REMOVED|R2']);
+  assert.deepEqual(reduced.result.engineNotes, { ctrlPull: { status: 'skipped', reason: '沒有 Netlist' },
+    i2c: { status: 'skipped', reason: '沒有 Netlist' } });
+  assert.deepEqual(reduced.result.inputIssues[0], ['ERROR',
+    '沒有 Netlist：這次只比兩版 DSN 裡的零件與零件屬性（A 4 顆、B 4 顆）。' + reduced.result.scope.notChecked.join('、') + ' 都沒有檢查。']);
+  assert.ok(!reduced.result.warnings.some(w => w.includes('skipped (')));
+  const dsnSnapshot = parseSessionSnapshot({ version: 1, projectName: 'Sample', id: JSON.stringify(['Sample', 'A', 'B']),
+    savedAt: '2026-12-04T00:00:00.000Z', result: reduced.result, replies: {}, history: [] });
+  assert.deepEqual(await importBackup(new File([await exportBackup(dsnSnapshot)], 'sample.autocheck.zip')), dsnSnapshot);
+  assert.ok(reduced.result.artifacts.some(f => f.key === 'schematic'));
+  assert.equal(new Set(reduced.result.artifacts.map(f => f.key)).size, reduced.result.artifacts.length);
   const synthetic = ['pstxnet.dat', 'pstxprt.dat', 'pstchip.dat'].map(name => file('Paper/set/' + name, "PART_NAME\nU97 'PAPER':;"));
   const declarations = [file('Z-group/i2c_map_declared_02.csv'), file('a-group/i2c_map_declared_01.csv')];
+  for (const [type, a, b, expected] of [
+    ['run', [], [dsnFile('/dsn-b')], 'A 版缺少必要 netlist：pstxnet, pstxprt, pstchip。沒有 Netlist 時，放這一版的 DSN 設計原檔也可以比零件與屬性。'],
+    ['run', [synthetic[0], dsnFile('/dsn-a')], [dsnFile('/dsn-b')], 'A 版缺少必要 netlist：pstxprt, pstchip'],
+    ['run', synthetic, [dsnFile('/dsn-b')], 'A 版有 Netlist 但沒有 DSN，另一版只有 DSN。兩版要用同一種資料才能比：請補上 A 版的 DSN，或補上另一版的 Netlist 三份。'],
+    ['run', [dsnFile('/dsn-a')], [file('bad.dsn', 'invalid')], 'B 版 DSN（bad.dsn）讀不到放在圖上的零件。請確認這是 OrCAD Capture 存檔的設計原檔（.DSN），或改放 Netlist 三份。'],
+    ['single', [], [dsnFile('/dsn-b')], 'B 版缺少必要 netlist：pstxnet, pstxprt, pstchip。單板檢查的 Power Tree、I²C Map 與控制訊號都要 Netlist；只有 DSN 時請改用兩版比對。'],
+  ]) {
+    const rejected = await bridge.dispatch(type, { a, b, options: {} });
+    assert.equal(rejected.type, 'error');
+    assert.ok(rejected.message.includes(expected), rejected.message);
+  }
   const classified = await bridge.dispatch('classify', { files: [...synthetic, ...declarations] });
   assert.equal(classified.type, 'result', classified.message);
   assert.equal(classified.result.selected.pstxprt, 'Paper/set/pstxprt.dat');
@@ -309,6 +346,7 @@ c.save()
   b.push({ path: 'DVT/schematic.pdf', bytes: python.FS.readFile('/fixture/schematic.pdf').slice().buffer });
   const run = await bridge.dispatch('run', { a, b, aLabel: 'EVT', bLabel: 'DVT', options: {} });
   assert.equal(run.type, 'result', run.message);
+  assert.ok(!('scope' in run.result));
   assert.ok(run.result.findings.some(finding => finding.rule === 'MLCC_DERATING' && finding.status === 'NEW'));
   assert.ok(run.result.findings.some(finding => finding.status === 'CHANGE'));
   assert.ok(run.result.i2cMap.buses.length);
