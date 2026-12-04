@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/UI設計風格與互動規則.md`；程式參考基準：`f5d88707a66af0e19f332a83bc3b391d3f1fa42a`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/UI設計風格與互動規則.md`；程式參考基準：`01f84d72537326c332b5d911e8bd8c4696ef97b8`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # UI 設計風格與互動規則
 
@@ -323,6 +323,17 @@ AI 回答與請求必須有 loading／進度／取消或錯誤回饋，來源選
 `MaintenanceLoading` 目前使用 header、摘要卡與結果 skeleton，並有 `aria-live="polite"`、`aria-busy="true"` 與 screen reader 文字。`WorkspaceRuntimeBoundary` 的失敗回饋保留導覽、資料與登入，提供重試或指定 fallback；重建時不要用整站白畫面或自動清除儲存資料來處理單一工作區失敗。
 
 檔案上傳失敗應列出失敗檔案與重試操作，已成功的檔案保留；重試維持原空間與資料夾。刪除與覆蓋確認必須具體指出目標。不要因為清除篩選、取消 Dialog 或切換檢視而清掉業務資料。
+
+### 錯誤訊息怎麼說（2026-12-04）
+
+使用者對 PDF 比對的錯誤訊息的要求：「描述非常的不人性化，你跟人講話會這樣嗎？要告訴別人錯誤在哪裡的時候會這樣講話嗎？」新寫或修改錯誤訊息時照這個順序，一則訊息就是同事在座位旁邊會講的那幾句：
+
+1. 什麼沒有做成：用畫面上的字說是哪個檔、哪一頁、哪個按鈕（「「A.pdf」沒有傳上去」「這一頁的畫筆沒有讀到」），不寫「操作失敗」。
+2. 為什麼：知道才說（連不上、等太久、登入過期、沒有權限、檔案太大、檔案不在了、系統那邊出狀況）；不知道就寫「原因還不清楚」，不猜。
+3. 東西有沒有不見：「你的變更還留在畫面上」「已經比完的頁都存好了」。
+4. 現在怎麼做：寫出要按的按鈕名稱（「按下面的「重試」」「請重新登入，然後再試一次」）。
+
+不用程式的字（識別碼、回應不完整、格式無效、欄位、逾時），不單獨寫「失敗」「無效」。伺服器或瀏覽器的原文（多半是英文）不當句子；只有原因不明時附在最後，並寫明是「交給管理者」的。同一個檔名在一則訊息裡只說一次。PDF 比對的共用寫法在 `src/components/circuit-changes/circuitPdfFailureWords.ts`（`sayCircuitFailure`、`circuitFailure`、`nameCircuitFailure`），其他工作區改錯誤訊息時沿用同樣的順序。
 
 依據：`src/App.tsx`、`src/components/auth/UserContext.tsx`、`src/components/maintenance/MaintenanceLoading.tsx`、`src/components/common/WorkspaceRuntimeBoundary.tsx`、`src/components/test-plan/TestPlanWorkspace.tsx`。
 

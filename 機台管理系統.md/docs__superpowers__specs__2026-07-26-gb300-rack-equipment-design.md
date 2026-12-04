@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-26-gb300-rack-equipment-design.md`；程式參考基準：`f5d88707a66af0e19f332a83bc3b391d3f1fa42a`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-26-gb300-rack-equipment-design.md`；程式參考基準：`01f84d72537326c332b5d911e8bd8c4696ef97b8`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # GB300 Rack Equipment Interactive 3D Design
 
