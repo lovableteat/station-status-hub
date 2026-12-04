@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-30-test-plan-access-and-upload-hardening.md`；程式參考基準：`9d8005d05a7bdfc14a5abb7d41f7934e3d356af1`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-07-30-test-plan-access-and-upload-hardening.md`；程式參考基準：`044b81ecb6fa29082adcad438c3e8a043a287f6b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Test_Plan Access and Upload Hardening Implementation Plan
 
