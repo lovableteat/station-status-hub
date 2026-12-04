@@ -916,13 +916,37 @@ function valueCountFindings(diff: CircuitLocalPageDiff, listed: (item: CircuitDi
     suggestion: "兩版在這些零件旁邊各有一個不上件標示，只是放的位置不同（離別的零件編號比較近）。看一眼標的是不是同一顆就好。", officialBox: textBox(placed[0].baseItem), workingBox: textBox(placed[0].workItem) });
   return findings;
 }
+/**
+ * A test point is a bare pad: no part is fitted there, so a not-fitted word (or a cross) that only one drawing puts at it
+ * changes nothing on the board. On the owner's E1.S pair the checked drawing's library prints NI beside every test pad
+ * and the reference's does not: 146 of the 267 findings still standing were that, each a box of 必須檢查, and seven pages
+ * were red for nothing else (2026-12-04: 「為什麼一大堆都被莫名其妙框起來點進去根本都沒有問題」). Such marks are one line a
+ * page, for reference. A test point's value and its pins are compared like any other part's.
+ */
+const TEST_POINT = /^TP\d+[A-Z]?$/i;
+const testPointMark = (change: CircuitValueChange) => Boolean(change.fitted) && !change.unsure && TEST_POINT.test(change.refdes);
+/** The not-fitted marks only one drawing puts on test points: one line a page, for reference, never counted. */
+function testPointMarkFinding(changes: readonly CircuitValueChange[]): (CircuitLocalFinding & { rank: number }) | null {
+  const marks = changes.filter(testPointMark).sort((left, right) => left.refdes.localeCompare(right.refdes, undefined, { numeric: true }));
+  if (!marks.length) return null;
+  const said = (side: "base" | "work") => {
+    const list = marks.filter(change => change.fitted === side).map(change => `${change.refdes}${change.crossed === side ? "（打叉）" : ""}`);
+    return `${side === "base" ? "基準版" : "比對版"}：${list.length ? `${list.join("、")} 標了不上件` : "這些測試點都沒有標不上件"}`;
+  };
+  const first = marks[0], place = first.workItem ?? first.baseItem;
+  return { rank: 7, category: "label-name", priority: "low", certainty: "unclear",
+    title: clip(`${CIRCUIT_FOR_REFERENCE}${marks.length} 個測試點的不上件標示（NOPOP／NI）只有一版有（測試點沒有零件要上，不列為問題）：${marks.slice(0, 8).map(change => change.refdes).join("、")}${marks.length > 8 ? " 等" : ""}`, 280),
+    location: place ? describeCircuitDiffPlace(place) : "這一頁", officialEvidence: clip(said("base"), 1900), workingEvidence: clip(said("work"), 1900),
+    suggestion: "測試點只是板子上的一個焊墊，沒有零件要上，所以有沒有標不上件，做出來的板子都一樣（2026-12-04 起不列為問題）。這一行只是把讀到的不同留著備查。",
+    officialBox: textBox(first.baseItem), workingBox: textBox(first.workItem) };
+}
 /** The findings of value changes: one per part, most telling (a value, not only fitted or not) first. */
 function valueFindings(changes: readonly CircuitValueChange[]): Array<CircuitLocalFinding & { rank: number }> {
   const words = (keys: readonly string[]) => keys.map(describeCircuitValue).join("、");
   // How a side marks the part not fitted: a word beside it, or a cross drawn over it (2026-12-01).
   const marked = (change: CircuitValueChange, side: "base" | "work") => change.crossed === side ? `${change.refdes} 上面打了叉（不上件）` : `${change.refdes} 旁邊標了不上件`;
   const how = (change: CircuitValueChange) => change.crossed ? "在零件上打叉（不上件）" : "標不上件（NOPOP／NI）";
-  return changes.filter(change => !change.unsure).map(change => ({ rank: 0, category: "label-name" as const, priority: "high" as const, certainty: "suspected" as const,
+  return changes.filter(change => !change.unsure && !testPointMark(change)).map(change => ({ rank: 0, category: "label-name" as const, priority: "high" as const, certainty: "suspected" as const,
     title: clip(change.fitted ? `${change.refdes} 的上件狀態不一樣：${change.fitted === "base" ? `基準版${how(change)}，比對版沒有標` : `比對版${how(change)}，基準版沒有標`}` : `${change.refdes} 的數值不一樣：${words(change.before)} → ${words(change.after)}`, 280),
     location: change.workItem ? describeCircuitDiffPlace(change.workItem) : change.baseItem ? describeCircuitDiffPlace(change.baseItem) : "這一頁",
     officialEvidence: change.fitted ? (change.fitted === "base" ? marked(change, "base") : `${change.refdes} 沒有不上件的標示（沒有 NOPOP／NI，也沒有打叉）`) : `${change.refdes}：${words(change.before)}（${change.baseItem?.str ?? ""}）`,
@@ -1487,8 +1511,9 @@ export const CIRCUIT_FOR_REFERENCE = "參考：";
 const OLD_REFERENCE = /^(多頁共通：|圖框／標題欄文字不同|其他文字不同|零件位號換頁：|網路名稱換頁：)/;
 // What stopped being a finding on 2026-12-04 and still stands in the reports saved before (a saved report keeps its bytes,
 // so it is read this way instead): a round power symbol, and pins 1 and 2 of a resistor or capacitor joined elsewhere,
-// also under two Ref Des (「C2（比對版C102） 第 2 腳接的地方不一樣」). A new comparison does not write these any more.
-const RETIRED = /^(?:電源符號不是公司標準的三角形：|P?[RC]\d+[A-Z]?(?:（比對版[^）]+）)? (?:(?:第 [12](?:、[12])? 腳|兩端|有一端)接的地方不一樣|兩版接到的地方都不一樣))/;
+// also under two Ref Des (「C2（比對版C102） 第 2 腳接的地方不一樣」), and a not-fitted mark only one drawing puts on a test
+// point (TEST_POINT). A new comparison does not write these any more.
+const RETIRED = /^(?:電源符號不是公司標準的三角形：|P?[RC]\d+[A-Z]?(?:（比對版[^）]+）)? (?:(?:第 [12](?:、[12])? 腳|兩端|有一端)接的地方不一樣|兩版接到的地方都不一樣)|TP\d+[A-Z]?(?:（比對版[^）]+）)? 的上件狀態不一樣：)/;
 export const isCircuitReferenceFinding = (finding: { title: string }) => finding.title.startsWith(CIRCUIT_NOT_AN_ERROR) || finding.title.startsWith(CIRCUIT_FOR_REFERENCE) || OLD_REFERENCE.test(finding.title) || RETIRED.test(finding.title);
 const TITLE_BLOCK_NOTE = "這些字在右下角的標題欄或圖框（公司、作者、日期、版次），不是線路。換成你們公司或你的名字是正常的，不用改。";
 /**
@@ -2157,6 +2182,8 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
   }
   // Values part by part first (R3410: 2.21KΩ → 100KΩ); what no part explains stays as a count per kind of value.
   for (const finding of valueFindings(diff.valueChanges ?? [])) { counts.changed++; findings.push({ ...finding, own: true }); }
+  const pads = testPointMarkFinding(diff.valueChanges ?? []);
+  if (pads) findings.push({ ...pads, own: false });
   for (const finding of pairValueFindings(diff)) { counts.changed++; findings.push(finding); }
   for (const finding of valueCountFindings(diff)) { if (finding.own) counts.changed++; findings.push(finding); }
   if (aliases.length) {
@@ -2780,6 +2807,8 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
       officialEvidence: "基準版這裡沒有這段字", workingEvidence: clip(change.after!.str, 1900), suggestion: shared ? COMMON_NOTE : "比對版多了這段字。確認字寫對。", officialBox: null, workingBox: textBox(change.after) };
   }).map((finding, index) => quiet.has(listedChanges[index]) ? { ...quieted(finding, PIN_CHECKED, PIN_CHECKED_WORDS), rank: 6, shared: true } : finding);
   for (const finding of valueFindings(diff.valueChanges ?? [])) { counts.changed++; findings.push({ ...finding, shared: false }); }
+  const pads = testPointMarkFinding(diff.valueChanges ?? []);
+  if (pads) findings.push({ ...pads, shared: true });
   for (const { own: _own, ...finding } of pairValueFindings(diff)) { counts.changed++; findings.push({ ...finding, shared: false }); }
   // A label a text finding above already shows (rewritten, removed or added in place) is not counted a second time.
   const shown = grouping.rest.filter(change => !pinNames.includes(change)).flatMap(change => [change.before, change.after]);

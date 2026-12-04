@@ -522,3 +522,41 @@ test("a part crossed out in one drawing with a not-fitted word at its symbol in 
   const bare = [item("H1", 0.13, 0.20), item("H2", 0.13, 0.318)];
   assert.equal(k.matchCircuitPartValues(bare, bare, crossed, { base: symbols, work: symbols }).changes.filter(change => change.crossed).length, 1);
 });
+
+// 2026-12-04, owner: 「有問題有被框的頁面，才需要標紅色為什麼一大堆都被莫名其妙框起來點進去根本都沒有問題」. On their E1.S pair the
+// checked drawing prints NI beside every test pad and the reference does not: 146 of 267 findings, seven pages red for
+// nothing else.
+test("a not-fitted mark only one drawing puts on a test point is one reference line a page, never a finding of its own", () => {
+  const k = diffs();
+  const at = (str, x, y) => item(str, x, y, 0.02, 0.006);
+  const mark = (refdes, side, y, extra = {}) => ({ refdes, before: side === "base" ? ["DNP"] : [], after: side === "work" ? ["DNP"] : [], fitted: side,
+    baseItem: at(side === "base" ? "NI" : refdes, 0.4, y), workItem: at(side === "work" ? "NI" : refdes, 0.4, y), ...extra });
+  const pads = [mark("TP2", "work", 0.52), mark("TP10", "base", 0.56), mark("TP1", "work", 0.5), mark("TP3A", "work", 0.54, { crossed: "work" })];
+  const part = mark("R5", "work", 0.7), value = { refdes: "TP4", before: ["R:0"], after: ["R:100"], baseItem: at("0R", 0.6, 0.5), workItem: at("100R", 0.6, 0.5) };
+  const line = "參考：4 個測試點的不上件標示（NOPOP／NI）只有一版有（測試點沒有零件要上，不列為問題）：TP1、TP2、TP3A、TP10";
+  // Every label was given to its part: nothing is left over to count by kind.
+  const laidOut = valueChanges => ({ textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges: [], regions: [], valueChanges, valueLeftovers: { base: [], work: [] } });
+  const redrawn = valueChanges => ({ ...laidOut(valueChanges), graphicsComparable: false, redrawn: "layout", contentChanges: [] });
+  for (const [name, page] of [["same layout", laidOut], ["redrawn", redrawn]]) {
+    const summary = k.summarizeCircuitLocalDiff(page([...pads, part, value]));
+    const all = [...summary.findings, ...summary.additionalFindings], standing = all.filter(finding => !k.isCircuitReferenceFinding(finding));
+    assert.deepEqual(plain(standing.map(finding => finding.title).sort()), ["R5 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "TP4 的數值不一樣：0Ω → 100Ω"], name);
+    const quiet = all.filter(finding => finding.title.includes("測試點"));
+    assert.deepEqual(plain(quiet.map(finding => finding.title)), [line], name);
+    assert.equal(quiet[0].officialEvidence, "基準版：TP10 標了不上件", name);
+    assert.equal(quiet[0].workingEvidence, "比對版：TP1、TP2、TP3A（打叉） 標了不上件", name);
+    assert.ok(quiet[0].officialBox && quiet[0].workingBox, `${name}: the first test point can be shown with 參考框`);
+    assert.equal(summary.own, 2, `${name}: the line is not one of the page's own findings`);
+    assert.equal(summary.counts.changed, 2, `${name}: and is not counted`);
+    // A page whose only difference is such marks has nothing to handle.
+    const only = k.summarizeCircuitLocalDiff(page(pads));
+    assert.equal(only.own, 0, name);
+    assert.equal(only.counts.changed, 0, name);
+    assert.ok([...only.findings, ...only.additionalFindings].every(finding => k.isCircuitReferenceFinding(finding)), name);
+  }
+  // Only a Ref Des of TP and digits is a test point; a mark both drawings carry at different places stays the look-at line it was.
+  for (const refdes of ["TPM1", "TPS5", "T1", "JTP2", "TP"]) {
+    const titles = k.summarizeCircuitLocalDiff(laidOut([mark(refdes, "work", 0.5)])).findings.map(finding => finding.title);
+    assert.deepEqual(plain(titles), [`${refdes} 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標`], refdes);
+  }
+});

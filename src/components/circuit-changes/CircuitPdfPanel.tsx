@@ -192,7 +192,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
       return { state: status.state, words: `基準版第 ${basePage} 頁 · ${status.words}`, severity: status.severity };
     });
     const pages = CIRCUIT_SEVERITY_ORDER.filter(level => levels[level]).map(level => `${CIRCUIT_SEVERITY[level].short} ${levels[level]} 頁`).join("、");
-    return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}（紅：必須馬上修正，橘：必須檢查，紫：需要判斷，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
+    return { cells, title: `已比對 ${compared} / ${active.pages} 頁${pages ? `：${pages}` : "，沒有要處理的頁"}${unverified ? `，${unverified} 頁有地方沒辦法確認` : ""}（紅：圖上有框要處理，黃：沒有框、但有地方沒辦法確認，綠：沒有要處理的，橘框：基準版頁碼待確認）。拖曳白色標記換頁；點一格直接跳頁，也可以按方向鍵換頁` };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the page match is summed up by alignmentKey
   }, [mode, active?.id, active?.pages, compare?.id, compare?.pages, pdfs.alignmentKey, pdfs.alignment?.aligning, pdfs.compareOffset, aiResults?.pages]);
   const pageState = active ? circuitPdfPageState(registry, active.id, page) : "none";

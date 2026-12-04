@@ -148,7 +148,9 @@
 .circuit-pdf-ai-zoom-findings button[data-severity="judge"] { --edge: #e11d48; }
 .circuit-pdf-ai-zoom-findings button[data-severity="reference"] { --edge: #64748b; }
 
-/* The page overview under the drawing: a page with findings takes the colour of its most serious level. */
+/* The page overview under the drawing. Red is only a page with findings still to handle, each with its box on the
+   drawing; all three levels share the red. A page with nothing boxed where something could not be confirmed is amber,
+   never red (owner 2026-12-04: 「有問題有被框的頁面，才需要標紅色」). */
 .circuit-pdf-strip > [data-severity="critical"]:not([data-current]) { background: #e11d48; }
 .circuit-pdf-strip > [data-severity="check"]:not([data-current]) { background: #e11d48; }
 .circuit-pdf-strip > [data-severity="judge"]:not([data-current]) { background: #e11d48; }
@@ -156,9 +158,11 @@
 .circuit-pdf-strip > [data-ai="clear"]:not([data-current]), .circuit-pdf-strip > [data-ai="confirmed"]:not([data-current]) { box-shadow: none; background: #16a34a; }
 .circuit-pdf-ai-batch-pages [data-outcome="identical"], .circuit-pdf-ai-batch-pages [data-outcome="clean"], .circuit-pdf-ai-batch-pages [data-outcome="common"] { box-shadow: inset 4px 0 0 #16a34a; }
 .circuit-pdf-ai-batch-pages [data-outcome="identical"] strong, .circuit-pdf-ai-batch-pages [data-outcome="clean"] strong, .circuit-pdf-ai-batch-pages [data-outcome="common"] strong { color: #4ade80; }
-.circuit-pdf-ai-batch-pages [data-outcome="unverified"], .circuit-pdf-ai-batch-pages [data-outcome="failed"] { box-shadow: inset 4px 0 0 #e11d48; }
-.circuit-pdf-ai-batch-pages [data-outcome="unverified"] strong, .circuit-pdf-ai-batch-pages [data-outcome="failed"] strong { color: #fb7185; }
-.circuit-pdf-strip > [data-ai="unverified"]:not([data-current]) { background: #e11d48; }
+.circuit-pdf-ai-batch-pages [data-outcome="failed"] { box-shadow: inset 4px 0 0 #e11d48; }
+.circuit-pdf-ai-batch-pages [data-outcome="failed"] strong { color: #fb7185; }
+.circuit-pdf-ai-batch-pages [data-outcome="unverified"] { box-shadow: inset 4px 0 0 hsl(var(--warning)); }
+.circuit-pdf-ai-batch-pages [data-outcome="unverified"] strong { color: hsl(var(--warning)); }
+.circuit-pdf-strip > [data-ai="unverified"]:not([data-severity]):not([data-current]) { background: hsl(var(--warning)); }
 
 /* The spot of a finding cut from both drawings, on the finding's own row: reference left, checked drawing right. */
 .circuit-finding-crops { display: grid; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 2px; }

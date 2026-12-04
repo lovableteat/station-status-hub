@@ -98,6 +98,10 @@ const TITLES = [
   ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 基準版讀到 0Ω、比對版沒有讀到數值", "label-name", "unclear", "V1", "judge"],
   ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge"],
   ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
+  // A test point is a bare pad (2026-12-04): the line a new comparison writes, and the title reports saved before carry.
+  ["參考：4 個測試點的不上件標示（NOPOP／NI）只有一版有（測試點沒有零件要上，不列為問題）：TP1、TP2、TP3A、TP10", "label-name", "unclear", "V2", "reference"],
+  ["TP12 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "reference"],
+  ["TP12 的數值不一樣：0Ω → 100Ω", "label-name", "suspected", "V1", "check"],
   ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
   // Since 2026-12-04 a round power symbol is right too (S1 is reference): the title of a report saved before is read as reference.
   ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "reference"],
@@ -283,7 +287,7 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
   assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
   for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
-  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.2（2026-12-04）");
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.3（2026-12-04）");
 });
 
 test("a failure says what happened, whether to act and how, from its kind or from the words of an older message", () => {
@@ -338,6 +342,12 @@ test("the drawing marks use the rulebook's exact colours", async () => {
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\]::before \{ border: 2px solid #16a34a;/);
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\] > span \{ background: #15803d; \}/);
   assert.match(css, /\.circuit-severity-swatch\[data-seen\] \{ --mark: #16a34a;/);
+  // The page overview (2026-12-04, owner: 「有問題有被框的頁面，才需要標紅色」): red only where findings stand; a page where
+  // something could not be confirmed and nothing is boxed is the warning colour, on the overview and among a run's pages.
+  for (const level of ["critical", "check", "judge"]) assert.match(css, new RegExp(`\\.circuit-pdf-strip > \\[data-severity="${level}"\\]:not\\(\\[data-current\\]\\) \\{ background: #e11d48; \\}`), level);
+  assert.match(css, /\.circuit-pdf-strip > \[data-ai="unverified"\]:not\(\[data-severity\]\):not\(\[data-current\]\) \{ background: hsl\(var\(--warning\)\); \}/);
+  assert.match(css, /\.circuit-pdf-ai-batch-pages \[data-outcome="unverified"\] \{ box-shadow: inset 4px 0 0 hsl\(var\(--warning\)\); \}/);
+  assert.doesNotMatch(css, /unverified"\][^{}]*\{[^}]*#e11d48/, "no rule paints a page that only could not be confirmed red");
 });
 
 test("the report explains every column, and the reviewer's columns are marked", () => {

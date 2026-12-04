@@ -12,7 +12,7 @@
 import type { AiFailureKind } from "../api-management/aiRequestRecovery";
 import { circuitTokenType, isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
 
-export const CIRCUIT_CHECK_RULES_VERSION = "1.2（2026-12-04）";
+export const CIRCUIT_CHECK_RULES_VERSION = "1.3（2026-12-04）";
 
 /**
  * How serious a finding is (owner 2026-12-02: 「location畫錯這種非常嚴重…用一個顏色代表這個東西就是必須要解決，而且是要
@@ -185,9 +185,10 @@ export const CIRCUIT_CHECK_RULES: readonly CircuitCheckRule[] = [
     levels: "必須檢查。同一組另一顆要一起核對的：需要判斷。",
     refine: [{ match: /^\S+ 的數值要和同一組的 \S+ 一起核對：/, level: "judge" }] },
   { id: "V2", group: "數值", name: "上件狀態", level: "check",
-    what: "NOPOP、NI、NO STUFF 與零件上打叉都表示不上件；兩版要一致。",
-    how: ["逐顆對到位號；寫在備註句裡的字（例如 NOTE NO STUFF REQUIRED）不算。"],
-    levels: "必須檢查。" },
+    what: "NOPOP、NI、NO STUFF 與零件上打叉都表示不上件；兩版要一致。測試點沒有零件要上，它的不上件標示不列為問題。",
+    how: ["逐顆對到位號；寫在備註句裡的字（例如 NOTE NO STUFF REQUIRED）不算。",
+      "測試點（位號 TP 開頭）只是板子上的一個焊墊，沒有零件要上：只有一版在它旁邊標不上件（或打叉）時不列為問題（2026-12-04 起），這一頁合成一行參考，寫出是哪幾個測試點、哪一版有標，不計入要處理的項目。測試點的數值與腳位接法照一般零件比。"],
+    levels: "必須檢查。測試點不上件標示的那一行：參考。" },
   { id: "S1", group: "公司標準", name: "電源符號", level: "reference",
     what: "電源符號畫成三角形或圓形都算對，不列為問題（2026-12-04 起：公司裡兩種都有人用）。",
     how: ["比對不檢查電源符號的形狀與名字的顏色：三角形、圓形都可以，不列任何項目。",
@@ -431,7 +432,7 @@ const TITLE_RULES: ReadonlyArray<[RegExp, string]> = [
   [/^\d+ 顆電阻、電容的腳接的地方和基準版不一樣/, "C2"],
   [/^\S+ 的不接標記（X）不一樣：/, "C6"],
   [/^(?:\S+ 的|\d+ 顆\S*的)數值不一樣：|^[^\s：]{1,12}的標示數量不一樣（沒有對到同一個零件編號）：|^\S+ 的數值要和同一組的 \S+ 一起核對：/, "V1"],
-  [/^(?:\S+ 的|\d+ 顆零件的)上件狀態不一樣：|^\d+ 個不上件標示（NOPOP／NI）放的位置/, "V2"],
+  [/^(?:\S+ 的|\d+ 顆零件的)上件狀態不一樣：|^\d+ 個不上件標示（NOPOP／NI）放的位置|^\d+ 個測試點的不上件標示/, "V2"],
   [/^(?:分段文字可能是 |數字標示 \S+ 的位置改變|本頁只在.{3}讀到的其他字：|\d+ 個腳號只是換了位置|說明文字不一樣 \d+ 段|符號上的腳位名稱或腳號只在一邊印 \d+ 個)/, "T1"],
   [/^(?:\d+ 段字內容一樣，只是位置不同|字的內容、線和符號都一樣，只差不到一個點的位置或很淡的顏色|這一塊整塊搬到別的位置或重畫，線跟著不一樣|\S+ 這一頁兩版都有，(?:基準版|比對版)多印 \d+ 次)/, "R1"],
   [/^\d+ 個跨頁符號旁的頁碼改了/, "N5"],

@@ -1069,7 +1069,12 @@ test("circuitPinsNotJudged: only a resistor's or capacitor's pins 1, 2 or an unn
 test("isCircuitReferenceFinding: the titles retired on 2026-12-04, as reports saved before carry them, read as reference; others do not", () => {
   const local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   for (const title of ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "R12 第 1 腳接的地方不一樣", "PC3 第 1、2 腳接的地方不一樣", "C2（比對版C102） 第 2 腳接的地方不一樣",
-    "R7 有一端接的地方不一樣", "R7 兩端接的地方不一樣", "R7 兩版接到的地方都不一樣（可能是零件編號換了）"]) assert.equal(local.isCircuitReferenceFinding({ title }), true, title);
+    "R7 有一端接的地方不一樣", "R7 兩端接的地方不一樣", "R7 兩版接到的地方都不一樣（可能是零件編號換了）",
+    // A test point's not-fitted mark (retired the same day): a bare pad has no part to fit.
+    "TP12 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "TP12 的上件狀態不一樣：基準版標不上件（NOPOP／NI），比對版沒有標",
+    "TP7A（比對版TP40） 的上件狀態不一樣：基準版在零件上打叉（不上件），比對版沒有標"]) assert.equal(local.isCircuitReferenceFinding({ title }), true, title);
   for (const title of ["U3 第 1 腳接的地方不一樣", "R12 第 3 腳接的地方不一樣", "R12 第 1、3 腳接的地方不一樣", "RN1 第 1 腳接的地方不一樣", "L5 第 1 腳接的地方不一樣",
-    "3 顆零件接在同一條線上，這條線兩版不一樣：基準版 P3V3，比對版 P5V（R1、R2、R3）", "R5 的數值不一樣：10K → 4.7K", "R5 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標"]) assert.equal(local.isCircuitReferenceFinding({ title }), false, title);
+    "3 顆零件接在同一條線上，這條線兩版不一樣：基準版 P3V3，比對版 P5V（R1、R2、R3）", "R5 的數值不一樣：10K → 4.7K", "R5 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標",
+    "TP12 的數值不一樣：0Ω → 100Ω", "TP12 第 1 腳接的地方不一樣", "TPM1 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標",
+    "JTP3 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標"]) assert.equal(local.isCircuitReferenceFinding({ title }), false, title);
 });

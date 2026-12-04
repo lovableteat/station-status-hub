@@ -319,6 +319,20 @@ async function managerFits(page, label) {
     await aiDialog.waitFor({ state: 'hidden' });
     await panel(page).locator('.circuit-pdf-ai-status[data-kind="unverified"]').filter({hasText:'有地方沒辦法確認'}).waitFor();
     assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-ai'), 'unverified');
+    // 2026-12-04, owner: 「有問題有被框的頁面，才需要標紅色」. Red is a page with findings still standing; a page that could
+    // not be confirmed and has nothing boxed is the warning colour. Read on cells of each kind laid in the real overview.
+    const stripColours = await strip.evaluate(node => {
+      const paint = attributes => { const cell = document.createElement('span'); for (const [name, value] of Object.entries(attributes)) cell.setAttribute(name, value); node.append(cell); const colour = getComputedStyle(cell).backgroundColor; cell.remove(); return colour; };
+      const probe = document.createElement('i'); probe.style.background = 'hsl(var(--warning))'; node.append(probe); const warning = getComputedStyle(probe).backgroundColor; probe.remove();
+      return { warning, unverified: paint({ 'data-ai': 'unverified' }), unverifiedWithFindings: paint({ 'data-ai': 'unverified', 'data-severity': 'check' }),
+        findings: paint({ 'data-ai': 'diff', 'data-severity': 'judge' }), clear: paint({ 'data-ai': 'clear' }) };
+    });
+    assert.equal(stripColours.unverified, stripColours.warning, JSON.stringify(stripColours));
+    assert.notEqual(stripColours.warning, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
+    assert.equal(stripColours.unverifiedWithFindings, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
+    assert.equal(stripColours.findings, 'rgb(225, 29, 72)', JSON.stringify(stripColours));
+    assert.equal(stripColours.clear, 'rgb(22, 163, 74)', JSON.stringify(stripColours));
+    assert.match(await strip.getAttribute('title') ?? '', /紅：圖上有框要處理，黃：沒有框、但有地方沒辦法確認，綠：沒有要處理的，橘框：基準版頁碼待確認/);
     assert.match(await strip.getAttribute('aria-valuetext'), /有地方沒辦法確認/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
