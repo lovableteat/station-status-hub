@@ -34,8 +34,9 @@ async function createPage(browser, origin, account, width = 1440, height = 960) 
   page.setDefaultTimeout(20000);
   page.on('pageerror', error => errors.push(error.message));
   const open = async () => {
-    await page.goto(origin + '/?qaMainRows&qaPages&qaUser=' + account);
-    await page.getByTestId('material-table-card').waitFor();
+    // The first load of a fresh cache directory scans and bundles the dependencies, which takes longer than a step should.
+    await page.goto(origin + '/?qaMainRows&qaPages&qaUser=' + account, {timeout:120000});
+    await page.getByTestId('material-table-card').waitFor({timeout:60000});
     if (width < 1024) { await page.getByRole('button', {name:'排序與工具', exact:true}).tap(); await page.getByTestId('material-mobile-tools').waitFor(); }
     await page.getByTestId('material-circuit-changes').filter({visible:true}).click();
     await dialog(page).waitFor();
@@ -139,6 +140,19 @@ async function eventually(check, message, timeout = 8000) {
     await panel(p).locator('.circuit-pdf-stage').focus(); await p.keyboard.press('ArrowRight'); await onPage(p, 6);
     await panel(p).getByRole('button', {name:'上一頁', exact:true}).click(); await onPage(p, 5);
     await panel(p).locator('.circuit-pdf-strip > [data-strip-page="3"]').click(); await onPage(p, 3);
+    // A press held for a moment (how a hand clicks) opens the page it went down on, wherever in the cell it lands. The
+    // marker moving into the cell and the bar changing with the page (the last page adds a button) used to move the
+    // cells before the release, which then opened the page beside it or none (2026-12-04: 19 of 41 presses on a 24-page
+    // drawing; the last page of a 46-page one could not be opened at all).
+    for (const target of [9, 4, 12, 11, 2, 12, 3]) {
+      const cell = await panel(p).locator(`.circuit-pdf-strip > [data-strip-page="${target}"]`).boundingBox();
+      await p.mouse.move(cell.x + cell.width * .15, cell.y + cell.height / 2); await p.mouse.down(); await p.waitForTimeout(80); await p.mouse.up();
+      await p.waitForTimeout(120);
+      assert.equal(await pageNumber(p), String(target), `a held press on page ${target} of the strip opens page ${target}`);
+      const marker = await panel(p).locator('.circuit-pdf-strip > [data-current]').boundingBox();
+      assert.ok(Math.abs(marker.width - cell.width) < 1, `the marker keeps the width of its cell (${cell.width} → ${marker.width}), so no other cell moves`);
+    }
+    check('page strip: a held press opens the page under the pointer, the last page included');
     await panel(p).locator('.circuit-pdf-stage').focus(); await p.keyboard.press('ArrowRight'); await onPage(p, 4);
     await rendered(p);
     check('zoom in, out and back to fit width; page number, previous, next, overview cell and arrow key');

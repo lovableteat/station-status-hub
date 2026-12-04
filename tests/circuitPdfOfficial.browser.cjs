@@ -254,7 +254,18 @@ async function managerFits(page, label) {
     await page.waitForFunction(value => document.querySelector('input[aria-label="目前頁碼"]').value === String(Number(value) + 1), hovered);
     await page.keyboard.press('Home');
     await page.waitForFunction(() => document.querySelector('input[aria-label="目前頁碼"]').value === '1');
-    report.checks.push('dragging the page marker opens the page its label shows; click and arrow keys still work');
+    // The same press held for a moment, as a hand does it, beside the comparison tools: they change with the page and
+    // squeeze the strip, and the release must still open the page the button went down on (2026-12-04).
+    for (const at of [.35, .8, .05, .999, .5]) {
+      const now = await strip.boundingBox(), x = now.x + now.width * at;
+      const under = await strip.evaluate((node, x) => { for (const cell of node.querySelectorAll('[data-strip-page]')) if (x < cell.getBoundingClientRect().right) return cell.dataset.stripPage; return String(node.querySelectorAll('[data-strip-page]').length); }, x);
+      await page.mouse.move(x, now.y + now.height / 2); await page.mouse.down(); await page.waitForTimeout(80); await page.mouse.up();
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator('input[aria-label="目前頁碼"]').inputValue(), under, `a held press at ${at} of the strip opens the page under it`);
+    }
+    await strip.focus(); await page.keyboard.press('Home');
+    await page.waitForFunction(() => document.querySelector('input[aria-label="目前頁碼"]').value === '1');
+    report.checks.push('dragging the page marker opens the page its label shows; click, held press and arrow keys still work');
     for (const width of [1440, 1280, 1173]) {
       await page.setViewportSize({ width, height: 884 });
       await headerFits(page, width);

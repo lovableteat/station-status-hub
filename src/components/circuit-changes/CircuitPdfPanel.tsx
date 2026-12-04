@@ -732,11 +732,24 @@ const PageStrip = memo(function PageStrip({ registry, documentId, pages, current
     return { page, state, changes };
   }), [registry, documentId, pages, pageChanges]);
   // The page under the pointer, read from the cells themselves so the marker, the label and the result always agree.
-  const pageAt = (x: number) => {
-    const nodes = strip.current?.querySelectorAll<HTMLElement>("[data-strip-page]");
-    if (!nodes?.length) return current;
-    for (const node of nodes) if (x < node.getBoundingClientRect().right) return Number(node.dataset.stripPage);
-    return pages;
+  // One press reads the cells once, when the button goes down (2026-12-04): turning the page changes the bar around the
+  // strip (a button on the last page, the chips of a page with problems, wider numbers), the strip is squeezed, and a
+  // release read from the moved cells opened a neighbouring page or none. A press that does not move opens the page it
+  // went down on; a drag keeps reading from where the cells were when it began.
+  const press = useRef<{ edges: number[]; x: number; page: number; moved: boolean } | null>(null);
+  const cellEdges = () => Array.from(strip.current?.querySelectorAll<HTMLElement>("[data-strip-page]") ?? [], node => node.getBoundingClientRect().right);
+  const pageAt = (x: number, edges = cellEdges()) => {
+    if (!edges.length) return current;
+    const index = edges.findIndex(right => x < right);
+    return index < 0 ? pages : index + 1;
+  };
+  const DRAG_FROM = 4;
+  const pressedPage = (x: number) => {
+    const held = press.current;
+    if (!held) return pageAt(x);
+    if (!held.moved && Math.abs(x - held.x) < DRAG_FROM) return held.page;
+    held.moved = true;
+    return pageAt(x, held.edges);
   };
   const shown = scrub ?? current, labelled = scrub ?? hover;
   const move = (target: number) => { const page = Math.min(pages, Math.max(1, target)); if (page !== current) onPage(page); };
@@ -751,10 +764,26 @@ const PageStrip = memo(function PageStrip({ registry, documentId, pages, current
   return <div ref={strip} className="circuit-pdf-strip" role="slider" tabIndex={0} aria-label="頁面總覽" aria-orientation="horizontal"
     aria-valuemin={1} aria-valuemax={pages} aria-valuenow={current} aria-valuetext={`第 ${current} 頁，共 ${pages} 頁${ai?.cells[current - 1] ? `，${ai.cells[current - 1].words}` : ""}`}
     title={ai?.title ?? "拖曳白色標記，圖面會即時跟著換頁；點一格直接跳頁，也可以按方向鍵換頁"} data-dense={pages > 120} data-dragging={scrub !== null} data-ai={ai ? true : undefined}
-    onPointerDown={event => { if (event.button !== 0) return; event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId); dragging.current = true; sent.current = current; setHover(null); const page = pageAt(event.clientX); setScrub(page); follow(page); }}
-    onPointerMove={event => { const page = pageAt(event.clientX); if (dragging.current) { setScrub(page); follow(page); } else if (event.pointerType === "mouse") setHover(page); }}
-    onPointerUp={event => { if (!dragging.current) return; dragging.current = false; cancelAnimationFrame(frame.current); frame.current = 0; const page = pageAt(event.clientX); setScrub(null); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); if (page !== sent.current) { sent.current = page; onPage(page); } }}
-    onPointerCancel={() => { dragging.current = false; cancelAnimationFrame(frame.current); frame.current = 0; setScrub(null); }}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId);
+      const edges = cellEdges(), page = pageAt(event.clientX, edges);
+      press.current = { edges, x: event.clientX, page, moved: false };
+      dragging.current = true; sent.current = current; setHover(null); setScrub(page); follow(page);
+    }}
+    onPointerMove={event => {
+      if (dragging.current) { const page = pressedPage(event.clientX); setScrub(page); follow(page); }
+      else if (event.pointerType === "mouse") setHover(pageAt(event.clientX));
+    }}
+    onPointerUp={event => {
+      if (!dragging.current) return;
+      dragging.current = false; cancelAnimationFrame(frame.current); frame.current = 0;
+      const page = pressedPage(event.clientX);
+      press.current = null; setScrub(null);
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      if (page !== sent.current) { sent.current = page; onPage(page); }
+    }}
+    onPointerCancel={() => { dragging.current = false; press.current = null; cancelAnimationFrame(frame.current); frame.current = 0; setScrub(null); }}
     onPointerLeave={() => { if (!dragging.current) setHover(null); }}
     onKeyDown={event => {
       const target = event.key === "ArrowRight" || event.key === "ArrowUp" ? current + 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? current - 1
