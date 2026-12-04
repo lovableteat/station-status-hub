@@ -76,7 +76,7 @@ test("every page is described by what it turned out to be", () => {
   // Every finding judged 不是錯誤: nothing left to change on the page.
   const judged = local(2, changed);
   judged.findings = judged.findings.map(finding => ({ ...finding, decision: "dismissed" }));
-  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: judged }), { outcome: "clean", label: "已判定，沒有要改的地方（1 項不是錯誤）", method: "本機比對", top: null, action: "不用處理" });
+  assert.deepEqual(describe({ workingPage: 2, officialPage: 2, report: judged }), { outcome: "clean", label: "已判定，沒有要改的地方（1 項只是資訊）", method: "本機比對", top: null, action: "不用處理" });
   const prior = local(1, same);
   assert.equal(describe({ workingPage: 1, officialPage: 1, report: { ...prior, local: { ...prior.local, method: 8 } } }).outcome, "unverified");
   const reviewed = { ...local(6, changed), source: "ai", modelLabel: "GPT＋本機比對", usage: { input: 5000, output: 400 } };
@@ -107,17 +107,17 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.match(summary["比對失敗"], /^1 頁（第 3 頁）/); assert.equal(summary["還沒比對"], "1 頁"); assert.equal(summary["沒有比對（官方版沒有對應的頁）"], "1 頁");
   assert.equal(summary["有「必須檢查」的頁（沒有必修）"], "2 頁（第 2、6 頁）");
   assert.equal(summary["必須馬上修正"], "0 項"); assert.equal(summary["必須檢查"], "2 項"); assert.equal(summary["需要判斷"], "0 項");
-  assert.equal(summary["網站上的判定"], "待判定 1、確認要改 1、不是錯誤 0");
+  assert.equal(summary["網站上的判定"], "待判定 1、有問題 1、只是資訊 0");
   assert.match(summary["AI 用量"], /輸入 5,000、輸出 400/);
   assert.equal(summary["這次比對提早停止"], "連續 3 頁比對失敗，已自動停止");
-  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.1（2026-12-04）/);
+  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.2（2026-12-04）/);
   assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 1"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 1"]]);
   // 各頁結果: what to do, and why a page failed in words with the system's own message kept.
   assert.deepEqual(plain(data.pageRows[1].slice(3, 8)), ["要逐項核對", 0, 1, 0, 0]);
   assert.match(data.pageRows[2][10], /AI 太久沒有回應。.*要不要處理：稍後再試。怎麼處理：.*（系統訊息：AI 回應逾時）/);
   // 問題清單: severity and rule first, the reviewer's judgement in the site's words, review columns left empty to fill in.
   assert.deepEqual(plain(data.findingRows[0].slice(0, 6)), ["必須檢查", "N6 只有一版有的線名", 2, 2, "F1", "字改了：USB_DP → USB_D_P"]);
-  assert.equal(data.findingRows[0][12], "確認要改");
+  assert.equal(data.findingRows[0][12], "有問題");
   assert.match(data.findingRows[0][13], /已核對\n主管/);
   assert.deepEqual(plain(data.findingRows[0].slice(14, 21)), ["", "", "", "", "", "", ""]);
   // The second item is page 6's rewritten name: a drawing difference is no finding by itself (method 22).
@@ -251,7 +251,42 @@ test("findings not errors go to their own list, and the problem list runs most s
   assert.deepEqual(plain(data.pageRows[0].slice(2, 8)), ["讀不完整・必修 1・檢查 1・判斷 1", "要馬上改圖", 1, 1, 1, 1]);
   assert.equal(data.totals.critical, 1, "a finding judged 不是錯誤 is not counted");
   // The overview counts the decisions there are to make, as the site does: the reference item F3 needs none.
-  assert.equal(Object.fromEntries(plain(data.summary))["網站上的判定"], "待判定 3、確認要改 0、不是錯誤 1");
+  assert.equal(Object.fromEntries(plain(data.summary))["網站上的判定"], "待判定 3、有問題 0、只是資訊 1");
+});
+
+test("judgements made on a mark's card reach the report with their answer, note and who · when, all three kinds (2026-12-04)", () => {
+  // The storage module is not needed for the pure helper (and would reach for the database client).
+  const { judgeCircuitFinding } = loader({ mocks: { "./pdfAiReviewStorage": {} } })("src/components/circuit-changes/useCircuitPdfAiResults.ts");
+  let report = local(9, changed);
+  const base = report.findings[0];
+  report.findings = [
+    { ...base, id: "F1", title: "U5 第 2 腳接的地方不一樣", category: "connectivity" },
+    { ...base, id: "F2", title: "U6 第 1 腳接的地方不一樣", category: "connectivity" },
+    { ...base, id: "F3", title: "U7 第 1 腳接的地方不一樣", category: "connectivity" },
+    { ...base, id: "F4", title: "U8 第 1 腳接的地方不一樣", category: "connectivity" },
+  ];
+  // As the card saves them: an answer with the note as it stands, one after another.
+  report = judgeCircuitFinding(report, "F1", { decision: "confirmed", reviewNote: "QA_NET_1 接錯，要改" }, "Alice", "2026-12-04T02:00:00.000Z");
+  report = judgeCircuitFinding(report, "F2", { decision: "dismissed", reviewNote: "" }, "QA Reviewer", "2026-12-04T03:00:00.000Z");
+  report = judgeCircuitFinding(report, "F3", { decision: "pending", reviewNote: "還要查 U7 的規格" }, "Alice", "2026-12-04T04:00:00.000Z");
+  const data = k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: "2026-12-04T05:00:00.000Z", pages: [{ workingPage: 9, officialPage: 9, report }] });
+  const decisionColumn = data.findingHeader.indexOf("網站上的判定"), noteColumn = data.findingHeader.indexOf("網站上的備註");
+  assert.ok(decisionColumn > 0 && noteColumn === decisionColumn + 1);
+  const row = id => data.findingRows.find(cells => cells[4] === id);
+  const taipei = stamp => new Date(stamp).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+  assert.equal(row("F1")[decisionColumn], "有問題");
+  assert.equal(row("F1")[noteColumn], `QA_NET_1 接錯，要改\nAlice · ${taipei("2026-12-04T02:00:00.000Z")}`);
+  assert.equal(row("F2")[decisionColumn], "只是資訊");
+  assert.equal(row("F2")[noteColumn], `QA Reviewer · ${taipei("2026-12-04T03:00:00.000Z")}`);
+  assert.equal(row("F3")[decisionColumn], "待判定");
+  assert.equal(row("F3")[noteColumn], `還要查 U7 的規格\nAlice · ${taipei("2026-12-04T04:00:00.000Z")}`);
+  // Untouched: 待判定 with nobody beside it.
+  assert.equal(row("F4")[decisionColumn], "待判定");
+  assert.equal(row("F4")[noteColumn], "");
+  // The one judged 只是資訊 goes last and is not counted; the overview counts every answer.
+  assert.equal(data.findingRows.at(-1)[4], "F2");
+  assert.equal(data.totals.critical, 3);
+  assert.equal(Object.fromEntries(plain(data.summary))["網站上的判定"], "待判定 2、有問題 1、只是資訊 1");
 });
 
 test("all 248 saved candidates on a dense sheet reach Excel with stable IDs, coordinates and accurate review counts", () => {

@@ -105,7 +105,7 @@ function describeReport(report: CircuitPdfAiReviewReport): CircuitAiPageView {
   const onlyAi = report.source !== "local" && !report.local;
   if (!redrawnLocal && (onlyAi || !counts.reference) && report.checks.some(check => check.state === "unverifiable")) return plain("unverified", "有地方沒辦法確認，請看這一頁", method, "要看這一頁", counts);
   const dismissed = findings.filter(finding => finding.decision === "dismissed" && circuitFindingSeverity(finding, report) !== "reference").length;
-  if (dismissed) return plain("clean", `已判定，沒有要改的地方（${dismissed} 項不是錯誤）`, method, "不用處理", counts);
+  if (dismissed) return plain("clean", `已判定，沒有要改的地方（${dismissed} 項${CIRCUIT_DECISION_LABELS.dismissed}）`, method, "不用處理", counts);
   if (counts.reference) return plain("common", `沒有差異，只有參考 ${counts.reference} 項`, method, "不用處理", counts);
   return plain("clean", "已比對，沒有差異", method, "不用處理", counts);
 }

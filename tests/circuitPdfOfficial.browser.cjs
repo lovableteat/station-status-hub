@@ -322,7 +322,8 @@ async function managerFits(page, label) {
     assert.match(await strip.getAttribute('aria-valuetext'), /有地方沒辦法確認/);
     assert.ok(await dialog(page).isVisible());
     report.checks.push('the AI 比對 button opens and closes its review surface without starting a provider analysis');
-    // All 40 editable findings were dismissed. The remaining 208 local candidates still belong on the drawing.
+    // All 40 editable findings were dismissed. The remaining 208 local candidates still belong on the drawing, and since
+    // 2026-12-04 the 40 judged 只是資訊 stay there too, drawn green as looked at (data-seen), never counted.
     await page.evaluate(async () => {
       const { saveCircuitPdfAiReview } = await import('/src/components/circuit-changes/pdfAiReviewStorage.ts');
       const source = window.__circuitAiReviews[0].report;
@@ -349,10 +350,16 @@ async function managerFits(page, label) {
     assert.ok(!(await panel(page).innerText()).includes('已判定，沒有要改的地方'));
     assert.match(await strip.getAttribute('aria-valuetext'), /檢查 208/);
     assert.equal(await strip.locator('[data-strip-page="500"]').getAttribute('data-severity'), 'check', 'the page overview takes the colour of the most serious level');
+    assert.match(await remaining.innerText(), /40 項已看過/);
+    assert.match(await panel(page).locator('.circuit-pdf-ai-legend').innerText(), /已看過/);
     for (const side of ['compare', 'active']) {
       const marks = panel(page).locator(`[data-pane="${side}"] .circuit-pdf-ai-mark`);
-      assert.equal(await marks.count(), 208);
-      assert.deepEqual(await marks.locator('span').allTextContents(), Array.from({length: 208}, (_, i) => `F${i + 41}`));
+      assert.equal(await marks.count(), 248);
+      // The looked-at ones are drawn first (under the rest), with their plain number.
+      assert.deepEqual(await marks.locator('span').allTextContents(), Array.from({length: 248}, (_, i) => `F${i + 1}`));
+      const seen = panel(page).locator(`[data-pane="${side}"] .circuit-pdf-ai-mark[data-seen]`);
+      assert.equal(await seen.count(), 40);
+      assert.deepEqual(await seen.evaluateAll(nodes => nodes.map(node => node.dataset.markId)), Array.from({length: 40}, (_, i) => `F${i + 1}`));
     }
     // A click on a mark's box (not only its number) opens its card at once, with the whole finding (owner 2026-12-02:
     // 「我希望我點一下那個框就可以看到完整內容，不要每次我滑上去還要等一下子他才會顯示出來」).
@@ -392,12 +399,12 @@ async function managerFits(page, label) {
     // The boxes are grouped once the drawing has its new size on screen.
     await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark[data-group]').length > 0, null, { timeout: 15000 })
       .catch(async () => assert.fail(`zoomed out, overlapping boxes become one per place (${await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count()} boxes at ${await panel(page).locator('.circuit-pdf-zoom span').first().innerText().catch(() => '?')})`));
-    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 208, 'zoomed out, fewer boxes than findings');
+    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 248, 'zoomed out, fewer boxes than findings');
     await page.screenshot({ path: path.join(evidence, 'finding-group-1440.png') });
     await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
     await rendered(page);
-    await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark').length === 208, null, { timeout: 15000 });
-    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 208, 'at fit width every box is its own again');
+    await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark').length === 248, null, { timeout: 15000 });
+    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 248, 'at fit width every box is its own again');
     // Phone: a tap on the box opens the same card inside the screen, its buttons big enough and not covered. On a phone the
     // dense sheet's boxes overlap, so the boxes of one place are one box holding them all (owner 2026-12-02: 「如果同一個地方
     // 同一個元件上面的有問題的地方被框的太多你就給我框一個大的，然後把所有內容貼進去就好不要影響我看到裡面的元件」).
@@ -408,10 +415,10 @@ async function managerFits(page, label) {
     const phoneMark = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-mark-ids~="F247"]');
     assert.equal(await phoneMark.getAttribute('data-group'), 'true', 'F247 and its overlapping neighbours are one box on a phone');
     const held = (await phoneMark.getAttribute('data-mark-ids')).split(' ');
-    assert.ok(held.length > 1 && held.length < 208, `one place, not the whole sheet: ${held.join(' ')}`);
+    assert.ok(held.length > 1 && held.length < 248, `one place, not the whole sheet: ${held.join(' ')}`);
     assert.match(await phoneMark.locator('span').innerText(), new RegExp(`^F\\d+ 等 ${held.length} 項$`));
     assert.equal(await phoneMark.evaluate(node => getComputedStyle(node, '::before').backgroundColor), 'rgba(0, 0, 0, 0)', 'nothing is drawn inside the big box, so the parts within stay visible');
-    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 208, 'fewer boxes than findings on the phone');
+    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 248, 'fewer boxes than findings on the phone');
     await phoneMark.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(evidence, 'finding-group-390.png') });
     await phoneMark.tap();
@@ -422,7 +429,7 @@ async function managerFits(page, label) {
     assert.deepEqual(await pairItem.locator('.circuit-finding-card-pair mark').allTextContents(), ['1', '0'], 'each item keeps its marked characters');
     const cardBounds = await card.boundingBox();
     assert.ok(cardBounds.x >= 0 && cardBounds.x + cardBounds.width <= 390 && cardBounds.y >= 0 && cardBounds.y + cardBounds.height <= 844, `the card fits the phone screen: ${JSON.stringify(cardBounds)}`);
-    const openReview = pairItem.getByRole('button', { name: '看兩版並判定', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一處的內容', exact: true });
+    const openReview = pairItem.getByRole('button', { name: '放大看兩版', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一處的內容', exact: true });
     await openReview.scrollIntoViewIfNeeded();
     const [openBounds, closeBounds] = [await openReview.boundingBox(), await closeCard.boundingBox()];
     assert.ok(openBounds.height >= 44 && closeBounds.width >= 44 && closeBounds.height >= 44, 'touch targets of at least 44 px');
@@ -438,11 +445,11 @@ async function managerFits(page, label) {
     await rendered(page);
     report.checks.push('390 px: overlapping boxes of one place are one box with nothing drawn inside; a tap opens one card listing every item with 44 px buttons nobody covers; its close button closes it');
     report.checks.push('a click on a mark box opens its card at once with the differing characters marked; Esc closes only the card; a drag from a box moves the drawing');
-    // The number tag opens the card too; 看兩版並判定 opens the review there, as the tag used to.
+    // The number tag opens the card too; 放大看兩版 (was 看兩版並判定) opens the review there, as the tag used to.
     await panel(page).locator('[data-pane="active"]').getByRole('button', {name: 'AI 標記 F248：QA_NET_248', exact: true}).locator('span').click();
     await card.waitFor();
     assert.match(await card.locator('h4').innerText(), /QA_NET_248/);
-    await card.getByRole('button', { name: '看兩版並判定', exact: true }).click();
+    await card.getByRole('button', { name: '放大看兩版', exact: true }).click();
     const zoom = page.getByTestId('circuit-pdf-ai-zoom');
     for (const side of ['比對版', '基準版']) {
       const mark = zoom.getByRole('button', {name: `放大圖 ${side} F248：QA_NET_248`, exact: true});
@@ -452,7 +459,7 @@ async function managerFits(page, label) {
     await zoom.getByRole('button', {name: '關閉放大檢視'}).click();
     await aiDialog.getByRole('button', {name: /^(關閉 AI 比對|Close)$/}).first().click();
     await aiDialog.waitFor({state: 'hidden'});
-    report.checks.push('all 40 editable findings dismissed: drawing and page strip retain 208 candidates per side; F248 opens both saved markers');
+    report.checks.push('all 40 editable findings dismissed: page strip counts 208, drawing keeps all 248 per side with the 40 drawn as looked at; F248 opens both saved markers');
     const compareBounds = await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').boundingBox(), workingBounds = await panel(page).locator('.circuit-pdf-page[data-pane="active"]').boundingBox();
     assert.ok(compareBounds.x < workingBounds.x && Math.abs(compareBounds.y - workingBounds.y) < 2, 'The desktop official and working drawings must appear side by side');
     report.checks.push('500-page working and official PDFs can navigate and render the last matched page');

@@ -12,7 +12,7 @@
 import type { AiFailureKind } from "../api-management/aiRequestRecovery";
 import { circuitTokenType, isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
 
-export const CIRCUIT_CHECK_RULES_VERSION = "1.1（2026-12-04）";
+export const CIRCUIT_CHECK_RULES_VERSION = "1.2（2026-12-04）";
 
 /**
  * How serious a finding is (owner 2026-12-02: 「location畫錯這種非常嚴重…用一個顏色代表這個東西就是必須要解決，而且是要
@@ -27,7 +27,7 @@ export const CIRCUIT_SEVERITY: Record<CircuitSeverity, { label: string; short: s
     action: "馬上改圖，改好後重新比對這一頁確認。" },
   check: { label: "必須檢查", short: "檢查", colour: "#e11d48", tint: "#ffe4ea", symbol: "", dashed: false,
     meaning: "兩版確實不一樣，但不一定是錯：數值、上件狀態、只有一版有的腳或線名、腳的不接標記（X）、符號不同、公司標準、改了的文字或線條。",
-    action: "逐項核對：是故意改的就判定「不是錯誤」，不是就改圖。" },
+    action: "逐項核對：是故意改的就判定「只是資訊」，不是就判定「有問題」再改圖。" },
   judge: { label: "需要判斷", short: "判斷", colour: "#e11d48", tint: "#ffe4ea", symbol: "?", dashed: true,
     meaning: "程式讀不清楚或只有線索沒有證據：這一頁讀得不夠完整、另一版沒讀完整、可能畫到別頁、其他頁沒有一起比對、只有 AI 看到的地方。",
     action: "打開兩版圖面用眼睛確認，再判定。" },
@@ -36,15 +36,28 @@ export const CIRCUIT_SEVERITY: Record<CircuitSeverity, { label: string; short: s
     action: "不用處理，只是讓你知道。" },
 };
 
-/** What a person decides about one finding. The same words on the site, on the drawing and in the report. */
-export const CIRCUIT_DECISION_LABELS = { pending: "待判定", confirmed: "確認要改", dismissed: "不是錯誤" } as const;
+/**
+ * What a person decides about one finding. The same words on the card of a mark, in the review, on the drawing and in the
+ * report (owner 2026-12-04: 「判定狀態可以有三種第一種是有問題，然後我要填寫內容另外一種是他只是資訊我可以直接勾選，這第三種是
+ * 他疑似有問題需要判定就勾選待判定，然後填寫內容」). Until that day the first two read 確認要改 and 不是錯誤; what is stored
+ * (confirmed, dismissed, pending) is the same.
+ */
+export const CIRCUIT_DECISION_LABELS = { pending: "待判定", confirmed: "有問題", dismissed: "只是資訊" } as const;
+/** The order the three answers are offered in, as the owner listed them. */
+export const CIRCUIT_DECISION_ORDER = ["confirmed", "dismissed", "pending"] as const;
 export const CIRCUIT_DECISION_HINTS = {
-  pending: "還沒判定這一項",
-  confirmed: "確認兩版真的不一樣，而且要改圖",
-  dismissed: "看過了，不是錯誤（故意改的、讀錯的或不影響線路），不用改",
+  pending: "疑似有問題，還要再查：選這個，再在備註寫下要查什麼",
+  confirmed: "兩版真的不一樣，是問題：選這個，再在備註寫下狀況",
+  dismissed: "看過了，只是資訊（故意改的、讀錯的或不影響線路），不用改：選了以後圖上的框變成綠色",
 } as const;
-/** 覆檢 answers offered in the report's review columns. */
-export const CIRCUIT_REVIEW_VERDICTS = ["確認要改", "不是錯誤", "待查"] as const;
+/**
+ * The answer a person gave to a finding; "" while nobody has judged it. Every finding is stored as 待判定 from the start,
+ * so 待判定 is an answer only once somebody chose it or wrote about the finding (who and when are then stored with it).
+ */
+export const circuitFindingAnswer = (finding: { decision?: string; reviewedAt?: string }): "" | "pending" | "confirmed" | "dismissed" =>
+  finding.decision === "confirmed" || finding.decision === "dismissed" ? finding.decision : finding.decision === "pending" && finding.reviewedAt ? "pending" : "";
+/** 覆檢 answers offered in the report's review columns: the same three words as on the site. */
+export const CIRCUIT_REVIEW_VERDICTS = ["有問題", "只是資訊", "待判定"] as const;
 
 export interface CircuitCheckRule {
   /** P = 前置, C = 零件, N = 線名, V = 數值, S = 公司標準, T/G = 文字與圖形, R = 參考, A = AI. */
@@ -224,7 +237,7 @@ export const CIRCUIT_CHECK_STEPS: readonly string[] = [
   "在「AI 比對新舊版」選比對範圍：只比對這一頁、指定頁碼或全部頁面。AI 服務可以不選，只用本機比對（不花錢、不用網路）。",
   "比對時每一頁依規則順序檢查：P2 判讀品質 → C 零件 → N 線名 → V 數值 → S 公司標準 → T／G 文字與圖形 → A1 AI 補充（有選 AI 才有）。",
   "看結果：每一頁都會寫出結果（見「各頁結果怎麼看」）；這次沒有選的頁保留先前的結果，並標明「先前比對」。",
-  "逐項判定：確認要改、不是錯誤，或留著待判定；判定與備註會留下人名與時間，不改變程式找到的證據。",
+  "逐項判定：有問題、只是資訊，或待判定；點圖上的框就能直接選、直接寫備註，判定與備註會留下人名與時間，不改變程式找到的證據。",
   "下載報告交給主管覆檢：報告只截取兩版出問題的那一塊，每一項都有（參考項目也有；那一版沒有可以框的位置時寫明），主管在 Excel 的黃色覆檢欄位填寫結論。",
 ];
 
@@ -246,7 +259,7 @@ export const CIRCUIT_PAGE_RESULTS: ReadonlyArray<readonly [string, string]> = [
   ["內容沒有差異，接線沒比到", "整頁重畫的頁：零件編號、線名與數值相同，但讀不到可以逐支比的零件腳位，接線沒有比到；請看一次接線，或選 AI 服務再比對。"],
   ["已比對，沒有差異", "判讀品質通過、逐項比過，沒有必修、檢查或判斷項目。"],
   ["沒有差異，只有參考", "只有參考（不是錯誤）的項目，例如標題欄、改名但接法相同。"],
-  ["必修 N・檢查 N・判斷 N", "列出還沒判定「不是錯誤」的項目各幾項；顏色是這一頁最嚴重的等級。"],
+  ["必修 N・檢查 N・判斷 N", "列出還沒判定「只是資訊」的項目各幾項；顏色是這一頁最嚴重的等級。"],
   ["讀不完整", "判讀品質（P2）沒有通過，接線要人工核對；其他項目照樣列出。"],
   ["有地方沒辦法確認", "圖形無法疊合比對，或 AI 說有項目無法確認；請看這一頁。"],
   ["比對失敗", "這一頁沒有結果；會寫出原因、要不要處理和怎麼處理。"],
@@ -336,9 +349,9 @@ export const CIRCUIT_REPORT_COLUMNS: ReadonlyArray<{ name: string; meaning: stri
   { name: "建議怎麼處理", meaning: "要怎麼核對或修改。" },
   { name: "官方版截圖", meaning: "只截官方版本出問題的那一塊，框起來的就是這一項。沒有截圖時，格子裡寫原因。" },
   { name: "自己畫的截圖", meaning: "只截比對版出問題的那一塊。沒有截圖時，格子裡寫原因：那一版沒有可以框的位置（例如那一版沒有這個東西），或那一頁的圖畫不出來（寫明是哪一版第幾頁）。" },
-  { name: "網站上的判定", meaning: "在網站上判定的結果：待判定、確認要改、不是錯誤。" },
+  { name: "網站上的判定", meaning: "在網站上判定的結果：有問題、只是資訊、待判定。" },
   { name: "網站上的備註", meaning: "在網站上判定時寫的備註，以及判定人和時間。" },
-  { name: "覆檢結論", meaning: "主管填：確認要改、不是錯誤或待查（下拉選）。", review: true },
+  { name: "覆檢結論", meaning: "主管填：有問題、只是資訊或待判定（下拉選）。", review: true },
   { name: "覆檢後嚴重度", meaning: "主管認為的嚴重度（下拉選）；和程式判的不同時填。", review: true },
   { name: "負責人", meaning: "誰去改。", review: true },
   { name: "期限", meaning: "什麼時候改好（日期）。", review: true },
@@ -372,7 +385,7 @@ export const CIRCUIT_REPORT_PAGE_COLUMNS: ReadonlyArray<{ name: string; meaning:
   { name: "官方版頁", meaning: "官方版本 PDF 對應的頁碼；「無」表示官方版沒有對應的頁。" },
   { name: "結果", meaning: "這一頁比出來是什麼（見「檢查規則」工作表的各頁結果）。" },
   { name: "要不要處理", meaning: "這一頁接下來要做什麼。" },
-  { name: "必修", meaning: "必須馬上修正的項目數（判定「不是錯誤」的不算）。" },
+  { name: "必修", meaning: "必須馬上修正的項目數（判定「只是資訊」的不算）。" },
   { name: "檢查", meaning: "必須檢查的項目數。" },
   { name: "判斷", meaning: "需要判斷的項目數。" },
   { name: "參考", meaning: "參考（不是錯誤）的項目數，列在「參考（不是錯誤）」工作表。" },
@@ -555,7 +568,7 @@ export function renderCircuitCheckRulesMarkdown() {
     "| --- | --- | --- | --- | --- |",
     ...CIRCUIT_SEVERITY_ORDER.map(level => { const item = CIRCUIT_SEVERITY[level]; return `| ${item.label} | ${item.colour} | ${item.dashed ? "虛線框" : "實線框"}${item.symbol ? `，編號前加「${item.symbol}」` : ""} | ${item.meaning} | ${item.action} |`; }),
     "",
-    `每一項的判定：${Object.values(CIRCUIT_DECISION_LABELS).join("、")}。判定「${CIRCUIT_DECISION_LABELS.confirmed}」的項目保留原來的顏色，編號後加 ✓；判定「${CIRCUIT_DECISION_LABELS.dismissed}」的項目不再標在圖上、不算在數量裡，但留在報告與紀錄中。`,
+    `每一項的判定：${CIRCUIT_DECISION_ORDER.map(decision => CIRCUIT_DECISION_LABELS[decision]).join("、")}，點圖上的框就能直接選，並寫下備註。判定「${CIRCUIT_DECISION_LABELS.confirmed}」的項目保留原來的顏色，編號後加 ✓；選了「${CIRCUIT_DECISION_LABELS.pending}」或寫了備註還沒決定的，編號後加「待」；判定「${CIRCUIT_DECISION_LABELS.dismissed}」的項目在圖上變成綠色（已看過），不算在數量裡。三種判定和備註都寫進報告與紀錄。`,
     "",
     "## 規則",
     "",

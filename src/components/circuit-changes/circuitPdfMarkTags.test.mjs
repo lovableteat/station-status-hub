@@ -28,6 +28,25 @@ test("tags of marks drawn on top of each other step aside instead of piling up (
   }
 });
 
+test("a mark shows what a person answered: ✓ for 有問題, 待 for 待判定 chosen, green and plain for 只是資訊, nothing when untouched (2026-12-04)", () => {
+  const k = service(), plain = value => JSON.parse(JSON.stringify(value)), report = { source: "local", local: { method: 14 } };
+  const at = "2026-12-04T01:00:00.000Z";
+  const levels = [
+    ["critical", "!", { id: "F1", title: "U3 第 1 腳接的地方不一樣", category: "connectivity", certainty: "suspected" }, "必須馬上修正"],
+    ["check", "", { id: "F2", title: "C5 第 2 腳只有基準版有", category: "connectivity", certainty: "suspected" }, "必須檢查"],
+    ["judge", "?", { id: "F3", title: "C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", category: "connectivity", certainty: "unclear" }, "需要判斷"],
+  ];
+  for (const [severity, symbol, finding, label] of levels) {
+    const id = finding.id;
+    // Nobody touched it: stored as 待判定 with no time, so no answer shows.
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: "" }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}`, words: label }, `${severity} untouched`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending" }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}`, words: label }, `${severity} untouched, older row`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "pending", reviewedAt: at }, report)), { severity, confirmed: false, seen: false, tag: `${symbol}${id}待`, words: `${label}，待判定` }, `${severity} 待判定 chosen`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "confirmed", reviewedAt: at }, report)), { severity, confirmed: true, seen: false, tag: `${symbol}${id}✓`, words: `${label}，已判定有問題` }, `${severity} 有問題`);
+    assert.deepEqual(plain(k.circuitMarkLook({ ...finding, decision: "dismissed", reviewedAt: at }, report)), { severity, confirmed: false, seen: true, tag: id, words: "已看過，判定只是資訊" }, `${severity} 只是資訊`);
+  }
+});
+
 test("a mark at the top edge puts its tag beside the box; a lone mark keeps the usual place", () => {
   const k = service();
   const top = k.placeCircuitMarkTags([{ id: "F1", rect: { x: 0.4, y: 0.005, width: 0.1, height: 0.05 } }], 800, 600);

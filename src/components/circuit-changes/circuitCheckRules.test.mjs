@@ -258,6 +258,34 @@ test("counts leave out findings judged 不是錯誤, and sorting puts the most s
   assert.deepEqual(k.sortCircuitFindingsBySeverity(findings, local).map(item => item.title.slice(0, 4)), ["U5 第", "U6 第", "字改了：", "不算錯："]);
 });
 
+test("the three answers have one name each, are offered in the owner's order, and an untouched finding has none (2026-12-04)", () => {
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(k.CIRCUIT_DECISION_LABELS), { pending: "待判定", confirmed: "有問題", dismissed: "只是資訊" });
+  assert.deepEqual(plain(k.CIRCUIT_DECISION_ORDER), ["confirmed", "dismissed", "pending"]);
+  assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), plain(k.CIRCUIT_DECISION_ORDER.map(decision => k.CIRCUIT_DECISION_LABELS[decision])), "the reviewer's words are the site's words in the same order");
+  assert.deepEqual(Object.keys(k.CIRCUIT_DECISION_HINTS).sort(), ["confirmed", "dismissed", "pending"]);
+  assert.match(k.CIRCUIT_DECISION_HINTS.dismissed, /綠色/);
+  for (const hint of Object.values(k.CIRCUIT_DECISION_HINTS)) assert.doesNotMatch(hint, /確認要改|不是錯誤|待查/);
+  const at = "2026-12-04T01:00:00.000Z";
+  for (const [finding, answer] of [
+    [{ decision: "pending", reviewedAt: "" }, ""],
+    [{ decision: "pending" }, ""],
+    [{}, ""],
+    [{ decision: "pending", reviewedAt: at }, "pending"],
+    [{ decision: "confirmed", reviewedAt: at }, "confirmed"],
+    [{ decision: "confirmed", reviewedAt: "" }, "confirmed"],
+    [{ decision: "dismissed", reviewedAt: at }, "dismissed"],
+    [{ decision: "dismissed" }, "dismissed"],
+    [{ decision: "something else", reviewedAt: at }, ""],
+  ]) assert.equal(k.circuitFindingAnswer(finding), answer, JSON.stringify(finding));
+  // The rulebook, its steps and its report columns say the new words only.
+  const docs = k.renderCircuitCheckRulesMarkdown();
+  assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
+  assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
+  for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.2（2026-12-04）");
+});
+
 test("a failure says what happened, whether to act and how, from its kind or from the words of an older message", () => {
   const timeout = k.explainCircuitAiFailure({ kind: "timeout", message: "選用的 AI 模型回應逾時，請稍後重試。", localRead: true });
   assert.equal(timeout.title, "AI 太久沒有回應");
@@ -305,13 +333,19 @@ test("the drawing marks use the rulebook's exact colours", async () => {
   for (const level of ["critical", "judge", "reference"]) assert.match(css, new RegExp(`\\.circuit-pdf-ai-mark\\[data-severity="${level}"\\] \\{ --mark: ${k.CIRCUIT_SEVERITY[level].colour};`), level);
   assert.match(css, new RegExp(`\\.circuit-pdf-ai-mark \\{ --mark: ${k.CIRCUIT_SEVERITY.check.colour};`));
   assert.match(css, new RegExp(`\\.circuit-severity\\[data-severity="critical"\\] \\{ --severity: ${k.CIRCUIT_SEVERITY.critical.colour}; \\}`));
+  // 只是資訊 (2026-12-04): looked at, a green box whatever its level, the number on a darker green.
+  assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\] \{ --mark: #16a34a; --tint: transparent;/);
+  assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\]::before \{ border: 2px solid #16a34a;/);
+  assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\] > span \{ background: #15803d; \}/);
+  assert.match(css, /\.circuit-severity-swatch\[data-seen\] \{ --mark: #16a34a;/);
 });
 
 test("the report explains every column, and the reviewer's columns are marked", () => {
   assert.ok(k.CIRCUIT_REPORT_COLUMNS.every(column => column.name && column.meaning));
   const plain = value => JSON.parse(JSON.stringify(value));
   assert.deepEqual(plain(k.CIRCUIT_REPORT_COLUMNS.filter(column => column.review).map(column => column.name)), ["覆檢結論", "覆檢後嚴重度", "負責人", "期限", "覆檢說明", "覆檢人", "覆檢日期"]);
-  assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), ["確認要改", "不是錯誤", "待查"]);
+  // Since 2026-12-04 the reviewer picks from the same three words as the site.
+  assert.deepEqual(plain(k.CIRCUIT_REVIEW_VERDICTS), ["有問題", "只是資訊", "待判定"]);
   // 參考（不是錯誤） is explained column by column and cropped like 問題清單 (2026-12-02: 「必須全部因為N V要看全部」).
   assert.ok(k.CIRCUIT_REPORT_REFERENCE_COLUMNS.every(column => column.name && column.meaning));
   assert.deepEqual(plain(k.CIRCUIT_REPORT_REFERENCE_COLUMNS.slice(-2).map(column => column.name)), ["官方版截圖", "自己畫的截圖"]);

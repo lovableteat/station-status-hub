@@ -478,15 +478,46 @@ button.circuit-pdf-align > svg { width: 14px; height: 14px; }
 .circuit-finding-card-pair dd { font: 600 14px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .01em; }
 .circuit-finding-card-pair mark { padding: 0 1px; border-radius: 2px; }
 .circuit-finding-card-evidence dd { font-size: 13px; }
-.circuit-finding-card > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
-.circuit-finding-card > footer > span { flex: 1 1 200px; color: hsl(var(--muted-foreground)); font-size: 12px; }
-/* A box holding several items of one place: each item one after another, most serious first, each with its own button. */
+/* Where a finding is judged (2026-12-04): the three answers, the note, what happened to the save, then 放大看兩版. On a card
+   of one finding this part stays at the bottom while long evidence scrolls above it, so the answers are always in reach. */
+.circuit-finding-card-act { display: grid; gap: 8px; }
+.circuit-finding-card > .circuit-finding-card-act { position: sticky; z-index: 1; bottom: -12px; margin: 0 -12px -12px; padding: 8px 12px 12px; border-top: 1px solid hsl(var(--border)); background: hsl(var(--popover)); }
+.circuit-finding-card-act > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.circuit-finding-card-act > footer > span { flex: 1 1 200px; color: hsl(var(--muted-foreground)); font-size: 12px; }
+.circuit-finding-judge { display: grid; gap: 6px; }
+.circuit-finding-judge-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.circuit-finding-judge-choices > button { --choice: hsl(var(--foreground) / .7); display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; min-height: 36px; padding: 0 8px;
+  border: 1px solid hsl(var(--border)); border-radius: 6px; background: transparent; color: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, transform 100ms ease-out; }
+.circuit-finding-judge-choices > button > svg { flex: none; width: 14px; height: 14px; }
+.circuit-finding-judge-choices > button:hover { border-color: var(--choice); background: color-mix(in srgb, var(--choice) 10%, transparent); }
+.circuit-finding-judge-choices > button:active { transform: scale(.97); }
+.circuit-finding-judge-choices > button:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.circuit-finding-judge-choices > button[aria-pressed="true"] { border-color: var(--choice); background: color-mix(in srgb, var(--choice) 20%, transparent); box-shadow: inset 0 0 0 1px var(--choice); }
+.circuit-finding-judge-note { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 600; }
+.circuit-finding-judge textarea { min-height: 52px; max-height: 140px; padding: 6px 8px; font-size: 14px; line-height: 1.45; resize: vertical; }
+.circuit-finding-judge-status { display: flex; align-items: center; gap: 6px; min-height: 28px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; }
+.circuit-finding-judge-status > svg { flex: none; width: 14px; height: 14px; }
+.circuit-finding-judge-status > button { min-height: 28px; margin-left: auto; padding: 0 10px; font-size: 12px; }
+.circuit-finding-judge-status[data-state="unsaved"] { color: hsl(var(--foreground)); }
+.circuit-finding-judge-status[data-state="failed"] { color: hsl(var(--destructive)); font-weight: 600; }
+.circuit-finding-judge-status > strong { color: hsl(var(--foreground)); }
+.circuit-finding-judge-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 6px 8px; border: 1px solid hsl(var(--destructive) / .5); border-radius: 6px; background: hsl(var(--destructive) / .08); font-size: 13px; }
+.circuit-finding-judge-error > span { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.circuit-finding-judge-error > button { flex: none; min-height: 30px; padding: 0 10px; font-size: 12px; }
+.circuit-finding-judge-said { margin: 0; padding: 6px 8px; border-radius: 6px; background: hsl(var(--muted) / .6); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.circuit-finding-judge > small { color: hsl(var(--muted-foreground)); font-size: 12px; }
+/* A box holding several items of one place: each item one after another, most serious first, each with its own judgement. */
 .circuit-finding-card-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .circuit-finding-card-item { display: grid; gap: 6px; padding: 8px 0 0 10px; border-top: 1px solid hsl(var(--border)); border-left: 3px solid var(--item-edge); }
 .circuit-finding-card-item-head { display: flex; align-items: center; gap: 6px; }
 .circuit-finding-card-item > h5 { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
-.circuit-finding-card-item > footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.circuit-finding-card-item > footer > span { flex: 1 1 200px; color: hsl(var(--muted-foreground)); font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  /* The check of the answer just chosen, and 已儲存, arrive with a short fade. */
+  .circuit-finding-judge-choices > button[aria-pressed="true"] > svg, .circuit-finding-judge-status[data-state="saved"] > svg { animation: circuit-finding-judge-check 150ms ease-out; }
+}
+@keyframes circuit-finding-judge-check { from { opacity: 0; transform: scale(.6); } }
+@media (prefers-reduced-motion: reduce) { .circuit-finding-judge-choices > button { transition: none; } .circuit-finding-judge-choices > button:active { transform: none; } }
 @media (prefers-reduced-motion: no-preference) {
   .circuit-finding-card { animation: circuit-finding-card-in 150ms ease-out; }
   .circuit-finding-card[data-place="top"] { animation-name: circuit-finding-card-down; }
@@ -494,12 +525,19 @@ button.circuit-pdf-align > svg { width: 14px; height: 14px; }
 @keyframes circuit-finding-card-in { from { opacity: 0; transform: translateY(4px); } }
 @keyframes circuit-finding-card-down { from { opacity: 0; transform: translateY(-4px); } }
 /* Phone and tablet (the window's phone layout, under 1024 px): a bottom sheet over the page buttons and task bar, so the
-   whole card and 看兩版並判定 stay on screen within thumb reach. */
+   whole card, the three answers and the note stay on screen within thumb reach. The sheet is never taller than what is
+   left above the keyboard (the window follows the visible height while typing), and the note is 16 px so the phone
+   does not zoom into it. */
 @media (max-width: 1023px) {
-  .circuit-finding-card, .circuit-finding-card[data-place="top"] { position: fixed; z-index: 80; top: auto; left: 0; right: 0; bottom: 0; max-width: none; max-height: 72vh;
+  .circuit-finding-card, .circuit-finding-card[data-place="top"] { position: fixed; z-index: 80; top: auto; left: 0; right: 0; bottom: 0; max-width: none; max-height: min(72vh, calc(var(--circuit-viewport-height, 100dvh) - 8px));
     padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); border-width: 4px 0 0; border-top: 4px solid var(--edge); border-radius: 14px 14px 0 0;
     box-shadow: 0 -12px 32px hsl(var(--background) / .75); font-size: 15px; }
   .circuit-changes-dialog .circuit-finding-card-close { width: 44px; height: 44px; }
   .circuit-finding-card > header { top: -12px; margin: -12px -14px 0; padding: 12px 14px 6px; border-radius: 14px 14px 0 0; }
-  .circuit-finding-card > footer > button, .circuit-finding-card-item > footer > button { min-height: 44px; flex: 1 1 auto; }
+  .circuit-finding-card > .circuit-finding-card-act { bottom: calc(-14px - env(safe-area-inset-bottom)); margin: 0 -14px calc(-14px - env(safe-area-inset-bottom)); padding: 10px 14px calc(14px + env(safe-area-inset-bottom)); }
+  .circuit-finding-card-act > footer > button { min-height: 44px; flex: 1 1 auto; }
+  .circuit-finding-judge-choices > button { min-height: 44px; font-size: 15px; }
+  .circuit-finding-judge textarea { font-size: 16px; }
+  .circuit-finding-judge-status { min-height: 44px; font-size: 13px; }
+  .circuit-finding-judge-status > button, .circuit-finding-judge-error > button { min-height: 44px; padding: 0 14px; font-size: 14px; }
 }
