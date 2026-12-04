@@ -1701,6 +1701,14 @@ function circuitTurnable(ref: string, base: ReadonlyMap<string, { ref: string }>
 const EITHER_WAY = /^(P?R|P?C|P?L|FB|F|RT|TH|NTC|PTC|BD|EMI|VS|NT|JP)\d/;
 /** A part that works either way round (its pin numbers say nothing about which end is which). */
 export const circuitEitherWay = (ref: string) => EITHER_WAY.test(ref) && !POLARISED.test(ref);
+/**
+ * A resistor or capacitor whose pins joined elsewhere are only pin 1, pin 2 or an unnumbered end. These are compared by
+ * Ref Des, value and fitted-or-not (rule V1) and where their two pins go is not a finding (owner 2026-12-04: 「電阻電容的
+ * 一二腳不用看，不然你給我報一大堆錯」; seventeen such items on one of their boards, every one listed as 必須馬上修正). A line
+ * that several parts sit on and that differs between the drawings is still said, as one finding about the line.
+ */
+export const circuitPinsNotJudged = (ref: string, differences: ReadonlyArray<{ pin: string; guessed?: boolean }>) =>
+  /^P?[RC]\d/.test(ref) && differences.every(entry => entry.guessed || entry.pin === "1" || entry.pin === "2");
 const partCounts = new WeakMap<object, Map<string, number>>();
 /** How many pins of each part a side read (counted once per map). */
 function pinsPerPart(pins: ReadonlyMap<string, { ref: string }>) {
@@ -2352,6 +2360,8 @@ export function checkCircuitSheetLinks(diffs: ReadonlyArray<{ netlists?: { base:
     const readable = circuitPairReadable(diff.netlists);
     for (const entry of readable ? diff.pins?.differences ?? [] : []) byPart.set(entry.ref, [...(byPart.get(entry.ref) ?? []), entry]);
     for (const [ref, entries] of byPart) {
+      // Not a problem of that sheet either (circuitPinsNotJudged), so nothing to say about it on this one.
+      if (circuitPinsNotJudged(ref, entries)) continue;
       const text = `${ref} ${entries.some(entry => entry.guessed) ? "有一端" : `第 ${entries.map(entry => entry.pin).join("、")} 腳`}接的地方不一樣`;
       // Under the line's name on either side: a pin that left the line has no name in the checked drawing any more.
       for (const entry of entries) for (const name of [...entry.work.names, ...entry.base.names]) add(name, text);

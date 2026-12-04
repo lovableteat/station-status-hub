@@ -72,7 +72,7 @@ test("a save that keeps losing gives up with a message instead of overwriting", 
   let round = 0;
   const busy = table => { round++; table.row = { ...table.row, updated_at: `busy${round}` }; fake.table.beforeUpdate = busy; };
   fake.table.beforeUpdate = busy;
-  await assert.rejects(storage.saveCircuitPdfRegistry("board", latest => merge(latest, mine)), /同時有多人更新/);
+  await assert.rejects(storage.saveCircuitPdfRegistry("board", latest => merge(latest, mine)), /同一時間有好幾個人在更新這份 PDF 清單/);
   assert.equal(fake.table.calls.filter(call => call === "update").length, 4);
 });
 
@@ -85,5 +85,6 @@ test("PDFs are stored as circuit-pdf/<board>/<id>.pdf in the SPEC bucket, the sa
   assert.equal(first.split("/")[1], second.split("/")[1]);
   assert.equal(fake.table.uploads[0].bucket, "material-spec-documents");
   assert.equal(fake.table.uploads[0].options.contentType, "application/pdf");
-  await assert.rejects(storage.uploadCircuitPdf("board", "../escape", new Blob(["x"])), /識別碼無效/);
+  await assert.rejects(storage.uploadCircuitPdf("board", "../escape", new File(["x"], "A.pdf", { type: "application/pdf" })), /「A\.pdf」沒有傳上去：程式替它編的號碼不對/);
+  assert.equal(fake.table.uploads.length, 2, "a bad number is refused before anything reaches the bucket");
 });

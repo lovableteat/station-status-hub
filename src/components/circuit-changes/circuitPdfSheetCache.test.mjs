@@ -66,6 +66,23 @@ test("nothing is kept or used without a build stamp, and an incomplete reading i
   assert.equal(cache.completeCircuitSheetEvidence(masked), true);
 });
 
+test("a drawing with a picture too large to fingerprint is still kept: that picture reads the same every time", async () => {
+  const { cache, indexedDB } = open();
+  // The sizes of the three pictures that kept a 166-page board from ever being kept (live site, 2026-12-04).
+  const large = book();
+  for (const [width, height] of [[5239, 3188], [4346, 2420], [4893, 3957]]) large.images[1].images.push({ width, height, kind: "rgb", sha256: null, box: { x: 0, y: 0, width: .9, height: .9 } });
+  assert.equal(cache.completeCircuitSheetEvidence(large), true);
+  await cache.writeCircuitSheetEvidence("file-large", STAMP, large, 1000);
+  assert.equal(indexedDB.rows.size, 1);
+  const kept = await cache.readCircuitSheetEvidence("file-large", STAMP, 2);
+  assert.deepEqual(kept.images[1].images.slice(1).map(image => [image.width, image.height, image.sha256]), [[5239, 3188, null], [4346, 2420, null], [4893, 3957, null]], "size and place are kept, without a fingerprint");
+  // At the bound and below it a missing fingerprint is still a picture that did not decode this once.
+  const atBound = book(); atBound.images[1].images.push({ width: 4096, height: 2048, kind: "rgb", sha256: null, box: { x: 0, y: 0, width: .9, height: .9 } });
+  assert.equal(cache.completeCircuitSheetEvidence(atBound), false);
+  const justOver = book(); justOver.images[1].images.push({ width: 4097, height: 2048, kind: "rgb", sha256: null, box: { x: 0, y: 0, width: .9, height: .9 } });
+  assert.equal(cache.completeCircuitSheetEvidence(justOver), true);
+});
+
 test("an entry that is not what this build would have written is read again, not trusted", () => {
   const { cache } = open();
   const entry = { id: "file-a", stamp: STAMP, pages: 2, usedAt: 1, ...book() };

@@ -5,6 +5,7 @@ import {
   emptyCircuitPdfRegistry, mergeCircuitPdfRegistry, visibleCircuitPdfDocuments, type CircuitPdfDocument, type CircuitPdfKind, type CircuitPdfRegistry,
 } from "./circuitPdf";
 import { isPdfFile, openCircuitPdf } from "./pdfRender";
+import { nameCircuitFailure, sayCircuitFailure } from "./circuitPdfFailureWords";
 import { downloadCircuitPdf, loadCircuitPdfRegistry, saveCircuitPdfRegistry, uploadCircuitPdf } from "./pdfStorage";
 import { loadCircuitPdfOfficial, saveCircuitPdfOfficial, type CircuitPdfOfficial } from "./officialPdfStorage";
 import {
@@ -16,7 +17,7 @@ import { CIRCUIT_SHEET_CACHE_STAMP } from "./circuitPdfSheetCacheStamp";
 import { readCircuitPdfRawSheetIdentities } from "./circuitPdfSheetReader";
 import { applyCircuitPdfContentsTitles, type CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
 import { circuitSheetClueRows, type CircuitPdfSheetClue } from "./circuitPdfSheetClues";
-import { readCircuitPdfSheetImageEvidence, type CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
+import { readCircuitPdfSheetImageEvidence, settledCircuitSheetImages, type CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
 
 export interface CircuitPdfModel {
   registry: CircuitPdfRegistry; documents: CircuitPdfDocument[];
@@ -129,7 +130,7 @@ async function sheetArtwork(pdf: PDFDocumentProxy, raw: CircuitPdfSheetIdentity[
   const result = withArtwork(raw, images);
   // The raw-array key is shared only by immutable versions (path/fingerprint) or by the same open local PDF.
   // A temporary PDF.js decode failure must not permanently remove evidence for an otherwise readable sheet.
-  if (images.every(page => page.state !== "unavailable" && page.images.every(image => image.kind === "mask" || image.sha256 !== null))) {
+  if (images.every(settledCircuitSheetImages)) {
     artworkCache.set(raw, result);
     // Kept only when whole (the write checks the words as well); a failure to keep it changes nothing here.
     const digest = contentDigests.get(pdf);
@@ -224,18 +225,18 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   }, [pairs, aligned]);
   const loadSheetClues = useCallback(async (signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (!aligned || !activeProxy || !compareProxy) throw new Error("尚未讀到兩份 PDF 的圖頁線索，請重新開啟圖面。");
+    if (!aligned || !activeProxy || !compareProxy) throw new Error("兩份 PDF 的內容還沒讀完，所以配對清單還做不出來。等圖面上方的「開啟中」或「對齊中」消失，再按一次。");
     const working = applyCircuitPdfContentsTitles(aligned.workRaw);
     return [...circuitSheetClueRows("基準版", aligned.baseRaw, aligned.baseline, aligned.baseImages),
       ...circuitSheetClueRows("比對版", aligned.workRaw, working, aligned.workImages, matchFor)];
   }, [aligned, activeProxy, compareProxy, matchFor]);
   const matchSubset = useCallback((workingPhysicalPages: readonly number[]) => {
-    if (!aligned) throw new Error("請等兩份 PDF 的圖紙資料讀取完成。");
-    if (!workingPhysicalPages.length) throw new Error("請至少選一張工作版圖紙。");
+    if (!aligned) throw new Error("兩份 PDF 的內容還沒讀完，所以還不能查。等圖面上方的「開啟中」或「對齊中」消失，再按一次。");
+    if (!workingPhysicalPages.length) throw new Error("還沒有填頁碼。請至少填一頁比對版的頁碼。");
     const unique = new Set<number>();
     const subset = workingPhysicalPages.map(number => {
-      if (!Number.isInteger(number) || number < 1 || number > aligned.workRaw.length) throw new Error(`工作版頁碼須為 1 至 ${aligned.workRaw.length} 的整數。`);
-      if (unique.has(number)) throw new Error(`工作版第 ${number} 頁重複選取。`);
+      if (!Number.isInteger(number) || number < 1 || number > aligned.workRaw.length) throw new Error(`比對版只有 ${aligned.workRaw.length} 頁，請填 1 到 ${aligned.workRaw.length} 之間的頁碼。`);
+      if (unique.has(number)) throw new Error(`第 ${number} 頁填了兩次，留一個就好。`);
       unique.add(number);
       return aligned.workRaw[number - 1];
     });
@@ -286,7 +287,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       } catch (failure) {
         // Nothing is dropped: the unsaved entries go back in front of anything newer and are sent with the next save.
         pending.current = mergeCircuitPdfRegistry(delta, pending.current);
-        if (scopeRef.current === captured) setError(`PDF 清單或進度尚未儲存：${failure instanceof Error ? failure.message : "請重試"}`);
+        if (scopeRef.current === captured) setError(sayCircuitFailure("PDF 清單和進度還沒存進系統", failure, { kept: "你的變更還留在畫面上，下一次儲存時會一起送出。", again: "" }));
         throw failure;
       } finally { if (scopeRef.current === captured) setSaving(false); }
     })();
@@ -320,7 +321,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       const [latest, selection] = await Promise.all([loadCircuitPdfRegistry(seriesId), loadCircuitPdfOfficial(seriesId)]);
       if (scopeRef.current === captured) { setRegistry(mergeCircuitPdfRegistry(latest, pending.current)); setOfficialSelection(selection); }
     } catch (failure) {
-      if (scopeRef.current === captured) setError(failure instanceof Error ? failure.message : "無法讀取 PDF 清單，請重試。");
+      if (scopeRef.current === captured) setError(sayCircuitFailure("PDF 清單沒有讀到", failure, { kept: "已經上傳的 PDF 都還在系統裡，只是這次沒有讀到。", again: "把這個視窗關掉再打開一次" }));
     } finally { if (scopeRef.current === captured) setLoading(false); }
   }, [seriesId]);
 
@@ -353,7 +354,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       promise = (async () => {
         if (row.localOnly) {
           const file = localFiles.get(row.id);
-          if (!file) throw Object.assign(new Error("這份 PDF 超過雲端 50 MB 上限，只能從原檔開啟。請選擇同一個檔案。"), { localFile: true });
+          if (!file) throw Object.assign(new Error("這份 PDF 超過 50 MB，系統沒有存檔，只留在上傳的那台電腦上。請按下面的「選擇檔案開啟」，選同一個檔。"), { localFile: true });
           return openWithDigest(await file.arrayBuffer());
         }
         let bytes = downloaded.get(row.path);
@@ -385,7 +386,8 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       if (failedIndex === -1) return;
       const failure = (results[failedIndex] as PromiseRejectedResult).reason;
       const row = wanted[failedIndex];
-      setOpenError(`「${row.name}」：${failure instanceof Error ? failure.message : "PDF 無法開啟，請重試。"}`);
+      const what = `「${row.name}」沒有打開`;
+      setOpenError(nameCircuitFailure(row.name, what, sayCircuitFailure(what, failure, { again: "按下面的「重試」" })));
       if ((failure as { localFile?: boolean })?.localFile) setLocalFileId(row.id);
     }).finally(() => { if (current) setOpening(false); });
     return () => { current = false; };
@@ -496,15 +498,15 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   }, [documents, compareId]);
 
   const register = useCallback(async (file: File, kind?: CircuitPdfKind) => {
-    if (!canEdit) throw new Error("目前為檢視權限，無法上傳 PDF。");
-    if (!/\.pdf$/i.test(file.name) && !/pdf/i.test(file.type)) throw new Error(`${file.name} 不是 PDF。`);
-    if (!(await isPdfFile(file))) throw new Error(`${file.name} 不是有效的 PDF。`);
+    if (!canEdit) throw new Error("這個帳號在這裡只能看，不能上傳 PDF。需要上傳的話，請管理者幫你開編輯權限。");
+    if (!/\.pdf$/i.test(file.name) && !/pdf/i.test(file.type)) throw new Error(`「${file.name}」不是 PDF 檔，所以沒有上傳。這裡只收 .pdf，請重新選一次。`);
+    if (!(await isPdfFile(file))) throw new Error(`「${file.name}」沒有上傳：副檔名是 .pdf，但裡面不是 PDF 的內容，可能是別種檔案改了檔名，或檔案壞了。請重新輸出一次 PDF 再上傳。`);
     const bytes = await file.arrayBuffer();
     const localOnly = file.size > CIRCUIT_PDF_MAX_BYTES;
     const sha256 = localOnly ? await localPdfDigest(bytes) : undefined;
     const pdf = await openWithDigest(bytes);
     const pages = pdf.numPages;
-    if (pages > CIRCUIT_PDF_MAX_PAGES) { void pdf.destroy(); throw new Error(`PDF 共 ${pages} 頁，超過 ${CIRCUIT_PDF_MAX_PAGES} 頁上限。`); }
+    if (pages > CIRCUIT_PDF_MAX_PAGES) { void pdf.destroy(); throw new Error(`「${file.name}」有 ${pages} 頁，這裡一份最多收 ${CIRCUIT_PDF_MAX_PAGES} 頁，所以沒有上傳。請拆成幾份再傳。`); }
     const id = crypto.randomUUID(), at = now();
     const path = localOnly ? "" : await uploadCircuitPdf(seriesId, id, file);
     if (localOnly) localFiles.set(id, file); else remember(path, bytes);
@@ -526,9 +528,10 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
       placed.current = row.id; setActiveId(row.id); setOpenError(""); setLocalFileId("");
       const next = Math.min(row.pages, Math.max(1, reading));
       pageRef.current = next; setPage(next);
-      if (localOnly) setError(`「${file.name}」超過雲端 50 MB 上限：已在這台電腦開啟，截圖與進度照常保存；其他同仁需要自己的檔案，之後重新開啟時請再選一次這個檔案。`);
+      if (localOnly) setError(`「${file.name}」超過 50 MB，系統存不下這個檔，所以只在這台電腦開啟。截圖和進度照常會存；同事要看得自己有這個檔，你下次打開時也要再選一次這個檔。`);
     } catch (failure) {
-      if (scopeRef.current === captured) setError(failure instanceof Error ? failure.message : "PDF 上傳失敗，請重試。");
+      const what = `「${file.name}」沒有傳上去`;
+      if (scopeRef.current === captured) setError(nameCircuitFailure(file.name, what, sayCircuitFailure(what, failure, { again: "再上傳一次" })));
       throw failure;
     } finally { if (scopeRef.current === captured) setUploading(""); }
   }, [register, userId, seriesId]);
@@ -537,16 +540,16 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     const target = [active, compare].find(row => row?.id === localFileId && row.localOnly);
     if (!target) return;
     const captured = scopeRef.current;
-    if (!(await isPdfFile(file))) throw new Error(`${file.name} 不是有效的 PDF。`);
-    if (file.size !== target.size) throw new Error(`選擇的檔案大小與「${target.name}」不同，請選擇同一個檔案。`);
+    if (!(await isPdfFile(file))) throw new Error(`「${file.name}」裡面不是 PDF 的內容。請選當初上傳的那個 PDF 檔。`);
+    if (file.size !== target.size) throw new Error(`你選的檔案大小和「${target.name}」不一樣，不是同一個檔。請選當初上傳的那一個。`);
     if (scopeRef.current !== captured) return;
     const bytes = await file.arrayBuffer();
-    if (target.sha256 && await localPdfDigest(bytes) !== target.sha256) throw new Error(`選擇的 PDF 內容與「${target.name}」原檔不同。請選原檔，或將修改過的圖紙新增為另一個版本。`);
+    if (target.sha256 && await localPdfDigest(bytes) !== target.sha256) throw new Error(`你選的 PDF 內容和「${target.name}」不一樣，不是當初上傳的那個檔。請選原來的檔；圖如果已經改過，請把它當成新的版本另外上傳。`);
     if (scopeRef.current !== captured) return;
     const pdf = await openWithDigest(bytes);
     if (pdf.numPages !== target.pages || scopeRef.current !== captured) {
       void pdf.destroy();
-      if (scopeRef.current === captured) throw new Error(`選擇的檔案頁數與「${target.name}」不同，請選擇同一個檔案。`);
+      if (scopeRef.current === captured) throw new Error(`你選的檔案頁數和「${target.name}」不一樣，不是同一個檔。請選當初上傳的那一個。`);
       return;
     }
     localFiles.set(target.id, file); opened.current.set(target.id, Promise.resolve(pdf));
@@ -571,10 +574,10 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   }, [canEdit, queue]);
 
   const setOfficial = useCallback(async (id: string) => {
-    if (!canEdit) throw new Error("目前為檢視權限，無法設定官方版本。");
+    if (!canEdit) throw new Error("這個帳號在這裡只能看，不能換官方版本。需要的話，請管理者幫你開編輯權限。");
     const row = registryRef.current.documents.find(item => item.id === id && !item.removedAt);
-    if (!row) throw new Error("這份 PDF 已不在清單中，請重新載入。");
-    if (row.localOnly || !row.path) throw new Error("官方版本須使用已存到雲端的 PDF；本機 PDF 仍可作為工作版本。");
+    if (!row) throw new Error("這份 PDF 已經不在清單裡了，可能剛被別人刪掉。請把這個清單關掉再打開，看最新的內容。");
+    if (row.localOnly || !row.path) throw new Error("這份 PDF 超過 50 MB，系統裡沒有存檔，所以不能當官方版本。它還是可以拿來比對。");
     const captured = scopeRef.current;
     const selection = await saveCircuitPdfOfficial(seriesId, id);
     if (scopeRef.current === captured) { setOfficialSelection(selection); setError(""); }
@@ -583,7 +586,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const removeDocument = useCallback(async (id: string) => {
     const row = registryRef.current.documents.find(item => item.id === id);
     if (!row || !canEdit) return;
-    if (officialRef.current?.id === id) throw new Error("官方版本不能刪除。請先把另一份 PDF 設為官方版本。");
+    if (officialRef.current?.id === id) throw new Error("這份是官方版本，不能直接刪。先把另一份 PDF 設為官方版本，再回來刪這一份。");
     const at = now();
     await queue({ documents: [{ ...row, removedAt: at, updatedAt: at }] }, true);
     if (activeId === id) { placed.current = ""; setActiveId(""); }
@@ -605,7 +608,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     activePdf: active ? pdfs[active.id] || null : null, comparePdf: compare ? pdfs[compare.id] || null : null,
     opening, openError, needsLocalFile: Boolean(localFileId), page, comparePage, compareOffset,
     localIdentityWarning: [active, compare].some(row => row?.localOnly && !row.sha256)
-      ? "早期本機版本沒有原檔指紋，只能查閱圖紙與歷史紀錄。要重新比對，請將原檔新增為版本。" : undefined,
+      ? "這份 PDF 是早期只留在電腦上的版本，系統認不出你選的是不是同一個檔，所以只能看圖和以前的紀錄，不能重新比對。要比對的話，請把原檔當成新的版本再上傳一次。" : undefined,
     comparePageFor, matchFor, matchSubset, loadSheetClues, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
     setComparePage: target => { if (Number.isInteger(target)) setCompareOffset(target - pageRef.current); },
     clearComparePin: () => changePagePin(null),

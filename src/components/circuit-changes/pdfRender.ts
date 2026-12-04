@@ -23,7 +23,8 @@ export async function openCircuitPdf(bytes: ArrayBuffer): Promise<PDFDocumentPro
   catch (error) {
     void task.destroy().catch(() => {});
     const name = (error as { name?: string })?.name;
-    throw new Error(name === "PasswordException" ? "這份 PDF 有密碼保護，請改用未加密的 PDF。" : "這份 PDF 無法開啟，檔案可能已損壞。");
+    throw new Error(name === "PasswordException" ? "這份 PDF 設了密碼，這裡打不開。請另存一份沒有密碼的 PDF 再上傳。"
+      : "這份 PDF 打不開，檔案本身可能壞了。先用電腦上的 PDF 閱讀器確認打得開，再重新上傳一次。");
   }
 }
 
@@ -113,6 +114,6 @@ export async function cropCircuitPdfPage(pdf: PDFDocumentProxy, pageNumber: numb
     } else { context.moveTo(points[0].x, points[0].y); for (const point of points.slice(1)) context.lineTo(point.x, point.y); context.stroke(); }
   }
   const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
-  if (!blob) throw new Error("截圖建立失敗，請重試。");
+  if (!blob) throw new Error("這張截圖沒有做出來，原因還不清楚。請再按一次；還是不行，把框的範圍縮小一點再試。");
   return { blob, width: output.width, height: output.height };
 }

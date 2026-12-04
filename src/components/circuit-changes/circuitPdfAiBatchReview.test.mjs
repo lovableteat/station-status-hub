@@ -273,7 +273,7 @@ test("pages failing one after another stop the batch before more tokens are spen
   }).then(() => null, error => error);
   assert.ok(failure instanceof CircuitPdfAiBatchStop);
   assert.equal(failure.reason, "failures");
-  assert.match(failure.message, /連續 3 頁比對失敗/);
+  assert.match(failure.message, /已經連續 3 頁沒有比成功，所以先自動停下來/);
   assert.ok(analysed.size <= 8, `stopped early, asked for ${analysed.size} of 12 pages`);
   assert.equal(latest.get(2), "complete");
   assert.ok([...latest.values()].filter(status => status === "failed").length >= 3);

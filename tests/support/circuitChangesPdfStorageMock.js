@@ -18,10 +18,12 @@ export async function saveCircuitPdfRegistry(seriesId, change) {
     const next = change(registry);
     const response = await fetch(`/__circuit/pdf-registry?${new URLSearchParams({ seriesId, version: String(version) })}`, { method: 'PUT', headers: headers({ 'Content-Type': 'application/json' }), body: JSON.stringify(next) });
     if (response.status === 409) continue;
-    if (!response.ok) throw await failure(response, 'PDF 清單尚未儲存');
+    // A fixture-server reason (plain English) is worded by the hook like the real module's raw failure; with no reason the
+    // fallback is already the whole sentence, so the hook shows it unchanged.
+    if (!response.ok) throw await failure(response, 'PDF 清單和進度還沒存進系統，原因還不清楚。你的變更還留在畫面上，下一次儲存時會一起送出。');
     return next;
   }
-  throw new Error('PDF 清單同時有多人更新，請稍後重試；你的標記仍保留在畫面上。');
+  throw new Error('同一時間有好幾個人在更新這份 PDF 清單，這次沒有存進去。你的變更還留在畫面上，下一次儲存時會一起送出。');
 }
 export async function uploadCircuitPdf(_seriesId, documentId, file) {
   const path = `circuit-pdf/qa-board/${documentId}.pdf`;

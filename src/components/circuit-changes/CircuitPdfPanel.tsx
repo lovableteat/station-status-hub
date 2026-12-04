@@ -24,6 +24,7 @@ import { CircuitFindingCard } from "./CircuitFindingCard";
 import { circuitMarkLook, circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkLook, type CircuitMarkTagOffset } from "./circuitPdfMarkTags";
 import { groupCircuitMarks, type CircuitMarkGroup } from "./circuitPdfMarkGroups";
 import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitFindingTitle, type CircuitSeverity } from "./circuitCheckRules";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 import "./circuitPdf.css";
 import "./circuitPdfMarks.css";
 
@@ -327,7 +328,7 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   }
   function chooseFiles(files: File[]) {
     const pdfFiles = files.filter(isPdf);
-    if (!pdfFiles.length) { setFailure("請選擇 PDF 檔案。"); return; }
+    if (!pdfFiles.length) { setFailure("剛剛選的檔案裡沒有 PDF。這裡只收 .pdf 檔，請重新選一次。"); return; }
     setFailure("");
     // On a phone the upload button is inside the PDF list, which covers the drawing: close it to show the new PDF.
     if (phone) setVersionsOpen(false);
@@ -349,25 +350,25 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
   }
   function removePdf(id: string) {
     setRemoving(""); setDeleting("");
-    void pdfs.removeDocument(id).catch(error => setFailure(error instanceof Error ? error.message : "刪除失敗，請重試。"));
+    void pdfs.removeDocument(id).catch(error => setFailure(sayCircuitFailure("這份 PDF 沒有刪掉", error)));
   }
   async function pinOfficial(id: string) {
     setSettingOfficial(true); setFailure("");
     try { await pdfs.setOfficial(id); setOfficialCandidate(""); }
-    catch (error) { setFailure(error instanceof Error ? error.message : "官方版本尚未儲存，請重試。"); }
+    catch (error) { setFailure(sayCircuitFailure("官方版本沒有存進去", error)); }
     finally { setSettingOfficial(false); }
   }
   async function restorePdf(row: CircuitPdfDocument) {
     setRestoring(row.id); setRestoredName(""); setFailure("");
     try { await pdfs.restoreDocument(row.id); setRestoredName(row.name); }
-    catch (error) { setFailure(error instanceof Error ? error.message : "還原失敗，請重試。"); }
+    catch (error) { setFailure(sayCircuitFailure("這份 PDF 沒有還原", error)); }
     finally { setRestoring(""); }
   }
   async function capture(sides: Array<{ pane: Pane; side: CircuitImageSide }>, asNew = false) {
     if (!selection || capturing || (!asNew && captureBlocked)) return;
     if (asNew && !newTitle.trim()) { setTitleMissing(true); titleInput.current?.focus(); return; }
-    if (ink?.loading) { setFailure("畫筆標註載入中，請稍後再截圖。"); return; }
-    if (sides.some(side => side.pane === "compare") && !compareReady) { setFailure("請先指定有效的基準對應頁，再加入修改前截圖。"); return; }
+    if (ink?.loading) { setFailure("這一頁的畫筆還在讀取，現在截圖會少掉畫筆。等一兩秒再按一次。"); return; }
+    if (sides.some(side => side.pane === "compare") && !compareReady) { setFailure(`基準版還沒有對到這一頁，所以截不到修改前的圖。請先在「${comparePageLabel}」填好頁碼，再截一次。`); return; }
     setCapturing(true); setFailure("");
     try {
       const captures: CircuitPdfCapture[] = [];
@@ -389,13 +390,13 @@ export function CircuitPdfPanel({ onUploaded, mode = "review", captureSide = "be
       setSelection(null); setTitleMissing(false);
       if (phone) setTool("pan");
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "截圖加入失敗，請重試。");
+      setFailure(sayCircuitFailure("這張截圖沒有加進去", error, { kept: "框的範圍還在。", again: "再按一次" }));
     } finally { setCapturing(false); }
   }
 
   const hiddenInputs = <>
     <input ref={fileInput} type="file" accept=".pdf,application/pdf" multiple className="sr-only" aria-label="選擇原理圖 PDF" onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; chooseFiles(files); }} />
-    <input ref={localInput} type="file" accept=".pdf,application/pdf" className="sr-only" aria-label="選擇本機 PDF 原檔" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void pdfs.openLocal(file).catch(error => setFailure(error instanceof Error ? error.message : "PDF 無法開啟。")); }} />
+    <input ref={localInput} type="file" accept=".pdf,application/pdf" className="sr-only" aria-label="選擇本機 PDF 原檔" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void pdfs.openLocal(file).catch(error => setFailure(sayCircuitFailure("你選的檔案沒有打開", error, { again: "再選一次" }))); }} />
   </>;
   const message = failure || pdfs.error;
   const aiReady = Boolean(compare && pdfs.comparePdf && active && pdfs.activePdf && !pdfs.opening);
@@ -874,7 +875,7 @@ function PdfPage({ pane, pdf, row, page, scale, heading, header, aiMarks = [], o
     setRendering(true); setError("");
     renderCircuitPdfPage(pdf, page, canvas.current, scale, controller.signal, budget)
       .then(result => { if (result && !controller.signal.aborted) setSize(result); })
-      .catch(failure => { if (!controller.signal.aborted && (failure as { name?: string })?.name !== "RenderingCancelledException") setError("這一頁無法顯示，請重試或換一個版本。"); })
+      .catch(failure => { if (!controller.signal.aborted && (failure as { name?: string })?.name !== "RenderingCancelledException") setError("這一頁沒有畫出來。換到別頁再回來試一次；還是不行，請用電腦上的 PDF 閱讀器看原檔的這一頁是不是正常。"); })
       .finally(() => { if (!controller.signal.aborted) setRendering(false); });
     return () => controller.abort();
   }, [pdf, page, scale, budget]);

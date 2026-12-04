@@ -87,7 +87,7 @@ test("four conflicts stop without replacing the stored strokes", async () => {
   let round = 0;
   const busy = table => { table.rows.set(key, { ...table.rows.get(key), updated_at: `busy${++round}` }); table.beforeUpdate = busy; };
   fake.table.beforeUpdate = busy;
-  await assert.rejects(saveMine(storage), /同時有多人更新/);
+  await assert.rejects(saveMine(storage), /同一時間有好幾個人在這一頁畫筆/);
   assert.equal(fake.table.calls.filter(call => call.action === "update").length, 4);
   assert.equal(fake.table.rows.get(key).column_order.strokes[0].id, "colleague");
 });
@@ -95,12 +95,16 @@ test("four conflicts stop without replacing the stored strokes", async () => {
 test("read and write errors stay visible and malformed changes are not saved", async () => {
   const fake = fakeTable(), storage = load(fake);
   fake.table.error = { message: "permission denied" };
-  await assert.rejects(storage.loadCircuitPdfInk("board", "d1", 2), /permission denied/);
+  await assert.rejects(storage.loadCircuitPdfInk("board", "d1", 2), error => {
+    assert.match(error.message, /這一頁的畫筆沒有讀到，因為這個帳號沒有這項權限/);
+    assert.match(error.cause?.message ?? "", /permission denied/);
+    return true;
+  });
   fake.table.error = null;
-  await assert.rejects(storage.saveCircuitPdfInk("board", "d1", 2, () => [stroke("bad", { page: 3 })]), /畫筆資料/);
+  await assert.rejects(storage.saveCircuitPdfInk("board", "d1", 2, () => [stroke("bad", { page: 3 })]), /有幾筆畫筆的資料不完整/);
   assert.equal(fake.table.rows.size, 0);
-  await assert.rejects(storage.loadCircuitPdfInk("board", "d1", 0), /頁碼/);
-  await assert.rejects(storage.loadCircuitPdfInk("", "d1", 2), /識別碼/);
+  await assert.rejects(storage.loadCircuitPdfInk("board", "d1", 0), /畫筆不知道要記在哪一頁/);
+  await assert.rejects(storage.loadCircuitPdfInk("", "d1", 2), /畫筆不知道要記在哪一份 PDF 上/);
 });
 
 test("failed inserts and updates preserve the stored strokes and report the database error", async () => {
@@ -130,7 +134,7 @@ test("read and write deadlines abort their requests with a retryable message", a
     if (action === "update") fake.table.rows.set(key, stored([]));
     const storage = load(fake, { setTimeout: callback => { timers.push(callback); return timers.length; }, clearTimeout() {} });
     const operation = action === "select" ? storage.loadCircuitPdfInk("board", "d1", 2) : saveMine(storage);
-    const rejection = assert.rejects(operation, /連線逾時/);
+    const rejection = assert.rejects(operation, /因為等了很久系統都沒有回應。過一下再試一次/);
     for (let tick = 0; tick < 10 && !fake.table.calls.some(call => call.action === action); tick++) await Promise.resolve();
     timers.at(-1)();
     await rejection;

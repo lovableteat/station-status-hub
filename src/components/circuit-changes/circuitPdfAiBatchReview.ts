@@ -86,12 +86,12 @@ export function parseCircuitPdfAiPageSelection(input: string, workingCount: numb
   const pages = new Set<number>();
   for (const item of normalized.split(",")) {
     const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(item.trim());
-    if (!match) return { error: "請用逗號分隔頁碼或範圍，例如 2, 5–8, 11。" };
+    if (!match) return { error: `${item.trim() ? `「${item.trim().slice(0, 12)}」看不懂` : "有一格是空的"}。請填頁碼或範圍，用逗號隔開，例如 2, 5–8, 11。` };
     const start = Number(match[1]), end = Number(match[2] ?? match[1]);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < 1 || start > workingCount || end > workingCount) {
-      return { error: `頁碼須在 1–${workingCount} 之間。` };
+      return { error: `比對版只有 ${workingCount} 頁，請填 1 到 ${workingCount} 之間的頁碼。` };
     }
-    if (start > end) return { error: "範圍的起始頁不能大於結束頁。" };
+    if (start > end) return { error: `「${start}-${end}」寫反了。範圍要從小的頁碼寫到大的，例如 ${end}–${start}。` };
     for (let page = start; page <= end; page++) pages.add(page);
   }
   return { pages: [...pages].sort((a, b) => a - b) };
@@ -216,14 +216,14 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
             // The pages in flight all fail together; they share one wait instead of using up three.
             if (retryAt > Date.now()) { await waitForProvider(); continue; }
             const wait = policy.networkWaitsMs[unreachable];
-            if (wait === undefined) { halt(new CircuitPdfAiBatchStop("網路或系統連線一直無法恢復，比對已暫停。已完成的頁面都已保留，連線恢復後按「繼續未完成頁面」。", "network")); break; }
+            if (wait === undefined) { halt(new CircuitPdfAiBatchStop("等了好幾次，網路或系統還是連不上，所以比對先停下來。已經比完的頁都存好了；連線恢復後按「繼續未完成頁面」，會從還沒比的頁接著比。", "network")); break; }
             unreachable++;
             await holdAll(wait, "network", page.workingPage);
             continue;
           }
           if (providerWideFailures.has(kind)) {
             halt(failure as Error);
-            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "本頁比對失敗，請重試。") });
+            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "這一頁沒有比成功，原因還不清楚。請再比一次這一頁。") });
             return;
           }
           const providerWait = failure instanceof AiRequestFailure ? failure.retryAfterMs : 0;
@@ -236,8 +236,8 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
           // A malformed request (kind "invalid") fails the same way every time; everything else may pass on another try.
           const again = kind !== "invalid" && attempt < (kind === "answer" ? policy.answerAttempts : policy.attempts);
           if (!again) {
-            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "本頁比對失敗，請重試。") });
-            if (++failuresInARow >= policy.stopAfterFailures) halt(new CircuitPdfAiBatchStop(`連續 ${failuresInARow} 頁比對失敗，已自動停止，避免繼續消耗 token。已完成的頁面都已保留，可以先下載報告；排除原因後再按「繼續未完成頁面」。`, "failures"));
+            onUpdate({ ...page, status: "failed", report: undefined, attempts: attempt, failureKind: kind as CircuitFailureKind, error: failureMessage(failure, "這一頁沒有比成功，原因還不清楚。請再比一次這一頁。") });
+            if (++failuresInARow >= policy.stopAfterFailures) halt(new CircuitPdfAiBatchStop(`已經連續 ${failuresInARow} 頁沒有比成功，所以先自動停下來，免得白白花掉 AI 的用量。已經比完的頁都存好了，可以先按「下載報告」；看一下那幾頁寫的原因，處理好再按「繼續未完成頁面」。`, "failures"));
             return;
           }
           const delay = Math.max(providerWait, policy.backoffMs[Math.min(attempt, policy.backoffMs.length) - 1] ?? 0);
@@ -269,17 +269,17 @@ export async function runCircuitPdfAiBatchReview({ pages, signal, analyse, save,
           if (retryAt > Date.now()) { await waitForProvider(); continue; }
           const networkWait = policy.networkWaitsMs[unreachable];
           if (networkWait !== undefined) { unreachable++; await holdAll(networkWait, "network", page.workingPage); continue; }
-          halt(new CircuitPdfAiBatchStop("網路或系統連線一直無法恢復，比對已暫停。已完成的頁面都已保留，連線恢復後按「繼續未完成頁面」。", "network"));
+          halt(new CircuitPdfAiBatchStop("等了好幾次，網路或系統還是連不上，所以比對先停下來。已經比完的頁都存好了；連線恢復後按「繼續未完成頁面」，會從還沒比的頁接著比。", "network"));
         }
         const wait = policy.saveBackoffMs[attempt];
         if (wait === undefined || signal.aborted || halted) {
           // The paid answer is kept on the page; the next run stores it without asking the provider again.
-          onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") });
+          onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "這一頁比好了，但還沒存進系統，原因還不清楚。按「繼續未完成頁面」會再存一次，不會再用 AI。") });
           return;
         }
         await pause(wait, waitSignal);
         // Stopped while waiting: the answer stays on the page, nothing more is sent.
-        if (signal.aborted || halted) { onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "本頁結果尚未儲存，請重試儲存。") }); return; }
+        if (signal.aborted || halted) { onUpdate({ ...page, status: "unsaved", report, failureKind: "save", error: failureMessage(failure, "這一頁比好了，但還沒存進系統，原因還不清楚。按「繼續未完成頁面」會再存一次，不會再用 AI。") }); return; }
       }
     }
   }

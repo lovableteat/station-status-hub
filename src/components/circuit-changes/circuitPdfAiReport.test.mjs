@@ -110,7 +110,7 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(summary["網站上的判定"], "待判定 1、確認要改 1、不是錯誤 0");
   assert.match(summary["AI 用量"], /輸入 5,000、輸出 400/);
   assert.equal(summary["這次比對提早停止"], "連續 3 頁比對失敗，已自動停止");
-  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.0/);
+  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.1（2026-12-04）/);
   assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 1"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 1"]]);
   // 各頁結果: what to do, and why a page failed in words with the system's own message kept.
   assert.deepEqual(plain(data.pageRows[1].slice(3, 8)), ["要逐項核對", 0, 1, 0, 0]);
@@ -154,7 +154,7 @@ test("every crop is planned from its own drawing and page into its own cell, tho
   const report = k.buildCircuitLocalReport({ official: side("official", 7), working: side("working", 3), userName: "RD", diff: changed });
   const base = report.findings[0], at = value => ({ x: value, y: .5, width: .05, height: .02 });
   report.findings = [
-    { ...base, id: "F1", title: "R5 第 2 腳接的地方不一樣", category: "connectivity", officialBox: at(.1), workingBox: at(.2) },
+    { ...base, id: "F1", title: "U5 第 2 腳接的地方不一樣", category: "connectivity", officialBox: at(.1), workingBox: at(.2) },
     { ...base, id: "F2", title: "R6 的數值不一樣：10K → 4.7K", category: "label-name", officialBox: null, workingBox: at(.3) },
     { ...base, id: "F3", title: "不算錯：線名和基準版不一樣、但接到同樣腳位的線 NET_A → NET_B", category: "net-name", officialBox: at(.4), workingBox: at(.5) },
     { ...base, id: "F4", title: "參考：跨頁符號 NET_C 寫第 9 頁", category: "net-name", officialBox: null, workingBox: at(.6) },
@@ -236,10 +236,10 @@ test("findings not errors go to their own list, and the problem list runs most s
   const base = report.findings[0];
   report.findings = [
     { ...base, id: "F1", title: "字改了：10K → 4.7K", category: "label-name" },
-    { ...base, id: "F2", title: "R5 第 2 腳接的地方不一樣", category: "connectivity" },
+    { ...base, id: "F2", title: "U5 第 2 腳接的地方不一樣", category: "connectivity" },
     { ...base, id: "F3", title: "不算錯：標題欄不一樣（公司、作者、日期等 2 處）", category: "label-name" },
     { ...base, id: "F4", title: "判讀有問題：比對版有 3 個零件編號對不到零件", category: "connectivity", certainty: "unclear" },
-    { ...base, id: "F5", title: "R7 第 1 腳接的地方不一樣", category: "connectivity", decision: "dismissed" },
+    { ...base, id: "F5", title: "U7 第 1 腳接的地方不一樣", category: "connectivity", decision: "dismissed" },
   ];
   const data = k.buildCircuitAiReportData({ officialName: "base", workingName: "work", generatedBy: "RD", generatedAt: report.createdAt, pages: [{ workingPage: 9, officialPage: 9, report }] });
   assert.deepEqual(plain(data.findingItems.map(item => [item.finding.id, item.severity])), [["F2", "critical"], ["F1", "check"], ["F4", "judge"], ["F5", "critical"]]);

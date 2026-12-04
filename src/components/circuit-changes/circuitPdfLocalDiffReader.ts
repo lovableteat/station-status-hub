@@ -54,7 +54,7 @@ async function renderPixels(source: CircuitDiffPageSource, box: CircuitCropRect,
   canvas.width = width; canvas.height = height;
   try {
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) throw new Error("無法建立比對用的圖面。");
+    if (!context) throw new Error("這一頁的圖在這台電腦上畫不出來，記憶體可能不夠。請關掉其他分頁或程式後，再比一次這一頁。");
     signal?.throwIfAborted();
     const task = page.render({ canvas, viewport, transform, operationsFilter, background: "#fff" }), cancel = () => task.cancel();
     signal?.addEventListener("abort", cancel, { once: true });

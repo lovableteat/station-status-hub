@@ -5,6 +5,7 @@ import { circuitPdfKind, compactCircuitOfficialHistory, type CircuitPdfDocument,
 import { loadCircuitPdfOfficialHistory, type CircuitPdfOfficialChange } from "./officialPdfStorage";
 import type { CircuitPdfModel } from "./useCircuitPdfs";
 import { CircuitBusyIcon, CircuitProgress, CircuitSpinner } from "./CircuitFeedback";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 import "./circuitOfficialVersions.css";
 
 const dateTime = (value: string) => value ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value)) : "";
@@ -42,7 +43,7 @@ export function CircuitOfficialVersions({ seriesId, pdfs, canEdit, onOpen }: {
     let active = true; setLoading(true); setLoadError("");
     loadCircuitPdfOfficialHistory(seriesId)
       .then(rows => { if (active) setHistory(rows); })
-      .catch(error => { if (active) setLoadError(error instanceof Error ? error.message : "更換紀錄讀取失敗，請重試。"); })
+      .catch(error => { if (active) setLoadError(sayCircuitFailure("官方版本的更換紀錄沒有讀到", error, { again: "按「重試」" })); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [seriesId, reload, official?.id]);
@@ -82,7 +83,7 @@ export function CircuitOfficialVersions({ seriesId, pdfs, canEdit, onOpen }: {
   }
   function upload(files: File[]) {
     const pdfFiles = files.filter(isPdf);
-    if (!pdfFiles.length) { setFailure("請選擇 PDF 檔案。"); return; }
+    if (!pdfFiles.length) { setFailure("剛剛選的檔案裡沒有 PDF。這裡只收 .pdf 檔，請重新選一次。"); return; }
     const kind = uploadKind.current;
     setFailure(""); setConfirm(null); before.current = { ids: new Set(pdfs.documents.map(row => row.id)), kind };
     void (async () => { for (const file of pdfFiles) await pdfs.upload(file, { kind }).catch(() => { before.current = null; }); })();
@@ -90,7 +91,7 @@ export function CircuitOfficialVersions({ seriesId, pdfs, canEdit, onOpen }: {
   async function act(row: CircuitPdfDocument, run: () => Promise<void>, done: string) {
     setBusyId(row.id); setFailure("");
     try { await run(); setConfirm(null); setSaved(done); }
-    catch (error) { setFailure(error instanceof Error ? error.message : "沒有儲存成功，請重試。"); }
+    catch (error) { setFailure(sayCircuitFailure("剛剛的變更沒有存進系統", error)); }
     finally { setBusyId(""); }
   }
   const setOfficial = (row: CircuitPdfDocument) => act(row, async () => { await pdfs.setOfficial(row.id); setReload(value => value + 1); }, `已把「${row.name}」設為官方版本，並記入更換紀錄。`);

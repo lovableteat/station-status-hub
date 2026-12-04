@@ -64,7 +64,7 @@ function drawCrop(canvas: HTMLCanvasElement, page: HTMLCanvasElement, box: Circu
   const sheet = { width: CROP.width * DRAWN, height: CROP.height * DRAWN }, width = circuitReportCropWidth(plan);
   canvas.width = width; canvas.height = Math.round(width * CROP.height / CROP.width);
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("無法建立報告截圖。");
+  if (!context) throw new Error("報告裡的截圖沒有做出來，這台電腦的記憶體可能不夠。請關掉其他分頁或程式後，再按一次「下載報告」。");
   context.setTransform(width / sheet.width, 0, 0, canvas.height / sheet.height, 0, 0);
   context.fillStyle = "#ffffff"; context.fillRect(0, 0, sheet.width, sheet.height);
   const scale = Math.min(sheet.width / plan.sw, sheet.height / plan.sh), dx = (sheet.width - plan.sw * scale) / 2, dy = (sheet.height - plan.sh * scale) / 2;
@@ -85,7 +85,7 @@ function drawCrop(canvas: HTMLCanvasElement, page: HTMLCanvasElement, box: Circu
  * zipped) keep a report of thousands of crops smaller in memory, and the browser encodes them without holding up the window.
  */
 function jpegBytes(canvas: HTMLCanvasElement): Promise<ArrayBuffer> {
-  return new Promise((resolve, reject) => canvas.toBlob(blob => { if (blob) blob.arrayBuffer().then(resolve, reject); else reject(new Error("無法建立報告截圖。")); }, "image/jpeg", JPEG_QUALITY));
+  return new Promise((resolve, reject) => canvas.toBlob(blob => { if (blob) blob.arrayBuffer().then(resolve, reject); else reject(new Error("報告裡的截圖沒有做出來，這台電腦的記憶體可能不夠。請關掉其他分頁或程式後，再按一次「下載報告」。")); }, "image/jpeg", JPEG_QUALITY));
 }
 
 /** One page at the report's resolution; closing the window (`signal`) stops PDF.js in the middle of the page. */

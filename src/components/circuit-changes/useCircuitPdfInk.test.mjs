@@ -70,7 +70,7 @@ test("failed save survives refresh and retries from the same account and series 
   const local = storage();
   const failed = fixture({ local, save: async () => { throw new Error("offline"); } });
   await failed.mount(); await failed.run(model => model.add("official", 1, points)); await failed.settle();
-  assert.match(failed.model.error, /保留在本機.*offline/);
+  assert.match(failed.model.error, /畫筆還沒存進系統.*你畫的都還留在這台電腦上.*交給管理者：offline/);
   assert.equal(failed.model.pages["official:1"].length, 1);
   assert.equal(local.length, 1);
   await failed.unmount();
@@ -147,7 +147,7 @@ test("pending strokes stay isolated by account and series, including read-only r
 test("local storage failure refuses a new stroke and reports the problem", async () => {
   const local = storage(); local.setItem = () => { throw new Error("quota"); };
   const f = fixture({ local }); await f.mount(); await f.run(model => model.add("official", 1, points));
-  assert.match(f.model.error, /無法保留未儲存的畫筆/);
+  assert.match(f.model.error, /剛畫的這一筆沒有留下來，因為這台電腦給這個網站的儲存空間滿了/);
   assert.equal(f.model.pages["official:1"], undefined); assert.equal(f.calls.saves.length, 0);
   await f.unmount();
 });
@@ -197,7 +197,7 @@ test("stored history is never truncated, and over-limit add rejects while remova
   await f.mount(); await f.run(model => model.load("official", 1));
   assert.equal(f.model.pages["official:1"].length, 1001);
   await f.run(model => model.add("official", 1, points));
-  assert.match(f.model.error, /每頁最多 1000/); assert.equal(f.calls.saves.length, 0);
+  assert.match(f.model.error, /一頁最多畫 1000 筆，這一頁已經滿了/); assert.equal(f.calls.saves.length, 0);
   await f.run(model => model.remove("official", 1, "0")); await f.settle();
   assert.equal(f.model.pages["official:1"].length, 1000);
   assert.equal(f.remote.get("series-A:official:1").length, 1001);

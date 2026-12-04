@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { circuitPdfAiReviewKey, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import { loadCircuitPdfAiPairReviews } from "./pdfAiReviewStorage";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 import { isCircuitReferenceFinding } from "./circuitPdfLocalDiff";
 import { allCircuitReportFindings } from "./circuitPdfAiReport";
 
@@ -38,7 +39,7 @@ export function useCircuitPdfAiResults({ open, seriesId, baselineId, workingId, 
     setLoading(true); setError("");
     loadCircuitPdfAiPairReviews(seriesId, baselineId, workingId)
       .then(rows => { if (current) setLoaded({ pair, reports: rows.map(row => row.report) }); })
-      .catch(failure => { if (current) setError(failure instanceof Error ? failure.message : "AI 比對結果讀取失敗，請重試。"); })
+      .catch(failure => { if (current) setError(sayCircuitFailure("已存的比對結果沒有讀到", failure, { again: "把這個視窗關掉再打開一次" })); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [pair, seriesId, baselineId, workingId, refresh, retry]);

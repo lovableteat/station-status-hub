@@ -5,6 +5,7 @@ import {
   mergeCircuitPdfInk, normalizeCircuitPdfInk, type CircuitPdfInkStroke,
 } from "./circuitPdfInk";
 import { loadCircuitPdfInk, saveCircuitPdfInk } from "./pdfInkStorage";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 
 export interface CircuitPdfInkModel {
   pages: Record<string, CircuitPdfInkStroke[]>;
@@ -19,7 +20,6 @@ export interface CircuitPdfInkModel {
 const keyFor = (documentId: string, page: number) => `${documentId}:${page}`;
 const validTarget = (documentId: string, page: number) => Boolean(documentId.trim()) && documentId.length <= 100 && Number.isInteger(page) && page >= 1 && page <= CIRCUIT_PDF_MAX_PAGES;
 const outboxPrefix = (userId: string, seriesId: string) => `circuit-pdf-ink-outbox:v1:${encodeURIComponent(userId)}:${encodeURIComponent(seriesId)}:`;
-const messageOf = (failure: unknown, fallback: string) => failure && typeof failure === "object" && "message" in failure && typeof failure.message === "string" ? failure.message : fallback;
 type Session = {
   seriesId: string; userId: string; userName: string; open: boolean; canEdit: boolean; prefix: string;
   fullPages: Record<string, CircuitPdfInkStroke[]>; pages: Record<string, CircuitPdfInkStroke[]>;
@@ -59,8 +59,8 @@ function readOutbox(session: Session) {
         putPage(session, row.documentId, row.page, mergeCircuitPdfInk(session.fullPages[pageKey] || [], [row]));
       } catch { malformed = true; }
     }
-    if (malformed) session.error = "部分本機畫筆暫存無法讀取，原內容仍保留。";
-  } catch { session.error = "無法讀取本機畫筆暫存；請允許網站使用本機儲存。"; }
+    if (malformed) session.error = "這台電腦暫存的畫筆裡，有幾筆讀不出來，這次沒有顯示；暫存的內容沒有被刪掉。";
+  } catch { session.error = "這台電腦暫存的畫筆讀不到，瀏覽器可能擋住了這個網站的儲存空間。請在瀏覽器設定裡允許這個網站儲存資料，再重新開一次這個頁面。"; }
 }
 
 function createSession(seriesId: string, userId: string): Session {
@@ -100,10 +100,10 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
         if (!entries.length) break;
         const delta = entries.map(([, row]) => row);
         const saved = await saveCircuitPdfInk(session.seriesId, documentId, page, latest => {
-          if (!writable()) throw new Error("畫筆儲存已停止，暫存會保留到下次開啟。");
+          if (!writable()) throw new Error("這個視窗已經關掉或換了板子，畫筆這次沒有存進系統。它還留在這台電腦上，下次打開時會再存一次。");
           const merged = mergeCircuitPdfInk(latest, delta);
           const addsNew = delta.some(row => !row.removedAt && !latest.some(known => known.id === row.id));
-          if (addsNew && merged.filter(row => !row.removedAt).length > CIRCUIT_PDF_INK_MAX_STROKES) throw new Error(`每頁最多 ${CIRCUIT_PDF_INK_MAX_STROKES} 筆畫筆，請先擦掉不需要的筆畫。`);
+          if (addsNew && merged.filter(row => !row.removedAt).length > CIRCUIT_PDF_INK_MAX_STROKES) throw new Error(`一頁最多畫 ${CIRCUIT_PDF_INK_MAX_STROKES} 筆，這一頁已經滿了。先擦掉不需要的，再繼續畫。`);
           return merged;
         });
         if (!isCurrent()) return;
@@ -119,7 +119,7 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
     session.writes.set(pageKey, run); publish();
     try { await run; }
     catch (failure) {
-      if (isCurrent()) { session.writeErrors.set(pageKey, `畫筆尚未儲存，已保留在本機：${messageOf(failure, "請重試。")}`); refreshRequestError(session); publish(); }
+      if (isCurrent()) { session.writeErrors.set(pageKey, sayCircuitFailure("畫筆還沒存進系統", failure, { kept: "你畫的都還留在這台電腦上，按這則訊息右邊的重試鈕再存一次。", again: "" })); refreshRequestError(session); publish(); }
       throw failure;
     } finally {
       if (session.writes.get(pageKey) === run) session.writes.delete(pageKey);
@@ -129,7 +129,7 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
 
   const load = useCallback(async (documentId: string, page: number): Promise<void> => {
     if (!isCurrent() || !session.open || !session.seriesId || !session.userId) return;
-    if (!validTarget(documentId, page)) throw new Error("PDF 或頁碼無效。");
+    if (!validTarget(documentId, page)) throw new Error("畫筆不知道要記在哪一份 PDF 的哪一頁，這是程式的問題，不是你畫錯。請換到別頁再回來；還是一樣請找管理者。");
     const pageKey = keyFor(documentId, page);
     session.requested.set(pageKey, { documentId, page });
     if (session.loaded.has(pageKey)) return;
@@ -147,14 +147,14 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
     })();
     session.loads.set(pageKey, run); publish();
     try { await run; }
-    catch (failure) { if (isCurrent() && epoch === session.epoch) { session.readErrors.set(pageKey, messageOf(failure, "畫筆讀取失敗，請重試。")); refreshRequestError(session); publish(); } throw failure; }
+    catch (failure) { if (isCurrent() && epoch === session.epoch) { session.readErrors.set(pageKey, sayCircuitFailure("這一頁的畫筆沒有讀到", failure, { kept: "已經存好的畫筆都還在系統裡。", again: "按這則訊息右邊的重試鈕" })); refreshRequestError(session); publish(); } throw failure; }
     finally { if (session.loads.get(pageKey) === run) session.loads.delete(pageKey); publish(); }
   }, [isCurrent, publish, session]);
 
   const accept = useCallback((row: CircuitPdfInkStroke) => {
     const key = `${session.prefix}${encodeURIComponent(row.documentId)}:${row.page}:${encodeURIComponent(row.id)}:${encodeURIComponent(row.removedAt || row.at)}`;
     try { window.localStorage.setItem(key, JSON.stringify(row)); }
-    catch { session.error = "無法保留未儲存的畫筆；請允許本機儲存或釋放空間後重試。"; publish(); return; }
+    catch { session.error = "剛畫的這一筆沒有留下來，因為這台電腦給這個網站的儲存空間滿了，或被瀏覽器擋住。請清出空間或允許這個網站儲存資料，再畫一次。"; publish(); return; }
     session.events.set(key, row);
     const pageKey = keyFor(row.documentId, row.page);
     putPage(session, row.documentId, row.page, mergeCircuitPdfInk(session.fullPages[pageKey] || [], [row]));
@@ -163,20 +163,20 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
   }, [publish, savePage, session]);
 
   const add = useCallback((documentId: string, page: number, points: CircuitPdfInkStroke["points"]) => {
-    if (!writable()) { if (isCurrent()) { session.error = "目前無法編輯畫筆，請確認編輯權限。"; publish(); } return; }
+    if (!writable()) { if (isCurrent()) { session.error = "現在不能畫筆：這個帳號在這裡只能看，或這個視窗已經換了板子。需要畫筆的話，請管理者幫你開編輯權限。"; publish(); } return; }
     const fail = (message: string) => { session.error = message; publish(); };
-    if (!validTarget(documentId, page)) { fail("PDF 或頁碼無效。"); return; }
-    if (!Array.isArray(points) || !points.length || points.length > CIRCUIT_PDF_INK_MAX_POINTS) { fail(`每筆畫筆需有 1–${CIRCUIT_PDF_INK_MAX_POINTS} 個座標點。`); return; }
-    if ((session.pages[keyFor(documentId, page)] || []).length >= CIRCUIT_PDF_INK_MAX_STROKES) { fail(`每頁最多 ${CIRCUIT_PDF_INK_MAX_STROKES} 筆畫筆，請先擦掉不需要的筆畫。`); return; }
+    if (!validTarget(documentId, page)) { fail("畫筆不知道要記在哪一份 PDF 的哪一頁，這是程式的問題，不是你畫錯。請換到別頁再回來；還是一樣請找管理者。"); return; }
+    if (!Array.isArray(points) || !points.length || points.length > CIRCUIT_PDF_INK_MAX_POINTS) { fail(`這一筆沒有記下來：一筆最多記 ${CIRCUIT_PDF_INK_MAX_POINTS} 個點，太長的請分成幾筆畫。`); return; }
+    if ((session.pages[keyFor(documentId, page)] || []).length >= CIRCUIT_PDF_INK_MAX_STROKES) { fail(`一頁最多畫 ${CIRCUIT_PDF_INK_MAX_STROKES} 筆，這一頁已經滿了。先擦掉不需要的，再繼續畫。`); return; }
     session.at = Math.max(Date.now(), session.at + 1);
     const row = normalizeCircuitPdfInk([{ id: crypto.randomUUID(), documentId, page, points, color: CIRCUIT_PDF_INK_COLOR, width: CIRCUIT_PDF_INK_WIDTH,
       at: new Date(session.at).toISOString(), by: session.userId, byName: session.userName }], documentId, page)[0];
-    if (!row) { fail("畫筆座標無效，請在 PDF 頁面範圍內繪製。"); return; }
+    if (!row) { fail("這一筆畫到圖面外面了，沒有記下來。請畫在 PDF 頁面裡面。"); return; }
     accept(row);
   }, [accept, isCurrent, publish, session, writable]);
 
   const remove = useCallback((documentId: string, page: number, id: string) => {
-    if (!writable()) { if (isCurrent()) { session.error = "目前無法編輯畫筆，請確認編輯權限。"; publish(); } return; }
+    if (!writable()) { if (isCurrent()) { session.error = "現在不能畫筆：這個帳號在這裡只能看，或這個視窗已經換了板子。需要畫筆的話，請管理者幫你開編輯權限。"; publish(); } return; }
     const row = session.fullPages[keyFor(documentId, page)]?.find(value => value.id === id && !value.removedAt);
     if (!row) return;
     session.at = Math.max(Date.now(), session.at + 1, Date.parse(row.at) + 1);
@@ -190,7 +190,7 @@ export function useCircuitPdfInk({ open, seriesId, canEdit, userId, userName }: 
   }, [remove, session]);
 
   const retry = useCallback(async () => {
-    if (!writable()) { if (isCurrent()) { session.error = "目前無法儲存畫筆，請確認編輯權限。"; publish(); } return; }
+    if (!writable()) { if (isCurrent()) { session.error = "現在不能存畫筆：這個帳號在這裡只能看，或這個視窗已經換了板子。你畫的還留在這台電腦上；需要的話，請管理者幫你開編輯權限。"; publish(); } return; }
     readOutbox(session); publish();
     for (const target of session.requested.values()) if (!session.loaded.has(keyFor(target.documentId, target.page))) await load(target.documentId, target.page);
     const targets = new Map([...session.events.values()].map(row => [keyFor(row.documentId, row.page), row]));

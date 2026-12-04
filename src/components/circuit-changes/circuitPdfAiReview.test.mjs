@@ -126,7 +126,7 @@ test('provider truncation/refusal, invalid target and cancellation never return 
   }
   const {k,input,sent}=adapter(); const controller=new AbortController();controller.abort();await assert.rejects(k.runCircuitPdfAiReview({...input,signal:controller.signal}));assert.equal(sent.length,0);
   await assert.rejects(k.runCircuitPdfAiReview({...input,working:{...input.working,id:'official'}}),/不同/);
-  await assert.rejects(k.runCircuitPdfAiReview({...input,working:{...input.working,page:3001}}),/有效/);
+  await assert.rejects(k.runCircuitPdfAiReview({...input,working:{...input.working,page:3001}}),/這一頁要先對到基準版的頁碼/);
 });
 
 test('a non-JSON rate limit retains Retry-After and records the actual attempt',async()=>{

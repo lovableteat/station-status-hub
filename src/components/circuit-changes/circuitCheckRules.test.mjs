@@ -14,10 +14,20 @@ const local = { source: "local", local: { method: 14 } }, merged = { source: "ai
 const TITLES = [
   ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
   ["參考：兩版這一頁都一樣讀不出零件腳位（6 個零件編號對不到零件（共 6 個）），接線沒有用腳位比", "connectivity", "unclear", "P2", "reference"],
-  ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["U1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["4 顆零件接在同一條線上，這條線兩版不一樣：基準版 RAIL_A，比對版 RAIL_B（C1、C2、R3、U4）", "connectivity", "suspected", "C2", "critical"],
-  ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["L21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
+  // Since 2026-12-04 pins 1 and 2 of a resistor or capacitor are not a finding: one reference line a page, and the titles of
+  // reports saved before read as reference under the rule they had.
+  ["參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5", "connectivity", "unclear", "C2", "reference"],
+  ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
+  ["R12 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
+  ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
+  ["C2（比對版C102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
+  ["R7 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "reference"],
+  ["U3 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["R12 第 3 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check"],
   ["C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", "connectivity", "unclear", "C4", "judge"],
   ["參考：2 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：C30、U7", "connectivity", "unclear", "C4", "reference"],
@@ -68,7 +78,7 @@ const TITLES = [
   ["位號重複：基準版有 2 顆零件都標成 R12", "label-name", "unclear", "C1", "judge"],
   ["位號對不上：基準版的 C55 在比對版對不到同一顆零件", "label-name", "unclear", "C1", "judge"],
   ["位號對不上：比對版的 C55 在基準版對不到同一顆零件", "label-name", "unclear", "C1", "judge"],
-  ["C2（比對版C102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["U2（比對版U102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["R2（比對版R102） 的數值不一樣：33Ω → 51Ω", "label-name", "suspected", "V1", "check"],
   ["C2（比對版C102） 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "check"],
   ["字改了：R101 → R110", "label-name", "suspected", "C1", "check"],
@@ -89,7 +99,8 @@ const TITLES = [
   ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge"],
   ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
   ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
-  ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "check"],
+  // Since 2026-12-04 a round power symbol is right too (S1 is reference): the title of a report saved before is read as reference.
+  ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "reference"],
   ["參考：這一頁還是基準版的原圖（標題欄相同，還沒重畫）；重畫時電源符號要用公司標準的三角形，不是圓形：P3V3、P5V（這頁 4 個）", "net-name", "unclear", "S1", "reference"],
   ["參考：跨頁符號 3 個寫的頁碼，在那一頁找不到同名的線（PWR_EN→第 7 頁、PWR_OK→第 7 頁、RST_N→第 9 頁）", "connectivity", "suspected", "N5", "reference"],
   ["參考：跨頁線 2 條接到的頁有問題（PWR_EN→第 7 頁：R5 第 1 腳接的地方不一樣、RST_N→第 9 頁：線名對不上（基準版叫 RST））", "connectivity", "suspected", "N5", "reference"],
@@ -143,7 +154,7 @@ test("what only an AI model saw is never more than 需要判斷, and its rule co
   assert.equal(k.circuitFindingSeverity({ title: "參考：AI 補充：[C2] R5", category: "connectivity" }, merged), "reference");
   assert.equal(k.circuitFindingText("參考：AI 補充：[C2] R5 第 2 腳"), "R5 第 2 腳");
   // A local finding on a page an AI also read keeps the level the rules give it.
-  assert.equal(k.circuitFindingSeverity({ title: "R5 第 2 腳接的地方不一樣", category: "connectivity", certainty: "suspected" }, merged), "critical");
+  assert.equal(k.circuitFindingSeverity({ title: "U5 第 2 腳接的地方不一樣", category: "connectivity", certainty: "suspected" }, merged), "critical");
   // A report saved before the tags kept some of the model's wiring leads as written: a title in none of the comparison's
   // forms is the model's, never above 需要判斷, even when it uses the comparison's words (ChatGPT review 2026-12-02).
   assert.equal(k.circuitFindingSeverity({ title: "下方水平線中央有空隙", category: "connectivity" }, merged), "judge");
@@ -237,14 +248,14 @@ test("a page beside a scanned sheet still has its own names searched, so its PDF
 test("counts leave out findings judged 不是錯誤, and sorting puts the most serious first", () => {
   const findings = [
     { title: "字改了：10K → 4.7K", category: "label-name" },
-    { title: "R5 第 2 腳接的地方不一樣", category: "connectivity" },
+    { title: "U5 第 2 腳接的地方不一樣", category: "connectivity" },
     { title: "不算錯：標題欄不一樣（公司 1 處）", category: "label-name" },
-    { title: "R6 第 1 腳接的地方不一樣", category: "connectivity", decision: "dismissed" },
+    { title: "U6 第 1 腳接的地方不一樣", category: "connectivity", decision: "dismissed" },
   ];
   assert.deepEqual({ ...k.countCircuitSeverities(findings, local) }, { critical: 1, check: 1, judge: 0, reference: 1 });
   assert.equal(k.describeCircuitSeverityCounts(k.countCircuitSeverities(findings, local)), "必修 1・檢查 1");
   assert.equal(k.topCircuitSeverity(k.countCircuitSeverities(findings, local)), "critical");
-  assert.deepEqual(k.sortCircuitFindingsBySeverity(findings, local).map(item => item.title.slice(0, 4)), ["R5 第", "R6 第", "字改了：", "不算錯："]);
+  assert.deepEqual(k.sortCircuitFindingsBySeverity(findings, local).map(item => item.title.slice(0, 4)), ["U5 第", "U6 第", "字改了：", "不算錯："]);
 });
 
 test("a failure says what happened, whether to act and how, from its kind or from the words of an older message", () => {
@@ -260,6 +271,17 @@ test("a failure says what happened, whether to act and how, from its kind or fro
   // An answer that failed validation carries no kind; its words say what it was (seen on 只比對這一頁).
   assert.equal(k.explainCircuitAiFailure({ message: "AI 初審資料不完整，原有結果未變更。請重試或改用其他模型。" }).title, "AI 的回答看不懂");
   assert.equal(k.explainCircuitAiFailure({ message: "AI 的回覆不是可以讀取的格式，原有結果未變更。" }).kind, "answer");
+  // The same failures in the words a person reads since 2026-12-04 classify the same way.
+  for (const [message, kind] of [
+    ["AI 的回答不能用：缺了總結、三項檢查或問題清單，或是問題列了超過 40 項。這次不採用，這一頁原本的結果沒有被動到。可以再比一次，或換一個 AI 服務。", "answer"],
+    ["AI 的回答不是約定的樣子，程式讀不出來。這次不採用，這一頁原本的結果沒有被動到。可以再比一次，或換一個 AI 服務。", "answer"],
+    ["AI 的回答只寫到一半，或它拒絕回答這一頁。這次不採用，這一頁原本的結果沒有被動到。再問一次多半一樣，請換一個 AI 服務。", "invalid"],
+    ["這一頁在這台電腦上沒有讀出來，原因還不清楚。請找管理者。", "local-read"],
+    ["這一頁讀到了，但結果沒有整理出來，原因還不清楚。再比一次這一頁；還是不行的話，請找管理者。", "local-report"],
+    ["比對版第 3 頁的結果還沒存進系統，因為現在連不上系統，網路可能斷了。", "save"],
+    ["等了很久，這個 AI 還是沒有回答這一頁。過一下再比；一直這樣就換一個 AI 服務。", "timeout"],
+    ["這個 AI 服務現在太忙，沒有接這一頁。過幾分鐘再比，或換一個 AI 服務。", "busy"],
+  ]) assert.equal(k.explainCircuitAiFailure({ message }).kind, kind, message);
   for (const [kind, item] of Object.entries(k.CIRCUIT_FAILURES)) {
     assert.ok(item.title && item.why && item.steps.length, kind);
     assert.ok(["馬上處理", "稍後再試", "不用處理"].includes(item.action), kind);

@@ -1,7 +1,7 @@
 import type { CircuitPdfSheetMatch } from "./circuitPdfAlign";
 import { circuitTokenType } from "./circuitPdfLocalDiff";
 import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
-import type { CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
+import { circuitArtworkTooLarge, type CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
 
 export const circuitSheetClueColumns = [
   ["版本", 12], ["PDF 實體頁", 15], ["圖上頁碼", 13], ["圖上總頁數", 15],
@@ -56,7 +56,7 @@ export function circuitSheetClueRows(role: Role, raw: readonly CircuitPdfSheetId
       state === "read" || images.length ? images.length : null,
       rows.map(image => `${image.width} × ${image.height}`).join("\n"),
       rows.map(({ box }) => [box.x, box.y, box.width, box.height].map(value => value.toFixed(4)).join(", ")).join("\n"),
-      rows.map(image => image.sha256 ?? "無法取得").join("\n"),
+      rows.map(image => image.sha256 ?? (circuitArtworkTooLarge(image.width, image.height) ? "圖太大，不取指紋" : "無法取得")).join("\n"),
       candidate?.baselinePage ?? null, candidate?.reason ?? "", candidate?.score ?? null, candidate?.margin ?? null,
       otherCandidates.slice(0, 3).map(item => `第 ${item.baselinePage} 頁 · ${item.reason}（${Number(item.score.toFixed(3))}）`).join("\n"),
       sheet.textReadFailedPage ? "重讀後仍失敗" : "已讀取",

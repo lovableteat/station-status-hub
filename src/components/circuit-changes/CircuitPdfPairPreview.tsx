@@ -5,6 +5,7 @@ import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
 import { CircuitPdfSubsetPreview } from "./CircuitPdfSubsetPreview";
 import type { CircuitPairEvidence, PairEvidenceView } from "./circuitPdfPairEvidence";
 import type { CircuitPdfSheetClue } from "./circuitPdfSheetClues";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 
 interface PairPreviewProps {
   workingCount: number;
@@ -55,7 +56,7 @@ export function CircuitPdfPairPreview({ workingCount, currentPage, baselineCount
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setNotice(`已下載全部 ${workingCount} 頁的配對清單。`);
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : "下載失敗，請再試一次。");
+      if (mounted.current) setError(sayCircuitFailure("配對清單沒有做出來", cause, { again: "再按一次下載" }));
     } finally { busy.current = false; exportController.current = null; if (mounted.current) setProgress(null); }
   }
   return <details className="circuit-pair-preview" onToggle={toggle}>

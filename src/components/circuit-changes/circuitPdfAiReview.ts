@@ -67,20 +67,24 @@ function parseFindingBox(value: unknown): CircuitCropRect | null {
   return { x, y, width, height };
 }
 
+const UNTOUCHED = "這次不採用，這一頁原本的結果沒有被動到。可以再比一次，或換一個 AI 服務。";
+const NO_PICTURE = "這一頁要給 AI 看的圖沒有做出來。請再比一次；還是不行，就取消「用 AI 複查」，這一頁只用本機比對。";
+/** An answer that came back but cannot be used: said in what it lacks, and told the same way for one page as in a batch. */
+const unusable = (what: string) => Object.assign(new Error(`${what}${UNTOUCHED}`), { kind: "answer" as const });
 function parseAnalysis(value: unknown) {
   const data = object(value);
-  if (!text(data.summary, 4000) || !Array.isArray(data.checks) || data.checks.length !== 3 || !Array.isArray(data.findings) || data.findings.length > 40) throw new Error("AI 初審資料不完整，原有結果未變更。請重試或改用其他模型。");
+  if (!text(data.summary, 4000) || !Array.isArray(data.checks) || data.checks.length !== 3 || !Array.isArray(data.findings) || data.findings.length > 40) throw unusable("AI 的回答不能用：缺了總結、三項檢查或問題清單，或是問題列了超過 40 項。");
   const checks = data.checks.map(raw => {
     const check = object(raw);
-    if (!CIRCUIT_AI_CATEGORIES.includes(check.category as CircuitPdfAiCheck["category"]) || !["possible-issue", "no-visible-issue", "unverifiable"].includes(String(check.state)) || !text(check.note)) throw new Error("AI 未完整檢查三個項目，原有結果未變更。");
+    if (!CIRCUIT_AI_CATEGORIES.includes(check.category as CircuitPdfAiCheck["category"]) || !["possible-issue", "no-visible-issue", "unverifiable"].includes(String(check.state)) || !text(check.note)) throw unusable("AI 的回答沒有把三項檢查都做完。");
     return { category: check.category, state: check.state, note: text(check.note) } as CircuitPdfAiCheck;
   });
-  if (new Set(checks.map(check => check.category)).size !== 3) throw new Error("AI 回傳重複檢查項目，原有結果未變更。");
+  if (new Set(checks.map(check => check.category)).size !== 3) throw unusable("AI 的回答把同一項檢查寫了兩次，少了別項。");
   const findings = data.findings.map(parseFinding);
   for (const check of checks) {
     const hasFinding = findings.some(item => item.category === check.category);
-    if (check.state === "possible-issue" && !hasFinding) throw new Error("AI 宣告可能問題但未提供證據，原有結果未變更。");
-    if (check.state === "no-visible-issue" && hasFinding) throw new Error("AI 檢查摘要與發現互相矛盾，原有結果未變更。請重試。");
+    if (check.state === "possible-issue" && !hasFinding) throw unusable("AI 的回答說有地方可能有問題，卻沒有指出是哪裡。");
+    if (check.state === "no-visible-issue" && hasFinding) throw unusable("AI 的回答前後矛盾：檢查說沒有問題，問題清單卻列了一項。");
   }
   return { summary: text(data.summary, 4000), checks, findings };
 }
@@ -88,7 +92,7 @@ function parseAnalysis(value: unknown) {
 function parseFinding(raw: unknown, index: number): CircuitPdfAiFinding {
   const item = object(raw);
   if (!CIRCUIT_AI_CATEGORIES.includes(item.category as CircuitPdfAiCheck["category"]) || !["high", "medium", "low"].includes(String(item.priority))
-    || !text(item.title, 300) || !text(item.location, 500) || !text(item.officialEvidence) || !text(item.workingEvidence) || !text(item.suggestion)) throw new Error("AI 發現缺少位置或前後證據，原有結果未變更。");
+    || !text(item.title, 300) || !text(item.location, 500) || !text(item.officialEvidence) || !text(item.workingEvidence) || !text(item.suggestion)) throw unusable("AI 的回答有一項問題沒寫清楚在哪裡，或沒寫兩個版本各是什麼樣子。");
   // Keep historical findings byte-compatible with the RPC's immutable finding fields.
   return { id: `F${index + 1}`, category: item.category, priority: item.priority, title: text(item.title, 300), location: text(item.location, 500),
     officialEvidence: text(item.officialEvidence), workingEvidence: text(item.workingEvidence), suggestion: text(item.suggestion),
@@ -140,9 +144,9 @@ export function repairCircuitPdfAiAnalysis(value: unknown) {
 export function parseCircuitPdfAiAnalysis(answer: string, target: CircuitPdfAiReviewTarget) {
   const data = object(JSON.parse(answer.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")));
   // The answer belongs to the request it came back on; a model that repeats the target must repeat it exactly.
-  if (!validTarget(target) || Object.entries(target).some(([key, value]) => key in data && data[key] !== value)) throw new Error("AI 回覆的 PDF 版本或頁碼不符，原有結果未變更。");
+  if (!validTarget(target) || Object.entries(target).some(([key, value]) => key in data && data[key] !== value)) throw unusable("AI 的回答講的不是這一頁，版本或頁碼對不上。");
   // An answer with neither checks nor findings is not a review at all; anything less broken is repaired below.
-  if (!Array.isArray(data.checks) && !Array.isArray(data.findings)) throw new Error("AI 初審資料不完整，原有結果未變更。請重試或改用其他模型。");
+  if (!Array.isArray(data.checks) && !Array.isArray(data.findings)) throw unusable("AI 的回答不能用：缺了總結、三項檢查或問題清單，或是問題列了超過 40 項。");
   return parseAnalysis(repairCircuitPdfAiAnalysis(data));
 }
 
@@ -349,7 +353,7 @@ function countedKinds(summary: CircuitLocalSummary) {
     [/^位號改了/, count => `位號改了 ${count} 個`], [/^字改了/, count => `字改了 ${count} 個`], [/^比對版少了/, count => `少了 ${count} 個`], [/^比對版多了/, count => `多了 ${count} 個`],
     [/本頁只在.+讀到的(零件編號|線路名稱)/, count => `零件編號或線路名稱只在一邊 ${count} 個`], [/數值不一樣/, count => `數值不一樣 ${count} 項`],
     [/上件狀態不一樣/, count => `上件狀態不一樣 ${count} 項`], [/線或符號|線有一點點/, count => `線不一樣 ${count} 處`],
-    [/腳接的地方不一樣|接到的地方都不一樣|線名對不上/, count => `腳位接法不一樣 ${count} 項`], [/^電源符號不是公司標準/, count => `電源符號不合公司標準 ${count} 項`], [/^判讀有問題/, count => `判讀有問題 ${count} 項`], [/^差動對|訊號可能接反/, count => `匯流排基本檢查 ${count} 項`], [/^跨頁符號/, count => `跨頁符號 ${count} 項`],
+    [/腳接的地方不一樣|接到的地方都不一樣|線名對不上/, count => `腳位接法不一樣 ${count} 項`], [/^判讀有問題/, count => `判讀有問題 ${count} 項`], [/^差動對|訊號可能接反/, count => `匯流排基本檢查 ${count} 項`], [/^跨頁符號/, count => `跨頁符號 ${count} 項`],
   ];
   const matched = kinds.map(([pattern, words]) => { const count = counted.filter(finding => pattern.test(finding.title)).length; return { count, words: count ? words(count) : "" }; });
   const parts = matched.map(item => item.words).filter(Boolean);
@@ -473,7 +477,7 @@ export function buildCircuitLocalReport({ official, working, userName, diff, com
   cross?: CircuitContentIndex | null;
 }): CircuitPdfAiReviewReport {
   const target = { officialVersionId: official.id, workingVersionId: working.id, officialPage: official.page, workingPage: working.page };
-  if (!validTarget(target)) throw new Error("請選擇不同的基準版與比對版，以及有效的對應頁碼。");
+  if (!validTarget(target)) throw new Error("這一頁還不能比：基準版和比對版要是兩份不同的 PDF，而且這一頁要先對到基準版的頁碼。請在圖面上方的「基準版頁碼」填好再比。");
   const summary = summarizeCircuitLocalDiff(diff, common, 40, cross);
   const createdAt = new Date().toISOString();
   return storable({ version: 1, id: crypto.randomUUID(), key: circuitPdfAiReviewKey(target), ...target, officialName: official.name, workingName: working.name, createdAt, updatedAt: createdAt,
@@ -493,19 +497,19 @@ function storable(report: CircuitPdfAiReviewReport): CircuitPdfAiReviewReport {
     officialName: shorten(report.officialName, 500, "基準版"), workingName: shorten(report.workingName, 500, "比對版") })));
   if (!normalized) {
     parseAnalysis(report); // Surface the precise category/evidence problem when a generated report is inconsistent.
-    throw new Error(`比對版第 ${report.workingPage} 頁的版本或報告欄位無效，未儲存。`);
+    throw new Error(`比對版第 ${report.workingPage} 頁的結果少了該有的內容，所以沒有存進系統。請重新比對這一頁。`);
   }
   return normalized;
 }
 
-const blobBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error("無法讀取 AI 初審影像。")); reader.readAsDataURL(blob); });
+const blobBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = () => reject(new Error(NO_PICTURE)); reader.readAsDataURL(blob); });
 /** Providers scale a page down to about this long edge before a model sees it; sending more only makes the upload slower. */
 const PAGE_EDGE = 2048;
 const AREA_EDGE = 1100;
 
 async function readReviewPage(input: CircuitPdfReviewPage, signal: AbortSignal, areas: readonly CircuitCropRect[] = []) {
   signal.throwIfAborted();
-  if (!Number.isInteger(input.page) || input.page < 1 || input.page > input.pdf.numPages) throw new Error(`「${input.name}」沒有第 ${input.page} 頁，請先核對頁碼對應。`);
+  if (!Number.isInteger(input.page) || input.page < 1 || input.page > input.pdf.numPages) throw new Error(`「${input.name}」只有 ${input.pdf.numPages} 頁，沒有第 ${input.page} 頁。請回到圖面，看這一頁對到的頁碼是不是填錯了。`);
   const page = await input.pdf.getPage(input.page);
   signal.throwIfAborted();
   const base = page.getViewport({ scale: 1 });
@@ -525,10 +529,10 @@ async function readReviewPage(input: CircuitPdfReviewPage, signal: AbortSignal, 
       const fx = x / base.width, fy = y / base.height;
       return near(fx, fy) ? [`${item.str}（x=${fx.toFixed(3)}, y=${fy.toFixed(3)}）`] : [];
     }).join("\n").slice(0, areas.length ? 12000 : 30000);
-    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error("無法建立 AI 初審頁面影像。")), "image/png"));
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error(NO_PICTURE)), "image/png"));
     canvas.width = canvas.height = 0;
     signal.throwIfAborted();
-    if (blob.size > 10 * 1024 * 1024) throw new Error("此頁影像超過 AI 初審容量，請先以局部截圖做人工核對；原始 PDF 不受影響。");
+    if (blob.size > 10 * 1024 * 1024) throw new Error("這一頁的圖太大（超過 10 MB），AI 收不下，所以這一頁沒有交給 AI。PDF 本身沒有問題；請取消「用 AI 複查」只用本機比對這一頁，或自己對著圖看。");
     const data = await blobBase64(blob);
     signal.throwIfAborted();
     const crops: Array<{ mimeType: string; data: string }> = [];
@@ -568,12 +572,12 @@ export async function runCircuitPdfAiReview({ official, working, model, userName
   local?: { diff: CircuitLocalPageDiff; common?: CircuitCommonChanges | null; cross?: CircuitContentIndex | null };
 }): Promise<CircuitPdfAiReviewReport> {
   const target = { officialVersionId: official.id, workingVersionId: working.id, officialPage: official.page, workingPage: working.page };
-  if (!validTarget(target)) throw new Error("請選擇不同的基準版與比對版，以及有效的對應頁碼。");
+  if (!validTarget(target)) throw new Error("這一頁還不能比：基準版和比對版要是兩份不同的 PDF，而且這一頁要先對到基準版的頁碼。請在圖面上方的「基準版頁碼」填好再比。");
   const [{ normalizeApiKeyPermissions }, { buildProviderChatRequest, parseProviderChatResponse, redactSensitiveText }, { trackedProviderFetch }, { AiRequestFailure, classifyAiFailure }] = await Promise.all([
     import("../api-management/apiKeyHelpers"), import("../api-management/aiProviderCatalog"), import("../api-management/aiUsageTelemetry"), import("../api-management/aiRequestRecovery"),
   ]);
   const { metadata, read } = normalizeApiKeyPermissions(model.record.permissions);
-  if (!read || !model.record.is_active || model.record.expires_at && Date.parse(model.record.expires_at) <= Date.now()) throw new AiRequestFailure("這個 AI 服務已停用、到期或沒有使用權限。", "auth");
+  if (!read || !model.record.is_active || model.record.expires_at && Date.parse(model.record.expires_at) <= Date.now()) throw new AiRequestFailure("這個 AI 服務現在不能用：它被停用了、過期了，或這個帳號沒有使用它的權限。請換一個 AI 服務，或請管理者到「API 管理」處理。", "auth");
   const known = local ? summarizeCircuitLocalDiff(local.diff, local.common, 40, local.cross) : null;
   const marked = known && local?.diff.graphicsComparable ? known.findings.flatMap(finding => [finding.officialBox, finding.workingBox]).filter((item): item is CircuitCropRect => Boolean(item)) : [];
   const areas = marked.length ? circuitDiffWindows(marked) : { windows: [], dropped: 0 };
@@ -612,25 +616,25 @@ ${circuitCheckRulesPrompt()}` },
   } catch (failure) {
     if (signal.aborted || failure instanceof AiRequestFailure) throw failure;
     // The connection dropped before an answer: nothing was received, so it is waited for like any network failure.
-    throw new AiRequestFailure("AI 連線暫時中斷。", "network");
+    throw new AiRequestFailure("還沒收到 AI 的回答，連線就斷了。網路恢復後再比一次。", "network");
   }
   if (!response.ok) {
     const errorPayload = await response.json().catch(() => null);
     signal.throwIfAborted();
     const failure = classifyAiFailure(response.status, errorPayload, response.headers.get("Retry-After"));
-    if (failure.kind === "busy") failure.message = "選用的 AI 服務暫時繁忙，請稍後重試。";
-    if (failure.kind === "timeout") failure.message = "選用的 AI 模型回應逾時，請稍後重試。";
+    if (failure.kind === "busy") failure.message = "這個 AI 服務現在太忙，沒有接這一頁。過幾分鐘再比，或換一個 AI 服務。";
+    if (failure.kind === "timeout") failure.message = "等了很久，這個 AI 還是沒有回答這一頁。過一下再比；一直這樣就換一個 AI 服務。";
     throw failure;
   }
   const payload = await response.json(); signal.throwIfAborted();
   const finish = payload?.stop_reason ?? payload?.candidates?.[0]?.finishReason ?? payload?.choices?.[0]?.finish_reason;
   // A cut-off or refused answer comes back the same way when asked again: it is not sent twice.
-  if (["length", "MAX_TOKENS", "max_tokens", "model_context_window_exceeded", "content_filter", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "refusal"].includes(finish) || payload?.promptFeedback?.blockReason || payload?.choices?.[0]?.message?.refusal) throw new AiRequestFailure("AI 未完整提供本頁初審，原有結果未變更。可重試或改用其他圖片模型。", "invalid");
+  if (["length", "MAX_TOKENS", "max_tokens", "model_context_window_exceeded", "content_filter", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "refusal"].includes(finish) || payload?.promptFeedback?.blockReason || payload?.choices?.[0]?.message?.refusal) throw new AiRequestFailure("AI 的回答只寫到一半，或它拒絕回答這一頁。這次不採用，這一頁原本的結果沒有被動到。再問一次多半一樣，請換一個 AI 服務。", "invalid");
   let analysis: ReturnType<typeof parseCircuitPdfAiAnalysis>;
   try { analysis = parseCircuitPdfAiAnalysis(redactSensitiveText(parseProviderChatResponse(metadata.provider, payload).text, [model.record.api_key]), target); }
   catch (failure) {
     // An answer that is not JSON at all: say so in words, not as a parser message.
-    if (failure instanceof SyntaxError) throw new Error("AI 的回覆不是可以讀取的格式，原有結果未變更。");
+    if (failure instanceof SyntaxError) throw unusable("AI 的回答不是約定的樣子，程式讀不出來。");
     throw failure;
   }
   signal.throwIfAborted();

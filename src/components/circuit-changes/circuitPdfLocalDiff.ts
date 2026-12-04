@@ -7,7 +7,7 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
-import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, isCircuitPlaceholderRef, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
+import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitPinsNotJudged, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, isCircuitPlaceholderRef, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
 /** One string of a page; the box is its top-left corner and size as fractions of the page (0–1). */
@@ -1387,8 +1387,8 @@ export function circuitTextChangeBoxes(changes: readonly CircuitTextChange[]): C
  * True only when the two drawings were laid over each other and are pixel for pixel the same, with no text change.
  * A page whose drawings could not be compared (another sheet size) is never "identical".
  */
-// A page with a round power symbol is not left as "the same": the drawing still breaks the company standard (2026-12-01).
-export const isCircuitPageIdentical = (diff: CircuitLocalPageDiff) => diff.fullPaint?.state === "equal" && !diff.redrawn && diff.graphicsComparable && !diff.sizeChanged && !diff.textChanges.length && !diff.regions.length && !diff.valueChanges?.length && !diff.valueCounts?.length && !diff.contentChanges?.length && !diff.netlists?.work.roundPower?.length;
+// A round power symbol is as right as a triangle since 2026-12-04, so it no longer keeps a page from being "the same".
+export const isCircuitPageIdentical = (diff: CircuitLocalPageDiff) => diff.fullPaint?.state === "equal" && !diff.redrawn && diff.graphicsComparable && !diff.sizeChanged && !diff.textChanges.length && !diff.regions.length && !diff.valueChanges?.length && !diff.valueCounts?.length && !diff.contentChanges?.length;
 
 /** Where on the sheet, in words a person reads: "右上（橫 82%、直 14%）". */
 export function describeCircuitDiffPlace(box: CircuitCropRect) {
@@ -1485,7 +1485,11 @@ export const CIRCUIT_NOT_AN_ERROR = "不算錯：";
 export const CIRCUIT_FOR_REFERENCE = "參考：";
 // How reports made before 2026-11-24 started the same kinds of finding.
 const OLD_REFERENCE = /^(多頁共通：|圖框／標題欄文字不同|其他文字不同|零件位號換頁：|網路名稱換頁：)/;
-export const isCircuitReferenceFinding = (finding: { title: string }) => finding.title.startsWith(CIRCUIT_NOT_AN_ERROR) || finding.title.startsWith(CIRCUIT_FOR_REFERENCE) || OLD_REFERENCE.test(finding.title);
+// What stopped being a finding on 2026-12-04 and still stands in the reports saved before (a saved report keeps its bytes,
+// so it is read this way instead): a round power symbol, and pins 1 and 2 of a resistor or capacitor joined elsewhere,
+// also under two Ref Des (「C2（比對版C102） 第 2 腳接的地方不一樣」). A new comparison does not write these any more.
+const RETIRED = /^(?:電源符號不是公司標準的三角形：|P?[RC]\d+[A-Z]?(?:（比對版[^）]+）)? (?:(?:第 [12](?:、[12])? 腳|兩端|有一端)接的地方不一樣|兩版接到的地方都不一樣))/;
+export const isCircuitReferenceFinding = (finding: { title: string }) => finding.title.startsWith(CIRCUIT_NOT_AN_ERROR) || finding.title.startsWith(CIRCUIT_FOR_REFERENCE) || OLD_REFERENCE.test(finding.title) || RETIRED.test(finding.title);
 const TITLE_BLOCK_NOTE = "這些字在右下角的標題欄或圖框（公司、作者、日期、版次），不是線路。換成你們公司或你的名字是正常的，不用改。";
 /**
  * The title block (company, author, date, revision): changing it to one's own company and name is expected (2026-11-24
@@ -1592,7 +1596,8 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
   const guessedPart = (ref: string) => (["base", "work"] as const).some(side => (diff.netlists?.[side].pins ?? []).some(item => item.ref === ref && item.guessed));
   for (const entry of view.pins.differences) {
     const root = rootOf(entry) ?? (redrawn.has(entry.ref) && guessedPart(entry.ref) ? entry.ref : undefined);
-    if (root) around.set(root, [...(around.get(root) ?? []), entry]);
+    // A resistor or capacitor whose own two pins are the only thing in question is not a finding by itself (see below).
+    if (root && !(root === entry.ref && circuitPinsNotJudged(entry.ref, [entry]))) around.set(root, [...(around.get(root) ?? []), entry]);
     else byPart.set(entry.ref, [...(byPart.get(entry.ref) ?? []), entry]);
   }
   const shown = (pins: Set<string> | undefined) => [...(pins ?? [])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、");
@@ -1767,15 +1772,37 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
       suggestion: "這幾顆零件的這些腳在兩版各接在一條線上，但兩版的這條線不是同一條：多半是這條線的線名標成別條線的名字，或兩條線被接在一起。先核對這條線的線名（兩版的名字不同處），改對以後這幾顆零件會一起恢復。",
       officialBox, workingBox });
   }
-  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...lineFindings, ...[...byPart].map(([ref, entries]) => {
+  // Where each differing pin of a part is joined in one drawing, in words.
+  const sayPins = (entries: readonly CircuitPinDifference[], side: "base" | "work") => {
+    const guessed = entries.some(entry => entry.guessed);
+    // Each drawing's own pin number: a part numbered the other way round is pin 1 in one and pin 2 in the other (ChatGPT review 2026-12-02).
+    const pinName = (entry: CircuitPinDifference) => guessed ? "一端" : `第 ${side === "work" ? entry.work.pin ?? entry.pin : entry.pin} 腳`;
+    return entries.map(entry => {
+      const part = entry[side], named = part.names.length ? `，線名 ${part.names.join("、")}` : "";
+      return `${pinName(entry)}${part.with.length ? `和 ${pinList(part.with)} 接在一起${named}` : part.names.length ? `只接到線名 ${part.names.join("、")}，沒有接到兩版都有的零件` : "沒有接到別的零件"}`;
+    }).join("；");
+  };
+  // Resistors and capacitors are checked by Ref Des, value and fitted-or-not (V1); where their pins 1 and 2 go is not a
+  // finding (owner 2026-12-04: 「電阻電容的一二腳不用看，不然你給我報一大堆錯」: 17 items on their E1.S board, each one a page's
+  // 必須馬上修正). What was read is kept in one line a page, for reference, so nothing is hidden from whoever wants to look.
+  const quiet = [...byPart].filter(([ref, entries]) => circuitPinsNotJudged(ref, entries)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  const quietFindings: CircuitLocalFinding[] = [];
+  if (quiet.length) {
+    for (const [ref] of quiet) byPart.delete(ref);
+    const said = (side: "base" | "work") => quiet.map(([ref, entries]) => `${ref} ${sayPins(entries, side)}`).join("。");
+    const box = (side: "base" | "work") => { const bounds = boundsOf(quiet[0][1].map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
+    const officialBox = box("base"), workingBox = box("work");
+    quietFindings.push({ category: "connectivity", priority: "low", certainty: "unclear",
+      title: clip(`${CIRCUIT_FOR_REFERENCE}${quiet.length} 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：${quiet.slice(0, 8).map(([ref]) => ref).join("、")}${quiet.length > 8 ? " 等" : ""}`, 280),
+      location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+      officialEvidence: clip(`基準版：${said("base")}。`, 1900), workingEvidence: clip(`比對版：${said("work")}。`, 1900),
+      suggestion: "電阻、電容只比位號、數值和上件狀態，第 1、2 腳接到哪裡不列為問題（2026-12-04 起）。這一行只是把讀到的不同留著備查；需要時打開兩版看這幾顆。",
+      officialBox, workingBox });
+  }
+  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...lineFindings, ...quietFindings, ...[...byPart].map(([ref, entries]) => {
     // No pin of the part where the other drawing has it: most likely another part carries this number there.
     const every = !(view.pins.agreeing[ref] > 0) && entries.length > 1, guessed = entries.some(entry => entry.guessed);
-    // Each drawing's own pin number: a part numbered the other way round is pin 1 in one and pin 2 in the other (ChatGPT review 2026-12-02).
-    const pinName = (entry: CircuitPinDifference, side: "base" | "work") => guessed ? "一端" : `第 ${side === "work" ? entry.work.pin ?? entry.pin : entry.pin} 腳`;
-    const describe = (side: "base" | "work") => entries.map(entry => {
-      const part = entry[side], named = part.names.length ? `，線名 ${part.names.join("、")}` : "";
-      return `${pinName(entry, side)}${part.with.length ? `和 ${pinList(part.with)} 接在一起${named}` : part.names.length ? `只接到線名 ${part.names.join("、")}，沒有接到兩版都有的零件` : "沒有接到別的零件"}`;
-    }).join("；");
+    const describe = (side: "base" | "work") => sayPins(entries, side);
     // The pins that differ, not the part they are on: four pins on four sections of one chip made a box over a third of
     // the sheet, tinted, hiding everything under it (owner 2026-12-02: 「這都哪裡不一樣了」). Pins far apart: the first one.
     const box = (side: "base" | "work") => { const boxes = entries.map(entry => entry[side].box), bounds = boundsOf(boxes), near = bounds && (bounds.width > PIN_BOX_MAX || bounds.height > PIN_BOX_MAX) ? boundsOf(boxes.slice(0, 1)) : bounds; return near && pad(near, 0.004); };
@@ -2180,23 +2207,16 @@ function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonCh
   const picture = circuitSparseSide(diff);
   const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0) + (picture ? 1 : 0);
   const summary: CircuitLocalSummary = { ...compared, ...(hidden ? { hidden } : {}), ...(picture ? { picture } : {}) };
-  // Checks of the drawing being checked that do not depend on what changed: the company power symbol, differential pairs
-  // with a half missing, and its off-page connectors followed to the sheets they name (2026-12-01); and a Ref Des more
-  // than one of its parts carries (2026-12-03).
-  // A sheet whose title block is word for word the reference's has not been drawn again yet: its round power symbols are the
-  // reference's own, and said for reference (to change when it is redrawn), not as a thing to fix on this sheet now (ten such
-  // sheets each showed as a page to check on the user's E1.S board, 2026-12-02: 「不可能這麼多頁有問題」).
-  // (Its title block may still differ by a date or a revision: a handful of words, not the company's whole block.)
-  const titleBlock = [...summary.findings, ...summary.additionalFindings].find(finding => finding.title.includes("標題欄"));
-  // A page with no title block read at all says nothing about whose sheet it is: its symbols count as before.
-  // And only a page with no difference of its own: two revisions of the user's own board share a title block but for the
-  // date too, and there a changed page's round symbols are the user's to fix (their riser sheets, checked the same day).
-  const untouched = !diff.redrawn && summary.own === 0 && Boolean(titleBlock) && Number(titleBlock!.title.match(/(\d+) (?:處|個)/)?.[1] ?? 99) <= 8;
-  const powerSymbols = powerSymbolFindings(diff).map(finding => untouched ? { ...finding, priority: "low" as const, certainty: "unclear" as const,
-    title: clip(`${CIRCUIT_FOR_REFERENCE}這一頁還是基準版的原圖（標題欄相同，還沒重畫）；重畫時${finding.title.replace(/^電源符號不是公司標準的三角形：/, "電源符號要用公司標準的三角形，不是圓形：")}`, 280) } : finding);
+  // Checks of the drawing being checked that do not depend on what changed: differential pairs with a half missing, and its
+  // off-page connectors followed to the sheets they name (2026-12-01); and a Ref Des more than one of its parts carries
+  // (2026-12-03).
+  // The shape of a power symbol is not one of them any more. From 2026-12-01 a round one on the drawing being checked was a
+  // finding (the company's symbol being the black triangle); on 2026-12-04 the owner: 「電源符號我們這邊也有人用圓形，你幫我
+  // 把它改成這樣子也算對」. Triangle or round, both are right, and nothing is listed. The reader still tells the two apart
+  // (roundPower in the page's reading), since a symbol's name is read from it either way.
   const reading = readingFinding(diff);
-  const standard = [...duplicatePartFindings(diff, cross), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...powerSymbols.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
-  const linked = [...sheetLinkFindings(diff, cross), ...powerSymbols.filter(isCircuitReferenceFinding), ...reading.filter(isCircuitReferenceFinding)];
+  const standard = [...duplicatePartFindings(diff, cross), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
+  const linked = [...sheetLinkFindings(diff, cross), ...reading.filter(isCircuitReferenceFinding)];
   if (!standard.length && !linked.length) return passedPage(diff, summary);
   // Listed first, whatever the reference draws there: the company standard applies to the drawing being checked.
   const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding)), references = summary.findings.filter(isCircuitReferenceFinding);
@@ -2546,33 +2566,6 @@ function sheetLinkFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentInd
       suggestion: kind === "missing" ? "兩版的頁序不同，或跨頁符號旁的頁碼還沒更新時會出現。需要時打開那幾頁，看線名有沒有畫、名字有沒有打錯。" : "問題在連到的那幾頁（那幾頁會各自列出來），這一頁的線接在同一條線上，請一起看。" };
   };
   return (["missing", "problem"] as const).flatMap(kind => { const list = notes.filter(note => note.kind === kind); return list.length > 1 ? [many(kind, list)] : list.map(one); });
-}
-
-/**
- * 公司標準 (2026-12-01, owner: 「我們公司的標準是要使用上方黑色字體的那個電壓符號是那個三角形的…比對時必須抓出這種問題」): the drawing
- * being checked draws power with the company's triangle symbol. Every round one there (the reference's style, often copied
- * with its red name) is listed whatever the reference draws: one finding per page naming them all, since a redraw that
- * copies the reference's style has them on every page (160 lines over the CPU module board, one per name, 2026-12-02).
- */
-function powerSymbolFindings(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
-  const marks = (diff.netlists?.work ?? (diff.oneSide?.side === "work" ? diff.oneSide.netlist : undefined))?.roundPower ?? [];
-  if (!marks.length) return [];
-  const names = [...new Set(marks.map(mark => mark.name))];
-  const colourNote = (colour: string) => {
-    const [r, g, b] = [1, 3, 5].map(offset => parseInt(colour.slice(offset, offset + 2), 16));
-    if (r + g + b < 120) return "";
-    return r > 150 && g < 90 && b < 90 ? "，名字也是紅字（公司標準是黑字）" : "，名字也不是黑字（公司標準是黑字）";
-  };
-  const listed = names.length > 6 ? `${names.slice(0, 6).join("、")} 等 ${names.length} 個` : names.join("、");
-  return [{
-    category: "net-name" as const, priority: "high" as const, certainty: "suspected" as const,
-    title: clip(`電源符號不是公司標準的三角形：${listed}${marks.length > 1 ? `（這頁 ${marks.length} 個）` : ""}`, 280),
-    location: describeCircuitDiffPlace(marks[0].box),
-    officialEvidence: "基準版不用照公司標準，這一項只檢查比對版。",
-    workingEvidence: clip(`${names.join("、")} 畫成圓圈的電源符號${colourNote(marks[0].textColour)}。${marks.length > 1 ? `這一頁共 ${marks.length} 個，框的是第一個。` : ""}`, 1900),
-    suggestion: "公司標準：電源要用黑字的三角形電源符號（黑字、三角形的那種）。請把這頁的圓圈電源符號都換成三角形的。",
-    officialBox: null, workingBox: marks[0].box,
-  }];
 }
 
 /**

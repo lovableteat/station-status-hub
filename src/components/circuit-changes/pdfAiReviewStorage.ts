@@ -2,6 +2,7 @@ import type { AdditiveClient, AdditiveQuery } from "./storage";
 import { supabase } from "@/integrations/supabase/client";
 import { circuitPdfAiReviewKey, normalizeCircuitPdfAiReviewReport, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import { AiRequestFailure } from "../api-management/aiRequestRecovery";
+import { circuitFailure } from "./circuitPdfFailureWords";
 
 export interface SavedCircuitPdfAiReview { report: CircuitPdfAiReviewReport; revision: number }
 type ReviewRow = { report: unknown; revision: number };
@@ -9,15 +10,17 @@ const db = supabase as unknown as AdditiveClient<{ circuit_pdf_ai_reviews: Revie
 /** Somebody (or an earlier attempt of ours whose reply was lost) already stored another revision of this record. */
 export class CircuitAiReviewConflict extends Error { constructor(message: string) { super(message); this.name = "CircuitAiReviewConflict"; } }
 /** The request never reached the database (offline, a dropped connection, no answer in time): worth waiting for, not a rejected result. */
+const UNREACHED = "現在連不上系統，這一頁的結果沒有存進去。它還留在這個視窗，連線恢復後再存一次。";
 const UNREACHABLE = /failed to fetch|networkerror|network request failed|load failed|timed? ?out|timeout|aborted|err_internet|err_network/i;
-async function request<Row, Result>(query: AdditiveQuery<Row, Result>) {
+/** `what` says, as a sentence of its own, what did not happen (「已存的比對結果沒有讀到」). */
+async function request<Row, Result>(query: AdditiveQuery<Row, Result>, what: string) {
   let answer;
   try { answer = await query.abortSignal(AbortSignal.timeout(20_000)); }
-  catch { throw new AiRequestFailure("無法連到系統，結果還留在這個視窗，連線恢復後會自動再存。", "network"); }
+  catch { throw new AiRequestFailure(UNREACHED, "network"); }
   const { data, error, status } = answer;
-  if (error && (status === 0 || UNREACHABLE.test(error.message ?? ""))) throw new AiRequestFailure("無法連到系統，結果還留在這個視窗，連線恢復後會自動再存。", "network");
-  if (error && (status === 409 || error.code === "PT409")) throw new CircuitAiReviewConflict("初審紀錄已變更，請關閉後重新開啟核對；你的判讀尚未覆蓋其他人。");
-  if (error) throw new Error(error.message || "AI 初審紀錄尚未儲存，請重試。");
+  if (error && (status === 0 || UNREACHABLE.test(error.message ?? ""))) throw new AiRequestFailure(UNREACHED, "network");
+  if (error && (status === 409 || error.code === "PT409")) throw new CircuitAiReviewConflict("這一頁的比對結果剛剛被別人改過，所以你這次的沒有存進去，也沒有蓋掉別人的。請關掉 AI 比對再打開，看過最新的內容再改。");
+  if (error) throw circuitFailure(what, { ...error, status });
   return data;
 }
 // Extra local candidates are immutable. Use a deterministic string table so repeated advice, evidence and positions
@@ -56,16 +59,17 @@ function decodeReport(value: unknown) {
   return { ...summary, additionalLocalFindings };
 }
 
+const READ = "已存的比對結果沒有讀到", HALF = "已存的比對結果只讀到一半，系統回來的內容少了一段。請再讀一次。";
 function saved(row: ReviewRow): SavedCircuitPdfAiReview {
   const report = normalizeCircuitPdfAiReviewReport(decodeReport(row?.report));
-  if (!report || !Number.isInteger(row.revision) || row.revision < 1) throw new Error("AI 初審紀錄格式不完整，請重新載入。");
+  if (!report || !Number.isInteger(row.revision) || row.revision < 1) throw new Error("系統裡存的一筆比對結果內容不完整，讀不出來。請把那一頁重新比對一次；一直這樣請找管理者。");
   return { report, revision: row.revision };
 }
 export async function loadCircuitPdfAiReviews(seriesId: string, targetKey: string): Promise<SavedCircuitPdfAiReview[]> {
   const rows: SavedCircuitPdfAiReview[] = [];
   for (let offset = 0; ; offset += 100) {
-    const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).eq("target_key", targetKey).order("created_at", { ascending: false }).order("id").range(offset, offset + 99));
-    if (!Array.isArray(page)) throw new Error("AI 初審清單回應不完整。");
+    const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).eq("target_key", targetKey).order("created_at", { ascending: false }).order("id").range(offset, offset + 99), READ);
+    if (!Array.isArray(page)) throw new Error(HALF);
     rows.push(...page.map(saved));
     if (page.length < 100) return rows;
   }
@@ -76,21 +80,21 @@ export async function loadCircuitPdfAiPairReviews(seriesId: string, officialVers
   const pattern = prefix.replace(/[\\%_]/g, character => `\\${character}`) + "%";
   const rows: SavedCircuitPdfAiReview[] = [];
   for (let offset = 0; ; offset += 100) {
-    const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).like("target_key", pattern).order("created_at", { ascending: false }).order("id").range(offset, offset + 99));
-    if (!Array.isArray(page)) throw new Error("AI 初審清單回應不完整。");
+    const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).like("target_key", pattern).order("created_at", { ascending: false }).order("id").range(offset, offset + 99), READ);
+    if (!Array.isArray(page)) throw new Error(HALF);
     rows.push(...page.map(saved).filter(row => row.report.key.startsWith(prefix)));
     if (page.length < 100) return rows;
   }
 }
 export async function saveCircuitPdfAiReview(seriesId: string, report: CircuitPdfAiReviewReport, expectedRevision: number): Promise<SavedCircuitPdfAiReview> {
-  if (!normalizeCircuitPdfAiReviewReport(report)) throw new Error("AI 初審結果不完整，未寫入紀錄。");
+  if (!normalizeCircuitPdfAiReviewReport(report)) throw new Error(`比對版第 ${report.workingPage} 頁的結果少了該有的內容，所以沒有存進系統。請重新比對這一頁。`);
   const wire = encodeReport(report);
   if (report.additionalLocalFindings?.length) {
     // PostgreSQL includes one space after each separator in jsonb::text. Leave quoted evidence unchanged.
     const json = JSON.stringify(wire).replace(/"(?:\\.|[^"\\])*"|[,:]/g, token => token.length === 1 ? token + " " : token);
     if (new TextEncoder().encode(json).byteLength > 2_000_000) {
-      throw new Error(`比對版第 ${report.workingPage} 頁的 ${report.findings.length + report.additionalLocalFindings.length} 項候選超過單頁 2 MB 儲存上限。此頁保留在本次視窗，可先匯出完整清單。`);
+      throw new Error(`比對版第 ${report.workingPage} 頁找到 ${report.findings.length + report.additionalLocalFindings.length} 項，內容太多，超過系統一頁能存的 2 MB，所以沒有存進系統。這一頁的結果還留在這個視窗，關掉之前請先按「下載報告」。`);
     }
   }
-  return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: wire, p_expected_revision: expectedRevision })));
+  return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: wire, p_expected_revision: expectedRevision }), `比對版第 ${report.workingPage} 頁的結果還沒存進系統`));
 }

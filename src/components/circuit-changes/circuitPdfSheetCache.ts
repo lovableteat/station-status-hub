@@ -1,5 +1,5 @@
 import type { CircuitPdfSheetIdentity } from "./circuitPdfSheetIdentity";
-import type { CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
+import { settledCircuitSheetImages, type CircuitPdfSheetImageEvidence } from "./circuitPdfSheetImages";
 
 /**
  * What matching reads from every sheet of one PDF (its words, and the pictures of its sparse sheets), kept on this computer
@@ -27,10 +27,10 @@ export function usableCircuitSheetEvidence(entry: unknown, digest: string, stamp
     row.images.every((page, index) => page && page.page === index + 1 && page.state !== "unavailable" && Array.isArray(page.images));
 }
 
-/** What may be kept: every sheet's words were read and no picture is still to decode. */
+/** What may be kept: every sheet's words were read and no picture is still to decode (one too large to fingerprint is not). */
 export function completeCircuitSheetEvidence({ sheets, images }: CircuitSheetEvidence) {
   return sheets.length > 0 && images.length === sheets.length && sheets.every(sheet => sheet.textReadFailedPage === undefined) &&
-    images.every(page => page.state !== "unavailable" && page.images.every(image => image.kind === "mask" || image.sha256 !== null));
+    images.every(settledCircuitSheetImages);
 }
 
 let opening: Promise<IDBDatabase | null> | null = null;

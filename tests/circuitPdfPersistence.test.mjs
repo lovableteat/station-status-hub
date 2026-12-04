@@ -69,7 +69,7 @@ test("official baseline loads its canonical document snapshot without consulting
 test("official baseline rejects an absent, mismatched, local-only or incomplete document snapshot", async () => {
   for (const invalid of [null, document({ id: "other-pdf" }), document({ localOnly: true }), document({ path: "" }), document({ pages: 0 })]) {
     const supabase = fakeSupabase(() => ({ data: officialRow({ document: invalid }), error: null }));
-    await assert.rejects(load("officialPdfStorage", supabase).loadCircuitPdfOfficial("series-1"), /官方版本原檔資訊不完整/);
+    await assert.rejects(load("officialPdfStorage", supabase).loadCircuitPdfOfficial("series-1"), /系統裡記的官方版本資料不完整，認不出是哪一份 PDF/);
   }
   const absent = fakeSupabase(() => ({ data: null, error: null }));
   assert.equal(await load("officialPdfStorage", absent).loadCircuitPdfOfficial("series-1"), null);
@@ -92,7 +92,7 @@ test("setting an official baseline sends the observed revision to the authoritat
 test("official baseline CAS conflicts are surfaced without retrying or overwriting", async () => {
   for (const failure of [{ error: { code: "PT409", message: "stale" } }, { error: { message: "stale" }, status: 409 }]) {
     const supabase = fakeSupabase(call => call.rpc ? failure : { data: officialRow(), error: null });
-    await assert.rejects(load("officialPdfStorage", supabase).saveCircuitPdfOfficial("series-1", "replacement"), /官方版本已由其他人更新/);
+    await assert.rejects(load("officialPdfStorage", supabase).saveCircuitPdfOfficial("series-1", "replacement"), /剛剛有別人先換了官方版本，所以你這次的設定沒有存進去/);
     assert.equal(supabase.calls.filter(call => call.rpc).length, 1);
   }
 });
@@ -120,14 +120,14 @@ test("AI review loading refuses malformed reports, invalid revisions and non-arr
     { ...report(), findings: [{ ...report().findings[0], decision: "automatic-approval" }] }];
   for (const invalid of invalidReports) {
     const supabase = fakeSupabase(() => ({ data: [{ report: invalid, revision: 1 }], error: null }));
-    await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /AI 初審紀錄格式不完整/);
+    await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /系統裡存的一筆比對結果內容不完整，讀不出來/);
   }
   for (const revision of [0, -1, 1.5, "2"]) {
     const supabase = fakeSupabase(() => ({ data: [{ report: report(), revision }], error: null }));
-    await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /AI 初審紀錄格式不完整/);
+    await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /系統裡存的一筆比對結果內容不完整，讀不出來/);
   }
   const supabase = fakeSupabase(() => ({ data: null, error: null }));
-  await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /AI 初審清單回應不完整/);
+  await assert.rejects(load("pdfAiReviewStorage", supabase).loadCircuitPdfAiReviews("series-1", report().key), /已存的比對結果只讀到一半，系統回來的內容少了一段/);
 });
 
 test("AI review save preserves the human decisions and passes the caller's CAS revision", async () => {
@@ -143,16 +143,16 @@ test("AI review save preserves the human decisions and passes the caller's CAS r
 
 test("AI review rejects incomplete local reports before writing and incomplete save responses", async () => {
   const supabase = fakeSupabase(() => assert.fail("invalid local reports must not reach the server"));
-  await assert.rejects(load("pdfAiReviewStorage", supabase).saveCircuitPdfAiReview("series-1", { ...report(), checks: [] }, 0), /AI 初審結果不完整，未寫入紀錄/);
+  await assert.rejects(load("pdfAiReviewStorage", supabase).saveCircuitPdfAiReview("series-1", { ...report(), checks: [] }, 0), /比對版第 499 頁的結果少了該有的內容，所以沒有存進系統/);
   assert.equal(supabase.calls.length, 0);
   const incomplete = fakeSupabase(() => ({ data: { report: report(), revision: 0 }, error: null }));
-  await assert.rejects(load("pdfAiReviewStorage", incomplete).saveCircuitPdfAiReview("series-1", report(), 0), /AI 初審紀錄格式不完整/);
+  await assert.rejects(load("pdfAiReviewStorage", incomplete).saveCircuitPdfAiReview("series-1", report(), 0), /系統裡存的一筆比對結果內容不完整，讀不出來/);
 });
 
 test("AI review HTTP 409 and PT409 conflicts remain visible without retries", async () => {
   for (const failure of [{ error: { code: "PT409", message: "stale revision" } }, { error: { message: "stale revision" }, status: 409 }]) {
     const supabase = fakeSupabase(() => failure);
-    await assert.rejects(load("pdfAiReviewStorage", supabase).saveCircuitPdfAiReview("series-1", report(), 4), /初審紀錄已變更.*你的判讀尚未覆蓋其他人/);
+    await assert.rejects(load("pdfAiReviewStorage", supabase).saveCircuitPdfAiReview("series-1", report(), 4), /這一頁的比對結果剛剛被別人改過.*也沒有蓋掉別人的/);
     assert.equal(supabase.calls.length, 1);
     assert.equal(supabase.calls[0].args.p_expected_revision, 4);
   }
@@ -210,7 +210,7 @@ test("248 local candidates survive the RPC and reload, including every source bo
   const updated = await api.saveCircuitPdfAiReview("series", reopened, 1);
   assert.deepEqual(copy(updated.report.additionalLocalFindings), copy(input.additionalLocalFindings));
   stored.localCandidateTableV1.rows[0][0][0] = stored.localCandidateTableV1.texts.length;
-  await assert.rejects(api.loadCircuitPdfAiReviews("series", input.key), /格式不完整/);
+  await assert.rejects(api.loadCircuitPdfAiReviews("series", input.key), /系統裡存的一筆比對結果內容不完整，讀不出來/);
 
   const huge = { ...input, additionalLocalFindings: input.additionalLocalFindings.map((entry, index) => ({ ...entry,
     officialEvidence: `基準${index}`.padEnd(1999, "畫"), workingEvidence: `比對${index}`.padEnd(1999, "線") })) };

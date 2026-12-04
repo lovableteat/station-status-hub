@@ -215,7 +215,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
   const badBase = failedPages(baseInput), badWork = failedPages(workInput);
   if (badBase.length || badWork.length) {
     const sides = [badBase.length && `基準版 PDF 第 ${badBase.join("、")} 頁`, badWork.length && `比對版 PDF 第 ${badWork.join("、")} 頁`].filter(Boolean);
-    const readFailure = `${sides.join("與")}的文字重讀後仍失敗。請重新開啟圖面，再執行配對。`;
+    const readFailure = `${sides.join("與")}的文字讀了兩次都沒有讀出來，所以這次沒有配對。請把圖面關掉再打開一次。`;
     // A missing baseline may be the real match; a missing working page may own the apparent match in reverse.
     return workInput.map(sheet => ({page: null, reason: "unreadable", readFailure, title: sheet.title, titleSource: sheet.titleSource,
       printedPage: sheet.printedPage, baselineTitle: "", baselinePrintedPage: null}));

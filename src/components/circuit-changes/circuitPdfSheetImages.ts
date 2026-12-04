@@ -58,6 +58,18 @@ function imageBox(page: PDFPageProxy, [a,b,c,d,e,f]: Matrix): CircuitCropRect | 
 
 // Bound memory per native artwork. Larger images retain their dimensions and placement with unavailable digest.
 const MAX_NATIVE_PIXELS = 8 * 1024 * 1024;
+/**
+ * A picture above the bound is never fingerprinted. That is a property of the drawing, the same on every reading, and
+ * not a picture that failed to decode this once: a sheet carrying one has still been read as far as it can be.
+ */
+export const circuitArtworkTooLarge = (width: number, height: number) => width * height > MAX_NATIVE_PIXELS;
+/**
+ * Whether nothing of a sheet's pictures is still to read, so what was read may be kept and used again. A drawing with one
+ * large picture (a 5239 × 3188 block diagram on a 166-page board, live site 2026-12-04) used to count as unread for good:
+ * it was read from the start on every opening, 13 s each time.
+ */
+export const settledCircuitSheetImages = (page: CircuitPdfSheetImageEvidence) => page.state !== "unavailable" &&
+  page.images.every(image => image.kind === "mask" || image.sha256 !== null || circuitArtworkTooLarge(image.width, image.height));
 function canonicalPixels(image: NativeImage): Uint8Array | null {
   const {width,height,data,kind} = image, pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels <= 0 || pixels > MAX_NATIVE_PIXELS) return null;

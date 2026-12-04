@@ -9,6 +9,7 @@ import { loadSpecFillModels, type SpecFillModel } from "../material-requests/mat
 import { buildCircuitLocalReport, circuitLocalReviewSettled, hasOldCircuitLocalEvidence, CIRCUIT_AI_CATEGORY_LABELS, circuitPdfAiReviewKey, isCircuitLocalReportOutdated, isCircuitReportIdentical, runCircuitPdfAiReview, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport, type CircuitPdfReviewPage } from "./circuitPdfAiReview";
 import { buildCircuitPdfAiBatchPages, CIRCUIT_PDF_AI_BATCH_CONCURRENCY, CircuitPdfAiBatchStop, isCircuitPageInRun, parseCircuitPdfAiPageSelection, planCircuitPdfAiBatchRun, restoreCircuitPdfAiBatchPages, runCircuitPdfAiBatchReview, type CircuitPdfAiBatchPage, type CircuitPdfAiBatchPolicy, type CircuitPdfAiBatchWait } from "./circuitPdfAiBatchReview";
 import { CIRCUIT_DECISION_HINTS, CIRCUIT_DECISION_LABELS, CIRCUIT_RUN_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitCheckRule, circuitFailureKind, circuitFindingRule, circuitFindingSeverity, circuitFindingText, describeCircuitCheckRule, explainCircuitAiFailure, type CircuitSeverity } from "./circuitCheckRules";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 import { CircuitCheckRulesView } from "./CircuitCheckRulesView";
 import { circuitSideIndexed, findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
@@ -289,7 +290,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
     if (!open || disabled) { request.current?.abort(); return; }
     let present = true; setLoadingModels(true);
     void loadSpecFillModels({ imagesOnly: true }).then(items => { if (present) { setModels(items); setModelId(previous => items.some(item => item.id === previous) ? previous : items[0]?.id ?? ""); } })
-      .catch(failure => { if (present) setError(failure instanceof Error ? failure.message : "無法讀取 AI 服務。"); }).finally(() => { if (present) setLoadingModels(false); });
+      .catch(failure => { if (present) setError(sayCircuitFailure("可以用的 AI 服務沒有讀到", failure, { kept: "本機比對不受影響，不選 AI 也可以比。", again: "把這個視窗關掉再打開一次" })); }).finally(() => { if (present) setLoadingModels(false); });
     return () => { present = false; request.current?.abort(); };
   }, [open, disabled]);
 
@@ -326,7 +327,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         if (page) updateBatch({ ...page, report, status: "complete", error: undefined, failureKind: undefined, ...(fresh ? { fresh: true } : {}) });
       }
     }
-    catch (failure) { if (active.current && current.current === captured) setError(`初審結果尚未儲存：${failure instanceof Error ? failure.message : "請重試"}`); }
+    catch (failure) { if (active.current && current.current === captured) setError(sayCircuitFailure("這一頁的結果還沒存進系統", failure, { kept: "內容還留在這個視窗。", again: "再按一次「儲存判定」" })); }
     finally { if (active.current && current.current === captured) setSaving(false); }
   }
 
@@ -388,7 +389,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         if (!localRef.current.has(page.workingPage)) {
           updateBatch({ ...page, status: "checking", error: undefined, failureKind: undefined, report: undefined });
           try { localRef.current.set(page.workingPage, await compareCircuitPdfPages({ pdf: sourceOfficial.pdf, page: page.officialPage! }, { pdf: sourceWorking.pdf, page: page.workingPage }, signal)); }
-          catch (failure) { if (!signal.aborted) unreadable.set(page.workingPage, failure instanceof Error ? failure.message : "這一頁無法在本機比對。"); }
+          catch (failure) { if (!signal.aborted) unreadable.set(page.workingPage, sayCircuitFailure(`比對版第 ${page.workingPage} 頁在這台電腦上沒有讀出來`, failure, { again: "" })); }
           if (!live()) return;
           updateBatch({ ...page, status: "pending", error: undefined, failureKind: undefined, report: undefined });
         }
@@ -415,7 +416,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         if (page.status === "failed" && page.failureKind === "save" && page.report) return { ...page, status: "unsaved" as const, error: undefined, failureKind: undefined };
         const diff = localRef.current.get(page.workingPage);
         if (!diff) return aiModel && !relisted.has(page.workingPage) ? { ...page, status: "pending" as const, error: undefined, failureKind: undefined }
-          : { ...page, status: "failed" as const, failureKind: aiModel ? "local-read" as const : "no-ai" as const, error: unreadable.get(page.workingPage) ?? "這一頁無法在本機比對，請選擇 AI 服務後再試。" };
+          : { ...page, status: "failed" as const, failureKind: aiModel ? "local-read" as const : "no-ai" as const, error: unreadable.get(page.workingPage) ?? "這一頁在這台電腦上讀不出來，所以還沒有比。" };
         try {
           const summary = summarizeCircuitLocalDiff(diff, common, 40, cross);
           const settled = circuitLocalReviewSettled(diff, summary);
@@ -424,7 +425,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
           return { ...page, status: "unsaved" as const, error: undefined, failureKind: undefined, report };
         } catch (failure) {
           // Keep the valid PDF evidence for this page's retry and let the other reports enter the save queue.
-          const error = failure instanceof Error && failure.message.trim() ? failure.message : "本機比對報告產生失敗，請重試此頁。";
+          const error = sayCircuitFailure("這一頁讀到了，但結果沒有整理出來", failure, { again: "再比一次這一頁" });
           return { ...page, report: undefined, status: "failed" as const, failureKind: "local-report" as const, error };
         }
       });
@@ -467,7 +468,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
     } catch (failure) {
       if (active.current && current.current === captured && !signal.aborted) {
         if (failure instanceof CircuitPdfAiBatchStop) setStop({ reason: failure.reason, message: failure.message });
-        setError(failure instanceof Error ? failure.message : "批次比對暫停，已完成頁面仍保留。");
+        setError(sayCircuitFailure("比對停下來了", failure, { kept: "已經比完的頁都還在。", again: "按「繼續未完成頁面」接著比" }));
       }
     } finally {
       if (request.current === controller) {
@@ -502,10 +503,10 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
 
   async function selectPage(page: CircuitPdfAiBatchPage) {
     if (busy || page.officialPage === null) return;
-    if (dirty) { setError("請先儲存或恢復本頁人工判讀，再查看其他頁。"); return; }
+    if (dirty) { setError("這一頁的判定改了還沒儲存。先按「儲存判定」或「恢復已儲存」，再看別頁。"); return; }
     const captured = key; setLoadingPage(true); setError("");
     try { await allPages?.onLoadPage(page.workingPage); if (active.current && current.current === captured) setReviewPage(page.workingPage); }
-    catch (failure) { if (active.current && current.current === captured) setError(failure instanceof Error ? failure.message : "這一頁的初審紀錄尚未載入，請重試。"); }
+    catch (failure) { if (active.current && current.current === captured) setError(sayCircuitFailure("這一頁已存的比對結果沒有讀到", failure, { again: "再點一次這一頁" })); }
     finally { if (active.current) setLoadingPage(false); }
   }
   function discardUnsaved() {
@@ -527,7 +528,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       let diff: CircuitLocalPageDiff | undefined;
       // What was read is kept like a batch's: a later run does not read the page again, and a failure can say it was read.
       try { diff = await compareCircuitPdfPages({ pdf: official.pdf, page: official.page }, { pdf: working.pdf, page: working.page }, controller.signal); localRef.current.set(working.page, diff); }
-      catch (failure) { if (controller.signal.aborted) return; if (!model || !useAi) throw failure instanceof Error ? failure : new Error("這一頁無法在本機比對。"); }
+      catch (failure) { if (controller.signal.aborted) return; if (!model || !useAi) throw Object.assign(new Error(sayCircuitFailure("這一頁在這台電腦上沒有讀出來", failure, { again: "" })), { kind: "no-ai" }); }
       if (!active.current || current.current !== captured || controller.signal.aborted) return;
       const summary = diff ? summarizeCircuitLocalDiff(diff, commonRef.current, 40, cross) : null;
       const settled = Boolean(diff && summary && circuitLocalReviewSettled(diff, summary));
@@ -543,7 +544,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       if (active.current && current.current === captured && !controller.signal.aborted) {
         // Said once, in plain words, by the page itself: beside the earlier result its list row still shows, or on its own
         // when no list row stands for it yet (ChatGPT review 2026-12-02).
-        const message = failure instanceof Error ? failure.message : "比對失敗，原有結果未變更。";
+        const message = sayCircuitFailure("這一頁沒有比成功", failure, { kept: "這一頁原本的結果沒有被動到。", again: "再按一次「只比對這一頁」" });
         const kind = failure && typeof failure === "object" && "kind" in failure && typeof failure.kind === "string" ? failure.kind : undefined;
         const page = batchRef.current.find(item => item.workingPage === working.page);
         const failed = { failureKind: circuitFailureKind(kind, message), error: message, fresh: false };
@@ -564,7 +565,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
       if (active.current) setNotice(`已下載「${name}」。裡面是這一頁兩版讀到的字、零件、腳位與比對結果；程式漏框或框錯時，把這個檔案交給查問題的人。`);
-    } catch (failure) { if (active.current) setError(failure instanceof Error && failure.message ? `判讀資料沒有做出來：${failure.message}` : "判讀資料沒有做出來，請再按一次。"); }
+    } catch (failure) { if (active.current) setError(sayCircuitFailure("判讀資料沒有做出來", failure, { again: "再按一次「下載判讀資料」" })); }
     finally { if (active.current) setDiagnosing(false); }
   }
   async function exportReport() {
@@ -577,7 +578,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       // Why the stored results could not be read, said as it is (a record it cannot read is not a dropped connection).
       let offline = "";
       try { for (const report of allPages?.onLoadAll ? await allPages.onLoadAll() : previousReports) keep(report); }
-      catch (failure) { offline = failure instanceof Error && failure.message.trim() ? failure.message.trim() : "讀不到雲端紀錄"; for (const report of previousReports) keep(report); }
+      catch (failure) { offline = sayCircuitFailure("已存的比對結果沒有讀到", failure, { again: "" }); for (const report of previousReports) keep(report); }
       if (controller.signal.aborted) return;
       for (const page of batchRef.current) keep(page.report);
       const pages: CircuitAiReportPage[] = Array.from({ length: workingCount }, (_, index) => {
@@ -588,11 +589,11 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       });
       const { exportCircuitPdfAiReport } = await import("./circuitPdfAiReportExport");
       const done = await exportCircuitPdfAiReport({ official: sourceOfficial, working: sourceWorking, pages, userName, signal: controller.signal,
-        note: [stop?.message, offline && `已存的比對結果讀不到（${offline}），這份報告只包含這次視窗裡看得到的結果。`].filter(Boolean).join(" ") || undefined,
+        note: [stop?.message, offline && `這份報告只包含這次視窗裡看得到的結果：${offline}`].filter(Boolean).join(" ") || undefined,
         onProgress: (drawn, total, stage) => { if (active.current && !controller.signal.aborted) setExporting({ done: drawn, total, stage }); } });
-      if (active.current && current.current === captured) setNotice(`報告已下載：${done.fileName}（問題清單 ${done.findings} 項、參考 ${done.references} 項，每一項都截取官方版本與自己畫的那一塊，共 ${done.crops} 張；那一版沒有可以框的位置時截圖欄會寫明${done.unavailable ? `；${done.unavailable} 張畫不出來，截圖欄寫明是哪一版第幾頁，請到網站查看` : ""}）${offline ? `（已存的比對結果讀不到：${offline}；只包含這次視窗裡的結果）` : ""}`);
+      if (active.current && current.current === captured) setNotice(`報告已下載：${done.fileName}（問題清單 ${done.findings} 項、參考 ${done.references} 項，每一項都截取官方版本與自己畫的那一塊，共 ${done.crops} 張；那一版沒有可以框的位置時截圖欄會寫明${done.unavailable ? `；${done.unavailable} 張畫不出來，截圖欄寫明是哪一版第幾頁，請到網站查看` : ""}）${offline ? ` 這份報告只包含這次視窗裡看得到的結果：${offline}` : ""}`);
     } catch (failure) {
-      if (active.current && current.current === captured && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : "報告沒有產生，請重試。");
+      if (active.current && current.current === captured && !controller.signal.aborted) setError(sayCircuitFailure("報告沒有做出來", failure, { again: "再按一次「下載報告」" }));
     } finally { if (exportRequest.current === controller) exportRequest.current = null; if (active.current) setExporting(null); }
   }
 
@@ -604,8 +605,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   function close(next: boolean) {
     if (next) return;
     if (savingReview || batchRef.current.some(page => page.status === "saving")) return;
-    if (dirty) { setError("這頁有尚未儲存的人工判讀，請先儲存，或恢復已儲存結果後再關閉。"); return; }
-    if (unsavedCount) { setError(`有 ${unsavedCount} 頁初審尚未儲存，請重試未完成頁面，或捨棄未儲存結果後再關閉。`); return; }
+    if (dirty) { setError("這一頁的判定改了還沒儲存，現在關掉會不見。先按「儲存判定」或「恢復已儲存」，再關。"); return; }
+    if (unsavedCount) { setError(`有 ${unsavedCount} 頁比好了但還沒存進系統，現在關掉會不見。先按「繼續未完成頁面」把它們存好，或按「捨棄未儲存結果」，再關。`); return; }
     request.current?.abort(); exportRequest.current?.abort(); onOpenChange(false);
   }
 

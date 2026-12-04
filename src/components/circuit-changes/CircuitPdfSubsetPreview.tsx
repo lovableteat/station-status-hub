@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { CircuitPdfPairEvidence } from "./CircuitPdfPairEvidenceView";
 import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 import { MAX_SUBSET_PAGES, parseSubsetPages } from "./circuitPdfSubsetInput";
+import { sayCircuitFailure } from "./circuitPdfFailureWords";
 
 export function CircuitPdfSubsetPreview({ workingCount, matchSubset }: {
   workingCount: number; matchSubset: (pages: readonly number[]) => CircuitPairEvidence[];
@@ -25,9 +26,9 @@ export function CircuitPdfSubsetPreview({ workingCount, matchSubset }: {
       await new Promise(resolve => setTimeout(resolve, 0));
       if (sequence.current !== request) return;
       const matches = matchSubset(pages);
-      if (matches.length !== pages.length) throw new Error("回傳頁數與指定頁數不同，請重試。");
+      if (matches.length !== pages.length) throw new Error("查出來的頁數和你填的對不起來，這是程式的問題，不是你填錯。請再按一次「預覽抽頁配對」；還是一樣請找管理者。");
       setResults(pages.map((page, i) => ({ page, match: matches[i] })));
-    } catch (cause) { if (sequence.current === request) setError(cause instanceof Error ? cause.message : "無法預覽抽頁配對。"); }
+    } catch (cause) { if (sequence.current === request) setError(sayCircuitFailure("這幾頁對到哪裡沒有查出來", cause, { again: "再按一次「預覽抽頁配對」" })); }
     finally { if (sequence.current === request) setBusy(false); }
   }
 

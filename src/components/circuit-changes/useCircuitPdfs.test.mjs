@@ -94,7 +94,7 @@ test("a failed save keeps the marks on screen and sends them with the next save"
     view.store.failNext = new Error("offline");
     act(() => view.model.setChecked(2, true));
     await wait(1100);
-    assert.match(view.model.error, /尚未儲存：offline/);
+    assert.match(view.model.error, /PDF 清單和進度還沒存進系統.*你的變更還留在畫面上.*交給管理者：offline/);
     assert.equal(view.model.registry.pages[2].checked, true, "the mark stays on screen");
     act(() => view.model.setChecked(5, true));
     // The reading-position save may push the next save back by its own short delay.
@@ -109,7 +109,7 @@ test("a view-only account reads the PDFs and progress but never writes", async (
   try {
     assert.equal(view.model.documents.length, 1);
     act(() => { view.model.setChecked(2, true); view.model.goTo(4); view.model.updateDocument("d1", { label: "x" }); });
-    await assert.rejects(async () => { await act(async () => { await view.model.upload(pdfFile("x.pdf", 2)); }); }, /檢視權限/);
+    await assert.rejects(async () => { await act(async () => { await view.model.upload(pdfFile("x.pdf", 2)); }); }, /這個帳號在這裡只能看，不能上傳 PDF/);
     await wait(1700);
     assert.equal(view.store.saves.length, 0);
     assert.equal(view.model.registry.pages[2], undefined);
@@ -132,10 +132,10 @@ test("a PDF over 50 MB opens here without being uploaded, and another visit asks
   const other = await mount({ store });
   try {
     assert.equal(other.model.needsLocalFile, true, "another browser has no copy of the file");
-    await assert.rejects(async () => { await act(async () => { await other.model.openLocal(pdfFile("other.pdf", 30, 1000)); }); }, /大小與/);
+    await assert.rejects(async () => { await act(async () => { await other.model.openLocal(pdfFile("other.pdf", 30, 1000)); }); }, /你選的檔案大小和「Vera_SCH_20261110\.pdf」不一樣/);
     const substituted = new File(["%PDF-1.5 pages=30"], big.name, { type: big.type });
     Object.defineProperty(substituted, "size", { value: big.size });
-    await assert.rejects(async () => { await act(async () => { await other.model.openLocal(substituted); }); }, /內容與.*原檔不同/);
+    await assert.rejects(async () => { await act(async () => { await other.model.openLocal(substituted); }); }, /你選的 PDF 內容和「Vera_SCH_20261110\.pdf」不一樣，不是當初上傳的那個檔/);
     assert.equal(other.model.activePdf, null);
     assert.equal(other.model.needsLocalFile, true);
     await act(async () => { await other.model.openLocal(big); });
@@ -187,7 +187,7 @@ test("an explicit official PDF stays pinned across uploads, groups and reopening
     assert.equal(view.model.officialPage, 12, "the user can explicitly match a differently numbered page");
     assert.equal(view.store.row.documents.length, 3);
     assert.equal(view.store.row.official, undefined, "the unprotected preference row does not choose the official version");
-    await assert.rejects(async () => { await act(async () => { await view.model.removeDocument("official"); }); }, /官方版本不能刪除/);
+    await assert.rejects(async () => { await act(async () => { await view.model.removeDocument("official"); }); }, /這份是官方版本，不能直接刪/);
     await view.update({ open: false }); await view.update({ open: true });
     assert.equal(view.model.official.id, "official");
     const baseline = json(view.model.official);
@@ -204,11 +204,11 @@ test("an explicit official PDF stays pinned across uploads, groups and reopening
 
 test("viewers cannot pin a baseline, and a local-only PDF cannot become a shared baseline", async () => {
   const viewer = await mount({ props: { canEdit: false } });
-  try { await assert.rejects(async () => { await act(async () => { await viewer.model.setOfficial("any"); }); }, /檢視權限/); } finally { await viewer.unmount(); }
+  try { await assert.rejects(async () => { await act(async () => { await viewer.model.setOfficial("any"); }); }, /這個帳號在這裡只能看，不能換官方版本/); } finally { await viewer.unmount(); }
   const editor = await mount();
   try {
     await act(async () => { await editor.model.upload(pdfFile("large.pdf", 2, 51 * 1024 * 1024)); });
-    await assert.rejects(async () => { await act(async () => { await editor.model.setOfficial(editor.model.active.id); }); }, /本機 PDF/);
+    await assert.rejects(async () => { await act(async () => { await editor.model.setOfficial(editor.model.active.id); }); }, /系統裡沒有存檔，所以不能當官方版本/);
     assert.equal(editor.model.official, null);
   } finally { await editor.unmount(); }
 });
@@ -248,7 +248,7 @@ test("both selected local PDFs can be reopened from their matching files", async
     assert.equal(view.model.openError, "");
     assert.equal(view.model.comparePdf.numPages, 6);
     assert.equal(view.model.activePdf.numPages, 7);
-    assert.match(view.model.localIdentityWarning, /只能查閱圖紙與歷史紀錄/);
+    assert.match(view.model.localIdentityWarning, /所以只能看圖和以前的紀錄，不能重新比對/);
     assert.ok(view.store.row.documents.every(row => !row.sha256), "a reselected file cannot establish the original legacy bytes");
   } finally { await view.unmount(); }
 });
