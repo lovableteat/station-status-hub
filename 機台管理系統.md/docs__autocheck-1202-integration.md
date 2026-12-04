@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/autocheck-1202-integration.md`；程式參考基準：`5de998d78f53111ae7c0cc3431656ca262af61a0`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/autocheck-1202-integration.md`；程式參考基準：`e0950dbf0a61acf5e7c4ae29a1d405a67c77276e`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # AutoCheck 2026-12-02 整合與功能對照
 
