@@ -153,6 +153,8 @@
 .comparison-notice[data-tone="info"] > svg { color: hsl(var(--info)); }
 .comparison-notice[data-tone="success"] { border-color: hsl(var(--success) / .42); background: hsl(var(--success) / .10); }
 .comparison-notice[data-tone="success"] > svg { color: hsl(var(--success)); }
+.comparison-notice[data-tone="warning"] { border-color: hsl(var(--warning) / .45); background: hsl(var(--warning) / .08); }
+.comparison-notice[data-tone="warning"] > svg { color: hsl(var(--warning)); }
 .comparison-alert > p { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; }
 .comparison-alert > button { margin: -6px -8px -6px auto; }
 .comparison-progress { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border: 1px solid hsl(var(--info) / .4); border-radius: 14px; background: hsl(var(--info) / .09); }

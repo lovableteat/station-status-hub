@@ -727,7 +727,7 @@ for (const width of [1900, 1280, 820, 390]) {
       }).length);
       assert.equal(badSlots, 0);
     }
-    await page.getByTitle("舊版 A只放了 DSN：會比零件與屬性").click();
+    await page.getByTitle("舊版 A 只放了 DSN：會比零件與屬性").click();
     await ui.run.click();
     await ui.settled();
     const notice = page.getByRole("status").filter({ hasText: /線路連接、基本 DRC.*補上兩版的 Netlist 三份/ });
