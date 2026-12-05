@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-22-database-schema-and-secret-hygiene.md`；程式參考基準：`ae3424e802230edcdff43cfc9dcf5e60d9074f71`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-22-database-schema-and-secret-hygiene.md`；程式參考基準：`2f655e26e307f8f751c2ded7ea9fe1e046de5eca`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Database Schema And Secret Hygiene Implementation Plan
 
