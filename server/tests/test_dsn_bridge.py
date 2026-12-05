@@ -20,6 +20,7 @@ from autocheck import pipeline
 from autocheck.fakeschem import make_fake_schematic
 from autocheck.loader import build_design
 from autocheck.parsers.dsn import read_part_props
+from autocheck.report import pdf_annotate, pdf_report
 
 UNCHECKED = ['線路連接', '基本 DRC', '電容耐壓', '短路／開路', 'BOM 與線路的一致性', 'Power Tree', 'I²C Map', '控制訊號 PU／PD']
 
@@ -47,6 +48,17 @@ def inputs(root, pdf=False):
             make_fake_schematic(path, {1: 'Parts'}, {1: [(ref, 'Sample') for ref in refs]}, nets=['SampleNet'])
             sides[side].append(str(path))
     return sides
+
+
+def report_text(path):
+    # pdfminer reads the fallback face's full-width slash back as U+2215; it is the same glyph on the page.
+    return re.sub(r'\s+', '', extract_text(path)).replace('∕', '／')
+
+
+def printed_notice(notice):
+    """The notice as the PDF prints it: the fallback face has no 「²」, so the report writes 「I2C」 there."""
+    text = re.sub(r'\s+', '', notice)
+    return text if pdf_report._FONT['name'] == 'CJK' else text.replace('²', '2')
 
 
 def dispatch(bridge, root, sides, kind='run'):
@@ -84,8 +96,8 @@ def test_dsn_comparison_including_reports(bridge, tmp_path):
     assert all(path.stat().st_size for path in artifacts.values())
     annotations = json.loads(artifacts['annotations'].read_text(encoding='utf8'))
     assert annotations['rows']['DSN_PROP_CHANGED|R1']['boxed']
-    report = re.sub(r'\s+', '', extract_text(artifacts['pdf']))
-    assert re.sub(r'\s+', '', expected) in report
+    report = report_text(artifacts['pdf'])
+    assert printed_notice(expected) in report
     assert 'Reviewcomponentchanges' in report
     assert '本次改版差異：4筆' in report
     assert 'AppendixA:capacitorvoltagetable' not in report
@@ -94,6 +106,23 @@ def test_dsn_comparison_including_reports(bridge, tmp_path):
     assert any(expected in cells for cells in book['統計'].values)
     assert any('DSN_PROP_CHANGED|R1' in cells for cells in book['追蹤表'].values)
     assert any('零件屬性變更（DSN）' in cells for cells in book['規則說明'].values)
+
+
+def test_the_notice_is_whole_in_the_fallback_font(bridge, tmp_path, monkeypatch):
+    """The browser and the slim server image have no TrueType Chinese font. Their fallback face has no 「²」:
+    the notice must not lose a character there (「I²C Map」 printed as 「IC Map」)."""
+    monkeypatch.setattr(pdf_report, '_CJK_CANDIDATES', [])
+    monkeypatch.setattr(pdf_report, '_FONT', dict(name='Helvetica', bold='Helvetica-Bold', cjk=False))
+    monkeypatch.setattr(pdf_annotate, '_FONT', pdf_report._FONT)
+    result = dispatch(bridge, tmp_path, inputs(tmp_path, pdf=True))
+    assert pdf_report._FONT['name'] == 'MSung-Light'
+    # What the page and the Excel say is unchanged.
+    assert 'I²C Map' in result['inputIssues'][0][1]
+    artifacts = {item['key']: Path(item['path']) for item in result['artifacts']}
+    report = report_text(artifacts['pdf'])
+    assert printed_notice(result['inputIssues'][0][1]) in report
+    assert 'PowerTree、I2CMap、控制訊號PU／PD都沒有檢查。' in report
+    assert 'ICMap' not in report
 
 
 def test_reader_parity_and_mixed_inputs(bridge, tmp_path):

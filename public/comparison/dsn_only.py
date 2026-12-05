@@ -205,7 +205,12 @@ def dsn_report_rules(result):
     build_pdf = pdf_report.build_pdf
     def report(res, path):
         if pdf_report._FONT['cjk']:
-            return build_pdf(res, path)
+            if pdf_report._FONT['name'] == 'CJK':  # the engine's own TrueType font
+                return build_pdf(res, path)
+            # The fallback face (browser, slim server image) has no superscript two: 「I²C」 would print as 「IC」.
+            level, issue = res.input_issues[0]
+            with _dsn_overrides(res, input_issues=[(level, issue.replace('²', '2')), *res.input_issues[1:]]):
+                return build_pdf(res, path)
         english = (f'No Netlist. Compared placed parts and properties in both DSNs '
                    f'(A: {len(res.a.parts)} parts, B: {len(res.b.parts)} parts). Not checked: connectivity, basic DRC, '
                    'capacitor voltage, shorts/opens, BOM-to-netlist consistency, Power Tree, I2C Map, control-signal PU/PD.')
