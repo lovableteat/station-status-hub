@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`tests/pcb-designer/PROTECTED-READ-BROWSER.md`；程式參考基準：`40f6cfad36418a754d8a0ceaa3f4d13710b0995b`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`tests/pcb-designer/PROTECTED-READ-BROWSER.md`；程式參考基準：`b9a694d45f5c2632bbaaf048a29fc1462535f6c2`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Protected legacy PCB and sanitized-profile browser contracts
 
