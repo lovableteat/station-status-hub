@@ -55,6 +55,23 @@ test("the result list keeps the filter contract: chips, 全部清除, verdict ta
   assert.ok(dialog.indexOf('className="bc-filter"') < dialog.indexOf("const table = "), "the filter bar comes before the results it filters");
 });
 
+// 2026-12-05, the user on the first real run: 「我的位號一定能全部看到，滑鼠移動上去應該就能看得到」 and 「視窗可以大一點點」.
+test("the pointer on a reference cell lists every reference of the group", async () => {
+  const cell = between(dialog, "function RefsCell(", "function RowDetail(");
+  assert.match(cell, /<HoverCard openDelay=\{\d{1,3}\} /, "shown at once, not after the browser's tooltip wait");
+  assert.match(cell, /<HoverCardContent[^>]*className="bc-refs-card"/);
+  assert.match(cell, /\{row\.refs\.join\("、"\)\}/, "every reference, never a shortened list");
+  assert.match(cell, /位號（\{count\(row\.refs\.length\)\} 個）/);
+  assert.match(cell, /onClick=\{event => event\.stopPropagation\(\)\}/, "a click in the card does not open or close the row");
+  assert.match(cell, /if \(opened\) return <span/, "an opened row already lists them right underneath");
+  assert.match(dialog, /<td><RefsCell row=\{row\} opened=\{opened === row\.id\} \/><\/td>/);
+  const css = await read("bomCompare.css");
+  assert.match(css, /\.bc-refs-card\.bc-refs-card \{[^}]*max-height:[^;}]+;[^}]*overflow: auto;/, "a very long list scrolls inside the card");
+  assert.match(css, /\.bc-refs-card p \{[^}]*user-select: text;/);
+  const width = /\.bom-compare-dialog\.bom-compare-dialog \{[^}]*width: min\((\d+)px, calc\(100vw - ([\d.]+)rem\)\)/.exec(css);
+  assert.ok(width && Number(width[1]) >= 1760 && Number(width[2]) <= 1.5, "the window uses nearly the whole screen on a desktop monitor");
+});
+
 test("the files stay on this computer: no AI service and no database", () => {
   for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["engine", engine]]) {
     assert.doesNotMatch(source, /nvBomCompareAi/, name);

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileText, Loader2, Search, SlidersHorizontal, TriangleAlert, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
@@ -102,6 +103,23 @@ function LayoutEditor({ source, onChange, onDone }: { source: NvSource; onChange
 
 function Verdict({ row }: { row: BomCompareRow }) {
   return <span className="bc-verdict" data-verdict={row.verdict}>{bomCompareVerdictLabel(row.verdict)}</span>;
+}
+
+/**
+ * The cell shows as many references as fit; the pointer on it lists every one at once (2026-12-05: 「我的位號一定能全部看到，
+ * 滑鼠移動上去應該就能看得到」). The card stays while the pointer is on it, so a long list can be scrolled and copied.
+ */
+function RefsCell({ row, opened }: { row: BomCompareRow; opened: boolean }) {
+  // An opened row lists every reference right under it; a card on top of that would only cover it.
+  if (opened) return <span className="bc-refs" data-testid="bom-compare-refs">{shown(row.refs, 12)}</span>;
+  return <HoverCard openDelay={80} closeDelay={160}>
+    <HoverCardTrigger asChild><span className="bc-refs" data-testid="bom-compare-refs">{shown(row.refs, 12)}</span></HoverCardTrigger>
+    <HoverCardContent align="start" side="bottom" sideOffset={4} collisionPadding={12} className="bc-refs-card" data-testid="bom-compare-refs-card"
+      onClick={event => event.stopPropagation()}>
+      <strong>位號（{count(row.refs.length)} 個）</strong>
+      <p>{row.refs.join("、")}</p>
+    </HoverCardContent>
+  </HoverCard>;
 }
 
 function RowDetail({ row }: { row: BomCompareRow }) {
@@ -248,7 +266,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
               <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} onClick={() => toggle(row.id)}>
                 <td><button type="button" className="bc-row-toggle" aria-expanded={opened === row.id} title="看這一組的完整資料：全部位號、NV 的每一個廠商料號、比過哪些項目"
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
-                <td title={row.refs.join("、")}>{shown(row.refs, 4)}</td>
+                <td><RefsCell row={row} opened={opened === row.id} /></td>
                 <td className="bc-num">{count(row.refs.length)}</td>
                 <td title={[row.summary, row.note].filter(Boolean).join("｜")}>{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}{row.summary}</td>
                 <td title={row.own?.partNumber}>{row.own?.partNumber ?? "—"}</td>

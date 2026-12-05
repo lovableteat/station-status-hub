@@ -3,7 +3,7 @@
    in sight; the result takes the rest and scrolls inside its own frame, under a header row that stays put.
    Under 1024 px: the whole screen, cards instead of the table, 返回 on top and the export in one row at the bottom.
    Doubled class selectors win over the dialog's Tailwind sizes, whichever order the stylesheets load in. */
-.bom-compare-dialog.bom-compare-dialog { display: flex; flex-direction: column; gap: 0; width: min(1480px, calc(100vw - 2rem)); max-width: none; height: calc(100dvh - 2rem); max-height: none;
+.bom-compare-dialog.bom-compare-dialog { display: flex; flex-direction: column; gap: 0; width: min(1760px, calc(100vw - 1.5rem)); max-width: none; height: calc(100dvh - 1.5rem); max-height: none;
   padding: 0; overflow: hidden; border-radius: 16px; background: hsl(var(--background)); }
 .bom-compare-dialog.bom-compare-dialog:focus, .bom-compare-dialog.bom-compare-dialog:focus-visible { outline: none; --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000; }
 .bom-compare-dialog { --bc-spec: 0 84% 64%; --bc-fitted: 24 95% 58%; --bc-mpn: 43 96% 56%; --bc-own: 199 89% 60%; --bc-nv: 280 80% 72%; --bc-unknown: 215 16% 62%; --bc-same: 142 62% 50%; }
@@ -49,7 +49,7 @@
 .bc-layout-foot button { flex: none; gap: 4px; font-weight: 700; }
 
 /* Until both files are in, the window is only as tall as the two slots: they are the whole job of this screen. */
-.bom-compare-dialog.bom-compare-dialog:not([data-ready]) { height: auto; max-height: calc(100dvh - 2rem); }
+.bom-compare-dialog.bom-compare-dialog:not([data-ready]) { height: auto; max-height: calc(100dvh - 1.5rem); }
 .bom-compare-dialog:not([data-ready]) .bc-body { overflow-y: auto; }
 .bom-compare-dialog:not([data-ready]) .bc-slot:not([data-filled]) { min-height: 116px; align-content: center; }
 .bc-wait { display: flex; align-items: center; gap: 8px; flex: none; margin: 0; padding: 2px 4px 4px; color: hsl(var(--muted-foreground)); font-size: 14px; line-height: 1.6; }
@@ -97,9 +97,9 @@
 .bc-table > thead > tr > th { position: sticky; top: 0; z-index: 2; height: 32px; border-bottom: 1px solid hsl(var(--primary) / .4); background: hsl(var(--card)); color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
 /* 差在哪 takes what is left: it is the column the page exists for. */
 .bc-table > thead > tr > th:nth-child(1) { width: 136px; }
-.bc-table > thead > tr > th:nth-child(2) { width: 12%; }
+.bc-table > thead > tr > th:nth-child(2) { width: 16%; }
 .bc-table > thead > tr > th:nth-child(3) { width: 54px; }
-.bc-table > thead > tr > th:nth-child(5), .bc-table > thead > tr > th:nth-child(7) { width: 122px; }
+.bc-table > thead > tr > th:nth-child(5), .bc-table > thead > tr > th:nth-child(7) { width: 132px; }
 .bc-table > thead > tr > th:nth-child(6), .bc-table > thead > tr > th:nth-child(8) { width: 14%; }
 .bc-table > thead > tr > .bc-num, .bc-table > tbody > tr > .bc-num { text-align: right; font-variant-numeric: tabular-nums; }
 .bc-table > tbody > tr[data-verdict] { cursor: pointer; transition: background-color 150ms ease-out; }
@@ -117,6 +117,14 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
 .bc-summary p span { margin-left: 6px; color: hsl(var(--muted-foreground)); font-size: 13px; }
 .bc-table > tbody > .bc-empty-row > td { height: 96px; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
 .bc-table > tbody > .bc-detail-row > td { padding: 0; border-bottom: 1px solid hsl(var(--primary) / .35); background: hsl(var(--primary) / .05); white-space: normal; }
+/* Every reference of a group the moment the pointer is on its cell. The card is a portal outside the window, so its
+   rules do not hang under .bom-compare-dialog; doubled to win over the shared hover card's width and padding. */
+.bc-refs { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-refs-card.bc-refs-card { width: max-content; min-width: 200px; max-width: min(660px, calc(100vw - 24px)); max-height: min(380px, 60dvh); padding: 10px 12px; overflow: auto; border: 1px solid hsl(var(--primary) / .6);
+  border-radius: 10px; background: hsl(var(--popover)); color: hsl(var(--popover-foreground)); font-size: 13px; line-height: 1.75; box-shadow: 0 14px 34px hsl(0 0% 0% / .5); }
+.bc-refs-card strong { display: block; margin-bottom: 2px; color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
+.bc-refs-card p { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; user-select: text; }
+@media (prefers-reduced-motion: reduce) { .bc-refs-card.bc-refs-card { animation: none !important; } }
 .bc-more { display: block; width: calc(100% - 16px); min-height: 36px; margin: 8px; border: 1px solid hsl(var(--primary) / .4); border-radius: 8px; background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-size: 13px; font-weight: 700; cursor: pointer; }
 
 /* One group opened: every reference, what differs, and both sides complete. */
