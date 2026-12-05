@@ -12,12 +12,36 @@ import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, rea
 import { exportBomComparison } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
+import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
+  sameBomCompareLayout, sayBomCompareStoreFailure, type BomCompareMarkPatch, type BomCompareRun, type BomCompareStore, type BomCompareStoredFile } from "./bomCompareBoard";
+import { bomCompareStore } from "./bomCompareStorage";
 import "./bomCompare.css";
 
-type NvSource = { file: NvBomFile; sheet: number; mapping: NvBomMapping; basis: NvBomTableGuess["basis"] | "manual" | "none" };
+type NvSource = { file: NvBomFile; sheet: number; mapping: NvBomMapping; basis: NvBomTableGuess["basis"] | "manual" | "saved" | "none" };
 type Side = "own" | "nv";
-interface Session { own: OwnBom | null; nv: NvSource | null; filter: BomCompareFilter; review: BomCompareReviewFilter; open: string; marks: BomCompareMarks }
+/** A file on screen, for saving: what it holds, the file itself when it was just chosen, where it is kept once the board has it. */
+interface Held { hash: string; file?: File; stored?: BomCompareStoredFile }
+/**
+ * What a board's window holds while the page is open, so closing the window throws nothing away and a save that is still
+ * on its way when the window closes is finished and seen by the next one.
+ */
+interface Session {
+  own: OwnBom | null; nv: NvSource | null; filter: BomCompareFilter; review: BomCompareReviewFilter; open: string; marks: BomCompareMarks;
+  runs: BomCompareRun[]; runId: string; held: Record<Side, Held | null>;
+  /** Ticks and notes the board does not have yet. */
+  queue: BomCompareMarkPatch[]; flight: Promise<unknown> | null; saves: Promise<unknown>;
+}
 type MarkPatch = Partial<Pick<BomCompareMark, "ok" | "note">>;
+export interface BomCompareDialogProps {
+  open: boolean; onOpenChange: (open: boolean) => void;
+  /** The board these comparisons belong to. Without one nothing is kept beyond this page. */
+  board?: { id: string; name: string };
+  /** Who is saving, ticking and writing notes. */
+  userName?: string;
+  /** 料號申請 edit rights. Without them the board's comparisons can be opened and exported, nothing more. */
+  canEdit?: boolean;
+  store?: BomCompareStore;
+}
 
 const PAGE = 200;
 const EMPTY_FILTER: BomCompareFilter = { query: "", verdict: "all" };
@@ -32,17 +56,19 @@ const NV_FIELDS: Array<{ key: NvBomField; label: string; hint: string }> = [
   { key: "qty", label: "數量", hint: "用來檢查 NV 自己的數量和位號個數有沒有對上" },
 ];
 const BASIS: Record<NvSource["basis"], string> = {
-  remembered: "照你上次調過的欄位讀", header: "照表頭名稱讀", content: "表頭名稱認不全，位號欄是看內容找到的，請確認", manual: "照你調的欄位讀", none: "",
+  remembered: "照你上次調過的欄位讀", header: "照表頭名稱讀", content: "表頭名稱認不全，位號欄是看內容找到的，請確認", manual: "照你調的欄位讀", saved: "照這一次比對存下來的欄位讀", none: "",
 };
-/** What is being compared stays in memory while the page is open, so closing the window does not throw it away. */
-let lastSession: Session | null = null;
+/** One per board, by the board's id; "" is the window opened without a board. */
+const sessions = new Map<string, Session>();
+const newSession = (boardId: string): Session => ({ own: null, nv: null, filter: EMPTY_FILTER, review: "all", open: "", marks: boardId ? {} : readBomCompareMarks(),
+  runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve() });
 
 const columnLetter = (column: number) => { let name = ""; for (let value = column; value > 0; value = Math.floor((value - 1) / 26)) name = String.fromCharCode(65 + (value - 1) % 26) + name; return name; };
 const count = (value: number) => value.toLocaleString();
 const shown = (refs: string[], limit: number) => refs.length > limit ? `${refs.slice(0, limit).join("、")}…` : refs.join("、");
 
-function FileSlot({ side, name, detail, reading, error, onFiles, children }: {
-  side: Side; name?: string; detail?: string; reading: boolean; error: string; onFiles: (files: File[]) => void; children?: React.ReactNode;
+function FileSlot({ side, name, detail, reading, error, kept, onFiles, children }: {
+  side: Side; name?: string; detail?: string; reading: boolean; error: string; kept: boolean; onFiles: (files: File[]) => void; children?: React.ReactNode;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -56,7 +82,7 @@ function FileSlot({ side, name, detail, reading, error, onFiles, children }: {
       <div className="bc-slot-name"><strong>{title}</strong><span title={name ?? kind}>{reading ? "讀取中…" : name ?? kind}</span></div>
       {detail && !reading && <span className="bc-slot-count">{detail}</span>}
       <Button type="button" variant="outline" size="sm" disabled={reading} onClick={() => input.current?.click()}
-        title={side === "own" ? "選 OrCAD 匯出的 BOM 文字檔；也可以直接把檔案拖進這一格" : "選 NV 給的 BOM Excel；也可以直接把檔案拖進這一格"}>
+        title={`${side === "own" ? "選 OrCAD 匯出的 BOM 文字檔；也可以直接把檔案拖進這一格" : "選 NV 給的 BOM Excel；也可以直接把檔案拖進這一格"}${kept && name ? "。換一份會成為這個板子新的一次比對，以前比過的都留著" : ""}`}>
         {reading ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Upload aria-hidden="true" />}{name ? "換一份" : "選擇檔案"}
       </Button>
       <input ref={input} type="file" className="sr-only" tabIndex={-1} aria-label={`選擇${title}`} accept={side === "own" ? ".bom,.txt,.tsv,.csv" : ".xlsx,.xls,.xlsm,.csv"}
@@ -130,7 +156,7 @@ function RefsCell({ row, opened }: { row: BomCompareRow; opened: boolean }) {
  * A note is typed here and kept by itself: no save button. What is being typed is never replaced from outside.
  * One line in the table; a note longer than the field shows whole when the pointer is on it, and the field widens while it is typed in.
  */
-function NoteInput({ value, label, onCommit }: { value: string; label: string; onCommit: (note: string) => void }) {
+function NoteInput({ value, label, who, readOnly, onCommit }: { value: string; label: string; who: string; readOnly: boolean; onCommit: (note: string) => void }) {
   const [draft, setDraft] = useState(value);
   const [editing, setEditing] = useState(false);
   const [peek, setPeek] = useState(false);
@@ -146,10 +172,10 @@ function NoteInput({ value, label, onCommit }: { value: string; label: string; o
   useEffect(() => flush, []);
   // A note that fits is already all there; only a cut one needs the card.
   const cut = () => Boolean(field.current && field.current.scrollWidth > field.current.clientWidth + 1);
-  return <TooltipPrimitive.Root open={peek && !editing} onOpenChange={next => setPeek(next && cut())}>
+  return <TooltipPrimitive.Root open={peek && !editing} onOpenChange={next => setPeek(next && Boolean(draft) && (cut() || Boolean(who)))}>
     <TooltipPrimitive.Trigger asChild>
-      <input ref={field} className="bc-note" value={draft} maxLength={BOM_COMPARE_NOTE_LIMIT} placeholder="留言" aria-label={label}
-        title={draft ? undefined : "想記下來的話寫這裡，例如「已和 NV 確認，下一版會改」。打完就存，不用按儲存；匯出 Excel 也會帶出去"}
+      <input ref={field} className="bc-note" value={draft} maxLength={BOM_COMPARE_NOTE_LIMIT} placeholder={readOnly ? "沒有留言" : "留言"} aria-label={label} readOnly={readOnly}
+        title={draft ? undefined : readOnly ? "這個帳號只能看；寫留言需要料號申請的編輯權限" : "想記下來的話寫這裡，例如「已和 NV 確認，下一版會改」。打完就存，不用按儲存；匯出 Excel 也會帶出去"}
         onFocus={() => { focused.current = true; setEditing(true); }}
         onChange={event => { const note = event.target.value; setDraft(note); pending.current = note; window.clearTimeout(timer.current); timer.current = window.setTimeout(flush, 600); }}
         onBlur={() => { focused.current = false; setEditing(false); flush(); }}
@@ -157,7 +183,7 @@ function NoteInput({ value, label, onCommit }: { value: string; label: string; o
     </TooltipPrimitive.Trigger>
     <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content side="left" align="center" sideOffset={8} collisionPadding={12} className="bc-refs-card bc-note-card" data-testid="bom-compare-note-card">
-        <strong>留言</strong><p>{draft}</p>
+        <strong>留言</strong><p>{draft}</p>{who && <small>{who}</small>}
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Portal>
   </TooltipPrimitive.Root>;
@@ -167,12 +193,18 @@ function NoteInput({ value, label, onCommit }: { value: string; label: string; o
  * The tick says 「看過了，這一組沒問題」; the note is free text. Neither opens or closes the row they sit in.
  * The tick is the last thing in the row, so the note can widen to its left while it is typed in and never cover it.
  */
-function ReviewCell({ row, mark, onMark }: { row: BomCompareRow; mark?: BomCompareMark; onMark: (patch: MarkPatch) => void }) {
+function ReviewCell({ row, mark, shared, readOnly, onMark }: { row: BomCompareRow; mark?: BomCompareMark; shared: boolean; readOnly: boolean; onMark: (patch: MarkPatch) => void }) {
   const name = shown(row.refs, 3);
-  return <div className="bc-review" onClick={event => event.stopPropagation()}>
-    <NoteInput value={mark?.note ?? ""} label={`${name} 的留言`} onCommit={note => onMark({ note })} />
-    <label className="bc-ok" title={mark?.ok ? "已打勾：看過、沒問題。再按一次取消" : "看過這一組、確定沒問題就打勾。記在這台電腦，同一組內容沒變的話下次再比還在"}>
-      <input type="checkbox" checked={mark?.ok ?? false} aria-label={`${name} 看過沒問題`} onChange={event => onMark({ ok: event.target.checked })} />
+  // On a board the tick and the note are everyone's: say whose this one is.
+  const who = mark?.by ? [mark.by, bomCompareRunTime(mark.at)].join("　") : "";
+  const tick = readOnly ? mark?.ok ? `已打勾：看過、沒問題${who ? `（${who}）` : ""}` : "還沒打勾。這個帳號只能看；打勾需要料號申請的編輯權限"
+    : mark?.ok ? `已打勾：看過、沒問題${who ? `（${who}）` : ""}。再按一次取消`
+    : shared ? "看過這一組、確定沒問題就打勾。跟著這個板子存，換一台電腦、同事打開都看得到；同一組內容沒變的話下次再比還在"
+    : "看過這一組、確定沒問題就打勾。記在這台電腦，同一組內容沒變的話下次再比還在";
+  return <div className="bc-review" data-readonly={readOnly ? "" : undefined} onClick={event => event.stopPropagation()}>
+    <NoteInput value={mark?.note ?? ""} label={`${name} 的留言`} who={who} readOnly={readOnly} onCommit={note => onMark({ note })} />
+    <label className="bc-ok" title={tick}>
+      <input type="checkbox" checked={mark?.ok ?? false} disabled={readOnly} aria-label={`${name} 看過沒問題`} onChange={event => onMark({ ok: event.target.checked })} />
       <span aria-hidden="true"><Check /></span>
     </label>
   </div>;
@@ -202,40 +234,151 @@ function RowDetail({ row }: { row: BomCompareRow }) {
   </div>;
 }
 
-export default function BomCompareDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+export default function BomCompareDialog({ open, onOpenChange, board, userName = "", canEdit = true, store = bomCompareStore }: BomCompareDialogProps) {
   const compact = useIsCompactLayout();
-  const [own, setOwn] = useState<OwnBom | null>(() => lastSession?.own ?? null);
-  const [nv, setNv] = useState<NvSource | null>(() => lastSession?.nv ?? null);
+  const boardId = board?.id ?? "";
+  const [session] = useState<Session>(() => sessions.get(boardId) ?? newSession(boardId));
+  const [own, setOwn] = useState<OwnBom | null>(session.own);
+  const [nv, setNv] = useState<NvSource | null>(session.nv);
   const [reading, setReading] = useState<Record<Side, boolean>>({ own: false, nv: false });
   const [errors, setErrors] = useState<Record<Side, string>>({ own: "", nv: "" });
   const [layoutOpen, setLayoutOpen] = useState(false);
-  const [filter, setFilter] = useState<BomCompareFilter>(() => lastSession?.filter ?? EMPTY_FILTER);
-  const [review, setReview] = useState<BomCompareReviewFilter>(() => lastSession?.review ?? "all");
-  const [marks, setMarks] = useState<BomCompareMarks>(() => lastSession?.marks ?? readBomCompareMarks());
+  const [filter, setFilter] = useState<BomCompareFilter>(session.filter);
+  const [review, setReview] = useState<BomCompareReviewFilter>(session.review);
+  const [marks, setMarks] = useState<BomCompareMarks>(session.marks);
   const [kept, setKept] = useState(true);
-  const [opened, setOpened] = useState(() => lastSession?.open ?? "");
+  const [opened, setOpened] = useState(session.open);
+  // The board's record: being read, there, or out of reach (then the window works as it does without a board).
+  const [record, setRecord] = useState<"loading" | "ready" | "off">(boardId ? "loading" : "off");
+  const [recordError, setRecordError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [runs, setRuns] = useState<BomCompareRun[]>(session.runs);
+  const [runId, setRunId] = useState(session.runId);
+  const [restoring, setRestoring] = useState("");
+  const [openError, setOpenError] = useState<{ text: string; run: BomCompareRun } | null>(null);
+  const [saving, setSaving] = useState<"" | "saving" | "saved" | "failed">("");
+  const [saveError, setSaveError] = useState("");
+  const [saveTry, setSaveTry] = useState(0);
+  const [markError, setMarkError] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const [notesOpen, setNotesOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState("");
   const request = useRef<Record<Side, number>>({ own: 0, nv: 0 });
-  useEffect(() => { lastSession = { own, nv, filter, review, open: opened, marks }; }, [own, nv, filter, review, opened, marks]);
+  const live = useRef(true);
+  const flushTimer = useRef<number>();
+  /** The pair and layout last handed to the board, so one comparison is saved once. */
+  const tried = useRef("");
+  // What is on screen now, for work that finishes later.
+  const now = useRef({ marks, runs, record, own, nv });
+  now.current = { marks, runs, record, own, nv };
+  useEffect(() => { Object.assign(session, { own, nv, filter, review, open: opened, marks, runs, runId }); sessions.set(boardId, session); }, [session, boardId, own, nv, filter, review, opened, marks, runs, runId]);
   useEffect(() => { setLimit(PAGE); }, [filter, review]);
-  useEffect(() => { setKept(writeBomCompareMarks(marks)); }, [marks]);
-  const mark = (row: BomCompareRow, patch: MarkPatch) => setMarks(current => setBomCompareMark(current, bomCompareMarkKey(row), patch));
+  const shared = Boolean(boardId) && record !== "off";
+  const canMark = shared ? canEdit : true;
+  const showMarks = (next: BomCompareMarks) => { now.current.marks = next; setMarks(next); };
+
+  /**
+   * Ticks and notes go to the board a moment after the last one, on the freshest copy, so a colleague's are kept.
+   * Until the board has them this computer holds them too (see mark), so nothing is lost when the page closes first.
+   */
+  async function flushMarks() {
+    window.clearTimeout(flushTimer.current);
+    if (session.flight || !session.queue.length || !boardId || now.current.record !== "ready" || !canEdit) return;
+    const sending = session.queue.splice(0);
+    session.flight = store.saveMarks(boardId, sending).then(saved => {
+      const local = readBomCompareMarks(), had = Object.keys(local).length;
+      for (const entry of sending) if (local[entry.key] && local[entry.key].at <= entry.at) delete local[entry.key];
+      if (Object.keys(local).length !== had) writeBomCompareMarks(local);
+      session.marks = applyBomCompareMarkPatches(saved, session.queue);
+      if (live.current) { showMarks(session.marks); setMarkError(""); }
+      return true;
+    }, failure => {
+      session.queue.unshift(...sending);
+      if (live.current) setMarkError(sayBomCompareStoreFailure(failure, "把打勾和留言存進這個板子"));
+      return false;
+    }).then(done => { session.flight = null; if (done && session.queue.length) void flushMarks(); });
+    await session.flight;
+  }
+  function mark(row: BomCompareRow, patch: MarkPatch) {
+    if (!canMark) return;
+    const key = bomCompareMarkKey(row), at = new Date();
+    const next = setBomCompareMark(now.current.marks, key, patch, at, shared ? userName : "");
+    showMarks(next);
+    const local = readBomCompareMarks(), made = next[key];
+    // A tick taken back on a board is kept here as taken back until the board has it; without a board it is simply gone.
+    if (made) local[key] = { ok: made.ok, note: made.note, at: made.at }; else if (shared) local[key] = { ok: false, note: "", at: at.toISOString() }; else delete local[key];
+    const stored = writeBomCompareMarks(local);
+    if (!shared) { setKept(stored); return; }
+    session.queue.push({ key, patch, at: at.toISOString(), by: userName });
+    window.clearTimeout(flushTimer.current); flushTimer.current = window.setTimeout(() => void flushMarks(), 700);
+  }
+  useEffect(() => {
+    live.current = true;
+    // What was ticked in the last moment still goes to the board after the window is closed.
+    return () => { live.current = false; void flushMarks(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the life of the window
+  }, []);
+
+  /** Opens a comparison the board keeps: its two files are fetched and read again, nothing is chosen by hand. */
+  async function openRun(entry: BomCompareRun) {
+    const token = { own: ++request.current.own, nv: ++request.current.nv };
+    const mine = () => token.own === request.current.own && token.nv === request.current.nv;
+    setRestoring(entry.id); setOpenError(null); setErrors({ own: "", nv: "" }); setReading({ own: false, nv: false }); setExported("");
+    try {
+      const [ownBlob, nvBlob] = await Promise.all([store.getFile(entry.own), store.getFile(entry.nv)]);
+      // The readers tell the kind of file by its name: the files get back the names they were chosen with.
+      const [bom, read] = await Promise.all([readOwnBomFile(new File([ownBlob], entry.own.name)), readNvBomFile(new File([nvBlob], entry.nv.name))]);
+      if (!mine()) return;
+      const layout = entry.layout && read.sheets[entry.layout.sheet] ? entry.layout : null, found = layout ? null : findNvBomTable(read);
+      session.held = { own: { hash: entry.own.hash, stored: entry.own }, nv: { hash: entry.nv.hash, stored: entry.nv } };
+      setOwn(bom);
+      setNv(layout ? { file: read, sheet: layout.sheet, mapping: layout.mapping, basis: "saved" } : { file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
+      setRunId(entry.id); setSaving(""); setLayoutOpen(!layout && (!found || found.basis === "content")); setOpened(""); setLimit(PAGE);
+    } catch (failure) {
+      if (mine()) setOpenError({ text: sayBomCompareStoreFailure(failure, `打開 ${bomCompareRunTime(entry.createdAt)} 那一次比對`), run: entry });
+    } finally { setRestoring(current => current === entry.id ? "" : current); }
+  }
+
+  useEffect(() => {
+    if (!boardId) return;
+    let current = true;
+    setRecord("loading"); setRecordError("");
+    // Ticks of the window that was just closed may still be on their way: they are read back, not raced.
+    Promise.resolve(session.flight).then(() => store.load(boardId)).then(stored => {
+      if (!current) return;
+      setRuns(stored.runs); now.current.runs = stored.runs;
+      showMarks(applyBomCompareMarkPatches(stored.marks, session.queue));
+      now.current.record = "ready"; setRecord("ready");
+      if (session.queue.length) void flushMarks();
+      // Nothing chosen yet: the board's last comparison opens by itself, so nothing has to be uploaded again.
+      if (!now.current.own && !now.current.nv && !request.current.own && !request.current.nv && stored.runs.length) void openRun(stored.runs[stored.runs.length - 1]);
+    }, failure => {
+      if (!current) return;
+      now.current.record = "off"; setRecord("off"); setRecordError(sayBomCompareStoreFailure(failure, "讀這個板子的比對紀錄"));
+      // What this computer holds is what there is to show.
+      showMarks({ ...now.current.marks, ...readBomCompareMarks() });
+    });
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the board again only for another board or 「再讀一次」
+  }, [boardId, store, attempt]);
 
   async function take(side: Side, file: File) {
     const token = ++request.current[side];
-    setReading(current => ({ ...current, [side]: true })); setErrors(current => ({ ...current, [side]: "" })); setExported("");
+    setReading(current => ({ ...current, [side]: true })); setErrors(current => ({ ...current, [side]: "" })); setExported(""); setOpenError(null);
     try {
-      if (side === "own") { const bom = await readOwnBomFile(file); if (token === request.current.own) { setOwn(bom); setOpened(""); } }
-      else {
+      if (side === "own") {
+        const [bom, hash] = await Promise.all([readOwnBomFile(file), bomCompareFileHash(file)]);
+        if (token !== request.current.own) return;
+        session.held.own = { hash, file }; tried.current = ""; setOwn(bom); setOpened(""); setRunId(""); setSaving("");
+      } else {
         if (await looksLikeOwnBom(file)) throw new Error(`「${file.name}」是 OrCAD 匯出的 BOM。我的 BOM 請放左邊那一格；這一格放 NV 給的 Excel。`);
-        const read = await readNvBomFile(file), found = findNvBomTable(read);
+        const [read, hash] = await Promise.all([readNvBomFile(file), bomCompareFileHash(file)]), found = findNvBomTable(read);
         if (token !== request.current.nv) return;
+        session.held.nv = { hash, file }; tried.current = "";
         setNv({ file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
         // A table the reader is not sure of opens its columns at once, so nothing is compared on a guess unseen.
-        setLayoutOpen(!found || found.basis === "content"); setOpened("");
+        setLayoutOpen(!found || found.basis === "content"); setOpened(""); setRunId(""); setSaving("");
       }
     } catch (failure) {
       if (token === request.current[side]) setErrors(current => ({ ...current, [side]: failure instanceof Error ? failure.message : "這份檔案讀不出來，請確認檔案沒有損壞後再選一次。" }));
@@ -275,6 +418,58 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     ...BOM_COMPARE_VERDICTS.map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
   const verdictName = (key: BomCompareFilter["verdict"]) => verdictOptions.find(option => option.key === key)!.label;
 
+  const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
+  const shownRun = runs.find(entry => entry.id === runId);
+
+  // A comparison on screen is saved with the board by itself: the two files (only the ones the board does not hold
+  // yet), how the NV table was read, and who compared when. The same two files are one comparison, however often chosen.
+  const savable = record === "ready" && canEdit && Boolean(result) && !layoutOpen && !reading.own && !reading.nv && !restoring;
+  useEffect(() => {
+    const ownHeld = session.held.own, nvHeld = session.held.nv;
+    if (!savable || !result || !nv || !ownHeld || !nvHeld) return;
+    const layout = { sheet: nv.sheet, mapping: nv.mapping };
+    const counts = { toLook: result.rows.length - result.counts.same.rows, same: result.counts.same.rows, ownRefs: result.refs.own, nvRefs: result.refs.nv };
+    const signature = [ownHeld.hash, nvHeld.hash, JSON.stringify(layout), JSON.stringify(counts)].join("|");
+    if (tried.current === signature) return;
+    tried.current = signature;
+    const twin = findBomCompareRun(runs, ownHeld.hash, nvHeld.hash);
+    if (twin && sameBomCompareLayout(twin.layout, layout) && sameBomCompareCounts(twin.counts, counts)) { setRunId(twin.id); setSaving("saved"); return; }
+    setSaving("saving"); setSaveError("");
+    // One save after another, also across a window closed and opened again, so two never write the list at once.
+    session.saves = session.saves.then(async () => {
+      try {
+        const put = async (side: Side, held: Held) => held.stored ?? findBomCompareFile(session.runs, side, held.hash) ?? await store.putFile(boardId, side, held.file!, held.hash);
+        ownHeld.stored = await put("own", ownHeld);
+        nvHeld.stored = await put("nv", nvHeld);
+        const done = await store.saveRun(boardId, latest => {
+          const same = findBomCompareRun(latest, ownHeld.hash, nvHeld.hash);
+          return same ? { ...same, layout, counts } : { id: bomCompareStamp(), createdAt: new Date().toISOString(), by: userName, own: ownHeld.stored!, nv: nvHeld.stored!, layout, counts };
+        });
+        session.runs = done.runs;
+        if (!live.current) return;
+        setRuns(done.runs);
+        if (tried.current === signature) { setRunId(done.run.id); setSaving("saved"); }
+      } catch (failure) {
+        if (live.current && tried.current === signature) { setSaving("failed"); setSaveError(sayBomCompareStoreFailure(failure, "把這次比對存進這個板子")); }
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs and the session are read when the save starts
+  }, [savable, result, nv, saveTry]);
+
+  // Ticks and notes made on this computer before the board kept them (or while it could not be reached) move to the
+  // board the first time their group is on screen there; newer ones on the board are left alone.
+  useEffect(() => {
+    if (record !== "ready" || !canEdit || !result) return;
+    const local = readBomCompareMarks();
+    const moving = [...new Set(result.rows.map(bomCompareMarkKey))].filter(key => local[key] && local[key].at > (now.current.marks[key]?.at ?? "") && !session.queue.some(entry => entry.key === key));
+    if (!moving.length) return;
+    const patches = moving.map(key => ({ key, patch: { ok: local[key].ok, note: local[key].note }, at: local[key].at, by: userName }));
+    session.queue.push(...patches);
+    showMarks(applyBomCompareMarkPatches(now.current.marks, patches));
+    void flushMarks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per result on a board that can be written
+  }, [record, canEdit, result]);
+
   function closeLayout() {
     if (nv && sheet && nv.basis === "manual" && nv.mapping.refs) rememberNvBomLayout(sheet, nv.mapping);
     setLayoutOpen(false);
@@ -283,8 +478,9 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     if (!result || !own || !nv || !sheet || exporting) return;
     setExporting(true); setExported("");
     try {
-      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns }, marks);
-      setExported("Excel 已下載：全部結果（含你的打勾與留言）、逐位號、NV 沒有位號的項目與讀檔資訊各一張工作表。");
+      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
+        boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined }, marks);
+      setExported("Excel 已下載：全部結果（含打勾與留言）、逐位號、NV 沒有位號的項目與讀檔資訊各一張工作表。");
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
@@ -323,7 +519,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
             <span className="bc-card-line"><b>NV</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-summary">{row.summary}</span>
           </button>
-          <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} onMark={patch => mark(row, patch)} /></div>
+          <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></div>
           {opened === row.id && <RowDetail row={row} />}
         </article>)}
         {!rows.length && <p className="bc-empty">目前篩選條件沒有符合的比對結果</p>}
@@ -332,7 +528,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     : <div className="bc-table-wrap">
         <table className="bc-table">
           <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">我的料號</th><th scope="col">我的品名</th><th scope="col">NV 料號</th><th scope="col">NV 描述</th>
-            <th scope="col" title="想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。都記在這台電腦，匯出 Excel 也會帶出去">留言／看過沒問題</th></tr></thead>
+            <th scope="col" title={`想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。${shared ? "都跟著這個板子存，換一台電腦、同事打開都看得到" : "都記在這台電腦"}，匯出 Excel 也會帶出去`}>留言／看過沒問題</th></tr></thead>
           <tbody>
             {visible.map(row => [
               <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined} onClick={() => toggle(row.id)}>
@@ -345,7 +541,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
                 <td title={row.nv ? [row.nv.description, bomCompareSourceList(row.nv.sources, 20)].filter(Boolean).join("｜") : undefined}>{row.nv ? row.nv.description || "（沒寫）" : "—"}</td>
-                <td className="bc-review-cell" onClick={event => event.stopPropagation()}><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} onMark={patch => mark(row, patch)} /></td>
+                <td className="bc-review-cell" onClick={event => event.stopPropagation()}><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></td>
               </tr>,
               opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={9}><RowDetail row={row} /></td></tr>,
             ])}
@@ -359,6 +555,37 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     title="把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊">
     {exporting ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? "產生中…" : "匯出 Excel"}</Button>;
 
+  type Status = { tone: "busy" | "ok" | "warn" | "info"; text: string; action?: { label: string; hint: string; run: () => void } };
+  const status: Status | null = !board ? null
+    : record === "loading" ? result ? { tone: "busy", text: "讀取這個板子的比對紀錄…" } : null
+    : record === "off" ? { tone: "warn", text: `${recordError}現在先照這台電腦的方式比，結果不會存進板子。`, action: { label: "再讀一次", hint: "再向系統讀一次這個板子的比對紀錄", run: () => setAttempt(value => value + 1) } }
+    : restoring ? result ? { tone: "busy", text: "打開存在這個板子的那一次比對…" } : null
+    : openError ? { tone: "warn", text: openError.text, action: { label: "再開一次", hint: "再向系統拿一次那一次比對的兩份檔案", run: () => void openRun(openError.run) } }
+    : saving === "saving" ? { tone: "busy", text: "把這次比對存進這個板子…" }
+    : saving === "failed" ? { tone: "warn", text: `${saveError}結果還在畫面上，也可以先匯出 Excel。`, action: { label: "再存一次", hint: "再把這次比對存進這個板子一次", run: () => { tried.current = ""; setSaveTry(value => value + 1); } } }
+    : markError ? { tone: "warn", text: `${markError}這台電腦先幫你記著，不會不見。`, action: { label: "再存一次", hint: "再把打勾和留言存進這個板子一次", run: () => void flushMarks() } }
+    : !canEdit ? { tone: "info", text: result && !shownRun ? "這個帳號只能看：這次比對不會存進板子，打勾和留言也不能改。要存需要料號申請的編輯權限。" : "這個帳號只能看：可以打開以前的比對、匯出 Excel；要存新的比對、打勾或留言，需要料號申請的編輯權限。" }
+    : shownRun ? { tone: "ok", text: "已存在這個板子" }
+    : !runs.length && !result ? { tone: "info", text: "這個板子還沒比過。放進兩份檔案，比完會自動存起來，下次打開就在。" }
+    : null;
+  const boardBar = board && <div className="bc-board" data-testid="bom-compare-board">
+    <strong className="bc-board-name" title={`${board.name}：比對紀錄、打勾和留言都跟著這個板子，每個板子各自一份`}>{board.name}</strong>
+    <label className="bc-runs"><span>比對紀錄</span>
+      <select value={shownRun ? runId : ""} disabled={record !== "ready" || !runs.length || Boolean(restoring)} data-testid="bom-compare-runs"
+        title="這個板子比過的每一次都在這裡，最新的在最上面。選一次就打開當時的兩份檔案和結果，不用重新上傳"
+        onChange={event => { const entry = runs.find(candidate => candidate.id === event.target.value); if (entry) void openRun(entry); }}>
+        {!shownRun && <option value="">{record === "loading" ? "讀取中…" : !runs.length ? "還沒有紀錄" : result ? "這一次（還沒存）" : "選一次來看"}</option>}
+        {[...runs].reverse().map(entry => <option key={entry.id} value={entry.id}>{bomCompareRunLabel(entry, runNumber(entry.id))}</option>)}
+      </select>
+    </label>
+    {status && <p className="bc-board-status" data-tone={status.tone} role="status" title={status.tone === "ok" ? "這次比對的兩份檔案和結果都在這個板子裡，下次打開就在，不用再上傳" : undefined}>
+      {status.tone === "busy" && <Loader2 className="motion-safe:animate-spin" aria-hidden="true" />}{status.tone === "ok" && <Check aria-hidden="true" />}{status.tone === "warn" && <TriangleAlert aria-hidden="true" />}
+      <span>{status.text}</span>
+      {status.action && <button type="button" className="bc-link" title={status.action.hint} onClick={status.action.run}>{status.action.label}</button>}
+    </p>}
+  </div>;
+  const fetching = !result && (Boolean(restoring) || record === "loading" && !own && !nv);
+
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent hideCloseButton className="bom-compare-dialog" data-testid="bom-compare" data-ready={own && nv ? "" : undefined}
       onEscapeKeyDown={event => {
@@ -368,15 +595,16 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
       }}
       onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void accept([...event.dataTransfer.files]); }}>
       <header className="bc-head">
-        {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title="關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
+        {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE</DialogTitle>
-          <DialogDescription>把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。</DialogDescription></div>
-        {!compact && <Button type="button" variant="ghost" size="icon" className="bc-close" aria-label="關閉 BOM COMPARE" title="關閉（Esc）；比對結果會留到你離開這一頁" onClick={() => onOpenChange(false)}><X /></Button>}
+          <DialogDescription>{board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+        {!compact && <Button type="button" variant="ghost" size="icon" className="bc-close" aria-label="關閉 BOM COMPARE" title={board ? "關閉（Esc）；這個板子的比對紀錄都留著" : "關閉（Esc）；比對結果會留到你離開這一頁"} onClick={() => onOpenChange(false)}><X /></Button>}
       </header>
       <div className="bc-body">
+        {boardBar}
         <div className="bc-slots">
-          <FileSlot side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} onFiles={files => void accept(files, "own")} />
-          <FileSlot side="nv" name={nv?.file.name} detail={result ? `${count(result.refs.nv)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} onFiles={files => void accept(files, "nv")}>
+          <FileSlot side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
+          <FileSlot side="nv" name={nv?.file.name} detail={result ? `${count(result.refs.nv)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")}>
             {nv && sheet && !layoutOpen && <p className="bc-read">
               <span>{nv.mapping.refs ? <>讀「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "還不知道位號在哪一欄"}</span>
               <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整欄位</button>
@@ -385,7 +613,8 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
           </FileSlot>
         </div>
         {!result && <p className="bc-wait" role="status">
-          {reading.own || reading.nv ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />讀取檔案…</>
+          {fetching ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />{restoring ? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"}</>
+            : reading.own || reading.nv ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />讀取檔案…</>
             : !own && !nv ? compact ? "選好上面兩份檔案，就會自動比對。" : "把兩份檔案放進上面兩格（也可以兩份一起拖進這個視窗），放好就會自動比對。"
             : !own ? "還差我的 BOM：放 OrCAD 匯出的 .BOM 文字檔。" : !nv ? "還差 NV 的 BOM：放 NV 給的 Excel。" : "NV 的 BOM 還讀不出位號，請先在上面調整欄位。"}
         </p>}
@@ -403,7 +632,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
             {result.unplaced.length > 0 && <li>NV 有 {count(result.unplaced.length)} 筆沒有位號（螺絲、標籤、空板這類），不能用位號比，沒有列在結果裡：{result.unplaced.slice(0, 6).map(item => item.description || item.partNumber).join("、")}{result.unplaced.length > 6 ? "…" : ""}。匯出的 Excel 有完整清單。</li>}
           </ul>}
           {exported && <p className="bc-flash" role="status">{exported}</p>}
-          {!kept && Object.keys(marks).length > 0 && <p className="bc-flash" data-tone="warn" role="status">這個瀏覽器現在不讓網站存資料，打勾和留言只留到你離開這一頁。要留下來請按「匯出 Excel」。</p>}
+          {!shared && !kept && Object.keys(marks).length > 0 && <p className="bc-flash" data-tone="warn" role="status">這個瀏覽器現在不讓網站存資料，打勾和留言只留到你離開這一頁。要留下來請按「匯出 Excel」。</p>}
           {filterBar}
           <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>
         </section>}

@@ -18,6 +18,21 @@
 .bc-link svg { width: 14px; height: 14px; }
 .bc-error { margin: 0; padding: 8px 10px; border-radius: 6px; background: hsl(var(--destructive) / .12); color: hsl(var(--destructive)); font-size: 13px; line-height: 1.55; }
 
+/* The board these comparisons are kept with: its name, every comparison made for it, and what is happening to them. */
+.bc-board { display: flex; align-items: center; flex: none; flex-wrap: wrap; gap: 6px 14px; min-width: 0; padding: 6px 12px; border: 1px solid hsl(var(--primary) / .4); border-radius: 12px; background: hsl(var(--card)); }
+.bc-board-name { flex: 0 1 auto; min-width: 0; max-width: 32ch; overflow: hidden; font-size: 14px; font-weight: 800; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.bc-runs { display: flex; align-items: center; flex: 0 1 620px; gap: 8px; min-width: 0; color: hsl(var(--muted-foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.bc-runs select { flex: 1 1 auto; width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid hsl(var(--primary) / .45); border-radius: 8px; background: hsl(var(--secondary)); color: hsl(var(--foreground)); font-size: 13px; font-weight: 400; text-overflow: ellipsis; cursor: pointer; }
+.bc-runs select:hover:not(:disabled) { border-color: hsl(var(--primary) / .75); }
+.bc-runs select:focus-visible { border-color: hsl(var(--primary) / .7); outline: 2px solid hsl(var(--ring) / .35); outline-offset: 0; }
+.bc-runs select:disabled { border-color: hsl(var(--foreground) / .16); color: hsl(var(--muted-foreground)); cursor: default; opacity: 1; }
+.bc-board-status { display: flex; align-items: center; flex: 1 1 280px; gap: 6px; min-width: 0; margin: 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.5; }
+.bc-board-status > svg { flex: none; width: 15px; height: 15px; }
+.bc-board-status > span { min-width: 0; }
+.bc-board-status[data-tone="ok"] > svg { color: hsl(var(--bc-same)); }
+.bc-board-status[data-tone="warn"] { color: hsl(var(--foreground)); }
+.bc-board-status[data-tone="warn"] > svg { color: hsl(var(--bc-mpn)); }
+
 /* The two files. */
 .bc-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px; flex: none; }
 .bc-slot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 10px 12px; border: 1px dashed hsl(var(--primary) / .55); border-radius: 12px; background: hsl(var(--primary) / .05); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
@@ -163,6 +178,13 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
    never clicked, so it never gets in the way of the tick or the note under it. */
 .bc-note-card.bc-note-card { z-index: 60; min-width: 0; max-width: min(420px, calc(100vw - 24px)); pointer-events: none !important; }
 .bc-note-card p { white-space: pre-wrap; }
+.bc-note-card small { display: block; margin-top: 4px; color: hsl(var(--muted-foreground)); font-size: 12px; }
+/* An account that may only look: the tick and the note are there to read, not to press. */
+.bc-review[data-readonly] .bc-ok, .bc-review[data-readonly] .bc-ok input { cursor: default; }
+.bc-review[data-readonly] .bc-ok:hover span { border-color: hsl(var(--foreground) / .5); background: none; }
+.bc-review[data-readonly] .bc-ok input:checked + span, .bc-review[data-readonly] .bc-ok:hover input:checked + span { border-color: hsl(var(--bc-same)); background: hsl(var(--bc-same)); }
+.bc-review[data-readonly] .bc-note { border-style: dashed; cursor: default; }
+.bc-review[data-readonly] .bc-note:hover { border-color: hsl(var(--foreground) / .16); }
 .bc-more { display: block; width: calc(100% - 16px); min-height: 36px; margin: 8px; border: 1px solid hsl(var(--primary) / .4); border-radius: 8px; background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-size: 13px; font-weight: 700; cursor: pointer; }
 
 /* One group opened: every reference, what differs, and both sides complete. */
@@ -232,6 +254,14 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
   .bc-back { align-self: flex-start; }
   .bc-head p { font-size: 12px; }
   .bc-body { gap: 8px; padding: 8px 10px 0; overflow-y: auto; }
+  /* The board's name and 「已存」 share the first line, the list of comparisons has the second; a problem gets a line of its own. */
+  .bc-board { gap: 6px 10px; padding: 8px 10px; }
+  .bc-board-name { order: 1; flex: 1 1 0; max-width: none; }
+  .bc-board-status { order: 2; flex: 1 1 100%; align-items: flex-start; }
+  .bc-board-status > svg { margin-top: 3px; }
+  .bc-board-status[data-tone="ok"], .bc-board-status[data-tone="busy"] { flex: 0 1 auto; white-space: nowrap; }
+  .bc-runs { order: 3; flex: 1 1 100%; }
+  .bc-runs select { height: 44px; font-size: 16px; }
   .bc-slots { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .bc-slot { padding: 8px 10px; }
   /* An empty slot is one big button; a filled one shrinks to a line so the result is on the first screen. */

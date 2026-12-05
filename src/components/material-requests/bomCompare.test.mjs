@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
-import { bomCompareExportRows } from "./bomCompareExport.ts";
+import { bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
 
@@ -199,4 +199,30 @@ test("a mount method that differs is a spec difference; NV not-fitted parts are 
   const result = compareBoms(own, nv);
   assert.deepEqual(result.rows.map(row => [row.verdict, row.refs.join()]), [["spec", "J2"]]);
   assert.deepEqual(result.rows[0].differences, [{ label: "安裝方式", own: "SMD", nv: "DIP" }]);
+});
+
+test("the export file name carries the board name in a form Windows accepts", () => {
+  const day = "2026-12-05";
+  assert.equal(bomCompareExportName(undefined, day), "BOM_COMPARE_2026-12-05.xlsx");
+  assert.equal(bomCompareExportName("", day), "BOM_COMPARE_2026-12-05.xlsx");
+  assert.equal(bomCompareExportName("板子一", day), "BOM_COMPARE_板子一_2026-12-05.xlsx");
+  assert.equal(bomCompareExportName('a\\b/c:d*e?f"g<h>i|j', day), "BOM_COMPARE_a b c d e f g h i j_2026-12-05.xlsx");
+  assert.equal(bomCompareExportName("demo\tboard\u0001x\n", day), "BOM_COMPARE_demo board x_2026-12-05.xlsx");
+  assert.equal(bomCompareExportName("  demo    board  ", day), "BOM_COMPARE_demo board_2026-12-05.xlsx");
+  for (const name of ["demo_board.BOM", "demo_board.xlsx", "demo_board.XLS", "demo_board.csv", "demo_board.txt", "demo_board.xlsm", "demo_board.tsv"]) {
+    assert.equal(bomCompareExportName(name, day), "BOM_COMPARE_demo_board_2026-12-05.xlsx", name);
+  }
+  assert.equal(bomCompareExportName("A".repeat(100), day), `BOM_COMPARE_${"A".repeat(60)}_2026-12-05.xlsx`);
+  assert.equal(bomCompareExportName("demo board. . .", day), "BOM_COMPARE_demo board_2026-12-05.xlsx", "no trailing dots or spaces");
+  assert.equal(bomCompareExportName("***", day), "BOM_COMPARE_2026-12-05.xlsx");
+  for (const name of [undefined, "板子二", "x".repeat(300), "demo.BOM", "::"]) assert.ok(bomCompareExportName(name, day).endsWith(".xlsx"));
+});
+
+test("the export origin rows: board and comparison first when there are any, then the four file rows", () => {
+  const source = { ownName: "demo_board.BOM", nvName: "nv_demo_plm.xlsx", nvSheet: "BOM", nvHeaderRow: 4, nvColumns: [] };
+  const files = [["我的 BOM", "demo_board.BOM"], ["NV 的 BOM", "nv_demo_plm.xlsx"], ["NV 工作表", "BOM"], ["NV 表頭列", 4]];
+  assert.deepEqual(bomCompareExportOrigin(source), files);
+  assert.equal(bomCompareExportOrigin(source)[0][0], "我的 BOM");
+  const record = "第 3 次，2026-12-05 14:20，Operator 7 上傳";
+  assert.deepEqual(bomCompareExportOrigin({ ...source, boardName: "板子一", runRecord: record }), [["板子", "板子一"], ["比對紀錄", record], ...files]);
 });

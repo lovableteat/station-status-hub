@@ -2,7 +2,22 @@ import { BOM_COMPARE_VERDICTS, bomCompareVerdictLabel, type BomCompareResult, ty
 import { bomCompareMarkOf, countBomCompareReview, type BomCompareMarks } from "./bomCompareReview.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 
-export interface BomCompareExportSource { ownName: string; nvName: string; nvSheet: string; nvHeaderRow: number; nvColumns: Array<[label: string, heading: string]> }
+export interface BomCompareExportSource {
+  ownName: string; nvName: string; nvSheet: string; nvHeaderRow: number; nvColumns: Array<[label: string, heading: string]>;
+  /** The board this comparison is kept with, and which of its comparisons it is. */
+  boardName?: string; runRecord?: string;
+}
+
+/** The board's name as part of a file name: what Windows does not take in one is left out, and a board named after its BOM file loses that file's ending. */
+export const bomCompareExportName = (boardName: string | undefined, day: string) =>
+  ["BOM_COMPARE", [...(boardName ?? "")].map(letter => letter < " " || '\\/:*?"<>|'.includes(letter) ? " " : letter).join("").replace(/\s+/g, " ").trim()
+    .replace(/\.(xlsx|xlsm|xls|csv|tsv|bom|txt)$/i, "").slice(0, 60).trim().replace(/[. ]+$/, ""), day].filter(Boolean).join("_") + ".xlsx";
+
+/** The first lines of 讀檔資訊: which board, which comparison, which two files. */
+export const bomCompareExportOrigin = (source: BomCompareExportSource): Array<[string, string | number]> => [
+  ...(source.boardName ? [["板子", source.boardName] as [string, string]] : []), ...(source.runRecord ? [["比對紀錄", source.runRecord] as [string, string]] : []),
+  ["我的 BOM", source.ownName], ["NV 的 BOM", source.nvName], ["NV 工作表", source.nvSheet], ["NV 表頭列", source.nvHeaderRow],
+];
 
 const sources = (list: NvBomSource[]) => list.filter(source => source.mpn || source.manufacturer)
   .map(source => `${[source.manufacturer, source.mpn].filter(Boolean).join(" ")}${source.alternate ? "（替代料）" : ""}`).join("\n");
@@ -54,7 +69,7 @@ export async function exportBomComparison(result: BomCompareResult, source: BomC
   const info = book.addWorksheet("讀檔資訊");
   const review = countBomCompareReview(result.rows, marks), toLook = result.rows.length - result.counts.same.rows;
   info.addRows([
-    ["我的 BOM", source.ownName], ["NV 的 BOM", source.nvName], ["NV 工作表", source.nvSheet], ["NV 表頭列", source.nvHeaderRow],
+    ...bomCompareExportOrigin(source),
     ...source.nvColumns.map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),
     ["我的位號數", result.refs.own], ["NV 的位號數", result.refs.nv], ["兩邊都有的位號", result.refs.both],
     ...BOM_COMPARE_VERDICTS.map(entry => [entry.label, `${result.counts[entry.key].rows} 組，${result.counts[entry.key].refs} 個位號`]),
@@ -68,6 +83,6 @@ export async function exportBomComparison(result: BomCompareResult, source: BomC
   const buffer = await book.xlsx.writeBuffer();
   const url = URL.createObjectURL(new Blob([buffer as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `BOM_COMPARE_${new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" })}.xlsx`; anchor.click();
+  anchor.href = url; anchor.download = bomCompareExportName(source.boardName, new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" })); anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

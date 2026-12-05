@@ -6,6 +6,8 @@ const read = async (name) => (await readFile(new URL(`../src/components/material
 const page = await read("MaterialRequestPage.tsx");
 const dialog = await read("BomCompareDialog.tsx");
 const engine = [await read("bomCompare.ts"), await read("bomCompareSources.ts"), await read("bomCompareSpec.ts"), await read("bomCompareExport.ts"), await read("bomCompareReview.ts")].join("\n");
+const board = await read("bomCompareBoard.ts");
+const storage = await read("bomCompareStorage.ts");
 
 const between = (source, from, to) => {
   const start = source.indexOf(from);
@@ -38,7 +40,64 @@ test("the phone drawer opens BOM COMPARE too", () => {
 test("the dialog is loaded only when asked for", () => {
   assert.match(page, /const BomCompareDialog = recoverableLazy\(\(\) => import\("\.\/BomCompareDialog"\)\);/);
   assert.doesNotMatch(page, /import [^;]*from "\.\/BomCompareDialog"/, "no eager import");
-  assert.match(page, /<BomCompareDialog open onOpenChange=/);
+  assert.match(page, /\{bomCompareOpen && <Suspense[^\n]*\n\s*\{\/\*[^\n]*\*\/\}\n\s*<BomCompareDialog key=/, "mounted only while it is open");
+});
+
+// 2026-12-05: 「不要每次都讓我一直上傳，每個板子都要有自己的這個功能，像是 PDF 比對一樣我可以一直不斷地上傳比對，並且可以讓我匯出」.
+test("every board has its own BOM COMPARE, under the same key the PDF 比對 uses", () => {
+  const key = "activeVersionInfo?.series.id || activeWorkspace.id";
+  const mount = between(page, "<BomCompareDialog key=", "/>");
+  assert.ok(mount.startsWith(`<BomCompareDialog key={${key}} open board={{ id: ${key}, name: activeSeriesName }}`), "one window per board, every version of a board shares it");
+  assert.match(page, new RegExp(`<CircuitChangesWorkspace[\\s\\S]{0,260}?context=\\{\\{ seriesId: ${key.replace(/[?.|]/g, "\\$&")},`), "the PDF 比對 is kept under the same key");
+  assert.match(mount, /userName=\{user\?\.displayName \|\| user\?\.username \|\| ""\} canEdit=\{canEditModuleAccess\}/, "who saves, and whether this account may");
+  assert.match(dialog, /const sessions = new Map<string, Session>\(\);/);
+  assert.match(dialog, /const \[session\] = useState<Session>\(\(\) => sessions\.get\(boardId\) \?\? newSession\(boardId\)\);/, "closing the window throws nothing away, and one board never shows another's files");
+  assert.doesNotMatch(dialog, /lastSession/, "no window-wide memory left that could carry one board's files into another");
+});
+
+test("opening the window shows the board's last comparison without uploading anything", () => {
+  const load = between(dialog, "    setRecord(\"loading\"); setRecordError(\"\");", "  async function take(");
+  assert.match(load, /store\.load\(boardId\)/);
+  assert.match(load, /if \(!now\.current\.own && !now\.current\.nv && !request\.current\.own && !request\.current\.nv && stored\.runs\.length\) void openRun\(stored\.runs\[stored\.runs\.length - 1\]\);/, "the newest, and only when nothing was chosen by hand meanwhile");
+  assert.match(load, /setRecord\("off"\); setRecordError\(sayBomCompareStoreFailure\(failure, "讀這個板子的比對紀錄"\)\);/, "a board that cannot be read says so and the window still compares");
+  const open = between(dialog, "  async function openRun(", "  useEffect(() => {\n    if (!boardId) return;");
+  assert.match(open, /Promise\.all\(\[store\.getFile\(entry\.own\), store\.getFile\(entry\.nv\)\]\)/);
+  assert.match(open, /readOwnBomFile\(new File\(\[ownBlob\], entry\.own\.name\)\), readNvBomFile\(new File\(\[nvBlob\], entry\.nv\.name\)\)/, "read again under the names they were chosen with");
+  assert.match(open, /basis: "saved"/, "the NV table is read the way that comparison read it");
+  assert.match(open, /if \(!mine\(\)\) return;/, "a file chosen by hand meanwhile wins");
+  assert.match(open, /setOpenError\(\{ text: sayBomCompareStoreFailure\(failure, /);
+  assert.match(dialog, /const fetching = !result && \(Boolean\(restoring\) \|\| record === "loading" && !own && !nv\);/);
+  assert.match(dialog, /\{fetching \? <><Loader2[^\n]*\{restoring \? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"\}<\/>/, "the wait says what is being fetched instead of asking for files");
+});
+
+test("a comparison on screen is saved with the board by itself, once, and only the files the board does not hold yet", () => {
+  assert.match(dialog, /const savable = record === "ready" && canEdit && Boolean\(result\) && !layoutOpen && !reading\.own && !reading\.nv && !restoring;/, "not while the columns are being adjusted, and never for an account that may only look");
+  const save = between(dialog, "  const savable = ", "  // Ticks and notes made on this computer before");
+  assert.match(save, /if \(tried\.current === signature\) return;\n    tried\.current = signature;/, "one comparison is handed to the board once");
+  assert.match(save, /const twin = findBomCompareRun\(runs, ownHeld\.hash, nvHeld\.hash\);\n    if \(twin && sameBomCompareLayout\(twin\.layout, layout\) && sameBomCompareCounts\(twin\.counts, counts\)\) \{ setRunId\(twin\.id\); setSaving\("saved"\); return; \}/, "the same two files are the same comparison: nothing is written");
+  assert.match(save, /held\.stored \?\? findBomCompareFile\(session\.runs, side, held\.hash\) \?\? await store\.putFile\(boardId, side, held\.file!, held\.hash\)/, "a file the board already holds is not uploaded again");
+  assert.match(save, /const same = findBomCompareRun\(latest, ownHeld\.hash, nvHeld\.hash\);\n          return same \? \{ \.\.\.same, layout, counts \} : \{ id: bomCompareStamp\(\), createdAt: new Date\(\)\.toISOString\(\), by: userName, /, "decided on the list as it is stored now, with who compared and when");
+  assert.match(save, /session\.saves = session\.saves\.then\(async \(\) => \{/, "one save after another, also across a window closed and opened again");
+  assert.match(save, /setSaving\("failed"\); setSaveError\(sayBomCompareStoreFailure\(failure, "把這次比對存進這個板子"\)\);/);
+  const take = between(dialog, "  async function take(", "  /** A file dropped on a slot goes there");
+  assert.equal(take.split("bomCompareFileHash(file)").length - 1, 2, "both files are known by what they hold, not by their name");
+  assert.equal(take.split('tried.current = "";').length - 1, 2, "choosing a file again looks the comparison up again");
+});
+
+test("the board's row: its name, every comparison newest first, and what is happening with a way to try again", () => {
+  const bar = between(dialog, "  const boardBar = ", "  const fetching = ");
+  assert.match(bar, /<strong className="bc-board-name" title=\{`[^`]+`\}>\{board\.name\}<\/strong>/);
+  assert.match(bar, /<label className="bc-runs"><span>比對紀錄<\/span>\n\s*<select value=\{shownRun \? runId : ""\}[^\n]*data-testid="bom-compare-runs"\n\s*title="[^"]{20,}"/, "a labelled list with a hint of what choosing does");
+  assert.match(bar, /onChange=\{event => \{ const entry = runs\.find\(candidate => candidate\.id === event\.target\.value\); if \(entry\) void openRun\(entry\); \}\}/);
+  assert.match(bar, /\{\[\.\.\.runs\]\.reverse\(\)\.map\(entry => <option key=\{entry\.id\} value=\{entry\.id\}>\{bomCompareRunLabel\(entry, runNumber\(entry\.id\)\)\}<\/option>\)\}/, "newest on top, numbered in the order they were made");
+  assert.match(bar, /<p className="bc-board-status" data-tone=\{status\.tone\} role="status"/);
+  assert.match(bar, /\{status\.action && <button type="button" className="bc-link" title=\{status\.action\.hint\} onClick=\{status\.action\.run\}>\{status\.action\.label\}<\/button>\}/);
+  const status = between(dialog, "  const status: Status | null = ", "  const boardBar = ");
+  for (const label of ["再讀一次", "再開一次", "再存一次"]) assert.ok(status.includes(`label: "${label}"`), `${label}: every failure can be tried again`);
+  assert.match(status, /saving === "failed" \? \{ tone: "warn", text: `\$\{saveError\}結果還在畫面上，也可以先匯出 Excel。`/, "a save that failed never takes the result away");
+  assert.match(status, /!canEdit \? \{ tone: "info", text: result && !shownRun \? "這個帳號只能看：這次比對不會存進板子/, "an account that may only look is told what it can and cannot do");
+  assert.ok(dialog.indexOf("{boardBar}") < dialog.indexOf('<div className="bc-slots">'), "above the two files it explains");
+  assert.match(dialog, /boardName: board\?\.name, runRecord: shownRun \? bomCompareRunRecord\(shownRun, runNumber\(shownRun\.id\)\) : undefined \}, marks\)/, "the Excel says which board and which comparison it is");
 });
 
 test("the result list keeps the filter contract: chips, 全部清除, verdict tabs and the empty text in both views", () => {
@@ -77,15 +136,17 @@ test("the pointer on a reference cell lists every reference of the group", async
 // 2026-12-05: 「最後面新增一欄看過後讓我打勾代表這些沒問題，並且讓我能可以留言的功能」.
 test("the last column: a note and a tick for 看過沒問題, on every group, in the table and on the phone cards", async () => {
   const head = between(dialog, "<table className=\"bc-table\">", "</tr></thead>");
-  assert.match(head, /<th scope="col" title="[^"]{20,}">留言／看過沒問題<\/th>$/, "the last header, with a hint of what it is for");
+  assert.match(head, /<th scope="col" title=\{`[^`]{20,}`\}>留言／看過沒問題<\/th>$/, "the last header, with a hint of what it is for");
   const cell = between(dialog, "function ReviewCell(", "function RowDetail(");
-  assert.match(cell, /<input type="checkbox" checked=\{mark\?\.ok \?\? false\} aria-label=\{`\$\{name\} 看過沒問題`\} onChange=\{event => onMark\(\{ ok: event\.target\.checked \}\)\} \/>/);
-  assert.match(cell, /<label className="bc-ok" title=\{mark\?\.ok \? "[^"]+" : "[^"]+"\}>/, "the tick says what it means, ticked or not");
-  assert.match(cell, /<NoteInput value=\{mark\?\.note \?\? ""\} label=\{`\$\{name\} 的留言`\} onCommit=\{note => onMark\(\{ note \}\)\} \/>/);
+  assert.match(cell, /<input type="checkbox" checked=\{mark\?\.ok \?\? false\} disabled=\{readOnly\} aria-label=\{`\$\{name\} 看過沒問題`\} onChange=\{event => onMark\(\{ ok: event\.target\.checked \}\)\} \/>/);
+  assert.match(cell, /<label className="bc-ok" title=\{tick\}>/);
+  assert.match(cell, /const tick = readOnly \? [^\n]+\n\s*: mark\?\.ok \? [^\n]+\n\s*: shared \? "[^"]+跟著這個板子存[^"]+"\n\s*: "[^"]+記在這台電腦[^"]+";/, "the tick says what it means: ticked or not, kept with the board or on this computer, or that this account may only look");
+  assert.match(cell, /const who = mark\?\.by \? \[mark\.by, bomCompareRunTime\(mark\.at\)\]\.join\("\u3000"\) : "";/, "on a board a tick or a note says whose it is");
+  assert.match(cell, /<NoteInput value=\{mark\?\.note \?\? ""\} label=\{`\$\{name\} 的留言`\} who=\{who\} readOnly=\{readOnly\} onCommit=\{note => onMark\(\{ note \}\)\} \/>/);
   assert.ok(cell.indexOf("<NoteInput") < cell.indexOf('className="bc-ok"'), "the tick is the last thing in the row: a widened note never covers it");
-  assert.match(cell, /className="bc-review" onClick=\{event => event\.stopPropagation\(\)\}/, "ticking or typing does not open or close the row");
-  assert.match(dialog, /<td className="bc-review-cell" onClick=\{event => event\.stopPropagation\(\)\}><ReviewCell row=\{row\} mark=\{marks\[bomCompareMarkKey\(row\)\]\} onMark=\{patch => mark\(row, patch\)\} \/><\/td>/);
-  assert.match(dialog, /<div className="bc-card-review"><ReviewCell row=\{row\} mark=\{marks\[bomCompareMarkKey\(row\)\]\} onMark=\{patch => mark\(row, patch\)\} \/><\/div>/, "the phone cards have it too");
+  assert.match(cell, /className="bc-review" data-readonly=\{readOnly \? "" : undefined\} onClick=\{event => event\.stopPropagation\(\)\}/, "ticking or typing does not open or close the row");
+  assert.match(dialog, /<td className="bc-review-cell" onClick=\{event => event\.stopPropagation\(\)\}><ReviewCell row=\{row\} mark=\{marks\[bomCompareMarkKey\(row\)\]\} shared=\{shared\} readOnly=\{!canMark\} onMark=\{patch => mark\(row, patch\)\} \/><\/td>/);
+  assert.match(dialog, /<div className="bc-card-review"><ReviewCell row=\{row\} mark=\{marks\[bomCompareMarkKey\(row\)\]\} shared=\{shared\} readOnly=\{!canMark\} onMark=\{patch => mark\(row, patch\)\} \/><\/div>/, "the phone cards have it too");
   assert.equal(dialog.split("data-ok={marks[bomCompareMarkKey(row)]?.ok ? \"\" : undefined}").length - 1, 2, "a ticked group steps back in both views");
   const css = await read("bomCompare.css");
   assert.match(css, /td\.bc-review-cell \{[^}]*position: sticky; right: 0;/, "it stays in sight when a narrow window scrolls the table sideways");
@@ -96,23 +157,35 @@ test("the last column: a note and a tick for 看過沒問題, on every group, in
 
 test("a note is kept by itself, and a long one can be read without opening it", () => {
   const note = between(dialog, "function NoteInput(", "function ReviewCell(");
-  assert.match(note, /maxLength=\{BOM_COMPARE_NOTE_LIMIT\} placeholder="留言" aria-label=\{label\}/);
+  assert.match(note, /maxLength=\{BOM_COMPARE_NOTE_LIMIT\} placeholder=\{readOnly \? "沒有留言" : "留言"\} aria-label=\{label\} readOnly=\{readOnly\}/, "an account that may only look reads the note and cannot type in it");
   assert.match(note, /window\.setTimeout\(flush, \d{3}\)/, "kept a moment after typing stops: no save button");
   assert.match(note, /onBlur=\{\(\) => \{ focused\.current = false; setEditing\(false\); flush\(\); \}\}/, "kept at once when the field is left");
   assert.match(note, /useEffect\(\(\) => flush, \[\]\)/, "kept when the row leaves the list half a second early");
   assert.match(note, /if \(!focused\.current\) setDraft\(value\)/, "what is being typed is never replaced from outside");
   assert.match(note, /event\.key === "Enter" && !event\.nativeEvent\.isComposing/, "Enter keeps it, but not the Enter that picks a Chinese word");
-  assert.match(note, /<TooltipPrimitive\.Root open=\{peek && !editing\} onOpenChange=\{next => setPeek\(next && cut\(\)\)\}>/, "the whole note on hover, only when it is cut and not being typed");
+  assert.match(note, /<TooltipPrimitive\.Root open=\{peek && !editing\} onOpenChange=\{next => setPeek\(next && Boolean\(draft\) && \(cut\(\) \|\| Boolean\(who\)\)\)\}>/, "the whole note on hover when it is cut, or to say who wrote it; never while it is typed");
+  assert.match(note, /<strong>留言<\/strong><p>\{draft\}<\/p>\{who && <small>\{who\}<\/small>\}/);
   assert.match(note, /<TooltipPrimitive\.Portal>/, "outside the window's scrolling table, so it is never clipped");
   assert.match(dialog, /<TooltipPrimitive\.Provider delayDuration=\{\d{1,3}\} [^>]*>\{table\}<\/TooltipPrimitive\.Provider>/, "shown at once, like the references");
   assert.match(dialog, /active\.matches\("\.bc-note"\)\) \{ event\.preventDefault\(\); active\.blur\(\); \}/, "Esc in a note leaves the note, not the whole window");
 });
 
-test("ticks and notes: kept on this computer, filtered in the same bar, carried into the Excel", async () => {
-  assert.match(dialog, /useState<BomCompareMarks>\(\(\) => lastSession\?\.marks \?\? readBomCompareMarks\(\)\)/);
-  assert.match(dialog, /useEffect\(\(\) => \{ setKept\(writeBomCompareMarks\(marks\)\); \}, \[marks\]\)/, "written every time they change");
-  assert.match(dialog, /setMarks\(current => setBomCompareMark\(current, bomCompareMarkKey\(row\), patch\)\)/);
-  assert.match(dialog, /!kept && Object\.keys\(marks\)\.length > 0 && <p className="bc-flash" data-tone="warn" role="status">/, "a browser that will not keep them says so, with what to do");
+test("ticks and notes: kept with the board, held on this computer until the board has them, filtered in the same bar, carried into the Excel", async () => {
+  assert.match(dialog, /marks: boardId \? \{\} : readBomCompareMarks\(\),/, "a board shows its own marks; only a window without a board starts from this computer's");
+  assert.match(dialog, /const shared = Boolean\(boardId\) && record !== "off";\n  const canMark = shared \? canEdit : true;/, "on a board only an account with edit rights ticks or writes");
+  const marking = between(dialog, "  function mark(row: BomCompareRow, patch: MarkPatch) {", "  useEffect(() => {\n    live.current = true;");
+  assert.match(marking, /if \(!canMark\) return;/);
+  assert.match(marking, /setBomCompareMark\(now\.current\.marks, key, patch, at, shared \? userName : ""\)/, "on a board a mark says whose it is");
+  assert.match(marking, /const stored = writeBomCompareMarks\(local\);\n    if \(!shared\) \{ setKept\(stored\); return; \}/, "this computer holds it at once, board or not");
+  assert.match(marking, /session\.queue\.push\(\{ key, patch, at: at\.toISOString\(\), by: userName \}\);\n    window\.clearTimeout\(flushTimer\.current\); flushTimer\.current = window\.setTimeout\(\(\) => void flushMarks\(\), \d{3}\);/, "sent to the board a moment after the last one: no save button");
+  const flush = between(dialog, "  async function flushMarks() {", "  function mark(row: BomCompareRow, patch: MarkPatch) {");
+  assert.match(flush, /store\.saveMarks\(boardId, sending\)/, "the changes are sent, not the whole list: a colleague's marks are kept");
+  assert.match(flush, /if \(local\[entry\.key\] && local\[entry\.key\]\.at <= entry\.at\) delete local\[entry\.key\];/, "this computer's copy goes only once the board has it");
+  assert.match(flush, /session\.queue\.unshift\(\.\.\.sending\);\n      if \(live\.current\) setMarkError\(sayBomCompareStoreFailure\(failure, "把打勾和留言存進這個板子"\)\);/, "what could not be saved stays queued and is said");
+  assert.match(dialog, /return \(\) => \{ live\.current = false; void flushMarks\(\); \};/, "what was ticked in the last moment still goes out when the window closes");
+  assert.match(dialog, /Promise\.resolve\(session\.flight\)\.then\(\(\) => store\.load\(boardId\)\)/, "the next window reads after that save, never before it");
+  assert.match(dialog, /local\[key\]\.at > \(now\.current\.marks\[key\]\?\.at \?\? ""\)/, "marks made on this computer before move to the board once, unless the board's are newer");
+  assert.match(dialog, /!shared && !kept && Object\.keys\(marks\)\.length > 0 && <p className="bc-flash" data-tone="warn" role="status">/, "without a board, a browser that will not keep them says so, with what to do");
   assert.match(dialog, /filterBomCompareByReview\(filterBomCompareRows\(result\.rows, filter\), marks, review\)/, "the tick filter narrows the same list as the search and the result filter");
   assert.match(dialog, /className="bc-tabs bc-review-tabs" role="group" aria-label="依打勾與留言篩選"/);
   assert.match(dialog, /aria-pressed=\{review === option\.key\}/);
@@ -129,10 +202,31 @@ test("ticks and notes: kept on this computer, filtered in the same bar, carried 
   assert.doesNotMatch(review, /sessionStorage|indexedDB|document\.cookie/, "one place only");
 });
 
-test("the files stay on this computer: no AI service and no database", () => {
-  for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["engine", engine]]) {
+// Until 2026-12-05 nothing left the browser. Since the per-board request the two files, the list of comparisons and the
+// ticks and notes are kept in the 料號申請 file store, and nowhere else.
+test("no AI service; one module talks to the file store, and nothing goes into a table anyone can read", () => {
+  for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["engine", engine], ["bomCompareBoard.ts", board]]) {
     assert.doesNotMatch(source, /nvBomCompareAi/, name);
-    assert.doesNotMatch(source, /supabase/i, name);
+    assert.doesNotMatch(source, /supabase\b/i, `${name} never reaches the backend itself`);
     assert.doesNotMatch(source, /\bfetch\(/, name);
   }
+  assert.doesNotMatch(storage, /nvBomCompareAi|functions\.invoke|\.rpc\(/);
+  assert.match(storage, /const files = \(\) => supabase\.storage\.from\(MATERIAL_SPEC_BUCKET\);/, "the private 料號申請 file store");
+  assert.equal(storage.split("supabase.").length - 1, 1, "and nothing else of the backend: no table, no function");
+  assert.match(storage, /if \(now\.data \|\| now\.error && bomCompareObjectMissing\(now\.error\)\) return now;/, "what is stored now, or the plain answer that nothing is stored yet");
+  assert.match(storage, /\n    return files\(\)\.download\(path\);\n/, "the plain download for the files, and as the second way when the link fails");
+  assert.match(storage, /files\(\)\.createSignedUrl\(path, 60\)/, "the two lists are read through a link made for that one read");
+  assert.match(storage, /fetch\(`\$\{signed\.data\.signedUrl\}&v=\$\{Date\.now\(\)\}-\$\{reads\+\+\}`, \{ cache: "no-store" \}\)/, "so a copy kept along the way never answers");
+  // ui_table_preferences can be read without signing in: file names, people's names and notes must never be stored there.
+  for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["bomCompareStorage.ts", storage]]) assert.doesNotMatch(source, /ui_table_preferences/, name);
+  assert.doesNotMatch(board, /from\(["'`]ui_table_preferences/);
+  assert.match(dialog, /import \{ bomCompareStore \} from "\.\/bomCompareStorage";/);
+});
+
+test("nothing a board keeps is ever deleted or overwritten by a new comparison", () => {
+  for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["bomCompareBoard.ts", board], ["bomCompareStorage.ts", storage]]) assert.doesNotMatch(source, /\.remove\(|\.delete\(\)|deleteObject/, name);
+  assert.match(board, /upload\(path, file, \{ contentType: file\.type \|\| "application\/octet-stream", upsert: false, cacheControl: "3600" \}\)/, "a stored file is never replaced");
+  assert.equal(board.split("upsert: true").length - 1, 1, "only the two small lists are rewritten, through one function");
+  assert.match(board, /upsert: true, cacheControl: "0"/, "and never served from a cache");
+  assert.doesNotMatch(dialog, /刪除/, "the window offers no way to delete a comparison");
 });

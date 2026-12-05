@@ -6320,7 +6320,9 @@ export function MaterialRequestPage() {
             projectName: activeWorkspaceProjectLabel, versionLabel: activeVersionInfo?.version.displayNumber || "V1" }} />
       </Suspense>}
       {bomCompareOpen && <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background/90 text-foreground">載入 BOM COMPARE…</div>}>
-        <BomCompareDialog open onOpenChange={open => {
+        {/* One BOM COMPARE per board: the same key the PDF 比對 keeps its drawings under, so every version of a board shares it. */}
+        <BomCompareDialog key={activeVersionInfo?.series.id || activeWorkspace.id} open board={{ id: activeVersionInfo?.series.id || activeWorkspace.id, name: activeSeriesName }}
+          userName={user?.displayName || user?.username || ""} canEdit={canEditModuleAccess} onOpenChange={open => {
           setBomCompareOpen(open);
           // The window is unmounted with its state, so the keyboard goes back to the button that opened it by hand.
           if (!open) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="bom-compare-button"]')?.focus());

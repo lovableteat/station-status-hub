@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, BOM_COMPARE_REVIEW_KEY, bomCompareMarkKey, bomCompareMarkOf, countBomCompareReview,
-  filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
+  filterBomCompareByReview, newestBomCompareMarks, normalizeBomCompareMarks, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
 } from "./bomCompareReview.ts";
 
 // 2026-12-05: 「最後面新增一欄看過後讓我打勾代表這些沒問題，並且讓我能可以留言的功能」.
@@ -168,4 +168,30 @@ test("a very long history keeps the newest marks", () => {
     assert.ok(kept.k4099 && kept.k100, "the newest stay");
     assert.ok(!kept.k0 && !kept.k99, "the oldest go first");
   });
+});
+
+test("setBomCompareMark stores who made the mark only when it is given", () => {
+  const withBy = setBomCompareMark({}, "k1", { ok: true }, NOW, "Operator 9");
+  assert.deepEqual(withBy.k1, { ok: true, note: "", at: "2026-12-05T03:00:00.000Z", by: "Operator 9" });
+  assert.ok(!("by" in setBomCompareMark({}, "k1", { ok: true }, NOW).k1), "no by key without a person");
+  assert.ok(!("by" in setBomCompareMark({}, "k1", { ok: true }, NOW, "").k1), "an empty person is no person");
+  const changed = setBomCompareMark(withBy, "k1", { note: "已確認" }, NOW, "Operator 7");
+  assert.equal(changed.k1.by, "Operator 7", "the last person to change it");
+});
+
+test("normalizeBomCompareMarks keeps marks with or without a person and drops the rest", () => {
+  const plain = { ok: true, note: "", at: "2026-12-05T03:00:00.000Z" };
+  const named = { ok: false, note: "等回覆", at: "2026-12-05T04:00:00.000Z", by: "Operator 7" };
+  assert.deepEqual(normalizeBomCompareMarks({
+    a: plain, b: named, c: { ...plain, by: 3 }, d: { ...plain, by: null }, e: { ok: true, at: "x" }, f: { note: "", at: "x" }, g: { ok: true, note: "" }, h: null, i: "x",
+  }), { a: plain, b: named });
+  for (const junk of [[plain], null, undefined, "text", 3]) assert.deepEqual(normalizeBomCompareMarks(junk), {}, JSON.stringify(junk));
+});
+
+test("newestBomCompareMarks keeps the n newest by time", () => {
+  const at = minute => ({ ok: true, note: "", at: `2026-12-05T03:0${minute}:00.000Z` });
+  const marks = { old: at(1), newest: at(5), middle: at(3), older: at(2) };
+  assert.deepEqual(newestBomCompareMarks(marks, 2), { newest: at(5), middle: at(3) });
+  assert.deepEqual(newestBomCompareMarks(marks, 10), marks);
+  assert.deepEqual(newestBomCompareMarks({}, 2), {});
 });
