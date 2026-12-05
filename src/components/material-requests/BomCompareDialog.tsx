@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileText, Loader2, Search, SlidersHorizontal, TriangleAlert, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -9,11 +10,14 @@ import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvB
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
 import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile, rememberNvBomLayout, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { exportBomComparison } from "./bomCompareExport";
+import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
+  type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
 import "./bomCompare.css";
 
 type NvSource = { file: NvBomFile; sheet: number; mapping: NvBomMapping; basis: NvBomTableGuess["basis"] | "manual" | "none" };
 type Side = "own" | "nv";
-interface Session { own: OwnBom | null; nv: NvSource | null; filter: BomCompareFilter; open: string }
+interface Session { own: OwnBom | null; nv: NvSource | null; filter: BomCompareFilter; review: BomCompareReviewFilter; open: string; marks: BomCompareMarks }
+type MarkPatch = Partial<Pick<BomCompareMark, "ok" | "note">>;
 
 const PAGE = 200;
 const EMPTY_FILTER: BomCompareFilter = { query: "", verdict: "all" };
@@ -122,6 +126,58 @@ function RefsCell({ row, opened }: { row: BomCompareRow; opened: boolean }) {
   </HoverCard>;
 }
 
+/**
+ * A note is typed here and kept by itself: no save button. What is being typed is never replaced from outside.
+ * One line in the table; a note longer than the field shows whole when the pointer is on it, and the field widens while it is typed in.
+ */
+function NoteInput({ value, label, onCommit }: { value: string; label: string; onCommit: (note: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  const [editing, setEditing] = useState(false);
+  const [peek, setPeek] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  const focused = useRef(false);
+  const pending = useRef<string | null>(null);
+  const timer = useRef<number>();
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  const flush = () => { window.clearTimeout(timer.current); if (pending.current !== null) { const note = pending.current; pending.current = null; commit.current(note); } };
+  useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
+  // A row that leaves the list while its note is half a second from being kept still keeps it.
+  useEffect(() => flush, []);
+  // A note that fits is already all there; only a cut one needs the card.
+  const cut = () => Boolean(field.current && field.current.scrollWidth > field.current.clientWidth + 1);
+  return <TooltipPrimitive.Root open={peek && !editing} onOpenChange={next => setPeek(next && cut())}>
+    <TooltipPrimitive.Trigger asChild>
+      <input ref={field} className="bc-note" value={draft} maxLength={BOM_COMPARE_NOTE_LIMIT} placeholder="留言" aria-label={label}
+        title={draft ? undefined : "想記下來的話寫這裡，例如「已和 NV 確認，下一版會改」。打完就存，不用按儲存；匯出 Excel 也會帶出去"}
+        onFocus={() => { focused.current = true; setEditing(true); }}
+        onChange={event => { const note = event.target.value; setDraft(note); pending.current = note; window.clearTimeout(timer.current); timer.current = window.setTimeout(flush, 600); }}
+        onBlur={() => { focused.current = false; setEditing(false); flush(); }}
+        onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur(); }} />
+    </TooltipPrimitive.Trigger>
+    <TooltipPrimitive.Portal>
+      <TooltipPrimitive.Content side="left" align="center" sideOffset={8} collisionPadding={12} className="bc-refs-card bc-note-card" data-testid="bom-compare-note-card">
+        <strong>留言</strong><p>{draft}</p>
+      </TooltipPrimitive.Content>
+    </TooltipPrimitive.Portal>
+  </TooltipPrimitive.Root>;
+}
+
+/**
+ * The tick says 「看過了，這一組沒問題」; the note is free text. Neither opens or closes the row they sit in.
+ * The tick is the last thing in the row, so the note can widen to its left while it is typed in and never cover it.
+ */
+function ReviewCell({ row, mark, onMark }: { row: BomCompareRow; mark?: BomCompareMark; onMark: (patch: MarkPatch) => void }) {
+  const name = shown(row.refs, 3);
+  return <div className="bc-review" onClick={event => event.stopPropagation()}>
+    <NoteInput value={mark?.note ?? ""} label={`${name} 的留言`} onCommit={note => onMark({ note })} />
+    <label className="bc-ok" title={mark?.ok ? "已打勾：看過、沒問題。再按一次取消" : "看過這一組、確定沒問題就打勾。記在這台電腦，同一組內容沒變的話下次再比還在"}>
+      <input type="checkbox" checked={mark?.ok ?? false} aria-label={`${name} 看過沒問題`} onChange={event => onMark({ ok: event.target.checked })} />
+      <span aria-hidden="true"><Check /></span>
+    </label>
+  </div>;
+}
+
 function RowDetail({ row }: { row: BomCompareRow }) {
   return <div className="bc-detail">
     <p className="bc-detail-refs"><strong>位號（{count(row.refs.length)}）</strong>{row.refs.join("、")}</p>
@@ -154,14 +210,19 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
   const [errors, setErrors] = useState<Record<Side, string>>({ own: "", nv: "" });
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [filter, setFilter] = useState<BomCompareFilter>(() => lastSession?.filter ?? EMPTY_FILTER);
+  const [review, setReview] = useState<BomCompareReviewFilter>(() => lastSession?.review ?? "all");
+  const [marks, setMarks] = useState<BomCompareMarks>(() => lastSession?.marks ?? readBomCompareMarks());
+  const [kept, setKept] = useState(true);
   const [opened, setOpened] = useState(() => lastSession?.open ?? "");
   const [limit, setLimit] = useState(PAGE);
   const [notesOpen, setNotesOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState("");
   const request = useRef<Record<Side, number>>({ own: 0, nv: 0 });
-  useEffect(() => { lastSession = { own, nv, filter, open: opened }; }, [own, nv, filter, opened]);
-  useEffect(() => { setLimit(PAGE); }, [filter]);
+  useEffect(() => { lastSession = { own, nv, filter, review, open: opened, marks }; }, [own, nv, filter, review, opened, marks]);
+  useEffect(() => { setLimit(PAGE); }, [filter, review]);
+  useEffect(() => { setKept(writeBomCompareMarks(marks)); }, [marks]);
+  const mark = (row: BomCompareRow, patch: MarkPatch) => setMarks(current => setBomCompareMark(current, bomCompareMarkKey(row), patch));
 
   async function take(side: Side, file: File) {
     const token = ++request.current[side];
@@ -201,12 +262,14 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
   }, [own, nv, sheet]);
   const result = compared.result;
-  const rows = useMemo(() => result ? filterBomCompareRows(result.rows, filter) : [], [result, filter]);
+  const rows = useMemo(() => result ? filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review) : [], [result, filter, marks, review]);
+  const progress = useMemo(() => countBomCompareReview(result?.rows ?? [], marks), [result, marks]);
   const toLook = result ? result.rows.length - result.counts.same.rows : 0;
   const header = sheet?.rows[(nv?.mapping.headerRow ?? 1) - 1] ?? [];
   const nvColumns = nv ? NV_FIELDS.filter(field => nv.mapping[field.key]).map(field => [field.label, `${columnLetter(nv.mapping[field.key]!)} 欄「${header[nv.mapping[field.key]! - 1]?.trim() || "表頭空白"}」`] as [string, string]) : [];
   const nvLayoutError = nv && !nv.mapping.refs ? "這份 NV BOM 的表頭我認不出哪一欄是位號。請在下面指出「位號」是哪一欄。" : compared.error ?? "";
-  const filtering = Boolean(filter.query.trim()) || filter.verdict !== "all";
+  const filtering = Boolean(filter.query.trim()) || filter.verdict !== "all" || review !== "all";
+  const reviewTotals = { open: progress.open, ok: progress.ok, noted: progress.noted };
   const verdictOptions = [{ key: "all" as const, label: "全部", total: result?.rows.length ?? 0, hint: "每一組都列出來，不一樣的排前面" },
     { key: "different" as const, label: "要看的", total: toLook, hint: "相同以外的全部：有不同、只有一邊有、或系統判斷不了" },
     ...BOM_COMPARE_VERDICTS.map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
@@ -220,8 +283,8 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
     if (!result || !own || !nv || !sheet || exporting) return;
     setExporting(true); setExported("");
     try {
-      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns });
-      setExported("Excel 已下載：全部結果、逐位號、NV 沒有位號的項目與讀檔資訊各一張工作表。");
+      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns }, marks);
+      setExported("Excel 已下載：全部結果（含你的打勾與留言）、逐位號、NV 沒有位號的項目與讀檔資訊各一張工作表。");
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
@@ -229,14 +292,21 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
   const filterBar = result && <div className="bc-filter" role="search" aria-label="篩選比對結果">
     <label className="bc-search"><Search aria-hidden="true" /><Input value={filter.query} placeholder="搜尋位號、料號、品名、廠商料號" aria-label="搜尋比對結果" title="多個字用空白隔開，要全部符合；位號、兩邊的料號、品名、描述、廠商料號都會找"
       onChange={event => setFilter(current => ({ ...current, query: event.target.value }))} /></label>
+    <div className="bc-tabrow">
     <div className="bc-tabs" role="group" aria-label="依結果篩選">
       {verdictOptions.map(option => <button key={option.key} type="button" data-verdict={option.key} aria-pressed={filter.verdict === option.key} title={option.hint}
         onClick={() => setFilter(current => ({ ...current, verdict: option.key }))}>{option.label}<span>{count(option.total)}</span></button>)}
     </div>
+    <div className="bc-tabs bc-review-tabs" role="group" aria-label="依打勾與留言篩選">
+      {BOM_COMPARE_REVIEW_FILTERS.map(option => <button key={option.key} type="button" data-review={option.key} aria-pressed={review === option.key} title={`${option.hint}；再按一次回到全部`}
+        onClick={() => setReview(current => current === option.key ? "all" : option.key)}>{option.label}<span>{count(reviewTotals[option.key])}</span></button>)}
+    </div>
+    </div>
     {filtering && <div className="bc-chips" aria-label="作用中的篩選條件">
       {filter.query.trim() && <button type="button" className="bc-chip" title="清除搜尋文字" onClick={() => setFilter(current => ({ ...current, query: "" }))}>搜尋：{filter.query.trim()}<X aria-hidden="true" /></button>}
       {filter.verdict !== "all" && <button type="button" className="bc-chip" title="清除結果篩選，回到全部" onClick={() => setFilter(current => ({ ...current, verdict: "all" }))}>結果：{verdictName(filter.verdict)}<X aria-hidden="true" /></button>}
-      <button type="button" className="bc-link" title="清除搜尋與結果篩選" onClick={() => setFilter(EMPTY_FILTER)}>全部清除</button>
+      {review !== "all" && <button type="button" className="bc-chip" title="清除打勾／留言篩選，回到全部" onClick={() => setReview("all")}>打勾：{BOM_COMPARE_REVIEW_FILTERS.find(option => option.key === review)!.label}<X aria-hidden="true" /></button>}
+      <button type="button" className="bc-link" title="清除搜尋、結果篩選與打勾篩選" onClick={() => { setFilter(EMPTY_FILTER); setReview("all"); }}>全部清除</button>
       <span className="bc-chips-count">符合 {count(rows.length)} 組</span>
     </div>}
   </div>;
@@ -246,13 +316,14 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
   const more = rows.length > limit && <button type="button" className="bc-more" title="一次多列出 200 組" onClick={() => setLimit(current => current + PAGE)}>再顯示 {count(Math.min(PAGE, rows.length - limit))} 組（還有 {count(rows.length - limit)} 組）</button>;
   const table = result && (compact
     ? <div className="bc-cards">
-        {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined}>
+        {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
           <button type="button" className="bc-card-head" aria-expanded={opened === row.id} title="看這一組的完整資料" onClick={() => toggle(row.id)}>
             <span className="bc-card-top"><Verdict row={row} /><strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
             <span className="bc-card-line"><b>我</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-line"><b>NV</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-summary">{row.summary}</span>
           </button>
+          <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} onMark={patch => mark(row, patch)} /></div>
           {opened === row.id && <RowDetail row={row} />}
         </article>)}
         {!rows.length && <p className="bc-empty">目前篩選條件沒有符合的比對結果</p>}
@@ -260,10 +331,11 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
       </div>
     : <div className="bc-table-wrap">
         <table className="bc-table">
-          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">我的料號</th><th scope="col">我的品名</th><th scope="col">NV 料號</th><th scope="col">NV 描述</th></tr></thead>
+          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">我的料號</th><th scope="col">我的品名</th><th scope="col">NV 料號</th><th scope="col">NV 描述</th>
+            <th scope="col" title="想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。都記在這台電腦，匯出 Excel 也會帶出去">留言／看過沒問題</th></tr></thead>
           <tbody>
             {visible.map(row => [
-              <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} onClick={() => toggle(row.id)}>
+              <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined} onClick={() => toggle(row.id)}>
                 <td><button type="button" className="bc-row-toggle" aria-expanded={opened === row.id} title="看這一組的完整資料：全部位號、NV 的每一個廠商料號、比過哪些項目"
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
                 <td><RefsCell row={row} opened={opened === row.id} /></td>
@@ -273,10 +345,11 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
                 <td title={row.nv ? [row.nv.description, bomCompareSourceList(row.nv.sources, 20)].filter(Boolean).join("｜") : undefined}>{row.nv ? row.nv.description || "（沒寫）" : "—"}</td>
+                <td className="bc-review-cell" onClick={event => event.stopPropagation()}><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} onMark={patch => mark(row, patch)} /></td>
               </tr>,
-              opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={8}><RowDetail row={row} /></td></tr>,
+              opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={9}><RowDetail row={row} /></td></tr>,
             ])}
-            {!rows.length && <tr className="bc-empty-row"><td colSpan={8}>目前篩選條件沒有符合的比對結果</td></tr>}
+            {!rows.length && <tr className="bc-empty-row"><td colSpan={9}>目前篩選條件沒有符合的比對結果</td></tr>}
           </tbody>
         </table>
         {more}
@@ -288,6 +361,11 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent hideCloseButton className="bom-compare-dialog" data-testid="bom-compare" data-ready={own && nv ? "" : undefined}
+      onEscapeKeyDown={event => {
+        // Esc in a note leaves the note; it does not throw the whole window away.
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.matches(".bc-note")) { event.preventDefault(); active.blur(); }
+      }}
       onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void accept([...event.dataTransfer.files]); }}>
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title="關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
@@ -314,6 +392,7 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
             <p><strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
+              {progress.ok > 0 && <em className="bc-progress" data-done={toLook > 0 && progress.okToLook === toLook ? "" : undefined}>{toLook > 0 && progress.okToLook === toLook ? `要看的 ${count(toLook)} 組都打勾了。` : `已打勾 ${count(progress.okToLook)} 組，還有 ${count(toLook - progress.okToLook)} 組沒打勾。`}</em>}
               <span>位號：兩邊都有 {count(result.refs.both)} 個；我的 BOM 共 {count(result.refs.own)} 個，NV 共 {count(result.refs.nv)} 個。</span></p>
             {(result.warnings.length > 0 || result.unplaced.length > 0) && <button type="button" className="bc-link" aria-expanded={notesOpen} onClick={() => setNotesOpen(current => !current)}
               title="讀檔時發現的事：重複位號、數量對不上、NV 沒有位號的項目">{notesOpen ? "收起" : "讀檔提醒"} {count(result.warnings.length + (result.unplaced.length ? 1 : 0))}</button>}
@@ -324,8 +403,9 @@ export default function BomCompareDialog({ open, onOpenChange }: { open: boolean
             {result.unplaced.length > 0 && <li>NV 有 {count(result.unplaced.length)} 筆沒有位號（螺絲、標籤、空板這類），不能用位號比，沒有列在結果裡：{result.unplaced.slice(0, 6).map(item => item.description || item.partNumber).join("、")}{result.unplaced.length > 6 ? "…" : ""}。匯出的 Excel 有完整清單。</li>}
           </ul>}
           {exported && <p className="bc-flash" role="status">{exported}</p>}
+          {!kept && Object.keys(marks).length > 0 && <p className="bc-flash" data-tone="warn" role="status">這個瀏覽器現在不讓網站存資料，打勾和留言只留到你離開這一頁。要留下來請按「匯出 Excel」。</p>}
           {filterBar}
-          {table}
+          <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>
         </section>}
       </div>
       {compact && result && <footer className="bc-foot">{exportButton}</footer>}

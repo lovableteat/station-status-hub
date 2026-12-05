@@ -67,12 +67,19 @@
 .bc-flash { flex: none; margin: 0; padding: 7px 10px; border: 1px solid hsl(var(--success) / .45); border-radius: 8px; background: hsl(var(--success) / .1); font-size: 13px; }
 
 /* Filters, right above what they filter. */
-.bc-filter { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: center; gap: 6px 8px; flex: none; }
+.bc-filter { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: start; gap: 6px 8px; flex: none; }
 .bc-search { position: relative; display: block; min-width: 0; }
 .bc-search > svg { position: absolute; z-index: 1; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: hsl(var(--muted-foreground)); pointer-events: none; }
 .bc-search input { height: 36px; padding-left: 34px; border-radius: 10px; font-size: 14px; }
 .bom-compare-dialog ::placeholder { color: hsl(var(--muted-foreground) / .72); }
+.bc-tabrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .bc-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+/* Second kind of filter, set apart by a rule: what I have ticked and where I left a note. */
+.bc-review-tabs { padding-left: 12px; border-left: 1px solid hsl(var(--foreground) / .18); }
+.bc-review-tabs [data-review="ok"] { --bc-tone: var(--bc-same); }
+.bc-review-tabs [data-review="noted"] { --bc-tone: var(--bc-mpn); }
+.bc-progress { margin-left: 6px; color: hsl(var(--bc-same)); font-style: normal; font-weight: 700; }
+.bc-flash[data-tone="warn"] { border-color: hsl(var(--bc-mpn) / .6); background: hsl(var(--bc-mpn) / .1); }
 .bc-tabs button { --bc-tone: var(--primary); display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 9px; border: 1px solid hsl(var(--foreground) / .14); border-radius: 8px; background: transparent;
   color: hsl(var(--muted-foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
 .bc-tabs button span { color: hsl(var(--bc-tone)); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -92,15 +99,42 @@
 
 /* The table: one line per cell, the whole text in the tooltip and in the opened row. */
 .bc-table-wrap { container-type: inline-size; flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; background: hsl(var(--background) / .55); }
-.bc-table { width: 100%; min-width: 1080px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.bc-table { width: 100%; min-width: 1200px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
 .bc-table > thead > tr > th, .bc-table > tbody > tr > td { overflow: hidden; padding: 0 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .bc-table > thead > tr > th { position: sticky; top: 0; z-index: 2; height: 32px; border-bottom: 1px solid hsl(var(--primary) / .4); background: hsl(var(--card)); color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
 /* 差在哪 takes what is left: it is the column the page exists for. */
 .bc-table > thead > tr > th:nth-child(1) { width: 136px; }
-.bc-table > thead > tr > th:nth-child(2) { width: 16%; }
+.bc-table > thead > tr > th:nth-child(2) { width: 13%; }
 .bc-table > thead > tr > th:nth-child(3) { width: 54px; }
 .bc-table > thead > tr > th:nth-child(5), .bc-table > thead > tr > th:nth-child(7) { width: 132px; }
-.bc-table > thead > tr > th:nth-child(6), .bc-table > thead > tr > th:nth-child(8) { width: 14%; }
+.bc-table > thead > tr > th:nth-child(6), .bc-table > thead > tr > th:nth-child(8) { width: 11%; }
+/* The last column: a note, then a tick for 「看過、沒問題」 at the very end of the row. It stays in sight when a narrow window scrolls the table
+   sideways, so it is opaque: the row's own colours are repeated in it as layers. On a narrow window it gives room back
+   to 差在哪; the note widens again while it is typed in. */
+.bc-table > thead > tr > th:nth-child(9) { width: 224px; width: clamp(172px, 13cqw, 224px); }
+.bc-table > thead > tr > th:last-child { right: 0; z-index: 3; border-left: 1px solid hsl(var(--foreground) / .1); }
+.bc-table > tbody > tr[data-verdict] > td.bc-review-cell { --bc-over: transparent; position: sticky; right: 0; z-index: 1; padding: 0 8px; overflow: visible; border-left: 1px solid hsl(var(--foreground) / .1); cursor: default;
+  background: linear-gradient(var(--bc-over), var(--bc-over)), linear-gradient(hsl(var(--background) / .55), hsl(var(--background) / .55)), hsl(var(--card)); }
+.bc-table > tbody > tr[data-verdict]:hover > td.bc-review-cell { --bc-over: hsl(var(--foreground) / .06); }
+.bc-table > tbody > tr[data-open] > td.bc-review-cell { --bc-over: hsl(var(--primary) / .1); }
+/* A ticked group steps back, so what is left to look at stands out. */
+.bc-table > tbody > tr[data-ok] > td:not(.bc-review-cell) { opacity: .5; }
+.bc-review { position: relative; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; min-height: 28px; }
+.bc-ok { position: relative; display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; cursor: pointer; }
+.bc-ok input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.bc-ok span { display: grid; place-items: center; width: 22px; height: 22px; border: 1.5px solid hsl(var(--foreground) / .5); border-radius: 6px; color: transparent; }
+.bc-ok span svg { width: 15px; height: 15px; stroke-width: 3.2; }
+.bc-ok:hover span { border-color: hsl(var(--bc-same)); background: hsl(var(--bc-same) / .14); }
+.bc-ok input:checked + span { border-color: hsl(var(--bc-same)); background: hsl(var(--bc-same)); color: hsl(222 47% 8%); }
+.bc-ok input:focus-visible + span { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.bc-note { flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid hsl(var(--foreground) / .16); border-radius: 6px; background: hsl(var(--background) / .6); color: hsl(var(--foreground)); font: inherit; font-size: 13px; }
+.bc-note::placeholder { color: hsl(var(--muted-foreground) / .75); }
+.bc-note:hover { border-color: hsl(var(--foreground) / .38); }
+.bc-note:not(:placeholder-shown) { border-color: hsl(var(--bc-mpn) / .6); }
+.bc-note:focus-visible { outline: none; border-color: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--primary) / .25); }
+/* While it is typed in, the note takes the room a sentence needs, over the cells to its left. The tick stays where it
+   is, to the right of it, so it can be pressed straight after typing. */
+.bc-table .bc-note:focus { position: absolute; top: 50%; right: 36px; z-index: 2; width: min(440px, 62cqw); margin-top: -13px; background: hsl(var(--card)); }
 .bc-table > thead > tr > .bc-num, .bc-table > tbody > tr > .bc-num { text-align: right; font-variant-numeric: tabular-nums; }
 .bc-table > tbody > tr[data-verdict] { cursor: pointer; transition: background-color 150ms ease-out; }
 .bc-table > tbody > tr[data-verdict] > td { height: 34px; border-bottom: 1px solid hsl(var(--foreground) / .08); }
@@ -125,6 +159,10 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
 .bc-refs-card strong { display: block; margin-bottom: 2px; color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
 .bc-refs-card p { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; user-select: text; }
 @media (prefers-reduced-motion: reduce) { .bc-refs-card.bc-refs-card { animation: none !important; } }
+/* A note longer than its field: the pointer on it shows all of it, the same card as the references. It is only read,
+   never clicked, so it never gets in the way of the tick or the note under it. */
+.bc-note-card.bc-note-card { z-index: 60; min-width: 0; max-width: min(420px, calc(100vw - 24px)); pointer-events: none !important; }
+.bc-note-card p { white-space: pre-wrap; }
 .bc-more { display: block; width: calc(100% - 16px); min-height: 36px; margin: 8px; border: 1px solid hsl(var(--primary) / .4); border-radius: 8px; background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-size: 13px; font-weight: 700; cursor: pointer; }
 
 /* One group opened: every reference, what differs, and both sides complete. */
@@ -167,6 +205,11 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
 .bc-card-line b { color: hsl(var(--foreground)); font-size: 12px; font-weight: 700; }
 .bc-card-summary { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .bc-card .bc-detail { padding: 4px 10px 12px; border-top: 1px solid hsl(var(--foreground) / .1); }
+.bc-card-review { padding: 0 8px 8px; }
+.bc-card-review .bc-ok { width: 44px; height: 44px; }
+.bc-card-review .bc-ok span { width: 26px; height: 26px; }
+.bc-card-review .bc-note { height: 44px; font-size: 16px; }
+.bc-card[data-ok] .bc-card-head { opacity: .55; }
 .bc-empty { margin: 0; padding: 28px 12px; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
 .bc-foot { display: flex; flex: none; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--card)); }
 
@@ -213,7 +256,10 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
   .bc-summary p { flex: 1 1 100%; }
   .bc-filter { grid-template-columns: minmax(0, 1fr); }
   .bc-search input { height: 44px; font-size: 16px; }
-  .bc-tabs { flex-wrap: nowrap; margin: 0 -10px; padding: 0 10px 2px; overflow-x: auto; scrollbar-width: none; }
+  /* Both kinds of filter share one row that scrolls sideways. */
+  .bc-tabrow { flex-wrap: nowrap; gap: 4px 10px; margin: 0 -10px; padding: 0 10px 2px; overflow-x: auto; scrollbar-width: none; }
+  .bc-tabs { flex: none; flex-wrap: nowrap; }
+  .bc-review-tabs { padding-left: 10px; }
   .bc-tabs button { flex: none; min-height: 44px; padding: 0 12px; }
   .bc-chip { min-height: 36px; padding: 0 10px; font-size: 13px; }
   .bc-cards { flex: none; overflow: visible; }

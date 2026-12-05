@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import { bomCompareExportRows } from "./bomCompareExport.ts";
+import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
 
 const OWN_HEADER = ["Part Number", "Quantity", "Part Reference", "Package_Type", "Critical_Part", "Component_Name", "Description", "Subsystem_ID", "Optional", "OEM_Component", "Colay_Group", "Colay_Alternate"];
@@ -146,7 +147,8 @@ test("bomCompareExportRows: one array per row, verdict label first, references j
   const { rows } = kit();
   const exported = bomCompareExportRows(rows);
   assert.equal(exported.length, rows.length);
-  assert.ok(exported.every(line => line.length === 18));
+  assert.ok(exported.every(line => line.length === 20));
+  assert.ok(exported.every(line => line[18] === "" && line[19] === ""), "nothing ticked, nothing noted: the last two cells are empty");
   assert.deepEqual(exported.map(line => line[0]), rows.map(row => bomCompareVerdictLabel(row.verdict)));
   const caps = exported[rows.findIndex(row => row.refs[0] === "C1")];
   assert.equal(caps[0], "相同");
@@ -161,6 +163,23 @@ test("bomCompareExportRows: one array per row, verdict label first, references j
   assert.equal(nvOnly[4], "我多出來的 R9 看起來是同一顆料，可能只是位號不同");
   assert.equal(BOM_COMPARE_VERDICTS.map(entry => entry.key).join(), "spec,fitted,mpn,ownOnly,nvOnly,unknown,same");
   assert.equal(bomCompareSourceList(byRef({ rows }, "C1").nv.sources, 2), "ACME CAP0402X7R104K、OTHERCO OC0402104K 等 3 個");
+});
+
+// 2026-12-05: 「最後面新增一欄看過後讓我打勾…並且讓我能可以留言」: the file carries what the screen shows.
+test("bomCompareExportRows: the tick and the note are the last two cells of the group they belong to", () => {
+  const { rows } = kit();
+  const at = ref => rows.findIndex(row => row.refs[0] === ref);
+  const now = new Date("2026-12-05T03:00:00.000Z");
+  let marks = setBomCompareMark({}, bomCompareMarkKey(rows[at("C5")]), { ok: true, note: "已和 NV 確認，下一版會改" }, now);
+  marks = setBomCompareMark(marks, bomCompareMarkKey(rows[at("R5")]), { ok: true }, now);
+  marks = setBomCompareMark(marks, bomCompareMarkKey(rows[at("U1")]), { note: "等 NV 回覆" }, now);
+  const exported = bomCompareExportRows(rows, marks);
+  assert.ok(exported.every(line => line.length === 20));
+  assert.deepEqual(exported[at("C5")].slice(18), ["✓", "已和 NV 確認，下一版會改"]);
+  assert.deepEqual(exported[at("R5")].slice(18), ["✓", ""]);
+  assert.deepEqual(exported[at("U1")].slice(18), ["", "等 NV 回覆"], "a note without a tick is not a tick");
+  assert.equal(exported.filter(line => line[18] || line[19]).length, 3, "no other group picks them up");
+  assert.deepEqual(exported.map(line => line.slice(0, 18)), bomCompareExportRows(rows).map(line => line.slice(0, 18)), "the comparison itself is the same with or without marks");
 });
 
 test("an own description whose size contradicts the name's size gets a note", () => {
