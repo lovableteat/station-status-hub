@@ -16,6 +16,7 @@ import {
 } from "react";
 import type { CSSProperties } from "react";
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -178,6 +179,7 @@ import { useSpecFillNavigation } from "./useSpecFillNavigation";
 const MaterialSpecFillDialog = recoverableLazy(() => import("./MaterialSpecFillDialog").then(module => ({ default: module.MaterialSpecFillDialog })));
 const CircuitChangesWorkspace = recoverableLazy(() => import("../circuit-changes/CircuitChangesWorkspace"));
 const MaterialQuestionsDialog = recoverableLazy(() => import("./MaterialQuestionsDialog"));
+const BomCompareDialog = recoverableLazy(() => import("./BomCompareDialog"));
 /** A part shown in the table from a comparison; a version comparison keeps the pair so 返回比對 can reopen it. */
 type BomTableLocation = NvBomTableCandidate & { returnDiff?: Omit<BomDiffRequest, "token"> };
 import { restoreMaterialColumnSort, sortMaterialTableRows, type MaterialColumnSort } from "./materialTableSort";
@@ -3486,6 +3488,8 @@ export function MaterialRequestPage() {
     return linked ? { token: 1, ...linked } : null;
   });
   const [guideOpen, setGuideOpen] = useState(false);
+  // BOM COMPARE (2026-12-05): my OrCAD BOM against the BOM NV supplies. Both files are read in the browser only.
+  const [bomCompareOpen, setBomCompareOpen] = useState(false);
   const [pendingDialogOpen, setPendingDialogOpen] = useState(false);
   const [addedPendingRecordId, setAddedPendingRecordId] = useState<string>();
   const [weeklyProgressOpen, setWeeklyProgressOpen] = useState(false);
@@ -6315,6 +6319,13 @@ export function MaterialRequestPage() {
             workspaceName: activeSeriesName, projectId: activeWorkspace.project?.projectId,
             projectName: activeWorkspaceProjectLabel, versionLabel: activeVersionInfo?.version.displayNumber || "V1" }} />
       </Suspense>}
+      {bomCompareOpen && <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background/90 text-foreground">載入 BOM COMPARE…</div>}>
+        <BomCompareDialog open onOpenChange={open => {
+          setBomCompareOpen(open);
+          // The window is unmounted with its state, so the keyboard goes back to the button that opened it by hand.
+          if (!open) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="bom-compare-button"]')?.focus());
+        }} />
+      </Suspense>}
       {questionsOpen && canViewModuleAccess && user?.userId && <Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background/90 text-foreground">載入問題收集…</div>}>
         <MaterialQuestionsDialog open onOpenChange={closeQuestions} canEdit={canEditModuleAccess}
           currentUser={{ id: user.userId, name: user.displayName || user.username || "未知使用者" }}
@@ -6532,7 +6543,7 @@ export function MaterialRequestPage() {
             </Button>
             <Drawer open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} shouldScaleBackground={false}>
               <DrawerTrigger asChild><Button type="button" variant="outline" className="material-mobile-tools-trigger h-11 gap-1.5 rounded-lg px-3" aria-label="排序與工具"><MoreHorizontal className="h-4 w-4" />工具</Button></DrawerTrigger>
-              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || questionsOpen || pendingDialogOpen || exportDialogOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
+              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || questionsOpen || bomCompareOpen || pendingDialogOpen || exportDialogOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
                 <DrawerHeader className="material-mobile-tools-heading">
                   <div><DrawerTitle>排序與工具</DrawerTitle><DrawerDescription>{activeSeriesName}</DrawerDescription></div>
                   <DrawerClose asChild><Button type="button" variant="ghost" className="h-11 w-11 rounded-full p-0" aria-label="關閉排序與工具"><X className="h-5 w-5" /></Button></DrawerClose>
@@ -6548,6 +6559,7 @@ export function MaterialRequestPage() {
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => void prepareExportSnapshot()} disabled={isWorkspaceLoading}><Download className="text-info" />匯出報表<ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => setNonPvlDialogOpen(true)} disabled={isWorkspaceLoading}><FileSpreadsheet className="text-warning" />不建議料匯出<span>{discouragedMaterialCount.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-questions" onClick={() => setQuestionsOpen(true)} disabled={!user?.userId}><MessageSquareText className="text-[hsl(24_95%_58%)]" />問題收集<span aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
+                    <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-bom-compare" onClick={() => setBomCompareOpen(true)}><ArrowLeftRight className="text-[hsl(322_84%_62%)]" />BOM COMPARE<ChevronRight /></Button></DrawerClose>
                   </div>
                   <div className="material-mobile-tool-settings">
                     <Select value={sortSelectValue} onValueChange={selectTableSort}>
@@ -6682,6 +6694,11 @@ export function MaterialRequestPage() {
               title={questionsWaiting ? `問題收集：有 ${questionsWaiting} 個問題等你回覆；也可以在這裡提問、貼截圖並指定負責人` : "問題收集：提問、貼截圖或附檔，並指定一位負責人回覆"}
               className="h-9 border-[hsl(24_95%_58%/0.6)] bg-[hsl(24_95%_58%)] px-3 text-sm font-bold text-[hsl(222_47%_8%)] hover:bg-[hsl(24_95%_58%/0.85)] hover:text-[hsl(222_47%_8%)] disabled:opacity-50">
               <MessageSquareText className="mr-1 h-3.5 w-3.5" />問題收集{questionsWaiting > 0 && <strong className="ml-1" aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</strong>}
+            </Button>
+            <Button type="button" variant="outline" size="sm" data-testid="bom-compare-button" onClick={() => setBomCompareOpen(true)}
+              title="把我的 OrCAD BOM 和 NV 給的 BOM 逐個位號對一次，列出規格、廠商料號、上件不一樣的地方；檔案只在這台電腦讀，不會上傳"
+              className="h-9 border-[hsl(322_84%_62%/0.6)] bg-[hsl(322_84%_62%)] px-3 text-sm font-bold text-[hsl(222_47%_8%)] hover:bg-[hsl(322_84%_62%/0.85)] hover:text-[hsl(222_47%_8%)]">
+              <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />BOM COMPARE
             </Button>
             <Button type="button" variant="outline" size="sm" data-testid="material-guide-button" onClick={() => setGuideOpen(true)} className="material-guide-attention h-9 border-[hsl(var(--platform-violet)/0.6)] bg-[hsl(var(--platform-violet))] px-3 text-sm font-black text-primary-foreground hover:bg-[hsl(var(--platform-violet)/0.85)] hover:text-primary-foreground">
               <CircleHelp className="mr-1 h-3.5 w-3.5" />上傳說明

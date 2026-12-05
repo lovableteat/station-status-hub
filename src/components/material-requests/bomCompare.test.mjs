@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
+import { bomCompareExportRows } from "./bomCompareExport.ts";
+import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
+
+const OWN_HEADER = ["Part Number", "Quantity", "Part Reference", "Package_Type", "Critical_Part", "Component_Name", "Description", "Subsystem_ID", "Optional", "OEM_Component", "Colay_Group", "Colay_Alternate"];
+const ownLines = (refs, partNumber, mount, name, description = "", optional = "N/A") =>
+  refs.map(ref => [partNumber, "1", ref, mount, "N", name, description, "", optional, "", "", ""].join("\t"));
+const range = (prefix, from, to) => Array.from({ length: to - from + 1 }, (_, index) => `${prefix}${from + index}`);
+const ownBom = (...groups) => parseOwnBomText([OWN_HEADER.join("\t"), ...groups.flat()].join("\r\n"), "demo.BOM");
+
+const KIT_OWN = [
+  ownLines(range("C", 1, 4), "OWN-C-0001", "SMD", "MLCC 0.1UF/16V(0402) X7R 10%", "ACME/CAP0402X7R104K"),
+  ownLines(["C5"], "OWN-C-0002", "SMD", "MLCC 1UF/16V(0402) X5R 10%"),
+  ownLines(["C6", "C7"], "OWN-C-0003", "SMD", "MLCC 10UF/6.3V(0603) X5R 20%"),
+  ownLines(range("R", 1, 3), "OWN-R-0001", "SMD", "RES FILM 10K ohm 1/16W 0402 1%"),
+  ownLines(["R4"], "OWN-R-0002", "SMD", "RES FILM 0 ohm 1/16W 0402 5%", "ACME/RC0402JR070RL"),
+  ownLines(["R5"], "OWN-R-0003", "SMD", "RES FILM 4.7K ohm 1/16W 0402 1%", "402"),
+  ownLines(["R9"], "OWN-R-0004", "SMD", "RES FILM 100 ohm 1/16W 0402 1%"),
+  ownLines(["U1"], "OWN-U-0001", "SMD", "CLOCK BUFFER DEMO1204REXR", "DEMOCHIP/VQFN-28"),
+  ownLines(["U2"], "OWN-U-0002", "SMD", "LDO 3.3V", "DEMOCHIP/DEMO7333DBVR"),
+  ownLines(["J1"], "OWN-J-0001", "DIP", "CONN HEADER 2X5"),
+  ownLines(["TP1", "TP2"], "OWN-T-0001", "SMD", "TEST POINT", "", "NI"),
+];
+
+const PLM_HEADER = ["Level", "Parent Number", "Part Number", "Part Description", "State", "Manufacturer", "Manufacturer Part Number", "S/D", "Qty", "UoM", "Location"];
+const nvLine = (partNumber, description, makers, mpns, mount, qty, location, level = "1") => [level, "ASSY-DEMO", partNumber, description, "Released", makers, mpns, mount, qty, qty ? "EA" : "", location];
+const KIT_NV = {
+  name: "BOM",
+  rows: [
+    ["Part Number:", "ASSY-DEMO"], ["Revision:", "A"], ["BOM List"], PLM_HEADER,
+    nvLine("NV-100001", "CHIP CAP C 0.1U 16V K0402 X7R", "ACME;OTHERCO", "CAP0402X7R104K;OC0402104K", "SMT", "4", "C1,C2,C3,C4"),
+    nvLine("NV-100091", "CHIP CAP C 0.1U 16V K0402 X7R", "THIRDCO", "TC104K0402", "", "", "", "A"),
+    nvLine("NV-100002", "CHIP CAP C 0.1U 16V K0402 X7R", "ACME", "CAP0402X7R104K", "SMT", "1", "C5"),
+    nvLine("NV-100003", "CHIP CAP C 10U 6.3V M0603 X5R", "OTHERCO", "OC0603106M", "SMT", "2", "C6,C7"),
+    nvLine("NV-200001", "CHIP RES 10K F 1/16W 0402", "OTHERCO", "OC0402-1002F", "SMT", "3", "R1,R2,R3"),
+    nvLine("NV-200002", "CHIP RES 0 J 1/16W 0402", "OTHERCO", "OC0402-000J", "SMT", "1", "R4"),
+    nvLine("NV-200003", "CHIP RES 4.7K F 1/16W 0603", "OTHERCO", "OC0603-4701F", "SMT", "1", "R5"),
+    nvLine("NV-200004", "CHIP RES 100 F 1/16W 0402", "OTHERCO", "OC0402-1000F", "SMT", "1", "R10"),
+    nvLine("NV-300001", "IC CLOCK BUFFER", "DEMOCHIP", "DEMO1204REXR", "SMT", "1", "U1"),
+    nvLine("NV-300002", "IC LDO 3.3V", "DEMOCHIP", "DEMO7333DBVRG4", "SMT", "1", "U2"),
+    nvLine("NV-400001", "CONN HEADER 2X5 2.54MM", "CONNCO", "CH-2X5-254", "DIP", "1", "J1"),
+    nvLine("NV-600001", "TEST POINT PAD", "PADCO", "TP-1", "SMT", "1", "TP2"),
+    nvLine("NV-500001", "SCREW M3X6", "SCREWCO", "M3X6-ZN", "", "4", ""),
+  ],
+};
+
+function kit() {
+  const own = ownBom(...KIT_OWN);
+  const found = findNvBomTable({ name: "nv.xlsx", sheets: [KIT_NV] });
+  assert.equal(found.basis, "header");
+  return compareBoms(own, readNvBomItems(KIT_NV, found.mapping));
+}
+const byRef = (result, ref) => result.rows.find(row => row.refs.includes(ref));
+
+test("the synthetic kit: counts, verdicts and the reference totals", () => {
+  const result = kit();
+  assert.deepEqual(result.refs, { own: 18, nv: 17, both: 16 });
+  assert.equal(result.rows.length, 12);
+  const rows = Object.fromEntries(Object.entries(result.counts).map(([verdict, entry]) => [verdict, entry.rows]));
+  assert.deepEqual(rows, { spec: 2, fitted: 1, mpn: 1, ownOnly: 1, nvOnly: 1, unknown: 1, same: 5 });
+  assert.deepEqual(result.counts.same, { rows: 5, refs: 11 });
+  assert.deepEqual(result.rows.map(row => [row.verdict, row.refs.join(",")]), [
+    ["spec", "C5"], ["spec", "R5"],
+    ["fitted", "TP2"],
+    ["mpn", "R4"],
+    ["ownOnly", "R9"],
+    ["nvOnly", "R10"],
+    ["unknown", "J1"],
+    ["same", "C1,C2,C3,C4"], ["same", "C6,C7"], ["same", "R1,R2,R3"], ["same", "U1"], ["same", "U2"],
+  ], "verdict order first, then the first reference");
+});
+
+test("the synthetic kit: what each row says", () => {
+  const result = kit();
+  const c5 = byRef(result, "C5");
+  assert.deepEqual(c5.differences, [{ label: "容值", own: "1 µF", nv: "100 nF" }, { label: "介質", own: "X5R", nv: "X7R" }]);
+  const r5 = byRef(result, "R5");
+  assert.deepEqual(r5.differences, [{ label: "尺寸", own: "0402", nv: "0603" }]);
+  assert.equal(r5.note, undefined, "the description 402 agrees with the name's 0402");
+
+  const tp2 = byRef(result, "TP2");
+  assert.equal(tp2.verdict, "fitted");
+  assert.equal(tp2.own.notFitted, true);
+  assert.equal(tp2.nv.notFitted, false);
+  assert.match(tp2.summary, /Optional = NI/);
+  assert.equal(byRef(result, "TP1"), undefined, "a not-fitted part NV does not list is not shown");
+
+  const r4 = byRef(result, "R4");
+  assert.equal(r4.mpn, "different");
+  assert.equal(r4.own.maker, "ACME");
+  assert.equal(r4.own.mpn, "RC0402JR070RL");
+  assert.match(r4.summary, /ACME RC0402JR070RL 不在 NV 列的廠商料號裡/);
+  assert.match(r4.summary, /OTHERCO OC0402-000J/);
+
+  const r9 = byRef(result, "R9"), r10 = byRef(result, "R10");
+  assert.equal(r9.nv, undefined);
+  assert.equal(r10.own, undefined);
+  assert.equal(r9.note, "NV 多出來的 R10 看起來是同一顆料，可能只是位號不同");
+  assert.equal(r10.note, "我多出來的 R9 看起來是同一顆料，可能只是位號不同");
+
+  const j1 = byRef(result, "J1");
+  assert.equal(j1.verdict, "unknown");
+  assert.equal(j1.mpn, "none");
+  assert.deepEqual(j1.compared, ["安裝方式"]);
+
+  const caps = byRef(result, "C1");
+  assert.equal(caps.mpn, "same");
+  assert.equal(caps.mpnMatch, "CAP0402X7R104K");
+  assert.equal(caps.summary, "廠商料號相同（CAP0402X7R104K）");
+  assert.ok(caps.nv.sources.some(source => source.alternate && source.mpn === "TC104K0402"), "the level-A line is one more source");
+
+  for (const ref of ["C6", "R1"]) {
+    const row = byRef(result, ref);
+    assert.equal(row.verdict, "same", ref);
+    assert.equal(row.mpn, "none", ref);
+    assert.ok(row.compared.includes(ref === "C6" ? "容值" : "阻值"), ref);
+    assert.deepEqual(row.differences, [], ref);
+  }
+  const u1 = byRef(result, "U1");
+  assert.equal(u1.mpn, "same");
+  assert.equal(u1.mpnMatch, "DEMO1204REXR");
+  assert.equal(u1.own.mpn, "DEMO1204REXR", "the part named in the own name, not the package in the description");
+  const u2 = byRef(result, "U2");
+  assert.equal(u2.mpn, "near");
+  assert.equal(u2.mpnMatch, "DEMO7333DBVRG4");
+
+  assert.deepEqual(result.unplaced.map(item => item.description), ["SCREW M3X6"]);
+  assert.ok(result.warnings.includes("我的 BOM 有 1 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。"), result.warnings.join("\n"));
+});
+
+test("filterBomCompareRows: verdicts and every query word", () => {
+  const { rows } = kit();
+  assert.equal(filterBomCompareRows(rows, { query: "", verdict: "all" }).length, 12);
+  assert.deepEqual(filterBomCompareRows(rows, { query: "", verdict: "different" }).map(row => row.verdict), ["spec", "spec", "fitted", "mpn", "ownOnly", "nvOnly", "unknown"]);
+  assert.deepEqual(filterBomCompareRows(rows, { query: "", verdict: "spec" }).map(row => row.refs[0]), ["C5", "R5"]);
+  assert.deepEqual(filterBomCompareRows(rows, { query: "demochip", verdict: "all" }).map(row => row.refs[0]), ["U1", "U2"], "case-insensitive, NV sources searched");
+  assert.deepEqual(filterBomCompareRows(rows, { query: "DEMOCHIP  DBVR", verdict: "all" }).map(row => row.refs[0]), ["U2"], "all words must match");
+  assert.deepEqual(filterBomCompareRows(rows, { query: "TC104K0402", verdict: "all" }).map(row => row.refs[0]), ["C1"], "alternate MPNs are searched");
+  assert.deepEqual(filterBomCompareRows(rows, { query: "OWN-R-0001", verdict: "different" }), [], "verdict and query combine");
+  assert.deepEqual(filterBomCompareRows(rows, { query: "nothing-like-this", verdict: "all" }), []);
+});
+
+test("bomCompareExportRows: one array per row, verdict label first, references joined", () => {
+  const { rows } = kit();
+  const exported = bomCompareExportRows(rows);
+  assert.equal(exported.length, rows.length);
+  assert.ok(exported.every(line => line.length === 18));
+  assert.deepEqual(exported.map(line => line[0]), rows.map(row => bomCompareVerdictLabel(row.verdict)));
+  const caps = exported[rows.findIndex(row => row.refs[0] === "C1")];
+  assert.equal(caps[0], "相同");
+  assert.equal(caps[1], 4);
+  assert.equal(caps[2], "C1, C2, C3, C4");
+  assert.equal(caps[5], "OWN-C-0001");
+  assert.equal(caps[11], "NV-100001");
+  assert.equal(caps[15], "ACME CAP0402X7R104K\nOTHERCO OC0402104K\nTHIRDCO TC104K0402（替代料）");
+  const nvOnly = exported[rows.findIndex(row => row.verdict === "nvOnly")];
+  assert.equal(nvOnly[0], "只有 NV 有");
+  assert.equal(nvOnly[5], "", "no own side: empty cells");
+  assert.equal(nvOnly[4], "我多出來的 R9 看起來是同一顆料，可能只是位號不同");
+  assert.equal(BOM_COMPARE_VERDICTS.map(entry => entry.key).join(), "spec,fitted,mpn,ownOnly,nvOnly,unknown,same");
+  assert.equal(bomCompareSourceList(byRef({ rows }, "C1").nv.sources, 2), "ACME CAP0402X7R104K、OTHERCO OC0402104K 等 3 個");
+});
+
+test("an own description whose size contradicts the name's size gets a note", () => {
+  const own = ownBom(ownLines(["R7"], "OWN-R-0009", "SMD", "RES FILM 4.7K ohm 1/16W 0402 1%", "0603"));
+  const nv = { items: [{ row: 2, partNumber: "NV-1", description: "CHIP RES 4.7K F 1/16W 0402", qty: "1", mount: "SMT", refs: ["R7"], sources: [], notFitted: false }], unplaced: [], warnings: [] };
+  const [row] = compareBoms(own, nv).rows;
+  assert.equal(row.verdict, "same");
+  assert.equal(row.note, "我的 BOM 自己寫了兩種尺寸：品名 0402，Description 0603");
+});
+
+test("a mount method that differs is a spec difference; NV not-fitted parts are not nvOnly", () => {
+  const own = ownBom(ownLines(["J2"], "OWN-J-0002", "SMD", "CONN HEADER 2X5"));
+  const nv = { items: [
+    { row: 2, partNumber: "NV-1", description: "CONN HEADER 2X5", qty: "1", mount: "DIP", refs: ["J2"], sources: [], notFitted: false },
+    { row: 3, partNumber: "NV-2", description: "TEST POINT PAD", qty: "1", mount: "SMT", refs: ["TP9"], sources: [], notFitted: true },
+  ], unplaced: [], warnings: [] };
+  const result = compareBoms(own, nv);
+  assert.deepEqual(result.rows.map(row => [row.verdict, row.refs.join()]), [["spec", "J2"]]);
+  assert.deepEqual(result.rows[0].differences, [{ label: "安裝方式", own: "SMD", nv: "DIP" }]);
+});

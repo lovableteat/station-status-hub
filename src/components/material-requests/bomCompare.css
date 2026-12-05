@@ -1,0 +1,216 @@
+/* BOM COMPARE (BomCompareDialog): my OrCAD BOM against the BOM NV supplies. The 比對檢查 look: a black window, the two
+   file slots and the result as panels framed in the accent colour. The slots stay on top so the files in use are always
+   in sight; the result takes the rest and scrolls inside its own frame, under a header row that stays put.
+   Under 1024 px: the whole screen, cards instead of the table, 返回 on top and the export in one row at the bottom.
+   Doubled class selectors win over the dialog's Tailwind sizes, whichever order the stylesheets load in. */
+.bom-compare-dialog.bom-compare-dialog { display: flex; flex-direction: column; gap: 0; width: min(1480px, calc(100vw - 2rem)); max-width: none; height: calc(100dvh - 2rem); max-height: none;
+  padding: 0; overflow: hidden; border-radius: 16px; background: hsl(var(--background)); }
+.bom-compare-dialog.bom-compare-dialog:focus, .bom-compare-dialog.bom-compare-dialog:focus-visible { outline: none; --tw-ring-shadow: 0 0 #0000; --tw-ring-offset-shadow: 0 0 #0000; }
+.bom-compare-dialog { --bc-spec: 0 84% 64%; --bc-fitted: 24 95% 58%; --bc-mpn: 43 96% 56%; --bc-own: 199 89% 60%; --bc-nv: 280 80% 72%; --bc-unknown: 215 16% 62%; --bc-same: 142 62% 50%; }
+.bc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 10px 10px 10px 18px; }
+.bc-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 18px; font-weight: 800; line-height: 1.3; letter-spacing: .01em; }
+.bc-head h2 svg { width: 18px; height: 18px; color: hsl(var(--primary)); }
+.bc-head p { margin: 1px 0 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.5; }
+.bc-close { flex: none; width: 44px; height: 44px; }
+.bc-back { flex: none; min-height: 44px; gap: 4px; padding: 0 10px 0 4px; font-weight: 700; }
+.bc-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: 10px; min-height: 0; padding: 0 12px 12px; }
+.bc-link { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 0 2px; border: 0; background: none; color: hsl(var(--primary)); font-size: 13px; font-weight: 600; white-space: nowrap; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.bc-link svg { width: 14px; height: 14px; }
+.bc-error { margin: 0; padding: 8px 10px; border-radius: 6px; background: hsl(var(--destructive) / .12); color: hsl(var(--destructive)); font-size: 13px; line-height: 1.55; }
+
+/* The two files. */
+.bc-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px; flex: none; }
+.bc-slot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 10px 12px; border: 1px dashed hsl(var(--primary) / .55); border-radius: 12px; background: hsl(var(--primary) / .05); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.bc-slot[data-filled] { border-style: solid; border-color: hsl(var(--primary) / .4); background: hsl(var(--card)); }
+.bc-slot[data-dragging] { border-style: solid; border-color: hsl(var(--primary)); background: hsl(var(--primary) / .16); }
+.bc-slot-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bc-slot-head > svg { flex: none; width: 22px; height: 22px; color: hsl(var(--primary)); }
+.bc-slot-name { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
+.bc-slot-name strong { font-size: 14px; font-weight: 800; line-height: 1.35; }
+.bc-slot-name span { overflow: hidden; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.bc-slot[data-filled] .bc-slot-name span { color: hsl(var(--foreground)); }
+.bc-slot-count { flex: none; color: hsl(var(--primary)); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bc-slot-head button { flex: none; gap: 5px; min-height: 36px; border-color: hsl(var(--primary) / .45); background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-weight: 700; }
+.bc-slot-head button:hover { border-color: hsl(var(--primary) / .75); background: hsl(var(--primary) / .16); color: hsl(var(--primary)); }
+.bc-slot-head button svg { width: 15px; height: 15px; }
+.bc-read { display: flex; align-items: baseline; gap: 10px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.55; }
+.bc-read > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Which column is what, when NV's table changes or is read wrong. */
+.bc-layout { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid hsl(var(--foreground) / .1); }
+.bc-layout-lead { margin: 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.55; }
+.bc-layout-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; }
+.bc-layout-grid label { display: grid; gap: 3px; min-width: 0; color: hsl(var(--foreground)); font-size: 12px; font-weight: 700; }
+.bc-layout-grid label em { margin-left: 6px; color: hsl(var(--warning)); font-size: 11px; font-style: normal; font-weight: 700; }
+.bc-layout-grid select, .bc-layout-grid input { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid hsl(var(--input) / .95); border-radius: 8px; background: hsl(var(--secondary)); color: hsl(var(--foreground)); font-size: 13px; font-weight: 400; }
+.bc-layout-grid [aria-invalid="true"] { border-color: hsl(var(--destructive)); }
+.bc-layout-grid select:focus-visible, .bc-layout-grid input:focus-visible { border-color: hsl(var(--primary) / .7); outline: 2px solid hsl(var(--ring) / .35); outline-offset: 0; }
+.bc-layout-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.5; }
+.bc-layout-foot button { flex: none; gap: 4px; font-weight: 700; }
+
+/* Until both files are in, the window is only as tall as the two slots: they are the whole job of this screen. */
+.bom-compare-dialog.bom-compare-dialog:not([data-ready]) { height: auto; max-height: calc(100dvh - 2rem); }
+.bom-compare-dialog:not([data-ready]) .bc-body { overflow-y: auto; }
+.bom-compare-dialog:not([data-ready]) .bc-slot:not([data-filled]) { min-height: 116px; align-content: center; }
+.bc-wait { display: flex; align-items: center; gap: 8px; flex: none; margin: 0; padding: 2px 4px 4px; color: hsl(var(--muted-foreground)); font-size: 14px; line-height: 1.6; }
+.bc-wait svg { flex: none; width: 16px; height: 16px; }
+
+/* The result. */
+.bc-result { display: flex; flex: 1 1 auto; flex-direction: column; gap: 8px; min-height: 0; padding: 10px 12px 12px; border: 1px solid hsl(var(--primary) / .4); border-radius: 12px; background: hsl(var(--card)); }
+.bc-summary { display: flex; align-items: center; gap: 12px; flex: none; }
+.bc-summary p { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 14px; line-height: 1.55; }
+.bc-summary p strong { font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.bc-summary p strong[data-tone="look"] { color: hsl(var(--bc-spec)); }
+.bc-summary p strong[data-tone="ok"] { color: hsl(var(--bc-same)); }
+.bc-export { flex: none; gap: 5px; min-height: 36px; font-weight: 700; }
+.bc-notes { display: grid; gap: 3px; flex: none; max-height: 132px; margin: 0; padding: 8px 10px 8px 26px; overflow-y: auto; border-radius: 8px; background: hsl(var(--warning) / .1); color: hsl(var(--foreground)); font-size: 12px; line-height: 1.6; }
+.bc-flash { flex: none; margin: 0; padding: 7px 10px; border: 1px solid hsl(var(--success) / .45); border-radius: 8px; background: hsl(var(--success) / .1); font-size: 13px; }
+
+/* Filters, right above what they filter. */
+.bc-filter { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: center; gap: 6px 8px; flex: none; }
+.bc-search { position: relative; display: block; min-width: 0; }
+.bc-search > svg { position: absolute; z-index: 1; left: 11px; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); color: hsl(var(--muted-foreground)); pointer-events: none; }
+.bc-search input { height: 36px; padding-left: 34px; border-radius: 10px; font-size: 14px; }
+.bom-compare-dialog ::placeholder { color: hsl(var(--muted-foreground) / .72); }
+.bc-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.bc-tabs button { --bc-tone: var(--primary); display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0 9px; border: 1px solid hsl(var(--foreground) / .14); border-radius: 8px; background: transparent;
+  color: hsl(var(--muted-foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
+.bc-tabs button span { color: hsl(var(--bc-tone)); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.bc-tabs button:hover { border-color: hsl(var(--bc-tone) / .55); color: hsl(var(--foreground)); }
+.bc-tabs button[aria-pressed="true"] { border-color: hsl(var(--bc-tone) / .85); background: hsl(var(--bc-tone) / .16); color: hsl(var(--foreground)); }
+.bom-compare-dialog [data-verdict="different"], .bom-compare-dialog [data-verdict="spec"] { --bc-tone: var(--bc-spec); }
+.bom-compare-dialog [data-verdict="fitted"] { --bc-tone: var(--bc-fitted); }
+.bom-compare-dialog [data-verdict="mpn"] { --bc-tone: var(--bc-mpn); }
+.bom-compare-dialog [data-verdict="ownOnly"] { --bc-tone: var(--bc-own); }
+.bom-compare-dialog [data-verdict="nvOnly"] { --bc-tone: var(--bc-nv); }
+.bom-compare-dialog [data-verdict="unknown"] { --bc-tone: var(--bc-unknown); }
+.bom-compare-dialog [data-verdict="same"] { --bc-tone: var(--bc-same); }
+.bc-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bc-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; max-width: 100%; padding: 0 8px; border: 1px solid hsl(var(--primary) / .5); border-radius: 14px; background: hsl(var(--primary) / .12); color: hsl(var(--foreground)); font-size: 12px; cursor: pointer; }
+.bc-chip svg { width: 13px; height: 13px; flex: none; }
+.bc-chips-count { margin-left: auto; color: hsl(var(--muted-foreground)); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* The table: one line per cell, the whole text in the tooltip and in the opened row. */
+.bc-table-wrap { container-type: inline-size; flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; background: hsl(var(--background) / .55); }
+.bc-table { width: 100%; min-width: 1080px; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.bc-table > thead > tr > th, .bc-table > tbody > tr > td { overflow: hidden; padding: 0 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.bc-table > thead > tr > th { position: sticky; top: 0; z-index: 2; height: 32px; border-bottom: 1px solid hsl(var(--primary) / .4); background: hsl(var(--card)); color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
+/* 差在哪 takes what is left: it is the column the page exists for. */
+.bc-table > thead > tr > th:nth-child(1) { width: 136px; }
+.bc-table > thead > tr > th:nth-child(2) { width: 12%; }
+.bc-table > thead > tr > th:nth-child(3) { width: 54px; }
+.bc-table > thead > tr > th:nth-child(5), .bc-table > thead > tr > th:nth-child(7) { width: 122px; }
+.bc-table > thead > tr > th:nth-child(6), .bc-table > thead > tr > th:nth-child(8) { width: 14%; }
+.bc-table > thead > tr > .bc-num, .bc-table > tbody > tr > .bc-num { text-align: right; font-variant-numeric: tabular-nums; }
+.bc-table > tbody > tr[data-verdict] { cursor: pointer; transition: background-color 150ms ease-out; }
+.bc-table > tbody > tr[data-verdict] > td { height: 34px; border-bottom: 1px solid hsl(var(--foreground) / .08); }
+.bc-table > tbody > tr[data-verdict] > td:first-child { padding-left: 4px; border-left: 3px solid hsl(var(--bc-tone)); }
+.bc-table > tbody > tr[data-verdict="same"] > td:not(:first-child) { color: hsl(var(--muted-foreground)); }
+.bc-table > tbody > tr[data-verdict]:hover { background: hsl(var(--foreground) / .06); }
+.bc-table > tbody > tr[data-open] { background: hsl(var(--primary) / .1); }
+.bc-row-toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 4px 0 2px; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+.bc-row-toggle > svg { width: 14px; height: 14px; color: hsl(var(--muted-foreground)); transition: transform 150ms ease-out; }
+tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
+.bc-row-toggle:focus-visible, .bc-tabs button:focus-visible, .bc-chip:focus-visible, .bc-link:focus-visible, .bc-card-head:focus-visible, .bc-more:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+.bc-verdict { display: inline-flex; align-items: center; min-height: 20px; padding: 0 7px; border: 1px solid hsl(var(--bc-tone) / .7); border-radius: 4px; background: hsl(var(--bc-tone) / .16); color: hsl(var(--bc-tone)); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.bc-note-mark { display: inline-block; width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: hsl(var(--warning)); }
+.bc-summary p span { margin-left: 6px; color: hsl(var(--muted-foreground)); font-size: 13px; }
+.bc-table > tbody > .bc-empty-row > td { height: 96px; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
+.bc-table > tbody > .bc-detail-row > td { padding: 0; border-bottom: 1px solid hsl(var(--primary) / .35); background: hsl(var(--primary) / .05); white-space: normal; }
+.bc-more { display: block; width: calc(100% - 16px); min-height: 36px; margin: 8px; border: 1px solid hsl(var(--primary) / .4); border-radius: 8px; background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-size: 13px; font-weight: 700; cursor: pointer; }
+
+/* One group opened: every reference, what differs, and both sides complete. */
+.bc-detail { display: grid; gap: 10px; padding: 12px 14px 14px; font-size: 13px; line-height: 1.6; white-space: normal; }
+/* Kept in view when a narrow window scrolls the table sideways: as wide as the frame, less its scrollbar. */
+.bc-detail-row .bc-detail { position: sticky; left: 0; box-sizing: border-box; width: calc(100cqw - 12px); max-width: 100%; }
+.bc-detail p { margin: 0; overflow-wrap: anywhere; }
+.bc-detail-refs strong { margin-right: 8px; }
+.bc-detail-diff { justify-self: start; width: auto; max-width: 100%; border-collapse: collapse; }
+.bc-detail-diff th, .bc-detail-diff td { min-width: 96px; padding: 4px 28px 4px 0; border-bottom: 1px solid hsl(var(--foreground) / .1); text-align: left; white-space: normal; vertical-align: top; }
+.bc-detail-diff thead th { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 700; }
+.bc-detail-diff tbody th { font-weight: 700; white-space: nowrap; }
+.bc-detail-diff tbody td { color: hsl(var(--bc-spec)); font-weight: 700; }
+.bc-detail-note { display: flex; align-items: flex-start; gap: 6px; padding: 6px 10px; border-radius: 6px; background: hsl(var(--warning) / .12); }
+.bc-detail-note svg { flex: none; width: 15px; height: 15px; margin-top: 3px; color: hsl(var(--warning)); }
+.bc-detail-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.bc-detail-sides dl { display: grid; align-content: start; gap: 3px; min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; background: hsl(var(--background) / .6); }
+.bc-detail-sides dt { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 2px; font-weight: 800; }
+.bc-detail-sides dt small { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 500; }
+.bc-detail-sides dd { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; margin: 0; overflow-wrap: anywhere; }
+.bc-detail-sides dd > span { color: hsl(var(--muted-foreground)); }
+.bc-detail-sides dd.bc-absent { display: block; color: hsl(var(--muted-foreground)); }
+.bc-detail-sides ul { display: grid; gap: 1px; max-height: 168px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.bc-detail-sides li small { margin-left: 6px; padding: 0 5px; border: 1px solid hsl(var(--foreground) / .25); border-radius: 4px; color: hsl(var(--muted-foreground)); font-size: 11px; }
+.bc-detail-sides li[data-match] { color: hsl(var(--bc-same)); font-weight: 700; }
+.bc-detail-sides li[data-match] small:last-child { border-color: hsl(var(--bc-same) / .6); color: hsl(var(--bc-same)); }
+.bc-detail-compared { color: hsl(var(--muted-foreground)); font-size: 12px; }
+
+/* Phones and narrow windows: cards. */
+.bc-cards { display: flex; flex: 1 1 auto; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; }
+.bc-card { flex: none; border: 1px solid hsl(var(--foreground) / .12); border-left: 3px solid hsl(var(--bc-tone)); border-radius: 8px; background: hsl(var(--background) / .55); }
+.bc-card[data-open] { border-color: hsl(var(--primary) / .6); border-left-color: hsl(var(--bc-tone)); }
+.bc-card-head { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.bc-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.bc-card-top strong { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.bc-card-top em { flex: none; color: hsl(var(--muted-foreground)); font-size: 12px; font-style: normal; font-variant-numeric: tabular-nums; }
+.bc-card-top > svg { flex: none; width: 16px; height: 16px; color: hsl(var(--muted-foreground)); transition: transform 150ms ease-out; }
+.bc-card[data-open] .bc-card-top > svg { transform: rotate(180deg); }
+.bc-card-line { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 6px; overflow: hidden; color: hsl(var(--muted-foreground)); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.bc-card-line b { color: hsl(var(--foreground)); font-size: 12px; font-weight: 700; }
+.bc-card-summary { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.bc-card .bc-detail { padding: 4px 10px 12px; border-top: 1px solid hsl(var(--foreground) / .1); }
+.bc-empty { margin: 0; padding: 28px 12px; color: hsl(var(--muted-foreground)); font-size: 14px; text-align: center; }
+.bc-foot { display: flex; flex: none; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid hsl(var(--foreground) / .1); background: hsl(var(--card)); }
+
+/* Motion: the result fades in, buttons give under the finger; none of it when reduced motion is asked for. */
+@media (prefers-reduced-motion: no-preference) {
+  .bc-result, .bc-layout, .bc-detail { animation: bc-in 150ms ease-out; }
+  .bom-compare-dialog button { transition: transform 100ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out; }
+  .bom-compare-dialog button:active:not(:disabled) { transform: scale(.97); }
+  .bc-card-head:active:not(:disabled), .bc-row-toggle:active:not(:disabled) { transform: none; opacity: .8; }
+}
+@keyframes bc-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .bom-compare-dialog *, .bom-compare-dialog *::before, .bom-compare-dialog *::after { transition: none !important; animation: none !important; }
+}
+
+@media (max-width: 1023px) {
+  .bom-compare-dialog.bom-compare-dialog { width: 100vw; height: 100dvh; border-radius: 0; }
+  .bc-head { flex-direction: column; align-items: stretch; gap: 0; padding: 4px 6px 8px; border-bottom: 1px solid hsl(var(--foreground) / .1); }
+  .bc-head > div { padding: 0 8px; }
+  .bc-back { align-self: flex-start; }
+  .bc-head p { font-size: 12px; }
+  .bc-body { gap: 8px; padding: 8px 10px 0; overflow-y: auto; }
+  .bc-slots { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .bc-slot { padding: 8px 10px; }
+  /* An empty slot is one big button; a filled one shrinks to a line so the result is on the first screen. */
+  .bc-slot:not([data-filled]) .bc-slot-head { flex-wrap: wrap; }
+  .bom-compare-dialog .bc-slot:not([data-filled]) .bc-slot-head button { flex: 1 1 100%; min-height: 48px; font-size: 15px; }
+  .bom-compare-dialog .bc-slot[data-filled] .bc-slot-head button { min-height: 44px; }
+  .bc-slot[data-filled] { gap: 2px; }
+  .bc-slot[data-filled] .bc-slot-head > svg { display: none; }
+  .bom-compare-dialog[data-ready] .bc-head p { display: none; }
+  /* Which columns were read is one tap away in 調整欄位; the sentence would push the result off the screen. */
+  .bc-read > span { display: none; }
+  .bc-link { min-height: 36px; }
+  .bc-layout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bc-layout-grid select, .bc-layout-grid input { height: 44px; font-size: 16px; }
+  .bc-layout-foot { flex-direction: column; align-items: stretch; }
+  .bom-compare-dialog .bc-layout-foot button { min-height: 48px; font-size: 16px; }
+  .bom-compare-dialog.bom-compare-dialog:not([data-ready]) { height: 100dvh; max-height: none; }
+  .bom-compare-dialog:not([data-ready]) .bc-slot:not([data-filled]) { min-height: 0; }
+  .bc-wait { padding: 4px 4px 12px; }
+  .bc-result { flex: none; min-height: auto; margin-bottom: 10px; padding: 10px; }
+  .bc-summary { flex-wrap: wrap; gap: 4px 12px; }
+  .bc-summary p { flex: 1 1 100%; }
+  .bc-filter { grid-template-columns: minmax(0, 1fr); }
+  .bc-search input { height: 44px; font-size: 16px; }
+  .bc-tabs { flex-wrap: nowrap; margin: 0 -10px; padding: 0 10px 2px; overflow-x: auto; scrollbar-width: none; }
+  .bc-tabs button { flex: none; min-height: 44px; padding: 0 12px; }
+  .bc-chip { min-height: 36px; padding: 0 10px; font-size: 13px; }
+  .bc-cards { flex: none; overflow: visible; }
+  .bc-card-head { padding: 11px 10px; }
+  .bc-detail-sides { grid-template-columns: minmax(0, 1fr); }
+  .bc-more { min-height: 48px; margin: 4px 0; width: 100%; font-size: 15px; }
+  .bom-compare-dialog .bc-foot .bc-export { flex: 1 1 0; height: 52px; min-height: 52px; font-size: 16px; }
+}

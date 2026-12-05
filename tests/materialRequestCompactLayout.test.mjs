@@ -246,7 +246,7 @@ test("the project row has one writer and realtime keeps the bom: prefix of works
 test("待處理料 opens from the header actions and groups pending parts by category", () => {
   const dialogSource = () => slice("function PendingMaterialsDialog(", "const MATERIAL_CE_EDITOR_FIELDS = [");
   const actions = slice('data-material-zone="actions"', '{collaborationStatus !== "remote" && (');
-  assert.match(actions, /data-testid="pending-materials-button"[\s\S]*?待處理料[\s\S]*?新增料件[\s\S]*?上傳說明\s*<\/Button>\s*<\/div>/);
+  assert.match(actions, /data-testid="pending-materials-button"[\s\S]*?待處理料[\s\S]*?新增料件[\s\S]*?問題收集[\s\S]*?BOM COMPARE[\s\S]*?上傳說明\s*<\/Button>\s*<\/div>/);
   assert.match(dialogSource(), /role="tablist" aria-label="待處理料分類"/);
   const dialog = slice("function PendingMaterialsDialog(", "const MATERIAL_CE_EDITOR_FIELDS = [");
   assert.match(dialog, /const locationApplications = useMemo\(\(\) => buildPendingApplications\(groups\), \[groups\]\);/);
@@ -319,6 +319,7 @@ test("匯出報表 and 上傳說明 carry their own colours and 上傳說明 bli
   const actions = slice('data-material-zone="actions"', '{collaborationStatus !== "remote" && (');
   assert.match(actions, /bg-info px-3[^"]*text-info-foreground[^"]*">\s*<Download[^/]*\/>匯出報表/);
   assert.match(actions, /data-testid="material-guide-button"[\s\S]{0,120}?className="material-guide-attention[^"]*bg-\[hsl\(var\(--platform-violet\)\)\]/);
+  assert.match(actions, /data-testid="bom-compare-button"[\s\S]{0,400}?className="[^"]*bg-\[hsl\(322_84%_62%\)\]/, "BOM COMPARE has its own colour");
 });
 
 test("待處理料 categories can be changed by hand and survive saves of other fields", () => {
