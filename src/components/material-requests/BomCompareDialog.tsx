@@ -67,8 +67,8 @@ const columnLetter = (column: number) => { let name = ""; for (let value = colum
 const count = (value: number) => value.toLocaleString();
 const shown = (refs: string[], limit: number) => refs.length > limit ? `${refs.slice(0, limit).join("、")}…` : refs.join("、");
 
-function FileSlot({ side, name, detail, reading, error, kept, onFiles, children }: {
-  side: Side; name?: string; detail?: string; reading: boolean; error: string; kept: boolean; onFiles: (files: File[]) => void; children?: React.ReactNode;
+function FileSlot({ side, name, detail, reading, error, kept, onFiles }: {
+  side: Side; name?: string; detail?: string; reading: boolean; error: string; kept: boolean; onFiles: (files: File[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -89,7 +89,6 @@ function FileSlot({ side, name, detail, reading, error, kept, onFiles, children 
         onChange={event => { onFiles([...(event.target.files ?? [])]); event.target.value = ""; }} />
     </div>
     {error && <p className="bc-error" role="alert">{error}</p>}
-    {children}
   </section>;
 }
 
@@ -604,14 +603,13 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
         {boardBar}
         <div className="bc-slots">
           <FileSlot side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
-          <FileSlot side="nv" name={nv?.file.name} detail={result ? `${count(result.refs.nv)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")}>
-            {nv && sheet && !layoutOpen && <p className="bc-read">
-              <span>{nv.mapping.refs ? <>讀「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "還不知道位號在哪一欄"}</span>
-              <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整欄位</button>
-            </p>}
-            {nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
-          </FileSlot>
+          <FileSlot side="nv" name={nv?.file.name} detail={result ? `${count(result.refs.nv)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
         </div>
+        {nv && sheet && !layoutOpen && <p className="bc-read">
+          <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>
+          <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>
+        </p>}
+        {nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
         {!result && <p className="bc-wait" role="status">
           {fetching ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />{restoring ? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"}</>
             : reading.own || reading.nv ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />讀取檔案…</>

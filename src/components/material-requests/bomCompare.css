@@ -34,8 +34,8 @@
 .bc-board-status[data-tone="warn"] > svg { color: hsl(var(--bc-mpn)); }
 
 /* The two files. */
-.bc-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px; flex: none; }
-.bc-slot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 10px 12px; border: 1px dashed hsl(var(--primary) / .55); border-radius: 12px; background: hsl(var(--primary) / .05); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+.bc-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 10px; flex: none; }
+.bc-slot { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 8px; min-width: 0; padding: 10px 12px; border: 1px dashed hsl(var(--primary) / .55); border-radius: 12px; background: hsl(var(--primary) / .05); transition: background-color 150ms ease-out, border-color 150ms ease-out; }
 .bc-slot[data-filled] { border-style: solid; border-color: hsl(var(--primary) / .4); background: hsl(var(--card)); }
 .bc-slot[data-dragging] { border-style: solid; border-color: hsl(var(--primary)); background: hsl(var(--primary) / .16); }
 .bc-slot-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -48,7 +48,7 @@
 .bc-slot-head button { flex: none; gap: 5px; min-height: 36px; border-color: hsl(var(--primary) / .45); background: hsl(var(--primary) / .08); color: hsl(var(--primary)); font-weight: 700; }
 .bc-slot-head button:hover { border-color: hsl(var(--primary) / .75); background: hsl(var(--primary) / .16); color: hsl(var(--primary)); }
 .bc-slot-head button svg { width: 15px; height: 15px; }
-.bc-read { display: flex; align-items: baseline; gap: 10px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.55; }
+.bc-read { display: flex; flex: none; align-items: baseline; justify-content: flex-end; gap: 10px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.55; }
 .bc-read > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Which column is what, when NV's table changes or is read wrong. */
@@ -262,7 +262,7 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
   .bc-board-status[data-tone="ok"], .bc-board-status[data-tone="busy"] { flex: 0 1 auto; white-space: nowrap; }
   .bc-runs { order: 3; flex: 1 1 100%; }
   .bc-runs select { height: 44px; font-size: 16px; }
-  .bc-slots { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .bc-slots { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 1fr; gap: 8px; }
   .bc-slot { padding: 8px 10px; }
   /* An empty slot is one big button; a filled one shrinks to a line so the result is on the first screen. */
   .bc-slot:not([data-filled]) .bc-slot-head { flex-wrap: wrap; }
