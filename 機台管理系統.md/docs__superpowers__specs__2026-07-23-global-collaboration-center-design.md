@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-23-global-collaboration-center-design.md`；程式參考基準：`aef748e592c8d21ab4cddcea708eb03c0ad8d6a5`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-23-global-collaboration-center-design.md`；程式參考基準：`03b6033e6112e7179a079a2e3c21da7901500218`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 全站協作中心設計
 
