@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-26-station-capacity-flow-design.md`；程式參考基準：`03b6033e6112e7179a079a2e3c21da7901500218`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-07-26-station-capacity-flow-design.md`；程式參考基準：`11f78073a65a87cf570c82c02eec99c1c1560c41`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Station Capacity Flow Design
 
