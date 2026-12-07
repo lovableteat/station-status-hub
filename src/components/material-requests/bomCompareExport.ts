@@ -65,15 +65,18 @@ const solid = (argb: string) => ({ type: "pattern", pattern: "solid", fgColor: {
  * names and descriptions stay on one line instead of losing their last letter to a second one; only the columns that
  * hold long text stop at a cap and wrap there. A header always fits on one line beside its filter button.
  */
+/** Every cell is written in 標楷體 11 and framed on all four sides (2026-12-07, 「字體用標楷所有框線都拉起來」). */
+export const BOM_COMPARE_EXPORT_FONT = { name: "標楷體", size: 11 } as const;
+const THIN = { style: "thin" } as const;
+const ALL_BORDERS = { top: THIN, left: THIN, bottom: THIN, right: THIN };
 /**
- * About how many of Excel's column units a line takes. Measured with Excel's own AutoFit on 40-letter samples in the font
- * it shows these files in (新細明體 11): a Chinese, full-width or other non-ASCII letter 2.39, a capital 1.47, a digit 1.1,
- * a small letter 1.0, a sign or space 0.8; bold adds 0.16 a letter. A little is added to each so a line never just misses.
+ * About how many of Excel's column units a line takes. Measured with Excel's own AutoFit on 40-letter samples in 標楷體 11:
+ * every ASCII letter, sign and space alike 1.27 (its Latin letters are all one width), a Chinese, full-width or other
+ * non-ASCII letter 2.55; bold adds 0.17 a letter. A little is added to each so a line never just misses.
  */
-const letterWidth = (letter: string) =>
-  letter > "\u007f" ? 2.45 : /[A-Z]/.test(letter) ? 1.5 : /\d/.test(letter) ? 1.15 : /[a-z]/.test(letter) ? 1.05 : 0.9;
+const letterWidth = (letter: string) => letter > "\u007f" ? 2.6 : 1.3;
 export const bomCompareTextWidth = (text: string, bold = false) =>
-  [...text].reduce((total, letter) => total + letterWidth(letter) + (bold ? 0.17 : 0), 0);
+  [...text].reduce((total, letter) => total + letterWidth(letter) + (bold ? 0.18 : 0), 0);
 /** The columns that may wrap, and how wide they get first; every other column is capped at 60. */
 export const BOM_COMPARE_COLUMN_CAPS: Readonly<Record<string, number>> = {
   "位號": 56, "差在哪": 80, "說明": 90, "NV 描述": 60, "NV 廠商料號（含替代料）": 70, "廠商料號（含替代料）": 70, "比了哪些": 50, "留言": 44,
@@ -108,10 +111,21 @@ function head(sheet: Sheet, caps: Record<string, number> = {}) {
     column.alignment = { vertical: "top", wrapText: !ONE_LINE.has(name), ...(CENTRED.has(name) ? { horizontal: "center" as const } : {}) };
   });
   header.eachCell(cell => {
-    cell.font = { bold: true, color: { argb: headText } };
+    cell.font = { ...BOM_COMPARE_EXPORT_FONT, bold: true, color: { argb: headText } };
     cell.fill = solid(fill);
     cell.alignment = { vertical: "middle", wrapText: true, ...(CENTRED.has(String(cell.value)) ? { horizontal: "center" as const } : {}) };
   });
+}
+
+/** 標楷體 and all four borders on every cell of the table, the empty ones included, so a note typed later matches. */
+function frame(sheet: Sheet, columns: number) {
+  for (let line = 1; line <= sheet.rowCount; line++) {
+    for (let at = 1; at <= columns; at++) {
+      const cell = sheet.getCell(line, at);
+      cell.font = { ...cell.font, ...BOM_COMPARE_EXPORT_FONT };
+      cell.border = ALL_BORDERS;
+    }
+  }
 }
 
 /**
@@ -124,7 +138,7 @@ function markRows(sheet: Sheet, resultColumn: number, tickColumn: number, rows: 
     const result = sheet.getCell(line, resultColumn);
     if (result.value !== bomCompareVerdictLabel("same")) {
       result.fill = solid(differs);
-      result.font = { bold: true, color: { argb: differsText } };
+      result.font = { ...BOM_COMPARE_EXPORT_FONT, bold: true, color: { argb: differsText } };
     }
     const tick = sheet.getCell(line, tickColumn);
     tick.alignment = { horizontal: "center", vertical: "top" };
@@ -153,6 +167,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
   markRows(main, 1, mainHead.indexOf("看過沒問題") + 1, result.rows.length, mainHead.length);
+  frame(main, mainHead.length);
 
   const each = book.addWorksheet("逐位號");
   const eachHead = ["位號", "結果", "差在哪", "我的料號", "我的品名", "NV 料號", "NV 描述", "看過沒問題", "留言", ...sinceHead];
@@ -167,12 +182,14 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   }
   head(each, sinceCap);
   markRows(each, 2, eachHead.indexOf("看過沒問題") + 1, refs, eachHead.length);
+  frame(each, eachHead.length);
 
   if (source.delta?.rows.length) {
     const changes = book.addWorksheet("和上次的差異");
     changes.addRow(["位號", "變化", "說明"]);
     changes.addRows(source.delta.rows);
     head(changes);
+    frame(changes, 3);
   }
 
   if (result.unplaced.length) {
@@ -180,6 +197,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     loose.addRow(["NV Excel 列", "NV 料號", "NV 描述", "數量", "廠商料號（含替代料）"]);
     for (const item of result.unplaced) loose.addRow([item.row, item.partNumber, item.description, item.qty, sources(item.sources)]);
     head(loose);
+    frame(loose, 5);
   }
 
   const info = book.addWorksheet("讀檔資訊");
@@ -199,6 +217,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   texts.width = Math.ceil(Math.min(widest(texts.values) + CELL_PADDING, 110));
   labels.alignment = { vertical: "top" };
   texts.alignment = { vertical: "top", wrapText: true };
+  frame(info, 2);
   return book;
 }
 
