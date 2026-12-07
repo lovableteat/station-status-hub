@@ -35,6 +35,7 @@ import {
   FileText,
   History,
   Layers3,
+  ListFilter,
   Loader2,
   MessageSquareText,
   MoreHorizontal,
@@ -200,8 +201,10 @@ import { MaterialTableSettingsDialog, type MaterialTableSettings } from "./Mater
 import { DEFAULT_BOM_TABLE_COLOR_THEME, normalizeBomTableColorTheme, blendWithSurface, withAlpha, buildTableRowStyle, buildMaterialCrosshairStyle } from "./materialTableTheme";
 import type {
   MaterialExportProgress,
+  MaterialReportRow,
   MaterialReportSnapshot,
 } from "./materialRequestExport";
+import { withoutResistorsAndCapacitors } from "./rlcPriority";
 import { buildVendorMailSections, collectDiscouragedMaterialRows, collectNonPvlPartNumbers, countExcludedDiscouragedRows, DEFAULT_VENDOR_MAIL_SUBJECT, exportDiscouragedMaterialsExcel, exportNonPvlApplyList, exportVendorMailHtml, mailHtmlToText, renderVendorMailText, splitVendorMailTemplate, VENDOR_MAIL_ITEMS_TOKEN } from "./materialRequestExport";
 import { VendorMailEditor, type VendorMailEditorHandle } from './VendorMailEditor';
 import { RlcPriorityDialog } from './RlcPriorityDialog';
@@ -3326,18 +3329,32 @@ function CompactAlternativeRows({
   );
 }
 
+/** The three report formats, and "others" for the list without resistors and capacitors. */
+type MaterialExportKind = "excel" | "html" | "zip" | "others";
+
+/** The whole BOM without resistors and capacitors, fixed when the export window opens. */
+interface MaterialOtherPartsExport {
+  capacitors: number;
+  resistors: number;
+  snapshot: MaterialReportSnapshot | null;
+}
+
 function MaterialExportDialog({
   activeFormat,
   onExport,
+  onExportOtherParts,
   onOpenChange,
   open,
+  otherParts,
   progress,
   snapshot,
 }: {
-  activeFormat: "excel" | "html" | "zip" | null;
+  activeFormat: MaterialExportKind | null;
   onExport: (format: "excel" | "html" | "zip") => void;
+  onExportOtherParts: () => void;
   onOpenChange: (open: boolean) => void;
   open: boolean;
+  otherParts: MaterialOtherPartsExport | null;
   progress: MaterialExportProgress | null;
   snapshot: MaterialReportSnapshot | null;
 }) {
@@ -3401,6 +3418,34 @@ function MaterialExportDialog({
                 <FileArchive className="mr-2 h-4 w-4" />{activeFormat === "zip" ? "封裝中" : "HTML + 圖片 ZIP"}
               </Button>
             </div>
+
+            {otherParts && (
+              <section
+                aria-labelledby="material-export-others-title"
+                className="flex flex-col gap-3 rounded-2xl border border-border bg-background/40 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                data-testid="material-export-others"
+              >
+                <div className="min-w-0 space-y-1">
+                  <h3 id="material-export-others-title" className="text-sm font-semibold text-foreground">電阻、電容以外的料</h3>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {otherParts.snapshot
+                      ? <>整份 BOM，不看上面的篩選。主料 <span className="font-mono text-foreground">{otherParts.snapshot.filteredGroupCount.toLocaleString()}</span> 組、明細 <span className="font-mono text-foreground">{otherParts.snapshot.rows.length.toLocaleString()}</span> 筆；不含電阻 {otherParts.resistors.toLocaleString()} 組、電容 {otherParts.capacitors.toLocaleString()} 組。</>
+                      : "這份 BOM 只有電阻和電容，沒有其他料可以列。"}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="h-10 flex-none"
+                  data-testid="material-export-others-button"
+                  disabled={Boolean(activeFormat) || !otherParts.snapshot}
+                  onClick={onExportOtherParts}
+                  title="把整份 BOM 裡電阻、電容以外的料（含替代料）列成一張 Excel 清單，不受目前篩選影響。電阻、電容依位號判斷：R／PR 是電阻、C／PC 是電容；位號看不出時，看品名開頭是不是 RES、CAP、MLCC（CHIP RES、CHIP CAP 也算）。"
+                >
+                  <ListFilter className="mr-2 h-4 w-4" />{activeFormat === "others" ? "產生中" : "匯出清單（Excel）"}
+                </Button>
+              </section>
+            )}
           </div>
         ) : (
           <p className="rounded-2xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">尚未建立報表快照。</p>
@@ -3529,7 +3574,8 @@ export function MaterialRequestPage() {
   const [exportSnapshotRequested, setExportSnapshotRequested] = useState(false);
   const [exportSnapshot, setExportSnapshot] = useState<MaterialReportSnapshot | null>(null);
   const [exportProgress, setExportProgress] = useState<MaterialExportProgress | null>(null);
-  const [activeExportFormat, setActiveExportFormat] = useState<"excel" | "html" | "zip" | null>(null);
+  const [activeExportFormat, setActiveExportFormat] = useState<MaterialExportKind | null>(null);
+  const [otherPartsExport, setOtherPartsExport] = useState<MaterialOtherPartsExport | null>(null);
   const [remoteSyncFailed, setRemoteSyncFailed] = useState(false);
   const [isBomRealtimeConnected, setIsBomRealtimeConnected] = useState(false);
   const [isSearchPending, startSearchTransition] = useTransition();
@@ -5927,89 +5973,130 @@ export function MaterialRequestPage() {
     await deleteBomWorkspaceById(targetIds);
   };
 
-  const createExportSnapshot = (openDialog = true) => {
-    const rows = orderedRecordRows.map(({ group, record, groupIndex }) => {
-        const latestTrackingEntry = getLatestTrackingEntry(record);
-        const requestMeta = getTrackingRequestMeta(record);
-        const images = Array.from(
-          new Map(
-            (record.trackingHistory ?? [])
-              .flatMap((entry) => entry.images ?? [])
-              .map((image) => [image.id, image]),
-          ).values(),
-        );
+  const toExportRow = ({ group, record, groupIndex }: { group: MaterialGroup; record: MaterialRecord; groupIndex: number }): MaterialReportRow => {
+    const latestTrackingEntry = getLatestTrackingEntry(record);
+    const requestMeta = getTrackingRequestMeta(record);
+    const images = Array.from(
+      new Map(
+        (record.trackingHistory ?? [])
+          .flatMap((entry) => entry.images ?? [])
+          .map((image) => [image.id, image]),
+      ).values(),
+    );
 
-        return {
-          assembly: group.assemblyName,
-          footprint: record.pcbFootprint,
-          images: images.map((image) => ({
-            dataUrl: image.dataUrl,
-            id: image.id,
-            mimeType: image.mimeType,
-            name: image.name,
-          })),
-          internalPartNumber: record.partNumber,
-          item: String(getGroupItemValue(group, groupIndex + 1)),
-          manufacturer: record.manufacturer,
-          manufacturerPartNumber: record.manufacturerPartNumber,
-          materialName: record.name,
-          note: record.note ?? "",
-          partName: record.partName,
-          qty: String(record.qty),
-          remark: record.remark ?? "",
-          specDocumentName: getMaterialSpecDocuments(record).map(document => document.name).join("、"),
-          refDes: record.refDes || group.primaryRecord.refDes,
-          refGroup: group.displayRef,
-          requestInfo: latestTrackingEntry?.requestInfo ?? "",
-          requestTicket: requestMeta.ticket,
-          requestUrl: requestMeta.url,
-          sourcingStatus: record.sourcingStatus,
-          partUsageStatus: record.partUsageStatus ?? "",
-          phaseOutStatus: record.phaseOutStatus ?? "",
-          specification: record.partSpec,
-          symbol: record.schematicPart,
-          trackingOwner: latestTrackingEntry?.createdBy ?? "",
-          trackingStatus: latestTrackingEntry?.status?.trim() || record.trackingStatus?.trim() || "未追蹤",
-          trackingSummary: latestTrackingEntry?.note ?? record.trackingNote ?? "",
-          trackingUpdatedAt: latestTrackingEntry?.createdAt ?? "",
-          tx: record.virtualAlternative ?? "",
-        };
-    });
+    return {
+      assembly: group.assemblyName,
+      footprint: record.pcbFootprint,
+      images: images.map((image) => ({
+        dataUrl: image.dataUrl,
+        id: image.id,
+        mimeType: image.mimeType,
+        name: image.name,
+      })),
+      internalPartNumber: record.partNumber,
+      item: String(getGroupItemValue(group, groupIndex + 1)),
+      manufacturer: record.manufacturer,
+      manufacturerPartNumber: record.manufacturerPartNumber,
+      materialName: record.name,
+      note: record.note ?? "",
+      partName: record.partName,
+      qty: String(record.qty),
+      remark: record.remark ?? "",
+      specDocumentName: getMaterialSpecDocuments(record).map(document => document.name).join("、"),
+      refDes: record.refDes || group.primaryRecord.refDes,
+      refGroup: group.displayRef,
+      requestInfo: latestTrackingEntry?.requestInfo ?? "",
+      requestTicket: requestMeta.ticket,
+      requestUrl: requestMeta.url,
+      sourcingStatus: record.sourcingStatus,
+      partUsageStatus: record.partUsageStatus ?? "",
+      phaseOutStatus: record.phaseOutStatus ?? "",
+      specification: record.partSpec,
+      symbol: record.schematicPart,
+      trackingOwner: latestTrackingEntry?.createdBy ?? "",
+      trackingStatus: latestTrackingEntry?.status?.trim() || record.trackingStatus?.trim() || "未追蹤",
+      trackingSummary: latestTrackingEntry?.note ?? record.trackingNote ?? "",
+      trackingUpdatedAt: latestTrackingEntry?.createdAt ?? "",
+      tx: record.virtualAlternative ?? "",
+    };
+  };
+
+  const countExportStatuses = (rows: MaterialReportRow[]) => rows.reduce<Record<string, number>>((counts, row) => {
+    const status = row.trackingStatus || "未設定";
+    counts[status] = (counts[status] ?? 0) + 1;
+    return counts;
+  }, {});
+
+  const newExportId = () => typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `material-export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  // The whole BOM, not the filter on screen: every position that is not a resistor or a capacitor, alternatives included, in Ref Des order.
+  const createOtherPartsExport = (timestamp: string, exportedBy: string): MaterialOtherPartsExport => {
+    const { mains, resistors, capacitors } = withoutResistorsAndCapacitors(displayGroups);
+    const ordered = [...mains].sort((left, right) => REF_COLLATOR.compare(left.displayRef, right.displayRef));
+    const rows = ordered.flatMap((main, groupIndex) => main.locations.flatMap(group =>
+      getSortedAlternatives(group).map(record => toExportRow({ group, record, groupIndex }))));
+    if (!rows.length) return { capacitors, resistors, snapshot: null };
+    return {
+      capacitors,
+      resistors,
+      snapshot: {
+        dataAsOf: timestamp,
+        exportedAt: timestamp,
+        exportedBy,
+        filteredGroupCount: ordered.length,
+        filterSummary: [
+          "整份 BOM，不受畫面上的篩選影響",
+          `不含電阻 ${resistors} 組、電容 ${capacitors} 組`,
+          "電阻、電容依位號判斷：R／PR 是電阻、C／PC 是電容；位號看不出時看品名開頭 RES、CAP、MLCC（CHIP RES、CHIP CAP 也算）",
+          "排序：位號",
+        ],
+        id: newExportId(),
+        originalGroupCount: displayGroups.length,
+        reportName: `${activeWorkspace.name}_電阻電容以外料件清單`,
+        rows,
+        sheetName: dataset.meta.sheetName,
+        scopeLabel: "整份 BOM，不含電阻、電容",
+        sourceFile: dataset.meta.sourceFile,
+        statusCounts: countExportStatuses(rows),
+        workspaceName: activeWorkspace.name,
+      },
+    };
+  };
+
+  const createExportSnapshot = (openDialog = true) => {
+    const rows = orderedRecordRows.map(toExportRow);
 
     if (!rows.length) {
       toast({ title: "沒有可匯出的資料", description: "請調整搜尋或篩選條件後再試。" });
       return null;
     }
 
-    const statusCounts = rows.reduce<Record<string, number>>((counts, row) => {
-      const status = row.trackingStatus || "未設定";
-      counts[status] = (counts[status] ?? 0) + 1;
-      return counts;
-    }, {});
     const timestamp = new Date().toISOString();
+    const exportedBy = user?.displayName || user?.username || "未知使用者";
     const activeFilterLabels = activeFilterChips.map((chip) => chip.label);
     const snapshot: MaterialReportSnapshot = {
       dataAsOf: timestamp,
       exportedAt: timestamp,
-      exportedBy: user?.displayName || user?.username || "未知使用者",
+      exportedBy,
       filteredGroupCount: filteredGroups.length,
       filterSummary: [
         ...(activeFilterLabels.length > 0 ? activeFilterLabels : ["全部資料"]),
         `排序：${sortLabel}`,
       ],
-      id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `material-export-${Date.now()}`,
+      id: newExportId(),
       originalGroupCount: displayGroups.length,
       reportName: `${activeWorkspace.name}_料號申請篩選報表`,
       rows,
       sheetName: dataset.meta.sheetName,
       scopeLabel: getMaterialExportScopeLabel(activeFilterLabels),
       sourceFile: dataset.meta.sourceFile,
-      statusCounts,
+      statusCounts: countExportStatuses(rows),
       workspaceName: activeWorkspace.name,
     };
 
     if (openDialog) {
       setExportSnapshot(snapshot);
+      setOtherPartsExport(createOtherPartsExport(timestamp, exportedBy));
       setExportProgress({ phase: "snapshot" });
       setExportDialogOpen(true);
     }
@@ -6090,6 +6177,38 @@ export function MaterialRequestPage() {
       toast({
         title: "報表匯出失敗",
         description: error instanceof Error ? error.message : "產生報表時發生未預期錯誤。",
+        variant: "destructive",
+      });
+    } finally {
+      setActiveExportFormat(null);
+    }
+  };
+
+  const runOtherPartsExport = async () => {
+    const snapshot = otherPartsExport?.snapshot;
+    if (!snapshot || activeExportFormat) return;
+    setActiveExportFormat("others");
+    setExportProgress({ phase: "snapshot" });
+
+    try {
+      const { exportMaterialReportExcel } = await import("./materialRequestExport");
+      const fileName = await exportMaterialReportExcel(snapshot, setExportProgress);
+      await logMaterialReportExport({
+        actor: user,
+        fileName,
+        format: "excel",
+        snapshot,
+        workspaceId: activeWorkspace.id,
+      });
+      toast({
+        title: "電阻電容以外的清單已匯出",
+        description: `${fileName} · 主料 ${snapshot.filteredGroupCount.toLocaleString()} 組、明細 ${snapshot.rows.length.toLocaleString()} 筆`,
+        variant: "success",
+      });
+    } catch (error) {
+      toast({
+        title: "清單沒有匯出",
+        description: `產生 Excel 時出錯${error instanceof Error && error.message ? `（${error.message}）` : ""}，網站上的資料沒有被改動，請再按一次「匯出清單（Excel）」。`,
         variant: "destructive",
       });
     } finally {
@@ -6458,8 +6577,10 @@ export function MaterialRequestPage() {
       <MaterialExportDialog
         activeFormat={activeExportFormat}
         onExport={(format) => { void runExport(format); }}
+        onExportOtherParts={() => { void runOtherPartsExport(); }}
         onOpenChange={setExportDialogOpen}
         open={exportDialogOpen}
+        otherParts={otherPartsExport}
         progress={exportProgress}
         snapshot={exportSnapshot}
       />

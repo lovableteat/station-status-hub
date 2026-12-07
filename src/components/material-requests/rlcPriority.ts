@@ -71,6 +71,65 @@ export function getRlcKind(group: MaterialGroup): RlcKind | null {
   return kinds.length > 0 && kinds.every(kind => kind && kind === kinds[0]) ? kinds[0]! : null;
 }
 
+// First word of a part name that already says resistor or capacitor ("CHIP" / "SMD" in front is skipped).
+const RESISTOR_NAME_WORDS = new Set(["RES", "RESISTOR", "RESISTORS"]);
+const CAPACITOR_NAME_WORDS = new Set(["CAP", "CAPACITOR", "CAPACITORS", "MLCC"]);
+const MOUNT_NAME_WORDS = new Set(["CHIP", "SMD"]);
+
+/**
+ * Resistor or capacitor of one BOM position. The Ref Des decides first, by the
+ * same rule as getRlcKind (R/PR resistors, C/PC capacitors, L/PL inductors).
+ * Only when the Ref Des names none of R/L/C does the part name decide by its
+ * first word (RES…, CAP…, MLCC…, also CHIP RES… / CHIP CAP…), for a capacitor
+ * placed under another prefix.
+ */
+export function getResistorCapacitorKind(group: MaterialGroup): "R" | "C" | null {
+  const kind = getRlcKind(group);
+  if (kind) return kind === "L" ? null : kind;
+  const words = text(group.primaryRecord?.name || group.name).toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  const word = (MOUNT_NAME_WORDS.has(words[0] ?? "") ? words[1] : words[0]) ?? "";
+  if (RESISTOR_NAME_WORDS.has(word)) return "R";
+  if (CAPACITOR_NAME_WORDS.has(word)) return "C";
+  return null;
+}
+
+export interface WithoutResistorsAndCapacitors<T> {
+  mains: T[];
+  /** Main rows left out entirely because every position is a resistor / a capacitor. */
+  resistors: number;
+  capacitors: number;
+}
+
+/**
+ * Leaves out every resistor and capacitor position. A main row keeps its other
+ * positions (with their alternatives) and is dropped only when nothing is left.
+ * The input rows are not changed.
+ */
+export function withoutResistorsAndCapacitors<T extends MaterialGroup & { locations: readonly MaterialGroup[] }>(
+  mains: readonly T[],
+): WithoutResistorsAndCapacitors<T> {
+  const kept: T[] = [];
+  let resistors = 0;
+  let capacitors = 0;
+  for (const main of mains) {
+    const kinds = main.locations.map(getResistorCapacitorKind);
+    const locations = main.locations.filter((_, index) => !kinds[index]);
+    if (!locations.length) {
+      if (kinds[0] === "R") resistors += 1;
+      else capacitors += 1;
+      continue;
+    }
+    kept.push(locations.length === main.locations.length ? main : {
+      ...main,
+      locations,
+      records: locations.flatMap(location => location.records),
+      primaryRecord: locations[0].primaryRecord,
+      displayRef: unique(locations.map(location => text(location.displayRef))).join(", "),
+    } as T);
+  }
+  return { mains: kept, resistors, capacitors };
+}
+
 export function createRlcPriorityRule(
   projectId: string,
   spec: Pick<RlcPrioritySpecGroup, "key" | "kind" | "spec">,

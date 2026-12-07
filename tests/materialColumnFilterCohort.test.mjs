@@ -124,7 +124,7 @@ const helpers = helperNames.map(name => {
 const projections = ['searchTokens', 'hasActiveColumnFilters', 'groupRuntimeIndex', 'columnFilterSets', 'matchesRecordSearch', 'matchesSearch',
   'matchesAvailability', 'markedGroupKeySet', 'markedFilterSet', 'markedLocationFilterSet', 'matchesMarkedState', 'getMatchingGroup',
   'searchAvailabilityGroups', 'getColumnFilterOptions', 'filteredGroups', 'filteredMarkKeysByGroup', 'toggleMarkedGroup',
-  'orderedRecordRows', 'visibleGroups', 'visibleGroupRows', 'createExportSnapshot'];
+  'orderedRecordRows', 'visibleGroups', 'visibleGroupRows', 'toExportRow', 'countExportStatuses', 'newExportId', 'createExportSnapshot'];
 const compiled = ts.transpileModule([
   variable('COLUMN_FILTER_LABELS'), variable('EMPTY_COLUMN_FILTERS'), variable('FILTER_KEYS'), helpers,
   'columnFilters = { ...EMPTY_COLUMN_FILTERS, ...columnFilters };',

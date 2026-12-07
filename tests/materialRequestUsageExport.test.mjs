@@ -16,6 +16,9 @@ const compiled = ts.transpileModule(exportSource, {
 const moduleExports = {};
 new Function("require", "exports", compiled)(createRequire(import.meta.url), moduleExports);
 const { exportMaterialReportExcel, exportMaterialReportHtml, exportMaterialReportHtmlZip } = moduleExports;
+const load = createRequire(import.meta.url)('./support/renderHarness.cjs').loader();
+const { sortMaterialAlternatives } = load('src/components/material-requests/materialMainRows.ts');
+const { withoutResistorsAndCapacitors } = load('src/components/material-requests/rlcPriority.ts');
 
 function reportRow(overrides = {}) {
   return {
@@ -224,14 +227,20 @@ for (const format of ["html", "zip"]) {
 }
 
 
-test("page snapshots and actual exports keep each physical candidate's own CE fields, including blanks", async () => {
+// The page's row helpers, the list without resistors and capacitors, and createExportSnapshot, compiled as they are.
+async function pageSnapshotCode() {
   const pageSource = await readFile(new URL("../src/components/material-requests/MaterialRequestPage.tsx", import.meta.url), "utf8");
-  const start = pageSource.indexOf("  const createExportSnapshot = (openDialog = true) => {");
-  const end = pageSource.indexOf("  const [exportingVisibleColumns", start);
-  assert.ok(start > 0 && end > start);
-  const compileSnapshot = ts.transpileModule(pageSource.slice(start, end), {
+  const start = pageSource.indexOf("  const toExportRow = (");
+  const snapshotAt = pageSource.indexOf("  const createExportSnapshot = (openDialog = true) => {", start);
+  const end = pageSource.indexOf("  const [exportingVisibleColumns", snapshotAt);
+  assert.ok(start > 0 && snapshotAt > start && end > snapshotAt);
+  return ts.transpileModule(pageSource.slice(start, end), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
+}
+
+test("page snapshots and actual exports keep each physical candidate's own CE fields, including blanks", async () => {
+  const compileSnapshot = await pageSnapshotCode();
   const candidates = [
     { name: "CAP A", manufacturer: "Maker A", manufacturerPartNumber: "MPN-A", partNumber: "PHYSICAL-A", partName: "實體料 A", partSpec: "0.1uF", schematicPart: "CAP_A", pcbFootprint: "0402_A", symbolStatus: "缺 Symbol", phaseOutStatus: "ACTIVE" },
     { name: "CAP B", manufacturer: "Maker B", manufacturerPartNumber: "MPN-B", partNumber: "PHYSICAL-B", partName: "實體料 B", partSpec: "100nF", schematicPart: "CAP_B", pcbFootprint: "0402_B", symbolStatus: "C", phaseOutStatus: "PHASEOUT" },
@@ -241,7 +250,7 @@ test("page snapshots and actual exports keep each physical candidate's own CE fi
   candidates[0].trackingHistory = [{ status: '新增追蹤', note: '舊進度', createdAt: '2026-10-27T02:00:00Z' }, { status: '已完成', note: '最新已取得料號', requestInfo: 'CE 核對完成', createdBy: 'QA', createdAt: '2026-10-29T02:00:00Z' }];
   const group = { key: "shared-group", records: candidates, primaryRecord: candidates[0], assemblyName: "Module", name: "GROUP NAME MUST NOT REPLACE ROW", qty: 1, schematicPart: "GROUP SYMBOL MUST NOT FILL BLANKS", footprint: "GROUP FOOTPRINT MUST NOT FILL BLANKS", partName: "GROUP NAME MUST NOT BECOME SPEC", partSpec: "GROUP SPEC MUST NOT FILL BLANKS", displayRef: "C101" };
   const bindings = {
-    getMaterialSpecDocuments, displayGroups: [group], filteredGroups: [group], getMatchingRecords: value => value.records,
+    getMaterialSpecDocuments, displayGroups: [{ ...group, locations: [group] }], filteredGroups: [group], getMatchingRecords: value => value.records,
     orderedRecordRows: candidates.map(record => ({ group, record, groupIndex: 0 })), sortLabel: "Ref",
     getLatestTrackingEntry: record => record.trackingHistory.at(-1), getTrackingRequestMeta: () => ({ ticket: "", url: "" }),
     getActionLabel: () => "", getGroupItemValue: () => 1, markedGroupKeySet: new Set(),
@@ -250,6 +259,8 @@ test("page snapshots and actual exports keep each physical candidate's own CE fi
     dataset: { stats: { totalGroups: 1 }, meta: { sheetName: "CE", sourceFile: "test.xlsx" } },
     activeWorkspace: { name: "Test BOM" }, getMaterialExportScopeLabel: () => "全部資料",
     setExportSnapshot() {}, setExportProgress() {}, setExportDialogOpen() {},
+    withoutResistorsAndCapacitors, getSortedAlternatives: sortMaterialAlternatives, REF_COLLATOR: new Intl.Collator(undefined, { numeric: true }),
+    setOtherPartsExport(value) { bindings.otherParts = value; },
   };
   const report = new Function(...Object.keys(bindings), `${compileSnapshot}; return createExportSnapshot();`)(...Object.values(bindings));
   assert.equal(report.rows[0].trackingStatus, '已完成');
@@ -286,6 +297,53 @@ test("page snapshots and actual exports keep each physical candidate's own CE fi
   assert.deepEqual(sortedReport.rows.map(row => row.manufacturer), ['Maker C', 'Maker B', 'Maker A']);
   assert.ok(sortedReport.rows.every(row => row.item === '1'), 'sorting retains the original part relationship');
   assert.ok(sortedReport.filterSummary.includes('排序：Manufacturer Z → A'));
+  assert.deepEqual(bindings.otherParts, { capacitors: 1, resistors: 0, snapshot: null }, "a BOM of capacitors only has nothing to list");
+});
+
+test("電阻電容以外清單 lists the whole BOM without resistors and capacitors, alternatives included, in Ref Des order", async () => {
+  const compileSnapshot = await pageSnapshotCode();
+  const part = (id, refDes, name, extra = {}) => ({ id, refDes, name, manufacturer: `Maker ${id}`, manufacturerPartNumber: `DEMO-${id}`, partNumber: "", partName: "", partSpec: "", schematicPart: "", pcbFootprint: "", virtualAlternative: "", qty: 1, trackingHistory: [], sourcingStatus: "Approved", ...extra });
+  const location = (key, refDes, records) => ({ key, records, primaryRecord: records[0], assemblyName: "Module", name: records[0].name, displayRef: refDes, qty: records.length });
+  const main = (key, locations) => ({ ...locations[0], key, locations, records: locations.flatMap(item => item.records), displayRef: locations.map(item => item.displayRef).join(", ") });
+  const ic = location("u10", "U10", [part("u10-main", "U10", "LOGIC GATE", { virtualAlternative: "DEMO-VIRTUAL" }), part("u10-alt", "U10", "LOGIC GATE")]);
+  const mains = [
+    main("res", [location("r1", "R1", [part("r1", "R1", "RES 10K")]), location("pr2", "PR2", [part("pr2", "PR2", "RES 10K")])]),
+    main("ic", [ic]),
+    main("cap", [location("c1", "C1", [part("c1", "C1", "MLCC 0.1UF")])]),
+    main("poly", [location("ptx1", "PTX1", [part("ptx1", "PTX1", "CAP POLY 100UF")])]),
+    main("bead", [location("l2", "L2", [part("l2", "L2", "FERRITE BEAD")])]),
+    main("ldo", [location("u5", "U5", [part("u5", "U5", "LDO")]), location("r9", "R9", [part("r9", "R9", "LDO")])]),
+  ];
+  const filtered = mains[2];
+  const bindings = {
+    getMaterialSpecDocuments, displayGroups: mains, filteredGroups: [filtered],
+    orderedRecordRows: filtered.locations.flatMap(item => item.records.map(record => ({ group: item, record, groupIndex: 0 }))), sortLabel: "Ref",
+    getLatestTrackingEntry: record => record.trackingHistory.at(-1), getTrackingRequestMeta: () => ({ ticket: "", url: "" }), getGroupItemValue: (_group, index) => index,
+    activeFilterChips: [{ label: "關鍵字：16v" }], user: { displayName: "Test" },
+    dataset: { meta: { sheetName: "CE", sourceFile: "demo.xlsx" } }, activeWorkspace: { name: "DEMO BOM" }, getMaterialExportScopeLabel: () => "目前篩選結果（1 個條件）",
+    setExportSnapshot(value) { bindings.report = value; }, setExportProgress() {}, setExportDialogOpen(value) { bindings.open = value; },
+    withoutResistorsAndCapacitors, getSortedAlternatives: sortMaterialAlternatives, REF_COLLATOR: new Intl.Collator(undefined, { numeric: true }),
+    setOtherPartsExport(value) { bindings.otherParts = value; },
+  };
+  new Function(...Object.keys(bindings), `${compileSnapshot}; return createExportSnapshot();`)(...Object.values(bindings));
+  assert.equal(bindings.open, true);
+  assert.deepEqual(bindings.report.rows.map(row => row.refDes), ["C1"], "the three formats keep the filter on screen");
+  const { snapshot: list, resistors, capacitors } = bindings.otherParts;
+  assert.equal(resistors, 1);
+  assert.equal(capacitors, 2, "C1 by its Ref Des and PTX1 by its name");
+  assert.deepEqual(list.rows.map(row => row.refDes), ["L2", "U5", "U10", "U10"], "the whole BOM, not the filter, sorted by Ref Des");
+  assert.deepEqual(list.rows.filter(row => row.refDes === "U10").map(row => row.manufacturerPartNumber), ["DEMO-u10-main", "DEMO-u10-alt"], "alternatives stay, main first");
+  assert.deepEqual(list.rows.map(row => row.item), ["1", "2", "3", "3"]);
+  assert.equal(list.filteredGroupCount, 3);
+  assert.equal(list.originalGroupCount, 6);
+  assert.equal(list.reportName, "DEMO BOM_電阻電容以外料件清單");
+  assert.equal(list.scopeLabel, "整份 BOM，不含電阻、電容");
+  assert.ok(list.filterSummary.includes("不含電阻 1 組、電容 2 組"));
+  assert.ok(list.filterSummary.some(line => line.includes("R／PR") && line.includes("C／PC")));
+  assert.notEqual(list.id, bindings.report.id);
+  assert.equal(list.exportedAt, bindings.report.exportedAt);
+  const sheet = await exportedSheet(list.rows);
+  assert.deepEqual([12, 13, 14, 15].map(index => sheet.getRow(index).getCell(columnFor(sheet, "Ref Des")).value), ["L2", "U5", "U10", "U10"]);
 });
 
 test("不建議料匯出 collects the physical part numbers whose 零件狀態 is a usage restriction", () => {

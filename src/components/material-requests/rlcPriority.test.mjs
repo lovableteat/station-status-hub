@@ -109,3 +109,49 @@ test("manufacturer and MPN are both required and source BOM is never mutated", (
   assert.equal(output[0].candidates.every(item => !item.eligible), true);
   assert.equal(JSON.stringify(input), before);
 });
+
+test("resistor or capacitor: Ref Des first, the first word of the name only when the Ref Des says nothing", () => {
+  assert.equal(typeof domain.getResistorCapacitorKind, "function");
+  const kindOf = (ref, name = "PART") => domain.getResistorCapacitorKind(group("g", name, [record("1", undefined, undefined, { refDes: ref, name })], ref));
+  for (const [ref, expected] of [["R1", "R"], ["PR12", "R"], ["R1-R9", "R"], ["C3", "C"], ["PC4", "C"], ["C354_C0P1", "C"], ["L1", null], ["PL9", null], ["LB48", null], ["U1", null], ["RN1", null], ["CN1", null], ["Q1", null]]) {
+    assert.equal(kindOf(ref), expected, ref);
+  }
+  // The Ref Des wins over the name: an inductor or a connector stays in whatever its name says.
+  assert.equal(kindOf("L1", "CAP 1UF"), null);
+  assert.equal(kindOf("R1", "SHORT PAD"), "R");
+  // A capacitor or resistor array placed under another prefix is caught by its name.
+  for (const [name, expected] of [["CAP POLY 100UF 16V", "C"], ["MLCC 0.1UF 16V 0402", "C"], ["CAP.TANT 10UF", "C"], ["RES ARRAY 4X10K", "R"], ["Resistor 0R", "R"], ["CHIP CAP C 10UF 6.3V", "C"], ["CHIP RES 0 J 1/16W", "R"], ["SMD CAP 1UF", "C"], ["CHIP BEAD 600", null], ["CHIP", null], ["CAPTURE CLIP", null], ["RESET IC", null], ["CER RES 25MHZ", null], ["", null]]) {
+    assert.equal(kindOf("PTX1", name), expected, name);
+  }
+});
+
+test("the list without resistors and capacitors keeps every other position and its alternatives", () => {
+  assert.equal(typeof domain.withoutResistorsAndCapacitors, "function");
+  const location = (key, ref, name = "PART", alternatives = 1) => {
+    const records = Array.from({ length: alternatives }, (_, index) => record(`${key}-${index}`, `Maker ${index}`, `DEMO-${key}-${index}`, { refDes: ref, name }));
+    return group(key, name, records, ref);
+  };
+  const main = (key, locations) => ({ ...locations[0], key, locations, records: locations.flatMap(item => item.records), displayRef: locations.map(item => item.displayRef).join(", ") });
+  const mains = [
+    main("res", [location("r1", "R1", "RES 10K"), location("r2", "PR2", "RES 10K")]),
+    main("cap", [location("c1", "C1", "MLCC 0.1UF"), location("c2", "PC2", "MLCC 0.1UF", 3)]),
+    main("ic", [location("u1", "U1", "LOGIC GATE", 2)]),
+    main("bead", [location("l1", "L1", "FERRITE BEAD")]),
+    main("header", [location("cn1", "CN1", "HEADER 2X5")]),
+    main("poly", [location("x1", "PTX1", "CAP POLY 100UF")]),
+    main("mixed", [location("m1", "U5", "LDO"), location("m2", "R5", "LDO")]),
+  ];
+  const before = JSON.stringify(mains);
+  const result = domain.withoutResistorsAndCapacitors(mains);
+  assert.deepEqual(result.mains.map(item => item.key), ["ic", "bead", "header", "mixed"]);
+  assert.equal(result.resistors, 1);
+  assert.equal(result.capacitors, 2);
+  assert.equal(result.mains[0], mains[2], "a main row with nothing left out is passed on as it is");
+  assert.equal(result.mains[0].records.length, 2, "alternatives stay in the list");
+  const mixed = result.mains[3];
+  assert.deepEqual(mixed.locations.map(item => item.displayRef), ["U5"]);
+  assert.deepEqual(mixed.records.map(item => item.refDes), ["U5"]);
+  assert.equal(mixed.displayRef, "U5");
+  assert.equal(mixed.primaryRecord.refDes, "U5");
+  assert.equal(JSON.stringify(mains), before, "the BOM rows are not changed");
+});
