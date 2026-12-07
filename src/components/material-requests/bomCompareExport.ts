@@ -11,8 +11,8 @@ export interface BomCompareExportSource {
 }
 
 /** The board's name as part of a file name: what Windows does not take in one is left out, and a board named after its BOM file loses that file's ending. */
-export const bomCompareExportName = (boardName: string | undefined, day: string) =>
-  ["BOM_COMPARE", [...(boardName ?? "")].map(letter => letter < " " || '\\/:*?"<>|'.includes(letter) ? " " : letter).join("").replace(/\s+/g, " ").trim()
+export const bomCompareExportName = (boardName: string | undefined, day: string, kind?: string) =>
+  ["BOM_COMPARE", kind, [...(boardName ?? "")].map(letter => letter < " " || '\\/:*?"<>|'.includes(letter) ? " " : letter).join("").replace(/\s+/g, " ").trim()
     .replace(/\.(xlsx|xlsm|xls|csv|tsv|bom|txt)$/i, "").slice(0, 60).trim().replace(/[. ]+$/, ""), day].filter(Boolean).join("_") + ".xlsx";
 
 /** The first lines of 讀檔資訊: which board, which comparison, which two files. */
@@ -155,9 +155,7 @@ function markRows(sheet: Sheet, resultColumn: number, tickColumn: number, rows: 
 
 /** The whole file; kept apart from the download so it can be read back in a test. */
 export async function buildBomComparisonWorkbook(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
-  const excelModule = await import("exceljs");
-  const ExcelJS: typeof excelModule = (excelModule as unknown as { default?: typeof excelModule }).default ?? excelModule;
-  const book = new ExcelJS.Workbook();
+  const book = await newBook();
 
   const since = source.delta?.since, sinceHead = source.delta ? [`和${source.delta.against}比`] : [];
   const main = book.addWorksheet("比對結果", { properties: { tabColor: { argb: BOM_COMPARE_EXPORT_COLOURS.tab } } });
@@ -221,11 +219,60 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   return book;
 }
 
-export async function exportBomComparison(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
-  const book = await buildBomComparisonWorkbook(result, source, marks);
+/**
+ * NV's own layout for the parts the two BOMs differ on (2026-12-07, the columns of NV's request, in its order and words).
+ * A second export beside the full one, which stays as it is.
+ */
+export const BOM_COMPARE_NV_HEAD = ["NV Part Number", "NV Part Description", "Manufacturer", "Manufacturer Part Number",
+  "Pega Part Description", "Manufacturer", "Manufacturer Part Number", "Location"] as const;
+
+/**
+ * Every group that is not 相同, one row each, in the order of the comparison. NV's makers and maker parts (alternates
+ * included, the main one first) one per line and in the same order, so line N of one belongs to line N of the other.
+ * The Pega side is my BOM's part name (its description), maker and maker part; Location is the group's positions.
+ */
+export function bomCompareNvFormatRows(rows: readonly BomCompareRow[]) {
+  return rows.filter(row => row.verdict !== "same").map(row => {
+    const listed = row.nv?.sources.filter(source => source.mpn || source.manufacturer) ?? [];
+    return [
+      row.nv?.partNumber ?? "", row.nv?.description ?? "", listed.map(source => source.manufacturer ?? "").join("\n"), listed.map(source => source.mpn ?? "").join("\n"),
+      row.own ? row.own.name || row.own.description || "" : "", row.own?.maker ?? "", row.own?.mpn ?? "", row.refs.join(", "),
+    ];
+  });
+}
+
+async function newBook() {
+  const excelModule = await import("exceljs");
+  const ExcelJS: typeof excelModule = (excelModule as unknown as { default?: typeof excelModule }).default ?? excelModule;
+  return new ExcelJS.Workbook();
+}
+
+/** NV's layout: one sheet, the same look as the full export (header colour, 標楷體, all borders, widths from content). */
+export async function buildBomComparisonNvWorkbook(result: BomCompareResult) {
+  const book = await newBook();
+  const sheet = book.addWorksheet("BOM 差異料");
+  sheet.addRow([...BOM_COMPARE_NV_HEAD]);
+  sheet.addRows(bomCompareNvFormatRows(result.rows));
+  head(sheet, { Location: 56 });
+  frame(sheet, BOM_COMPARE_NV_HEAD.length);
+  return book;
+}
+
+const today = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" });
+async function download(book: import("exceljs").Workbook, name: string) {
   const buffer = await book.xlsx.writeBuffer();
   const url = URL.createObjectURL(new Blob([buffer as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = bomCompareExportName(source.boardName, new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Taipei" })); anchor.click();
+  anchor.href = url; anchor.download = name; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export async function exportBomComparison(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
+  await download(await buildBomComparisonWorkbook(result, source, marks), bomCompareExportName(source.boardName, today()));
+}
+
+/** The NV layout; returns how many rows it holds. */
+export async function exportBomComparisonNv(result: BomCompareResult, boardName?: string) {
+  await download(await buildBomComparisonNvWorkbook(result), bomCompareExportName(boardName, today(), "NV格式"));
+  return bomCompareNvFormatRows(result.rows).length;
 }

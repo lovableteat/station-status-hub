@@ -9,7 +9,7 @@ import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
 import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
-import { exportBomComparison } from "./bomCompareExport";
+import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
 import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
@@ -271,7 +271,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   const [markError, setMarkError] = useState("");
   const [limit, setLimit] = useState(PAGE);
   const [notesOpen, setNotesOpen] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<false | "all" | "nv">(false);
   const [exported, setExported] = useState("");
   const request = useRef<Record<Side, number>>({ own: 0, nv: 0 });
   const live = useRef(true);
@@ -578,7 +578,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   }
   async function download() {
     if (!result || !own || !nv || !sheet || exporting) return;
-    setExporting(true); setExported("");
+    setExporting("all"); setExported("");
     try {
       const against = delta && baseRun ? {
         against: `第 ${runNumber(baseRun.id)} 次（${bomCompareRunTime(baseRun.createdAt)}）`,
@@ -590,6 +590,16 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
         boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
       setExported(`Excel 已下載：全部結果（含打勾與留言${against ? "、每一組是第幾次就有" : ""}）、逐位號、NV 沒有位號的項目${against?.rows.length ? "、和上次的差異" : ""}與讀檔資訊各一張工作表。`);
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
+    finally { setExporting(false); }
+  }
+  /** NV's own layout (2026-12-07): the parts the two BOMs differ on, in the columns NV asked for. */
+  async function downloadNv() {
+    if (!result || exporting) return;
+    setExporting("nv"); setExported("");
+    try {
+      const rows = await exportBomComparisonNv(result, board?.name);
+      setExported(rows ? `NV 格式已下載：${count(rows)} 組差異料（結果不是「相同」的每一組一列），欄位照 NV 要的 NV Part Number 到 Location。` : "NV 格式已下載：這次沒有差異料，只有表頭。");
+    } catch { setExported("NV 格式沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
 
@@ -665,9 +675,12 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
         {more}
       </div>);
 
-  const exportButton = result && <Button type="button" variant="outline" size="sm" className="bc-export" disabled={exporting} onClick={() => void download()}
+  const exportButton = result && <><Button type="button" variant="outline" size="sm" className="bc-export" disabled={!!exporting} aria-busy={exporting === "all"} onClick={() => void download()}
     title={`把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
-    {exporting ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? "產生中…" : "匯出 Excel"}</Button>;
+    {exporting === "all" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "all" ? "產生中…" : "匯出 Excel"}</Button>
+    <Button type="button" variant="outline" size="sm" className="bc-export" data-kind="nv" disabled={!!exporting} aria-busy={exporting === "nv"} onClick={() => void downloadNv()}
+      title="照 NV 要的格式匯出差異料：結果不是「相同」的每一組一列，欄位 NV Part Number、NV Part Description、Manufacturer、Manufacturer Part Number、Pega Part Description、Manufacturer、Manufacturer Part Number、Location">
+      {exporting === "nv" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "nv" ? "產生中…" : "匯出 NV 格式"}</Button></>;
 
   type Status = { tone: "busy" | "ok" | "warn" | "info"; text: string; action?: { label: string; hint: string; run: () => void } };
   const status: Status | null = !board ? null

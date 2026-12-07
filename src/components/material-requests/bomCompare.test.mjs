@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import {
-  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
+  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
 } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
@@ -362,4 +362,40 @@ test("the export file: 標楷體 everywhere and all borders on every table cell,
   assert.equal(main.getCell("A1").font.color.argb, BOM_COMPARE_EXPORT_COLOURS.headText);
   const differs = main.getColumn(1).values.findIndex(value => value === "規格不同");
   assert.equal(main.getCell(differs, 1).font.color.argb, BOM_COMPARE_EXPORT_COLOURS.differsText, "a red result keeps its white letters");
+});
+
+// 2026-12-07: NV asked for the parts the BOMs differ on in its own columns; a second export, the full one unchanged.
+test("the NV format: every group that is not 相同, in NV's columns, makers and maker parts paired line by line", async () => {
+  const result = kit(), { rows } = result;
+  assert.deepEqual([...BOM_COMPARE_NV_HEAD], ["NV Part Number", "NV Part Description", "Manufacturer", "Manufacturer Part Number",
+    "Pega Part Description", "Manufacturer", "Manufacturer Part Number", "Location"]);
+  const lines = bomCompareNvFormatRows(rows), differing = rows.filter(row => row.verdict !== "same");
+  assert.equal(lines.length, differing.length, "one row per group that is not 相同");
+  assert.ok(lines.every(line => line.length === 8));
+  lines.forEach((line, at) => assert.equal(line[7], differing[at].refs.join(", "), "Location: the group's positions"));
+  const r4 = lines[differing.findIndex(row => row.refs.includes("R4"))], row4 = differing.find(row => row.refs.includes("R4"));
+  assert.equal(r4[0], row4.nv.partNumber);
+  assert.equal(r4[1], row4.nv.description);
+  assert.equal(r4[4], row4.own.name, "Pega Part Description is my part's name");
+  assert.equal(r4[5], "ACME");
+  assert.equal(r4[6], "RC0402JR070RL");
+  const makers = r4[2].split("\n"), parts = r4[3].split("\n");
+  assert.equal(makers.length, parts.length, "line N of the makers belongs to line N of the maker parts");
+  const nvOnly = lines[differing.findIndex(row => row.verdict === "nvOnly")];
+  assert.deepEqual(nvOnly.slice(4, 7), ["", "", ""], "a position only NV has: the Pega side stays empty");
+  const ownOnly = lines[differing.findIndex(row => row.verdict === "ownOnly")];
+  assert.deepEqual(ownOnly.slice(0, 4), ["", "", "", ""], "a position only I have: the NV side stays empty");
+
+  const { default: ExcelJS } = await import("exceljs");
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await (await buildBomComparisonNvWorkbook(result)).xlsx.writeBuffer());
+  assert.deepEqual(book.worksheets.map(sheet => sheet.name), ["BOM 差異料"], "one sheet, nothing else");
+  const sheet = book.worksheets[0];
+  assert.deepEqual(sheet.getRow(1).values.slice(1), [...BOM_COMPARE_NV_HEAD]);
+  assert.equal(sheet.rowCount, lines.length + 1);
+  assert.equal(sheet.getCell("A1").font.name, "標楷體");
+  assert.equal(sheet.getCell("A1").fill.fgColor.argb, BOM_COMPARE_EXPORT_COLOURS.head);
+  assert.equal(sheet.getCell(lines.length + 1, 8).border.right.style, "thin");
+  assert.equal(bomCompareExportName("demo board", "2026-12-07", "NV格式"), "BOM_COMPARE_NV格式_demo board_2026-12-07.xlsx");
+  assert.equal(bomCompareExportName("demo board", "2026-12-07"), "BOM_COMPARE_demo board_2026-12-07.xlsx", "the full export keeps its name");
 });
