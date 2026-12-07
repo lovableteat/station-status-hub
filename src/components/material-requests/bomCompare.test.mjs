@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import {
-  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
+  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_DESCRIPTION_COLUMNS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
 } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
@@ -311,8 +311,8 @@ test("the export file: every column as wide as its content, wrapping only the lo
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await built.xlsx.writeBuffer());
 
-  assert.ok(bomCompareTextWidth("差") >= 2 * bomCompareTextWidth("0"), "in 標楷體 a Chinese letter takes two Latin ones");
-  assert.equal(bomCompareTextWidth("M"), bomCompareTextWidth("m"), "標楷體 Latin letters are all one width");
+  assert.ok(bomCompareTextWidth("差") > 2 * bomCompareTextWidth("0"), "in 新細明體 a Chinese letter takes more than two digits");
+  assert.ok(bomCompareTextWidth("M") > bomCompareTextWidth("0") && bomCompareTextWidth("0") > bomCompareTextWidth("m"), "新細明體 Latin letters differ in width");
   assert.ok(bomCompareTextWidth("規格不同", true) > bomCompareTextWidth("規格不同"), "bold is wider");
 
   for (const name of ["比對結果", "逐位號"]) {
@@ -323,7 +323,7 @@ test("the export file: every column as wide as its content, wrapping only the lo
       assert.ok(column.width <= Math.max(cap, bomCompareTextWidth(header, true) + 4, 24) + 1, `${name} ${header}: no wider than its cap`);
       for (const value of column.values.slice(2)) {
         for (const line of value == null ? [] : String(value).split("\n")) {
-          const need = bomCompareTextWidth(line, header === "結果") + 2;
+          const need = bomCompareTextWidth(line, header === "結果" || BOM_COMPARE_DESCRIPTION_COLUMNS.has(header)) + 2;
           if (need <= cap) assert.ok(column.width >= need, `${name} ${header}: "${line}" stays on one line`);
         }
       }
@@ -338,20 +338,21 @@ test("the export file: every column as wide as its content, wrapping only the lo
   assert.equal(main.getCell(2, headers.indexOf("差在哪")).alignment.wrapText, true, "差在哪 wraps past its cap");
 });
 
-// 2026-12-07 「字體用標楷所有框線都拉起來」: every cell of every sheet in 標楷體, framed on all four sides.
-test("the export file: 標楷體 everywhere and all borders on every table cell, the empty ones included", async () => {
+// 2026-12-07 「所有框線都拉起來」: every cell of every sheet framed on all four sides; the same night 「不要用標楷體…所有的網頁都使用新細明體」
+// and 「零件描述裡面的字用粗體」.
+test("the export file: 新細明體 everywhere, bold part descriptions, all borders on every table cell, the empty ones included", async () => {
   const { default: ExcelJS } = await import("exceljs");
   const result = kit();
   const built = await buildBomComparisonWorkbook(result, { ownName: "demo_board.BOM", nvName: "nv_demo_plm.xlsx", nvSheet: "BOM", nvHeaderRow: 1, nvColumns: [] });
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await built.xlsx.writeBuffer());
-  assert.deepEqual(BOM_COMPARE_EXPORT_FONT, { name: "標楷體", size: 11 });
+  assert.deepEqual(BOM_COMPARE_EXPORT_FONT, { name: "新細明體", size: 11 });
   for (const sheet of book.worksheets) {
     const columns = sheet.name === "讀檔資訊" ? 2 : sheet.getRow(1).cellCount;
     for (let line = 1; line <= sheet.rowCount; line++) {
       for (let at = 1; at <= columns; at++) {
         const cell = sheet.getCell(line, at), where = `${sheet.name} ${cell.address}`;
-        assert.equal(cell.font?.name, "標楷體", where);
+        assert.equal(cell.font?.name, "新細明體", where);
         assert.equal(cell.font?.size, 11, where);
         for (const side of ["top", "left", "bottom", "right"]) assert.equal(cell.border?.[side]?.style, "thin", `${where} ${side}`);
       }
@@ -362,6 +363,20 @@ test("the export file: 標楷體 everywhere and all borders on every table cell,
   assert.equal(main.getCell("A1").font.color.argb, BOM_COMPARE_EXPORT_COLOURS.headText);
   const differs = main.getColumn(1).values.findIndex(value => value === "規格不同");
   assert.equal(main.getCell(differs, 1).font.color.argb, BOM_COMPARE_EXPORT_COLOURS.differsText, "a red result keeps its white letters");
+  for (const name of ["比對結果", "逐位號"]) {
+    const sheet = book.getWorksheet(name), headers = sheet.getRow(1).values;
+    let bold = 0;
+    headers.forEach((header, at) => {
+      if (!at || header === "結果") return;
+      for (let line = 2; line <= sheet.rowCount; line++) {
+        const cell = sheet.getCell(line, at);
+        if (!cell.value) continue;
+        if (BOM_COMPARE_DESCRIPTION_COLUMNS.has(header)) { assert.equal(cell.font.bold, true, `${name} ${cell.address} ${header}: bold`); bold++; }
+        else assert.ok(!cell.font.bold, `${name} ${cell.address} ${header}: not bold`);
+      }
+    });
+    assert.ok(bold > 0, `${name}: the descriptions are there and bold`);
+  }
 });
 
 // 2026-12-07: NV asked for the parts the BOMs differ on in its own columns; a second export, the full one unchanged.
@@ -393,7 +408,13 @@ test("the NV format: every group that is not 相同, in NV's columns, makers and
   const sheet = book.worksheets[0];
   assert.deepEqual(sheet.getRow(1).values.slice(1), [...BOM_COMPARE_NV_HEAD]);
   assert.equal(sheet.rowCount, lines.length + 1);
-  assert.equal(sheet.getCell("A1").font.name, "標楷體");
+  assert.equal(sheet.getCell("A1").font.name, "新細明體");
+  for (const at of [2, 5]) {
+    for (let line = 2; line <= sheet.rowCount; line++) {
+      if (sheet.getCell(line, at).value) assert.equal(sheet.getCell(line, at).font.bold, true, `${BOM_COMPARE_NV_HEAD[at - 1]} row ${line}: bold`);
+    }
+  }
+  for (const at of [1, 3, 4, 6, 7, 8]) assert.ok(!sheet.getCell(2, at).font.bold, `${BOM_COMPARE_NV_HEAD[at - 1]}: not bold`);
   assert.equal(sheet.getCell("A1").fill.fgColor.argb, BOM_COMPARE_EXPORT_COLOURS.head);
   assert.equal(sheet.getCell(lines.length + 1, 8).border.right.style, "thin");
   assert.equal(bomCompareExportName("demo board", "2026-12-07", "NV格式"), "BOM_COMPARE_NV格式_demo board_2026-12-07.xlsx");
