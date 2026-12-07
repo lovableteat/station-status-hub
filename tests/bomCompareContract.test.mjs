@@ -198,8 +198,10 @@ test("ticks and notes: kept with the board, held on this computer until the boar
   assert.ok(dialog.indexOf('className="bc-review-tabs') < 0 && dialog.indexOf('bc-review-tabs"') > dialog.indexOf('aria-label="依結果篩選"'), "after the result tabs: search, results, then the review filter");
   assert.match(dialog, /exportBomComparison\(result, \{[^}]*\}, marks\)/);
   const exporter = await read("bomCompareExport.ts");
-  assert.match(exporter, /"比了哪些", "看過沒問題", "留言", \.\.\.sinceHead\]\);/, "比對結果: the tick and the note, then since when the group has been there");
-  assert.match(exporter, /"NV 描述", "看過沒問題", "留言", \.\.\.sinceHead\]\);/, "逐位號: the same");
+  // 2026-12-07: the 比對結果 header became a constant (the 提示 column was dropped); the order is the same.
+  assert.match(exporter, /"比了哪些", "看過沒問題", "留言"\] as const;/, "比對結果: the tick and the note come last");
+  assert.match(exporter, /const mainHead = \[\.\.\.BOM_COMPARE_EXPORT_HEAD, \.\.\.sinceHead\];/, "比對結果: then since when the group has been there");
+  assert.match(exporter, /"NV 描述", "看過沒問題", "留言", \.\.\.sinceHead\];/, "逐位號: the same");
   assert.match(exporter, /\["看過沒問題", `打勾 \$\{review\.ok\} 組；/, "讀檔資訊 says how far the review is");
   const review = await read("bomCompareReview.ts");
   assert.match(review, /globalThis\.localStorage\?\.setItem\(BOM_COMPARE_REVIEW_KEY,/);

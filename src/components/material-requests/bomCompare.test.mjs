@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
-import { bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows } from "./bomCompareExport.ts";
+import {
+  BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_HEAD, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
+} from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
 
@@ -147,20 +149,24 @@ test("bomCompareExportRows: one array per row, verdict label first, references j
   const { rows } = kit();
   const exported = bomCompareExportRows(rows);
   assert.equal(exported.length, rows.length);
-  assert.ok(exported.every(line => line.length === 20));
-  assert.ok(exported.every(line => line[18] === "" && line[19] === ""), "nothing ticked, nothing noted: the last two cells are empty");
+  // 2026-12-07: 「拿掉提示這一欄」: one column fewer, its remark now sits under 差在哪.
+  assert.ok(exported.every(line => line.length === 19));
+  assert.equal(BOM_COMPARE_EXPORT_HEAD.length, 19);
+  assert.ok(!BOM_COMPARE_EXPORT_HEAD.includes("提示"));
+  assert.ok(exported.every(line => line[17] === "" && line[18] === ""), "nothing ticked, nothing noted: the last two cells are empty");
   assert.deepEqual(exported.map(line => line[0]), rows.map(row => bomCompareVerdictLabel(row.verdict)));
   const caps = exported[rows.findIndex(row => row.refs[0] === "C1")];
   assert.equal(caps[0], "相同");
   assert.equal(caps[1], 4);
   assert.equal(caps[2], "C1, C2, C3, C4");
-  assert.equal(caps[5], "OWN-C-0001");
-  assert.equal(caps[11], "NV-100001");
-  assert.equal(caps[15], "ACME CAP0402X7R104K\nOTHERCO OC0402104K\nTHIRDCO TC104K0402（替代料）");
-  const nvOnly = exported[rows.findIndex(row => row.verdict === "nvOnly")];
+  assert.equal(caps[3], rows.find(row => row.refs[0] === "C1").summary, "no remark: 差在哪 is the summary alone");
+  assert.equal(caps[4], "OWN-C-0001");
+  assert.equal(caps[10], "NV-100001");
+  assert.equal(caps[14], "ACME CAP0402X7R104K\nOTHERCO OC0402104K\nTHIRDCO TC104K0402（替代料）");
+  const at = rows.findIndex(row => row.verdict === "nvOnly"), nvOnly = exported[at];
   assert.equal(nvOnly[0], "只有 NV 有");
-  assert.equal(nvOnly[5], "", "no own side: empty cells");
-  assert.equal(nvOnly[4], "我多出來的 R9 看起來是同一顆料，可能只是位號不同");
+  assert.equal(nvOnly[4], "", "no own side: empty cells");
+  assert.equal(nvOnly[3], `${rows[at].summary}\n⚠ 我多出來的 R9 看起來是同一顆料，可能只是位號不同`);
   assert.equal(BOM_COMPARE_VERDICTS.map(entry => entry.key).join(), "spec,fitted,mpn,ownOnly,nvOnly,unknown,same");
   assert.equal(bomCompareSourceList(byRef({ rows }, "C1").nv.sources, 2), "ACME CAP0402X7R104K、OTHERCO OC0402104K 等 3 個");
 });
@@ -174,12 +180,12 @@ test("bomCompareExportRows: the tick and the note are the last two cells of the 
   marks = setBomCompareMark(marks, bomCompareMarkKey(rows[at("R5")]), { ok: true }, now);
   marks = setBomCompareMark(marks, bomCompareMarkKey(rows[at("U1")]), { note: "等 NV 回覆" }, now);
   const exported = bomCompareExportRows(rows, marks);
-  assert.ok(exported.every(line => line.length === 20));
-  assert.deepEqual(exported[at("C5")].slice(18), ["✓", "已和 NV 確認，下一版會改"]);
-  assert.deepEqual(exported[at("R5")].slice(18), ["✓", ""]);
-  assert.deepEqual(exported[at("U1")].slice(18), ["", "等 NV 回覆"], "a note without a tick is not a tick");
-  assert.equal(exported.filter(line => line[18] || line[19]).length, 3, "no other group picks them up");
-  assert.deepEqual(exported.map(line => line.slice(0, 18)), bomCompareExportRows(rows).map(line => line.slice(0, 18)), "the comparison itself is the same with or without marks");
+  assert.ok(exported.every(line => line.length === 19));
+  assert.deepEqual(exported[at("C5")].slice(17), ["✓", "已和 NV 確認，下一版會改"]);
+  assert.deepEqual(exported[at("R5")].slice(17), ["✓", ""]);
+  assert.deepEqual(exported[at("U1")].slice(17), ["", "等 NV 回覆"], "a note without a tick is not a tick");
+  assert.equal(exported.filter(line => line[17] || line[18]).length, 3, "no other group picks them up");
+  assert.deepEqual(exported.map(line => line.slice(0, 17)), bomCompareExportRows(rows).map(line => line.slice(0, 17)), "the comparison itself is the same with or without marks");
 });
 
 test("an own description whose size contradicts the name's size gets a note", () => {
@@ -234,9 +240,63 @@ test("bomCompareExportRows: set against the comparison before, since when each g
   const { rows } = kit();
   const since = row => row.refs.includes("C5") ? "這次才有：C5：我的 BOM 這次才有這個位號" : "第 1 次就有";
   const exported = bomCompareExportRows(rows, {}, since);
-  assert.ok(exported.every(line => line.length === 21));
-  assert.equal(exported[rows.findIndex(row => row.refs.includes("C5"))][20], "這次才有：C5：我的 BOM 這次才有這個位號");
-  assert.equal(exported.filter(line => line[20] === "第 1 次就有").length, rows.length - 1);
-  assert.deepEqual(exported.map(line => line.slice(0, 20)), bomCompareExportRows(rows).map(line => line.slice(0, 20)), "everything before it is unchanged");
-  assert.ok(bomCompareExportRows(rows).every(line => line.length === 20), "without a comparison before, no extra column");
+  assert.ok(exported.every(line => line.length === 20));
+  assert.equal(exported[rows.findIndex(row => row.refs.includes("C5"))][19], "這次才有：C5：我的 BOM 這次才有這個位號");
+  assert.equal(exported.filter(line => line[19] === "第 1 次就有").length, rows.length - 1);
+  assert.deepEqual(exported.map(line => line.slice(0, 19)), bomCompareExportRows(rows).map(line => line.slice(0, 19)), "everything before it is unchanged");
+  assert.ok(bomCompareExportRows(rows).every(line => line.length === 19), "without a comparison before, no extra column");
+});
+
+// 2026-12-07: header row in colour, the 比對結果 tab bright green, a result that is not 相同 red with white letters,
+// and a ✓ in 看過沒問題 turns the whole row green, in Excel itself.
+test("the export file: coloured header, green tab, red results, and a tick that turns its row green", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const result = kit(), { rows } = result;
+  const at = ref => rows.findIndex(row => row.refs[0] === ref);
+  const marks = setBomCompareMark({}, bomCompareMarkKey(rows[at("C5")]), { ok: true }, new Date("2026-12-07T03:00:00.000Z"));
+  const source = { ownName: "demo_board.BOM", nvName: "nv_demo_plm.xlsx", nvSheet: "BOM", nvHeaderRow: 1, nvColumns: [] };
+  const built = await buildBomComparisonWorkbook(result, source, marks);
+  // Read back what Excel would open, not the objects in memory.
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await built.xlsx.writeBuffer());
+  const colours = BOM_COMPARE_EXPORT_COLOURS;
+  const main = book.getWorksheet("比對結果"), each = book.getWorksheet("逐位號"), info = book.getWorksheet("讀檔資訊");
+
+  assert.deepEqual(main.getRow(1).values.slice(1), [...BOM_COMPARE_EXPORT_HEAD]);
+  for (const sheet of [main, each]) {
+    sheet.getRow(1).eachCell(cell => {
+      assert.equal(cell.fill.fgColor.argb, colours.head, `${sheet.name} ${cell.address}`);
+      assert.equal(cell.font.color.argb, colours.headText);
+      assert.equal(cell.font.bold, true);
+    });
+  }
+  assert.equal(main.properties.tabColor.argb, colours.tab);
+  for (const sheet of [each, info]) assert.equal(sheet.properties.tabColor, undefined, `${sheet.name} keeps its tab`);
+
+  const tick = BOM_COMPARE_EXPORT_HEAD.indexOf("看過沒問題") + 1;
+  for (let line = 2; line <= result.rows.length + 1; line++) {
+    const cell = main.getCell(line, 1), same = cell.value === "相同";
+    assert.equal(cell.fill?.fgColor?.argb, same ? undefined : colours.differs, `${cell.value} at row ${line}`);
+    if (!same) assert.equal(cell.font.color.argb, colours.differsText);
+    const box = main.getCell(line, tick).dataValidation;
+    assert.equal(box.type, "list");
+    assert.deepEqual(box.formulae, ['"✓"']);
+  }
+  assert.equal(main.getCell(at("C5") + 2, tick).value, "✓", "a tick from the website is in the file");
+  const [rule] = main.conditionalFormattings;
+  assert.equal(rule.ref, `A2:S${result.rows.length + 1}`);
+  assert.deepEqual(rule.rules[0].formulae, ["LEN(TRIM($R2))>0"]);
+  assert.equal(rule.rules[0].style.fill.bgColor.argb, colours.ok);
+  assert.equal(rule.rules[0].style.font.color.argb, colours.okText, "green row: black letters, also over the red result");
+
+  const refs = result.rows.reduce((total, row) => total + row.refs.length, 0);
+  assert.equal(each.rowCount, refs + 1);
+  const [perRef] = each.conditionalFormattings;
+  assert.equal(perRef.ref, `A2:I${refs + 1}`);
+  assert.deepEqual(perRef.rules[0].formulae, ["LEN(TRIM($H2))>0"]);
+  for (let line = 2; line <= refs + 1; line++) {
+    const cell = each.getCell(line, 2);
+    assert.equal(cell.fill?.fgColor?.argb, cell.value === "相同" ? undefined : colours.differs);
+  }
+  assert.ok(info.getColumn(1).values.includes("顏色"));
 });
