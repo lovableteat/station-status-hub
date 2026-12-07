@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-08-pcb-sync-import-ui-plan.md`；程式參考基準：`2d835179f1eec113be28b74ddcb6ebe358881272`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-08-08-pcb-sync-import-ui-plan.md`；程式參考基準：`122188521a1281b1727df515035033ce730cf29e`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # PCB Designer 同步、匯入與介面修正 Implementation Plan
 
