@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/apple-design-ui-audit.md`；程式參考基準：`345d1ecec1d89841beb205fe41bc99235fe71e66`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/apple-design-ui-audit.md`；程式參考基準：`2d835179f1eec113be28b74ddcb6ebe358881272`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Apple 深色介面一致性檢查
 
