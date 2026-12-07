@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/department-assessment-read-access.md`；程式參考基準：`cda33d20cbb161c02772f9ec86fd3ee089c1b370`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/department-assessment-read-access.md`；程式參考基準：`c06f42e4a6e511ddba8e95d64ce3bddd8b810440`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 部門完整考核資料查看
 
