@@ -287,6 +287,7 @@ test("the export file: coloured header, green tab, red results, and a tick that 
   assert.equal(rule.ref, `A2:S${result.rows.length + 1}`);
   assert.deepEqual(rule.rules[0].formulae, ["LEN(TRIM($R2))>0"]);
   assert.equal(rule.rules[0].style.fill.bgColor.argb, colours.ok);
+  assert.equal(colours.ok, "FF00B050", "a ticked row is the deeper green asked for, not the first yellow-green");
   assert.equal(rule.rules[0].style.font.color.argb, colours.okText, "green row: black letters, also over the red result");
 
   const refs = result.rows.reduce((total, row) => total + row.refs.length, 0);

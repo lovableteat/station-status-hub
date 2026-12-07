@@ -32,8 +32,12 @@ const differenceText = (row: BomCompareRow) => row.note ? `${row.summary}\n⚠ $
 export const BOM_COMPARE_EXPORT_HEAD = ["結果", "位號數", "位號", "差在哪", "我的料號", "我的品名", "我的 Description", "我的安裝方式", "我的廠商", "我的廠商料號",
   "NV 料號", "NV 描述", "NV 安裝方式", "NV 數量", "NV 廠商料號（含替代料）", "NV Excel 列", "比了哪些", "看過沒問題", "留言"] as const;
 
-/** Colours of the export (2026-12-07): header row, the 比對結果 tab, a result that is not 相同, a row ticked 看過沒問題. */
-export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF", ok: "FF92D050", okText: "FF000000" } as const;
+/**
+ * Colours of the export (2026-12-07): header row, the 比對結果 tab, a result that is not 相同, a row ticked 看過沒問題.
+ * The ticked row was yellow-green at first; asked for a deeper green the same day, it is Excel's standard green, black
+ * letters stay (about 7:1 on it, white would be under 3:1).
+ */
+export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF", ok: "FF00B050", okText: "FF000000" } as const;
 const TICK_PROMPT = "選 ✓，整列就變綠色；刪掉 ✓ 就恢復。";
 
 /**
