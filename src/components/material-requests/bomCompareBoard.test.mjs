@@ -97,9 +97,21 @@ test("run time, label and record are in Taipei time", () => {
   assert.equal(bomCompareRunTime("2026-12-05T17:30:00.000Z"), "12/06 01:30", "past midnight in Taipei");
   assert.equal(bomCompareRunTime("2026-12-31T16:05:00.000Z"), "01/01 00:05");
 
-  const label = bomCompareRunLabel(makeRun(), 3);
-  assert.equal(label, ["第 3 次", "12/05 14:20", "NV：nv_demo_plm.xlsx", "12 組要看", "Operator 7"].join("　"));
-  assert.equal(bomCompareRunLabel(makeRun({ by: "" }), 3), ["第 3 次", "12/05 14:20", "NV：nv_demo_plm.xlsx", "12 組要看"].join("　"));
+  // 2026-12-07: a new own BOM looked like nothing had happened, because the line named only the NV file. The line says
+  // which file the comparison brought in, against the one before it.
+  const label = bomCompareRunLabel(makeRun(), 1);
+  assert.equal(label, ["第 1 次", "12/05 14:20", "第一次比對", "12 組要看", "Operator 7"].join("　"));
+  assert.equal(bomCompareRunLabel(makeRun({ by: "" }), 1), ["第 1 次", "12/05 14:20", "第一次比對", "12 組要看"].join("　"));
+  const before = makeRun({ id: "r0", createdAt: "2026-12-04T06:20:00.000Z" });
+  const newOwn = makeRun({ own: stored("own", "demo_board_v2.BOM", "own-hash-2") });
+  assert.equal(bomCompareRunLabel(newOwn, 2, before), ["第 2 次", "12/05 14:20", "換了我的 BOM：demo_board_v2.BOM", "12 組要看", "Operator 7"].join("　"));
+  const newNv = makeRun({ nv: stored("nv", "nv_demo_plm_v2.xlsx", "nv-hash-2") });
+  assert.equal(bomCompareRunLabel(newNv, 2, before), ["第 2 次", "12/05 14:20", "換了 NV 的 BOM：nv_demo_plm_v2.xlsx", "12 組要看", "Operator 7"].join("　"));
+  const both = makeRun({ own: stored("own", "demo_board_v2.BOM", "own-hash-2"), nv: stored("nv", "nv_demo_plm_v2.xlsx", "nv-hash-2") });
+  assert.equal(bomCompareRunLabel(both, 2, before), ["第 2 次", "12/05 14:20", "兩份檔案都換了", "12 組要看", "Operator 7"].join("　"));
+  // A file renamed but holding the same content is the same file.
+  const renamed = makeRun({ own: stored("own", "renamed.BOM", "own-hash-1") });
+  assert.equal(bomCompareRunLabel(renamed, 2, before), ["第 2 次", "12/05 14:20", "同樣兩份檔案", "12 組要看", "Operator 7"].join("　"));
 
   assert.equal(bomCompareRunRecord(makeRun(), 3), "第 3 次，2026-12-05 14:20，Operator 7 上傳");
   const anonymous = bomCompareRunRecord(makeRun({ by: "" }), 3);

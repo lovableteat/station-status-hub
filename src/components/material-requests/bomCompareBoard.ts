@@ -76,9 +76,18 @@ export const findBomCompareFile = (runs: readonly BomCompareRun[], side: BomComp
 const taipei = (iso: string) => new Date(iso).toLocaleString("sv-SE", { timeZone: "Asia/Taipei" });
 /** 「12/05 14:20」 in Taipei time, wherever the browser is. */
 export const bomCompareRunTime = (iso: string) => taipei(iso).slice(5, 16).replace("-", "/");
-/** One line of the board's list: which time it was, when, what NV file, how much there is to look at, who. */
-export const bomCompareRunLabel = (entry: BomCompareRun, number: number) =>
-  [`第 ${number} 次`, bomCompareRunTime(entry.createdAt), `NV：${entry.nv.name}`, `${entry.counts.toLook.toLocaleString()} 組要看`, entry.by].filter(Boolean).join("　");
+/** Which file a comparison brought in, against the one before it: the thing that tells two lines of the list apart. */
+export function bomCompareRunBrought(entry: BomCompareRun, previous?: BomCompareRun) {
+  if (!previous) return "第一次比對";
+  const own = entry.own.hash !== previous.own.hash, nv = entry.nv.hash !== previous.nv.hash;
+  return own && nv ? "兩份檔案都換了" : own ? `換了我的 BOM：${entry.own.name}` : nv ? `換了 NV 的 BOM：${entry.nv.name}` : "同樣兩份檔案";
+}
+/**
+ * One line of the board's list: which time it was, when, which file was new that time, how much there is to look at, who.
+ * It used to name the NV file only, so a new own BOM left the line reading as before (2026-12-07).
+ */
+export const bomCompareRunLabel = (entry: BomCompareRun, number: number, previous?: BomCompareRun) =>
+  [`第 ${number} 次`, bomCompareRunTime(entry.createdAt), bomCompareRunBrought(entry, previous), `${entry.counts.toLook.toLocaleString()} 組要看`, entry.by].filter(Boolean).join("　");
 /** The same, in full, for the Excel export. */
 export const bomCompareRunRecord = (entry: BomCompareRun, number: number) =>
   `第 ${number} 次，${taipei(entry.createdAt).slice(0, 16)}${entry.by ? `，${entry.by} 上傳` : ""}`;

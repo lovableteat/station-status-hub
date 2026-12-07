@@ -6,6 +6,8 @@ export interface BomCompareExportSource {
   ownName: string; nvName: string; nvSheet: string; nvHeaderRow: number; nvColumns: Array<[label: string, heading: string]>;
   /** The board this comparison is kept with, and which of its comparisons it is. */
   boardName?: string; runRecord?: string;
+  /** Set against the comparison before (2026-12-07): which one, what changed, position by position, and since when each group has been there. */
+  delta?: { against: string; summary: string; rows: Array<[ref: string, change: string, detail: string]>; since: (row: BomCompareRow) => string };
 }
 
 /** The board's name as part of a file name: what Windows does not take in one is left out, and a board named after its BOM file loses that file's ending. */
@@ -17,20 +19,24 @@ export const bomCompareExportName = (boardName: string | undefined, day: string)
 export const bomCompareExportOrigin = (source: BomCompareExportSource): Array<[string, string | number]> => [
   ...(source.boardName ? [["板子", source.boardName] as [string, string]] : []), ...(source.runRecord ? [["比對紀錄", source.runRecord] as [string, string]] : []),
   ["我的 BOM", source.ownName], ["NV 的 BOM", source.nvName], ["NV 工作表", source.nvSheet], ["NV 表頭列", source.nvHeaderRow],
+  ...(source.delta ? [["和上一次比", `和${source.delta.against}比：${source.delta.summary}`] as [string, string]] : []),
 ];
 
 const sources = (list: NvBomSource[]) => list.filter(source => source.mpn || source.manufacturer)
   .map(source => `${[source.manufacturer, source.mpn].filter(Boolean).join(" ")}${source.alternate ? "（替代料）" : ""}`).join("\n");
 
-/** Every row, whatever the screen is filtered to: the file is the record of the whole comparison. The tick and the note come last. */
-export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomCompareMarks = {}) {
+/**
+ * Every row, whatever the screen is filtered to: the file is the record of the whole comparison. The tick and the note
+ * come last; set against the comparison before, since when the group has been there comes after them.
+ */
+export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomCompareMarks = {}, since?: (row: BomCompareRow) => string) {
   return rows.map(row => {
     const mark = bomCompareMarkOf(marks, row);
     return [
       bomCompareVerdictLabel(row.verdict), row.refs.length, row.refs.join(", "), row.summary, row.note ?? "",
       row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? "",
       row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? "",
-      row.compared.join("、"), mark?.ok ? "✓" : "", mark?.note ?? "",
+      row.compared.join("、"), mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
     ];
   });
 }
@@ -45,19 +51,27 @@ export async function exportBomComparison(result: BomCompareResult, source: BomC
     sheet.columns.forEach((column, index) => { column.width = widths[index]; column.alignment = { vertical: "top", wrapText: true }; });
   };
 
+  const since = source.delta?.since, sinceHead = source.delta ? [`和${source.delta.against}比`] : [];
   const main = book.addWorksheet("比對結果");
   main.addRow(["結果", "位號數", "位號", "差在哪", "提示", "我的料號", "我的品名", "我的 Description", "我的安裝方式", "我的廠商", "我的廠商料號",
-    "NV 料號", "NV 描述", "NV 安裝方式", "NV 數量", "NV 廠商料號（含替代料）", "NV Excel 列", "比了哪些", "看過沒問題", "留言"]);
-  main.addRows(bomCompareExportRows(result.rows, marks));
-  head(main, [14, 8, 36, 60, 40, 18, 34, 34, 12, 14, 24, 18, 40, 12, 9, 44, 11, 30, 12, 44]);
+    "NV 料號", "NV 描述", "NV 安裝方式", "NV 數量", "NV 廠商料號（含替代料）", "NV Excel 列", "比了哪些", "看過沒問題", "留言", ...sinceHead]);
+  main.addRows(bomCompareExportRows(result.rows, marks, since));
+  head(main, [14, 8, 36, 60, 40, 18, 34, 34, 12, 14, 24, 18, 40, 12, 9, 44, 11, 30, 12, 44, ...(since ? [44] : [])]);
 
   const each = book.addWorksheet("逐位號");
-  each.addRow(["位號", "結果", "差在哪", "我的料號", "我的品名", "NV 料號", "NV 描述", "看過沒問題", "留言"]);
+  each.addRow(["位號", "結果", "差在哪", "我的料號", "我的品名", "NV 料號", "NV 描述", "看過沒問題", "留言", ...sinceHead]);
   for (const row of result.rows) {
-    const mark = bomCompareMarkOf(marks, row);
-    for (const ref of row.refs) each.addRow([ref, bomCompareVerdictLabel(row.verdict), row.summary, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", mark?.ok ? "✓" : "", mark?.note ?? ""]);
+    const mark = bomCompareMarkOf(marks, row), when = since ? [since(row)] : [];
+    for (const ref of row.refs) each.addRow([ref, bomCompareVerdictLabel(row.verdict), row.summary, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
   }
-  head(each, [14, 14, 60, 18, 34, 18, 40, 12, 44]);
+  head(each, [14, 14, 60, 18, 34, 18, 40, 12, 44, ...(since ? [44] : [])]);
+
+  if (source.delta?.rows.length) {
+    const changes = book.addWorksheet("和上次的差異");
+    changes.addRow(["位號", "變化", "說明"]);
+    changes.addRows(source.delta.rows);
+    head(changes, [14, 26, 90]);
+  }
 
   if (result.unplaced.length) {
     const loose = book.addWorksheet("NV 沒有位號的項目");

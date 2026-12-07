@@ -225,4 +225,18 @@ test("the export origin rows: board and comparison first when there are any, the
   assert.equal(bomCompareExportOrigin(source)[0][0], "我的 BOM");
   const record = "第 3 次，2026-12-05 14:20，Operator 7 上傳";
   assert.deepEqual(bomCompareExportOrigin({ ...source, boardName: "板子一", runRecord: record }), [["板子", "板子一"], ["比對紀錄", record], ...files]);
+  // 2026-12-07: set against the comparison before, 讀檔資訊 says which one and what changed.
+  const delta = { against: "第 2 次（12/05 14:20）", summary: "換了我的 BOM：我的 BOM 少了 1 個位號，其餘位號的料都沒變；比對結果沒有位號變。", rows: [], since: () => "" };
+  assert.deepEqual(bomCompareExportOrigin({ ...source, delta }), [...files, ["和上一次比", `和第 2 次（12/05 14:20）比：${delta.summary}`]]);
+});
+
+test("bomCompareExportRows: set against the comparison before, since when each group has been there comes after the note", () => {
+  const { rows } = kit();
+  const since = row => row.refs.includes("C5") ? "這次才有：C5：我的 BOM 這次才有這個位號" : "第 1 次就有";
+  const exported = bomCompareExportRows(rows, {}, since);
+  assert.ok(exported.every(line => line.length === 21));
+  assert.equal(exported[rows.findIndex(row => row.refs.includes("C5"))][20], "這次才有：C5：我的 BOM 這次才有這個位號");
+  assert.equal(exported.filter(line => line[20] === "第 1 次就有").length, rows.length - 1);
+  assert.deepEqual(exported.map(line => line.slice(0, 20)), bomCompareExportRows(rows).map(line => line.slice(0, 20)), "everything before it is unchanged");
+  assert.ok(bomCompareExportRows(rows).every(line => line.length === 20), "without a comparison before, no extra column");
 });

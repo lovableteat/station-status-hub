@@ -61,8 +61,11 @@ test("opening the window shows the board's last comparison without uploading any
   assert.match(load, /if \(!now\.current\.own && !now\.current\.nv && !request\.current\.own && !request\.current\.nv && stored\.runs\.length\) void openRun\(stored\.runs\[stored\.runs\.length - 1\]\);/, "the newest, and only when nothing was chosen by hand meanwhile");
   assert.match(load, /setRecord\("off"\); setRecordError\(sayBomCompareStoreFailure\(failure, "讀這個板子的比對紀錄"\)\);/, "a board that cannot be read says so and the window still compares");
   const open = between(dialog, "  async function openRun(", "  useEffect(() => {\n    if (!boardId) return;");
-  assert.match(open, /Promise\.all\(\[store\.getFile\(entry\.own\), store\.getFile\(entry\.nv\)\]\)/);
-  assert.match(open, /readOwnBomFile\(new File\(\[ownBlob\], entry\.own\.name\)\), readNvBomFile\(new File\(\[nvBlob\], entry\.nv\.name\)\)/, "read again under the names they were chosen with");
+  assert.match(open, /const \{ bom, read, layout, found \} = await readRun\(entry\);/);
+  const reading = between(dialog, "  async function readRun(", "  const snapKey = ");
+  assert.match(reading, /readOwnBomFile\(new File\(\[await store\.getFile\(entry\.own\)\], entry\.own\.name\)\)/, "read again under the names they were chosen with");
+  assert.match(reading, /readNvBomFile\(new File\(\[await store\.getFile\(entry\.nv\)\], entry\.nv\.name\)\)/);
+  assert.match(reading, /const \[bom, read\] = await Promise\.all\(\[ownOf\(\), nvOf\(\)\]\);/, "both at once");
   assert.match(open, /basis: "saved"/, "the NV table is read the way that comparison read it");
   assert.match(open, /if \(!mine\(\)\) return;/, "a file chosen by hand meanwhile wins");
   assert.match(open, /setOpenError\(\{ text: sayBomCompareStoreFailure\(failure, /);
@@ -89,7 +92,8 @@ test("the board's row: its name, every comparison newest first, and what is happ
   assert.match(bar, /<strong className="bc-board-name" title=\{`[^`]+`\}>\{board\.name\}<\/strong>/);
   assert.match(bar, /<label className="bc-runs"><span>比對紀錄<\/span>\n\s*<select value=\{shownRun \? runId : ""\}[^\n]*data-testid="bom-compare-runs"\n\s*title="[^"]{20,}"/, "a labelled list with a hint of what choosing does");
   assert.match(bar, /onChange=\{event => \{ const entry = runs\.find\(candidate => candidate\.id === event\.target\.value\); if \(entry\) void openRun\(entry\); \}\}/);
-  assert.match(bar, /\{\[\.\.\.runs\]\.reverse\(\)\.map\(entry => <option key=\{entry\.id\} value=\{entry\.id\}>\{bomCompareRunLabel\(entry, runNumber\(entry\.id\)\)\}<\/option>\)\}/, "newest on top, numbered in the order they were made");
+  assert.match(bar, /\{\[\.\.\.runs\]\.reverse\(\)\.map\(entry => <option key=\{entry\.id\} value=\{entry\.id\}>\{bomCompareRunLabel\(entry, runNumber\(entry\.id\), runs\[runs\.indexOf\(entry\) - 1\]\)\}<\/option>\)\}/,
+    "newest on top, numbered in the order they were made, each saying which file it brought in against the one before");
   assert.match(bar, /<p className="bc-board-status" data-tone=\{status\.tone\} role="status"/);
   assert.match(bar, /\{status\.action && <button type="button" className="bc-link" title=\{status\.action\.hint\} onClick=\{status\.action\.run\}>\{status\.action\.label\}<\/button>\}/);
   const status = between(dialog, "  const status: Status | null = ", "  const boardBar = ");
@@ -97,7 +101,7 @@ test("the board's row: its name, every comparison newest first, and what is happ
   assert.match(status, /saving === "failed" \? \{ tone: "warn", text: `\$\{saveError\}結果還在畫面上，也可以先匯出 Excel。`/, "a save that failed never takes the result away");
   assert.match(status, /!canEdit \? \{ tone: "info", text: result && !shownRun \? "這個帳號只能看：這次比對不會存進板子/, "an account that may only look is told what it can and cannot do");
   assert.ok(dialog.indexOf("{boardBar}") < dialog.indexOf('<div className="bc-slots">'), "above the two files it explains");
-  assert.match(dialog, /boardName: board\?\.name, runRecord: shownRun \? bomCompareRunRecord\(shownRun, runNumber\(shownRun\.id\)\) : undefined \}, marks\)/, "the Excel says which board and which comparison it is");
+  assert.match(dialog, /boardName: board\?\.name, runRecord: shownRun \? bomCompareRunRecord\(shownRun, runNumber\(shownRun\.id\)\) : undefined, delta: against \}, marks\)/, "the Excel says which board and which comparison it is");
 });
 
 test("the result list keeps the filter contract: chips, 全部清除, verdict tabs and the empty text in both views", () => {
@@ -111,7 +115,7 @@ test("the result list keeps the filter contract: chips, 全部清除, verdict ta
   assert.match(dialog, /className="bc-chip"[^\n]*?>搜尋：/);
   assert.match(dialog, /className="bc-chip"[^\n]*?>結果：/);
   assert.match(dialog, />全部清除</);
-  assert.match(dialog, /onClick=\{\(\) => \{ setFilter\(EMPTY_FILTER\); setReview\("all"\); \}\}/, "全部清除 clears the search, the result filter and the tick filter together");
+  assert.match(dialog, /onClick=\{\(\) => \{ setFilter\(EMPTY_FILTER\); setReview\("all"\); setChangedOnly\(false\); \}\}/, "全部清除 clears the search, the result filter, the tick filter and 「這次才有」 together");
   assert.match(dialog, /aria-pressed=\{filter\.verdict === option\.key\}/);
   assert.ok(dialog.indexOf('className="bc-filter"') < dialog.indexOf("const table = "), "the filter bar comes before the results it filters");
 });
@@ -194,12 +198,49 @@ test("ticks and notes: kept with the board, held on this computer until the boar
   assert.ok(dialog.indexOf('className="bc-review-tabs') < 0 && dialog.indexOf('bc-review-tabs"') > dialog.indexOf('aria-label="依結果篩選"'), "after the result tabs: search, results, then the review filter");
   assert.match(dialog, /exportBomComparison\(result, \{[^}]*\}, marks\)/);
   const exporter = await read("bomCompareExport.ts");
-  assert.match(exporter, /"比了哪些", "看過沒問題", "留言"\]\);/, "比對結果: the last two columns");
-  assert.match(exporter, /"NV 描述", "看過沒問題", "留言"\]\);/, "逐位號: the last two columns");
+  assert.match(exporter, /"比了哪些", "看過沒問題", "留言", \.\.\.sinceHead\]\);/, "比對結果: the tick and the note, then since when the group has been there");
+  assert.match(exporter, /"NV 描述", "看過沒問題", "留言", \.\.\.sinceHead\]\);/, "逐位號: the same");
   assert.match(exporter, /\["看過沒問題", `打勾 \$\{review\.ok\} 組；/, "讀檔資訊 says how far the review is");
   const review = await read("bomCompareReview.ts");
   assert.match(review, /globalThis\.localStorage\?\.setItem\(BOM_COMPARE_REVIEW_KEY,/);
   assert.doesNotMatch(review, /sessionStorage|indexedDB|document\.cookie/, "one place only");
+});
+
+// 2026-12-07: 「我第二次上傳新 BOM，怎麼他還是用第一次的 BOM？我怎麼沒有看到他有做改變？」 then 「你至少要想辦法標記一下，
+// 這是哪一版已經有的…直接呈現出來代表我可以不用處理」.
+test("a comparison is set against the one before: what changed, and since when every group has been there", async () => {
+  assert.match(dialog, /const at = shownRun \? runs\.indexOf\(shownRun\) : runs\.length;\n    return runs\.slice\(0, Math\.max\(0, at\)\)\.reverse\(\);/, "the comparisons before the one on screen, newest first");
+  assert.match(dialog, /try \{ snap = await snapshotOf\(entry\); \}/, "each one is worked out again from its own two files");
+  assert.match(dialog, /session\.files\.own\.get\(entry\.own\.hash\) \?\? readOwnBomFile/, "a file already read in this window is not fetched again");
+  assert.match(dialog, /session\.files\.own\.set\(hash, bom\);/, "a file just chosen counts as read");
+  assert.match(dialog, /if \(!alive\.size\) break;/, "it stops going back once no group on screen is still there without a gap");
+  assert.match(dialog, /error: sayBomCompareStoreFailure\(failure, `讀第 \$\{runNumber\(entry\.id\)\} 次比對來對照`\)/, "a comparison that cannot be read is said, in plain words");
+  assert.match(dialog, />再對照一次<\/button>/, "with a way to try again");
+  assert.match(dialog, /bomCompareSince\(result\.rows\.map\(bomCompareMarkKey\),/, "by the fingerprint the ticks are kept by, so a group there before keeps its tick");
+  // Every group says where it stands, in the table and on the phone cards.
+  assert.match(dialog, /label: `第 \$\{at\} 次就有`, hint: `[^`]*不是這次新出現的[^`]*不用再處理`/, "a group there before says since which comparison, and that it needs nothing new");
+  assert.match(dialog, /label: "這次才有", hint: `第 \$\{runNumber\(baseRun\.id\)\} 次沒有這一組，要看：\\n\$\{delta \? bomCompareRowChange\(row, delta\) : ""\}`/, "a new one says why");
+  assert.match(dialog, /<span className="bc-since" data-fresh=\{found\.fresh \? "" : undefined\} title=\{found\.hint\} data-testid="bom-compare-since">\{found\.label\}<\/span>/);
+  assert.equal(dialog.split("{sinceTag(row)}").length - 1, 2, "in the table and on the phone cards");
+  // The filter: in the same bar, a chip of its own, cleared by 全部清除.
+  assert.match(dialog, /className="bc-tabs bc-delta-tabs" role="group" aria-label="和上一次比對比較"/);
+  assert.match(dialog, /aria-pressed=\{changedOnly\} data-testid="bom-compare-new-only"\n\s*title=\{`[^`]{20,}`\}\n\s*onClick=\{\(\) => setChangedOnly\(current => !current\)\}>這次才有<span>/);
+  assert.match(dialog, /changedOn && <button type="button" className="bc-chip"[^\n]*?onClick=\{\(\) => setChangedOnly\(false\)\}>和上次比：這次才有的<X/, "the active filter is a chip that clears by itself");
+  assert.match(dialog, /return changedOn && since \? picked\.filter\(row => !since\.has\(bomCompareMarkKey\(row\)\)\) : picked;/, "it narrows the same list as the other filters");
+  assert.ok(dialog.indexOf('aria-label="依打勾與留言篩選"') < dialog.indexOf('aria-label="和上一次比對比較"'), "after the tick filter");
+  // The sentence: which file is new, what that did, how many groups are new.
+  assert.match(dialog, /<p role="status"><strong>和第 \{runNumber\(baseRun\.id\)\} 次比（\{bomCompareRunTime\(baseRun\.createdAt\)\}）<\/strong>/);
+  assert.match(dialog, /\{delta \? <span>\{bomCompareDeltaSummary\(delta, replaced\)\}\{newSentence\}<\/span>/);
+  assert.match(dialog, /"這次沒有新的組：每一組以前就有，列表上都標著「第幾次就有」，打勾和留言也都跟著。"/, "a new file that changes nothing says so");
+  assert.match(dialog, /aria-expanded=\{deltaOpen\} data-testid="bom-compare-delta-toggle"/, "every position behind the sentence one press away");
+  assert.ok(dialog.indexOf('data-testid="bom-compare-delta"') > dialog.indexOf('className="bc-summary"') && dialog.indexOf('data-testid="bom-compare-delta"') < dialog.indexOf("{filterBar}"), "under the counts, above the filters");
+  // The Excel carries it.
+  const exporter = await read("bomCompareExport.ts");
+  assert.match(exporter, /const changes = book\.addWorksheet\("和上次的差異"\);\n\s*changes\.addRow\(\["位號", "變化", "說明"\]\);/);
+  assert.match(exporter, /\["和上一次比", `和\$\{source\.delta\.against\}比：\$\{source\.delta\.summary\}`\]/, "讀檔資訊 says against which comparison");
+  const css = await read("bomCompare.css");
+  assert.match(css, /\.bc-since\[data-fresh\] \{/, "a new group stands out; one there before stays quiet");
+  assert.match(css, /\.bc-delta-list \{[^}]*max-height: \d+px;[^}]*overflow-y: auto;/, "a long list scrolls inside, the results stay in sight");
 });
 
 // Until 2026-12-05 nothing left the browser. Since the per-board request the two files, the list of comparisons and the

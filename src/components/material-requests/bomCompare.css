@@ -80,6 +80,23 @@
 .bc-export { flex: none; gap: 5px; min-height: 36px; font-weight: 700; }
 .bc-notes { display: grid; gap: 3px; flex: none; max-height: 132px; margin: 0; padding: 8px 10px 8px 26px; overflow-y: auto; border-radius: 8px; background: hsl(var(--warning) / .1); color: hsl(var(--foreground)); font-size: 12px; line-height: 1.6; }
 .bc-flash { flex: none; margin: 0; padding: 7px 10px; border: 1px solid hsl(var(--success) / .45); border-radius: 8px; background: hsl(var(--success) / .1); font-size: 13px; }
+/* Set against the comparison before: one sentence, the positions behind it one press away. */
+.bc-delta { display: flex; align-items: flex-start; gap: 8px; flex: none; padding: 7px 10px; border: 1px solid hsl(var(--primary) / .35); border-radius: 8px; background: hsl(var(--primary) / .06); }
+.bc-delta > svg { flex: none; width: 16px; height: 16px; margin-top: 3px; color: hsl(var(--primary)); }
+.bc-delta p { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 13px; line-height: 1.6; }
+.bc-delta p strong { margin-right: 6px; }
+.bc-delta .bc-link { flex: none; }
+.bc-delta-busy { display: inline-flex; align-items: center; gap: 6px; color: hsl(var(--muted-foreground)); }
+.bc-delta-busy svg { width: 14px; height: 14px; }
+.bc-delta-error { display: block; color: hsl(var(--bc-mpn)); }
+.bc-delta-list { display: grid; gap: 6px; flex: none; max-height: 132px; margin: 0; padding: 8px 10px; overflow-y: auto; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; list-style: none; font-size: 12px; line-height: 1.6; }
+.bc-delta-list ul { display: grid; gap: 2px; margin: 2px 0 0; padding: 0 0 0 12px; list-style: none; }
+.bc-delta-list ul li { color: hsl(var(--muted-foreground)); overflow-wrap: anywhere; }
+.bc-delta-list ul li span { margin-right: 8px; color: hsl(var(--foreground)); font-weight: 700; }
+/* Since when a group has been there: quiet when it was there before (nothing new to do), marked when it is new this time. */
+.bc-since { display: inline-flex; align-items: center; min-height: 18px; margin-right: 6px; padding: 0 6px; border: 1px solid hsl(var(--foreground) / .2); border-radius: 4px; color: hsl(var(--muted-foreground)); font-size: 11px; font-weight: 600; white-space: nowrap; vertical-align: 1px; }
+.bc-since[data-fresh] { border-color: hsl(var(--primary) / .8); background: hsl(var(--primary) / .16); color: hsl(var(--primary)); font-weight: 700; }
+.bc-card-top .bc-since { flex: none; margin-right: 0; }
 
 /* Filters, right above what they filter. */
 .bc-filter { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: start; gap: 6px 8px; flex: none; }
@@ -90,7 +107,7 @@
 .bc-tabrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .bc-tabs { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 /* Second kind of filter, set apart by a rule: what I have ticked and where I left a note. */
-.bc-review-tabs { padding-left: 12px; border-left: 1px solid hsl(var(--foreground) / .18); }
+.bc-review-tabs, .bc-delta-tabs { padding-left: 12px; border-left: 1px solid hsl(var(--foreground) / .18); }
 .bc-review-tabs [data-review="ok"] { --bc-tone: var(--bc-same); }
 .bc-review-tabs [data-review="noted"] { --bc-tone: var(--bc-mpn); }
 .bc-progress { margin-left: 6px; color: hsl(var(--bc-same)); font-style: normal; font-weight: 700; }
@@ -289,7 +306,11 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
   /* Both kinds of filter share one row that scrolls sideways. */
   .bc-tabrow { flex-wrap: nowrap; gap: 4px 10px; margin: 0 -10px; padding: 0 10px 2px; overflow-x: auto; scrollbar-width: none; }
   .bc-tabs { flex: none; flex-wrap: nowrap; }
-  .bc-review-tabs { padding-left: 10px; }
+  .bc-review-tabs, .bc-delta-tabs { padding-left: 10px; }
+  .bc-delta { flex-wrap: wrap; }
+  .bc-delta p { flex: 1 1 calc(100% - 24px); }
+  .bc-delta .bc-link { margin-left: 24px; }
+  .bc-delta-list { max-height: 260px; }
   .bc-tabs button { flex: none; min-height: 44px; padding: 0 12px; }
   .bc-chip { min-height: 36px; padding: 0 10px; font-size: 13px; }
   .bc-cards { flex: none; overflow: visible; }

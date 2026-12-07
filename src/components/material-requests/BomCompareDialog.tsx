@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
-import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileText, Loader2, Search, SlidersHorizontal, TriangleAlert, Upload, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileText, History, Loader2, Search, SlidersHorizontal, TriangleAlert, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -8,12 +8,13 @@ import { Input } from "@/components/ui/input";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
-import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile, rememberNvBomLayout, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
+import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { exportBomComparison } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
 import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
   sameBomCompareLayout, sayBomCompareStoreFailure, type BomCompareMarkPatch, type BomCompareRun, type BomCompareStore, type BomCompareStoredFile } from "./bomCompareBoard";
+import { bomCompareDelta, bomCompareDeltaExportRows, bomCompareDeltaLines, bomCompareDeltaSummary, bomCompareRowChange, bomCompareSince, type BomCompareSnapshot } from "./bomCompareDelta";
 import { bomCompareStore } from "./bomCompareStorage";
 import "./bomCompare.css";
 
@@ -27,9 +28,13 @@ interface Held { hash: string; file?: File; stored?: BomCompareStoredFile }
  */
 interface Session {
   own: OwnBom | null; nv: NvSource | null; filter: BomCompareFilter; review: BomCompareReviewFilter; open: string; marks: BomCompareMarks;
+  /** Only the groups the comparison before did not have. */
+  changed: boolean;
   runs: BomCompareRun[]; runId: string; held: Record<Side, Held | null>;
   /** Ticks and notes the board does not have yet. */
   queue: BomCompareMarkPatch[]; flight: Promise<unknown> | null; saves: Promise<unknown>;
+  /** Files this window has read, by what they hold, and comparisons worked out from them: setting one against the one before fetches nothing twice. */
+  files: { own: Map<string, OwnBom>; nv: Map<string, NvBomFile> }; snaps: Map<string, BomCompareSnapshot>;
 }
 type MarkPatch = Partial<Pick<BomCompareMark, "ok" | "note">>;
 export interface BomCompareDialogProps {
@@ -60,8 +65,8 @@ const BASIS: Record<NvSource["basis"], string> = {
 };
 /** One per board, by the board's id; "" is the window opened without a board. */
 const sessions = new Map<string, Session>();
-const newSession = (boardId: string): Session => ({ own: null, nv: null, filter: EMPTY_FILTER, review: "all", open: "", marks: boardId ? {} : readBomCompareMarks(),
-  runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve() });
+const newSession = (boardId: string): Session => ({ own: null, nv: null, filter: EMPTY_FILTER, review: "all", open: "", marks: boardId ? {} : readBomCompareMarks(), changed: false,
+  runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve(), files: { own: new Map(), nv: new Map() }, snaps: new Map() });
 
 const columnLetter = (column: number) => { let name = ""; for (let value = column; value > 0; value = Math.floor((value - 1) / 26)) name = String.fromCharCode(65 + (value - 1) % 26) + name; return name; };
 const count = (value: number) => value.toLocaleString();
@@ -244,6 +249,11 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [filter, setFilter] = useState<BomCompareFilter>(session.filter);
   const [review, setReview] = useState<BomCompareReviewFilter>(session.review);
+  const [changedOnly, setChangedOnly] = useState(session.changed);
+  // The comparisons before the one on screen, newest first, read again to tell which groups were there already.
+  const [history, setHistory] = useState<{ key: string; snaps: BomCompareSnapshot[]; loading: boolean; error?: string } | null>(null);
+  const [historyTry, setHistoryTry] = useState(0);
+  const [deltaOpen, setDeltaOpen] = useState(false);
   const [marks, setMarks] = useState<BomCompareMarks>(session.marks);
   const [kept, setKept] = useState(true);
   const [opened, setOpened] = useState(session.open);
@@ -271,8 +281,8 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   // What is on screen now, for work that finishes later.
   const now = useRef({ marks, runs, record, own, nv });
   now.current = { marks, runs, record, own, nv };
-  useEffect(() => { Object.assign(session, { own, nv, filter, review, open: opened, marks, runs, runId }); sessions.set(boardId, session); }, [session, boardId, own, nv, filter, review, opened, marks, runs, runId]);
-  useEffect(() => { setLimit(PAGE); }, [filter, review]);
+  useEffect(() => { Object.assign(session, { own, nv, filter, review, changed: changedOnly, open: opened, marks, runs, runId }); sessions.set(boardId, session); }, [session, boardId, own, nv, filter, review, changedOnly, opened, marks, runs, runId]);
+  useEffect(() => { setLimit(PAGE); }, [filter, review, changedOnly]);
   const shared = Boolean(boardId) && record !== "off";
   const canMark = shared ? canEdit : true;
   const showMarks = (next: BomCompareMarks) => { now.current.marks = next; setMarks(next); };
@@ -319,17 +329,40 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the life of the window
   }, []);
 
-  /** Opens a comparison the board keeps: its two files are fetched and read again, nothing is chosen by hand. */
+  /**
+   * The two files of a comparison the board keeps, read: from what this window already read when it has them (the
+   * same content is the same file), fetched otherwise. Nothing is chosen by hand.
+   */
+  async function readRun(entry: BomCompareRun) {
+    // The readers tell the kind of file by its name: the files get back the names they were chosen with.
+    const ownOf = async () => session.files.own.get(entry.own.hash) ?? readOwnBomFile(new File([await store.getFile(entry.own)], entry.own.name));
+    const nvOf = async () => session.files.nv.get(entry.nv.hash) ?? readNvBomFile(new File([await store.getFile(entry.nv)], entry.nv.name));
+    const [bom, read] = await Promise.all([ownOf(), nvOf()]);
+    session.files.own.set(entry.own.hash, bom); session.files.nv.set(entry.nv.hash, read);
+    const layout = entry.layout && read.sheets[entry.layout.sheet] ? entry.layout : null, found = layout ? null : findNvBomTable(read);
+    return { bom: { ...bom, name: entry.own.name }, read: { ...read, name: entry.nv.name }, layout, found };
+  }
+  const snapKey = (entry: BomCompareRun) => `${entry.id}|${JSON.stringify(entry.layout)}`;
+  /** A kept comparison worked out again without showing it, to set the one on screen against it. */
+  async function snapshotOf(entry: BomCompareRun): Promise<BomCompareSnapshot> {
+    const kept = session.snaps.get(snapKey(entry));
+    if (kept) return kept;
+    const { bom, read, layout, found } = await readRun(entry);
+    const mapping = layout?.mapping ?? found?.mapping, sheetOf = read.sheets[layout?.sheet ?? found?.sheet ?? 0];
+    if (!mapping?.refs || !sheetOf) throw new Error("那一次的 NV BOM 讀不出位號");
+    const items = readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: compareBoms(bom, items) };
+    session.snaps.set(snapKey(entry), snap);
+    return snap;
+  }
+
+  /** Opens a comparison the board keeps: its two files are read again, nothing has to be uploaded. */
   async function openRun(entry: BomCompareRun) {
     const token = { own: ++request.current.own, nv: ++request.current.nv };
     const mine = () => token.own === request.current.own && token.nv === request.current.nv;
     setRestoring(entry.id); setOpenError(null); setErrors({ own: "", nv: "" }); setReading({ own: false, nv: false }); setExported("");
     try {
-      const [ownBlob, nvBlob] = await Promise.all([store.getFile(entry.own), store.getFile(entry.nv)]);
-      // The readers tell the kind of file by its name: the files get back the names they were chosen with.
-      const [bom, read] = await Promise.all([readOwnBomFile(new File([ownBlob], entry.own.name)), readNvBomFile(new File([nvBlob], entry.nv.name))]);
+      const { bom, read, layout, found } = await readRun(entry);
       if (!mine()) return;
-      const layout = entry.layout && read.sheets[entry.layout.sheet] ? entry.layout : null, found = layout ? null : findNvBomTable(read);
       session.held = { own: { hash: entry.own.hash, stored: entry.own }, nv: { hash: entry.nv.hash, stored: entry.nv } };
       setOwn(bom);
       setNv(layout ? { file: read, sheet: layout.sheet, mapping: layout.mapping, basis: "saved" } : { file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
@@ -369,11 +402,13 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       if (side === "own") {
         const [bom, hash] = await Promise.all([readOwnBomFile(file), bomCompareFileHash(file)]);
         if (token !== request.current.own) return;
+        session.files.own.set(hash, bom);
         session.held.own = { hash, file }; tried.current = ""; setOwn(bom); setOpened(""); setRunId(""); setSaving("");
       } else {
         if (await looksLikeOwnBom(file)) throw new Error(`「${file.name}」是 OrCAD 匯出的 BOM。我的 BOM 請放左邊那一格；這一格放 NV 給的 Excel。`);
         const [read, hash] = await Promise.all([readNvBomFile(file), bomCompareFileHash(file)]), found = findNvBomTable(read);
         if (token !== request.current.nv) return;
+        session.files.nv.set(hash, read);
         session.held.nv = { hash, file }; tried.current = "";
         setNv({ file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
         // A table the reader is not sure of opens its columns at once, so nothing is compared on a guess unseen.
@@ -398,27 +433,95 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   }
 
   const sheet = nv?.file.sheets[nv.sheet];
-  const compared = useMemo<{ result?: BomCompareResult; error?: string }>(() => {
+  const compared = useMemo<{ result?: BomCompareResult; nvRead?: NvBomRead; error?: string }>(() => {
     if (!own || !nv || !sheet || !nv.mapping.refs) return {};
-    try { return { result: compareBoms(own, readNvBomItems(sheet, nv.mapping)) }; }
+    try { const nvRead = readNvBomItems(sheet, nv.mapping); return { result: compareBoms(own, nvRead), nvRead }; }
     catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
   }, [own, nv, sheet]);
   const result = compared.result;
-  const rows = useMemo(() => result ? filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review) : [], [result, filter, marks, review]);
+  const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
+  const shownRun = runs.find(entry => entry.id === runId);
+
+  // The comparisons before the one on screen, newest first: before the kept one that is open, all of them for one not kept yet.
+  const earlier = useMemo(() => {
+    if (!result) return [];
+    const at = shownRun ? runs.indexOf(shownRun) : runs.length;
+    return runs.slice(0, Math.max(0, at)).reverse();
+  }, [result, runs, shownRun]);
+  const historyKey = earlier.map(snapKey).join(",");
+  const baseRun = earlier[0];
+  useEffect(() => {
+    if (!result || !earlier.length) { setHistory(null); return; }
+    let current = true;
+    setHistory(previous => previous?.key === historyKey && previous.snaps.length && !previous.error ? previous : { key: historyKey, snaps: [], loading: true });
+    void (async () => {
+      const snaps: BomCompareSnapshot[] = [];
+      let alive = new Set(result.rows.map(bomCompareMarkKey));
+      for (const entry of earlier) {
+        let snap: BomCompareSnapshot;
+        try { snap = await snapshotOf(entry); }
+        catch (failure) {
+          if (current) setHistory({ key: historyKey, snaps, loading: false, error: sayBomCompareStoreFailure(failure, `讀第 ${runNumber(entry.id)} 次比對來對照`) });
+          return;
+        }
+        if (!current) return;
+        snaps.push(snap);
+        const had = new Set(snap.result.rows.map(bomCompareMarkKey));
+        alive = new Set([...alive].filter(key => had.has(key)));
+        // Further back only matters to groups that have been there without a gap so far.
+        if (!alive.size) break;
+        setHistory({ key: historyKey, snaps: [...snaps], loading: true });
+      }
+      if (current) setHistory({ key: historyKey, snaps, loading: false });
+    })();
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the comparisons before are named by historyKey; files come from the session's cache
+  }, [historyKey, historyTry, result]);
+  const historyNow = history?.key === historyKey ? history : null;
+  /** Group fingerprint → the first comparison it has been in exactly so; a group left out is new this time. */
+  const since = useMemo(() => result && historyNow?.snaps.length
+    ? bomCompareSince(result.rows.map(bomCompareMarkKey), historyNow.snaps.map((snap, index) => ({ number: runNumber(earlier[index].id), keys: new Set(snap.result.rows.map(bomCompareMarkKey)) })))
+    : null,
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runNumber reads runs, which earlier follows
+  [result, historyNow, earlier]);
+  const delta = useMemo(() => historyNow?.snaps[0] && result && own && compared.nvRead ? bomCompareDelta(historyNow.snaps[0], { own, nv: compared.nvRead, result }) : null,
+    [historyNow, result, own, compared.nvRead]);
+  const replaced = baseRun ? { own: (shownRun?.own.hash ?? session.held.own?.hash) !== baseRun.own.hash, nv: (shownRun?.nv.hash ?? session.held.nv?.hash) !== baseRun.nv.hash } : { own: false, nv: false };
+  const newRows = useMemo(() => since && result ? result.rows.filter(row => !since.has(bomCompareMarkKey(row))) : [], [since, result]);
+  const newToLook = newRows.filter(row => row.verdict !== "same").length;
+  const changedOn = changedOnly && Boolean(since);
+
+  const rows = useMemo(() => {
+    if (!result) return [];
+    const picked = filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review);
+    return changedOn && since ? picked.filter(row => !since.has(bomCompareMarkKey(row))) : picked;
+  }, [result, filter, marks, review, changedOn, since]);
   const progress = useMemo(() => countBomCompareReview(result?.rows ?? [], marks), [result, marks]);
   const toLook = result ? result.rows.length - result.counts.same.rows : 0;
   const header = sheet?.rows[(nv?.mapping.headerRow ?? 1) - 1] ?? [];
   const nvColumns = nv ? NV_FIELDS.filter(field => nv.mapping[field.key]).map(field => [field.label, `${columnLetter(nv.mapping[field.key]!)} 欄「${header[nv.mapping[field.key]! - 1]?.trim() || "表頭空白"}」`] as [string, string]) : [];
   const nvLayoutError = nv && !nv.mapping.refs ? "這份 NV BOM 的表頭我認不出哪一欄是位號。請在下面指出「位號」是哪一欄。" : compared.error ?? "";
-  const filtering = Boolean(filter.query.trim()) || filter.verdict !== "all" || review !== "all";
+  const filtering = Boolean(filter.query.trim()) || filter.verdict !== "all" || review !== "all" || changedOn;
   const reviewTotals = { open: progress.open, ok: progress.ok, noted: progress.noted };
   const verdictOptions = [{ key: "all" as const, label: "全部", total: result?.rows.length ?? 0, hint: "每一組都列出來，不一樣的排前面" },
     { key: "different" as const, label: "要看的", total: toLook, hint: "相同以外的全部：有不同、只有一邊有、或系統判斷不了" },
     ...BOM_COMPARE_VERDICTS.map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
   const verdictName = (key: BomCompareFilter["verdict"]) => verdictOptions.find(option => option.key === key)!.label;
-
-  const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
-  const shownRun = runs.find(entry => entry.id === runId);
+  /** 「第 N 次就有」 or 「這次才有」 for a group, with why; nothing before the comparison before has been read. */
+  const sinceOf = (row: BomCompareRow) => {
+    if (!since || !baseRun) return null;
+    const at = since.get(bomCompareMarkKey(row));
+    if (at) return { fresh: false, label: `第 ${at} 次就有`, hint: `從第 ${at} 次比對起這一組就一模一樣（位號、兩邊的料、差在哪都沒變），不是這次新出現的；打勾和留言跟著它。看過沒問題的話不用再處理` };
+    return { fresh: true, label: "這次才有", hint: `第 ${runNumber(baseRun.id)} 次沒有這一組，要看：\n${delta ? bomCompareRowChange(row, delta) : ""}` };
+  };
+  const sinceTag = (row: BomCompareRow) => {
+    const found = sinceOf(row);
+    return found && <span className="bc-since" data-fresh={found.fresh ? "" : undefined} title={found.hint} data-testid="bom-compare-since">{found.label}</span>;
+  };
+  const oldRows = (result?.rows.length ?? 0) - newRows.length;
+  const newSentence = !since ? "" : !newRows.length
+    ? "這次沒有新的組：每一組以前就有，列表上都標著「第幾次就有」，打勾和留言也都跟著。"
+    : `這次才有 ${count(newRows.length)} 組${newToLook !== newRows.length ? `（要看的 ${count(newToLook)} 組）` : ""}，列表上標「這次才有」${oldRows ? `；其他 ${count(oldRows)} 組以前就有，標著「第幾次就有」，打勾和留言跟著，看過沒問題的不用再處理` : ""}。`;
 
   // A comparison on screen is saved with the board by itself: the two files (only the ones the board does not hold
   // yet), how the NV table was read, and who compared when. The same two files are one comparison, however often chosen.
@@ -477,9 +580,15 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     if (!result || !own || !nv || !sheet || exporting) return;
     setExporting(true); setExported("");
     try {
+      const against = delta && baseRun ? {
+        against: `第 ${runNumber(baseRun.id)} 次（${bomCompareRunTime(baseRun.createdAt)}）`,
+        summary: [bomCompareDeltaSummary(delta, replaced), newSentence].join(""),
+        rows: bomCompareDeltaExportRows(delta),
+        since: (row: BomCompareRow) => { const found = sinceOf(row); return found ? found.fresh ? `這次才有：${bomCompareRowChange(row, delta)}` : found.label : ""; },
+      } : undefined;
       await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
-        boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined }, marks);
-      setExported("Excel 已下載：全部結果（含打勾與留言）、逐位號、NV 沒有位號的項目與讀檔資訊各一張工作表。");
+        boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
+      setExported(`Excel 已下載：全部結果（含打勾與留言${against ? "、每一組是第幾次就有" : ""}）、逐位號、NV 沒有位號的項目${against?.rows.length ? "、和上次的差異" : ""}與讀檔資訊各一張工作表。`);
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
@@ -496,12 +605,18 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       {BOM_COMPARE_REVIEW_FILTERS.map(option => <button key={option.key} type="button" data-review={option.key} aria-pressed={review === option.key} title={`${option.hint}；再按一次回到全部`}
         onClick={() => setReview(current => current === option.key ? "all" : option.key)}>{option.label}<span>{count(reviewTotals[option.key])}</span></button>)}
     </div>
+    {since && baseRun && <div className="bc-tabs bc-delta-tabs" role="group" aria-label="和上一次比對比較">
+      <button type="button" data-delta="new" aria-pressed={changedOnly} data-testid="bom-compare-new-only"
+        title={`只列出第 ${runNumber(baseRun.id)} 次沒有、這次才有的組（新的位號、換了料、結果變了）；以前就有的都標著「第幾次就有」。再按一次回到全部`}
+        onClick={() => setChangedOnly(current => !current)}>這次才有<span>{count(newRows.length)}</span></button>
+    </div>}
     </div>
     {filtering && <div className="bc-chips" aria-label="作用中的篩選條件">
       {filter.query.trim() && <button type="button" className="bc-chip" title="清除搜尋文字" onClick={() => setFilter(current => ({ ...current, query: "" }))}>搜尋：{filter.query.trim()}<X aria-hidden="true" /></button>}
       {filter.verdict !== "all" && <button type="button" className="bc-chip" title="清除結果篩選，回到全部" onClick={() => setFilter(current => ({ ...current, verdict: "all" }))}>結果：{verdictName(filter.verdict)}<X aria-hidden="true" /></button>}
       {review !== "all" && <button type="button" className="bc-chip" title="清除打勾／留言篩選，回到全部" onClick={() => setReview("all")}>打勾：{BOM_COMPARE_REVIEW_FILTERS.find(option => option.key === review)!.label}<X aria-hidden="true" /></button>}
-      <button type="button" className="bc-link" title="清除搜尋、結果篩選與打勾篩選" onClick={() => { setFilter(EMPTY_FILTER); setReview("all"); }}>全部清除</button>
+      {changedOn && <button type="button" className="bc-chip" title="清除「這次才有」，以前就有的組也列出來" onClick={() => setChangedOnly(false)}>和上次比：這次才有的<X aria-hidden="true" /></button>}
+      <button type="button" className="bc-link" title="清除搜尋、結果篩選、打勾篩選與「這次才有」" onClick={() => { setFilter(EMPTY_FILTER); setReview("all"); setChangedOnly(false); }}>全部清除</button>
       <span className="bc-chips-count">符合 {count(rows.length)} 組</span>
     </div>}
   </div>;
@@ -513,7 +628,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     ? <div className="bc-cards">
         {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
           <button type="button" className="bc-card-head" aria-expanded={opened === row.id} title="看這一組的完整資料" onClick={() => toggle(row.id)}>
-            <span className="bc-card-top"><Verdict row={row} /><strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
+            <span className="bc-card-top"><Verdict row={row} />{sinceTag(row)}<strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
             <span className="bc-card-line"><b>我</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-line"><b>NV</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-summary">{row.summary}</span>
@@ -535,7 +650,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
                 <td><RefsCell row={row} opened={opened === row.id} /></td>
                 <td className="bc-num">{count(row.refs.length)}</td>
-                <td title={[row.summary, row.note].filter(Boolean).join("｜")}>{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}{row.summary}</td>
+                <td title={[row.summary, row.note].filter(Boolean).join("｜")}>{sinceTag(row)}{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}{row.summary}</td>
                 <td title={row.own?.partNumber}>{row.own?.partNumber ?? "—"}</td>
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
@@ -551,7 +666,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       </div>);
 
   const exportButton = result && <Button type="button" variant="outline" size="sm" className="bc-export" disabled={exporting} onClick={() => void download()}
-    title="把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊">
+    title={`把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
     {exporting ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting ? "產生中…" : "匯出 Excel"}</Button>;
 
   type Status = { tone: "busy" | "ok" | "warn" | "info"; text: string; action?: { label: string; hint: string; run: () => void } };
@@ -574,7 +689,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
         title="這個板子比過的每一次都在這裡，最新的在最上面。選一次就打開當時的兩份檔案和結果，不用重新上傳"
         onChange={event => { const entry = runs.find(candidate => candidate.id === event.target.value); if (entry) void openRun(entry); }}>
         {!shownRun && <option value="">{record === "loading" ? "讀取中…" : !runs.length ? "還沒有紀錄" : result ? "這一次（還沒存）" : "選一次來看"}</option>}
-        {[...runs].reverse().map(entry => <option key={entry.id} value={entry.id}>{bomCompareRunLabel(entry, runNumber(entry.id))}</option>)}
+        {[...runs].reverse().map(entry => <option key={entry.id} value={entry.id}>{bomCompareRunLabel(entry, runNumber(entry.id), runs[runs.indexOf(entry) - 1])}</option>)}
       </select>
     </label>
     {status && <p className="bc-board-status" data-tone={status.tone} role="status" title={status.tone === "ok" ? "這次比對的兩份檔案和結果都在這個板子裡，下次打開就在，不用再上傳" : undefined}>
@@ -625,6 +740,22 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
               title="讀檔時發現的事：重複位號、數量對不上、NV 沒有位號的項目">{notesOpen ? "收起" : "讀檔提醒"} {count(result.warnings.length + (result.unplaced.length ? 1 : 0))}</button>}
             {!compact && exportButton}
           </div>
+          {baseRun && <div className="bc-delta" data-testid="bom-compare-delta">
+            <History aria-hidden="true" />
+            <p role="status"><strong>和第 {runNumber(baseRun.id)} 次比（{bomCompareRunTime(baseRun.createdAt)}）</strong>
+              {delta ? <span>{bomCompareDeltaSummary(delta, replaced)}{newSentence}</span>
+                : historyNow?.error ? <span className="bc-delta-error">{historyNow.error}</span>
+                : <span className="bc-delta-busy"><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />正在讀第 {runNumber(baseRun.id)} 次的兩份檔案來對照…</span>}
+              {delta && historyNow?.error && <span className="bc-delta-error">更早的比對沒讀到，「第幾次就有」只往前算到讀到的那一次。{historyNow.error}</span>}
+            </p>
+            {historyNow?.error && <button type="button" className="bc-link" title="再讀一次以前的比對來對照" onClick={() => setHistoryTry(value => value + 1)}>再對照一次</button>}
+            {delta && !delta.same && <button type="button" className="bc-link" aria-expanded={deltaOpen} data-testid="bom-compare-delta-toggle" title="列出每一個少了、多了、換了料、比對結果變了的位號"
+              onClick={() => setDeltaOpen(current => !current)}>{deltaOpen ? "收起" : "看是哪些位號"}</button>}
+          </div>}
+          {deltaOpen && delta && !delta.same && <ul className="bc-delta-list" data-testid="bom-compare-delta-list">
+            {bomCompareDeltaLines(delta).map(line => <li key={line.key}><strong>{line.label}（{count(line.total)} 個）</strong>
+              <ul>{line.groups.map(group => <li key={group.text}><span>{group.refs.join("、")}</span>{group.text}</li>)}</ul></li>)}
+          </ul>}
           {notesOpen && <ul className="bc-notes">
             {result.warnings.map(note => <li key={note}>{note}</li>)}
             {result.unplaced.length > 0 && <li>NV 有 {count(result.unplaced.length)} 筆沒有位號（螺絲、標籤、空板這類），不能用位號比，沒有列在結果裡：{result.unplaced.slice(0, 6).map(item => item.description || item.partNumber).join("、")}{result.unplaced.length > 6 ? "…" : ""}。匯出的 Excel 有完整清單。</li>}
