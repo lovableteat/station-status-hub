@@ -63,6 +63,11 @@ test("a failure is explained in words, and the explanation claims nothing the me
   assert.equal(explainFailure(summarizeEngineError("ValueError: BOM column for 'ref' not found; have ['主件料號', '品名']")).headline, "BOM 少了「位號（插件位置／Reference）」這一欄");
   assert.equal(explainFailure(summarizeEngineError("無法載入比對引擎，請檢查網路後重試")).headline, "比對引擎沒有載入成功");
   assert.equal(explainFailure(summarizeEngineError("執行超過 10 分鐘，已停止；請縮小輸入或重新執行")).headline, "比對跑超過 10 分鐘，已經停止");
+  // The browser engine stops after 30 minutes in all, or after 10 minutes without a single progress line.
+  assert.equal(explainFailure(summarizeEngineError("執行超過 30 分鐘，已停止；請縮小輸入或重新執行")).headline, "比對跑超過 30 分鐘，已經停止");
+  const idle = explainFailure(summarizeEngineError("比對引擎 10 分鐘沒有任何進度，已停止；請縮小輸入或重新執行"));
+  assert.equal(idle.headline, "比對引擎很久沒有進度，已經停止");
+  assert.match(idle.steps.join(""), /關掉其他分頁/);
   assert.equal(explainFailure(summarizeEngineError("A 缺少必要 netlist：pstxnet.dat")).headline, "A 缺少必要 netlist：pstxnet.dat");
 
   // The comparison server not answering is not the browser engine failing to download.

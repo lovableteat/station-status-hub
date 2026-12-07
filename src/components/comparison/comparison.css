@@ -140,6 +140,11 @@
 .comparison-optional-picker[data-has-file="true"] { border-color: hsl(var(--primary) / .45); }
 .comparison-optional-picker[data-has-file="true"] .comparison-optional-file { color: hsl(var(--foreground)); }
 .comparison-optional > p, .comparison-help { font-size: 12px; color: hsl(var(--muted-foreground)); line-height: 1.7; margin-top: 8px !important; }
+.comparison-dsn-properties { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.comparison-dsn-properties > span { flex-basis: 100%; }
+.comparison-dsn-properties button { height: auto; min-height: 32px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.comparison-dsn-properties button[aria-pressed=true] { color: hsl(var(--primary)); border-color: hsl(var(--primary) / .45); }
+@media (max-width: 767px) { .comparison-dsn-properties button { min-height: 44px; } }
 .comparison-run-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 16px 20px; border: 1px solid hsl(var(--primary) / .3); border-radius: 12px; background: hsl(var(--primary) / .08); }
 .comparison-run-actions strong { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 .comparison-run-actions p { font-size: 12px; color: hsl(var(--muted-foreground)); }

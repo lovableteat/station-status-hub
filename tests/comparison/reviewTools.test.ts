@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyReplyPatches, byCheckTime, checkTimeLabel, pdfTarget, readPdfLocations, resumableKey, rootCauseView, savedCellsMessage } from "../../src/components/comparison/reviewTools.ts";
+import { applyReplyPatches, byCheckTime, checkTimeLabel, pdfProblem, pdfTarget, readPdfLocations, resumableKey, rootCauseView, savedCellsMessage } from "../../src/components/comparison/reviewTools.ts";
 import { filterTrackingRows, readComparisonFilters } from "../../src/components/comparison/filters.ts";
 import { parseSessionSnapshot } from "../../src/components/comparison/storage.ts";
 import { exportBackup, importBackup } from "../../src/components/comparison/backup.ts";
@@ -39,6 +39,21 @@ test("annotation evidence distinguishes the exact net, fallback parts, an unboxe
     assert.match(note, expected);
     if (!record.boxed || !("found" in record)) assert.doesNotMatch(note, /net 名已框/);
   }
+});
+
+test("a PDF the page cannot open or draw says what happened, what to do, and the original text", () => {
+  const named = (name: string, message: string) => Object.assign(new Error(message), { name });
+  const way = "。可以按「另開」用瀏覽器內建的 PDF 閱讀器看，或在「報表與完整資料」下載後開啟。";
+  assert.equal(pdfProblem(named("PasswordException", "No password given"), "open"),
+    `這份標註線路圖在網頁裡打不開：檔案有密碼${way}（技術訊息：No password given）`);
+  assert.equal(pdfProblem(named("InvalidPDFException", "Invalid PDF structure."), "open"),
+    `這份標註線路圖在網頁裡打不開：檔案結構損壞或不完整${way}（技術訊息：Invalid PDF structure.）`);
+  assert.equal(pdfProblem(new Error("Array buffer allocation failed"), "page"),
+    `這一頁在網頁裡畫不出來：這台電腦的瀏覽器記憶體不夠${way}（技術訊息：Array buffer allocation failed）`);
+  assert.equal(pdfProblem("", "page"), `這一頁在網頁裡畫不出來${way}`);
+  const long = pdfProblem(new Error(`bad\n${"x".repeat(300)}`), "open");
+  assert.match(long, /（技術訊息：bad x+…）$/);
+  assert.ok(long.length < 260);
 });
 
 test("PDF targeting uses physical annotation pages and the native 300 percent centred jump formula", () => {

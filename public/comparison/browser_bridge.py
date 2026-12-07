@@ -1002,12 +1002,18 @@ def autocheck_dispatch(request_json, progress):
     request = json.loads(request_json)
     kind, payload = request['type'], request['payload']
     root = Path(payload['root'])
+    # browser_compat reports each schematic page while a drawing is annotated (the longest step of a large board).
+    annotation_progress = globals().get('ANNOTATION_PROGRESS')
     if kind == 'classify':
         result = _classify(root)
-    elif kind == 'run':
-        result = _run(payload, root, progress)
-    elif kind == 'single':
-        result = _single(payload, root, progress)
+    elif kind in ('run', 'single'):
+        if annotation_progress is not None:
+            annotation_progress['report'] = progress
+        try:
+            result = (_run if kind == 'run' else _single)(payload, root, progress)
+        finally:
+            if annotation_progress is not None:
+                annotation_progress['report'] = None
     elif kind == 'tracker':
         result = _tracker(payload, root)
     elif kind == 'library':

@@ -13,6 +13,28 @@ export function dsnScopeNotice(result: ComparisonResult) {
   return result.scope?.kind === "dsn" ? result.inputIssues[0][1] + " 補上兩版的 Netlist 三份再比一次，就會完整檢查。" : "";
 }
 
+/** Why a side has no annotated schematic, in the words the bridge wrote; the old general hint when no reason was kept. */
+export function annotationFailure(warnings: readonly string[], side: "A" | "B") {
+  return warnings.find(message => message.startsWith(`${side} 版電路圖 PDF（`) && message.includes("無法標註")) ?? "";
+}
+
+export function annotationFailureNotice(warnings: readonly string[], side: "A" | "B") {
+  const reason = annotationFailure(warnings, side);
+  return reason ? `這次沒有產生 ${side} 版的框選標註檔。${reason}` : `這次未能產生 ${side} 版的框選標註檔。請查看下方的解析與輸出提示。`;
+}
+
+const DSN_PROPERTY_TITLE = /^.+? 的零件屬性有變更：(.+)$/;
+
+/** How many parts each property changed on, in a DSN run (most first), from the rule's own titles. */
+export function dsnPropertyBreakdown(rows: readonly { rule: string; title: string }[]): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const names = row.rule === "DSN_PROP_CHANGED" ? DSN_PROPERTY_TITLE.exec(row.title)?.[1] : undefined;
+    for (const name of names?.split("、") ?? []) counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+}
+
 export function changedRunSources(previous?: Pick<RunSource, "a" | "b">, current?: Pick<RunSource, "a" | "b">) {
   return (["a", "b"] as const).flatMap(side => {
     const was = previous?.[side], now = current?.[side];

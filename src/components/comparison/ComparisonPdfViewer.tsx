@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ChevronLeft, ChevronRight, Crosshair, List } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import type { Artifact, TrackRow } from "./types";
-import { describePdfAnnotation, type PdfLocation } from "./reviewTools";
+import { describePdfAnnotation, pdfProblem, type PdfLocation } from "./reviewTools";
 
 type Destination = { page: number; centre: [number, number] | null; rect?: [number, number]; xyz?: { left: number; top: number; scale: number } };
 
@@ -43,7 +43,7 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       destroy = () => task.destroy();
       const pdf = await task.promise;
       if (active) setDocument(pdf);
-    })().catch(reason => { if (active) { setError(`無法顯示 PDF：${reason instanceof Error ? reason.message : String(reason)}`); setMessage(""); } });
+    })().catch(reason => { if (active) { setError(pdfProblem(reason, "open")); setMessage(""); } });
     return () => { active = false; navigation.current += 1; renderTask.current?.cancel(); void destroy?.().catch(() => {}); };
   }, [artifact]);
 
@@ -111,7 +111,7 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       scroll.current.scrollLeft = target?.xyz ? target.xyz.left * scale : centre ? Math.max(0, centre[0] * scale - scroll.current.clientWidth / 2) : 0;
       scroll.current.scrollTop = target?.xyz ? target.xyz.top * scale : centre ? Math.max(0, centre[1] * scale - scroll.current.clientHeight / 2) : 0;
       setRendered(true); setMessage("");
-    })().catch(reason => { if (active) { setMessage(""); setError(`PDF 繪製失敗：${reason instanceof Error ? reason.message : String(reason)}`); } });
+    })().catch(reason => { if (active && !(reason instanceof Error && reason.name === "RenderingCancelledException")) { setMessage(""); setError(pdfProblem(reason, "page")); } });
     return () => { active = false; renderTask.current?.cancel(); };
   }, [document, pageNumber, targetRevision, zoom, width, height]);
 
@@ -170,7 +170,7 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
         {links.map((link, index) => <button key={index} className="comparison-pdf-link" aria-label={`${label} PDF 內部連結 ${index + 1}`} style={{ left: Math.min(link.rect[0], link.rect[2]), top: Math.min(link.rect[1], link.rect[3]), width: Math.abs(link.rect[2] - link.rect[0]), height: Math.abs(link.rect[3] - link.rect[1]) }} onClick={() => void follow(link.dest)} />)}
       </div>
     </div>
-    {error ? <p role="alert" className="comparison-pdf-overlay">這頁暫時無法顯示。<a href={externalUrl} target="_blank" rel="noopener noreferrer">另開 PDF</a></p> : message && <p role="status" className="comparison-pdf-overlay">{message}</p>}
+    {error ? <p role="alert" className="comparison-pdf-overlay">{error} <a href={externalUrl} target="_blank" rel="noopener noreferrer">另開 PDF</a></p> : message && <p role="status" className="comparison-pdf-overlay">{message}</p>}
     </div>
     <p className="comparison-pdf-caption" role="status">{locationNote || "拖曳圖面可移動位置"}</p>
   </div>;

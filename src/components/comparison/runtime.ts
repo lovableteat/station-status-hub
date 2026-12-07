@@ -12,13 +12,21 @@ export const ENGINE_LIMITS = { count: 1000, file: 64 * 1024 * 1024, total: 128 *
 const LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）";
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const TIMEOUT = 600_000;
+/** The worker reports every schematic page it annotates. It is stopped after 10 minutes without any progress, or
+ * after 30 minutes in all: a large board can take longer than 10 minutes and still be working. */
+export const WORKER_IDLE_TIMEOUT = 600_000;
+export const WORKER_TOTAL_TIMEOUT = 1_800_000;
+const IDLE_MESSAGE = "比對引擎 10 分鐘沒有任何進度，已停止；請縮小輸入或重新執行";
+const TOTAL_MESSAGE = "執行超過 30 分鐘，已停止；請縮小輸入或重新執行";
+
+interface PendingRequest { resolve: (result: unknown) => void; reject: (error: Error) => void; progress?: (message: string) => void; idle: ReturnType<typeof setTimeout>; total: ReturnType<typeof setTimeout> }
 
 export class ComparisonRuntime implements EngineRuntime {
   private cancellationGeneration = 0;
   get generation(): number { return this.cancellationGeneration; }
   private worker: Worker | null = null;
   private nextId = 0;
-  private pending = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void; progress?: (message: string) => void; timeout: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<number, PendingRequest>();
 
   request<T>(type: string, payload: unknown, progress?: (message: string) => void): Promise<T> {
     if (!this.worker) {
@@ -26,8 +34,13 @@ export class ComparisonRuntime implements EngineRuntime {
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
-        if (data.type === "progress") { pending.progress?.(data.message); return; }
-        clearTimeout(pending.timeout);
+        if (data.type === "progress") {
+          clearTimeout(pending.idle);
+          pending.idle = setTimeout(() => this.cancel(IDLE_MESSAGE), WORKER_IDLE_TIMEOUT);
+          pending.progress?.(data.message);
+          return;
+        }
+        clearTimeout(pending.idle); clearTimeout(pending.total);
         this.pending.delete(data.id);
         if (data.type === "error") pending.reject(new Error(data.message || "比對引擎執行失敗"));
         else pending.resolve(data.result);
@@ -37,10 +50,11 @@ export class ComparisonRuntime implements EngineRuntime {
     }
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
-      const timeout = setTimeout(() => this.cancel("執行超過 10 分鐘，已停止；請縮小輸入或重新執行"), TIMEOUT);
-      this.pending.set(id, { resolve: value => resolve(value as T), reject, progress, timeout });
+      const idle = setTimeout(() => this.cancel(IDLE_MESSAGE), WORKER_IDLE_TIMEOUT);
+      const total = setTimeout(() => this.cancel(TOTAL_MESSAGE), WORKER_TOTAL_TIMEOUT);
+      this.pending.set(id, { resolve: value => resolve(value as T), reject, progress, idle, total });
       try { this.worker!.postMessage({ id, type, payload }); }
-      catch (error) { clearTimeout(timeout); this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
+      catch (error) { clearTimeout(idle); clearTimeout(total); this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
     });
   }
 
@@ -48,7 +62,7 @@ export class ComparisonRuntime implements EngineRuntime {
     ++this.cancellationGeneration;
     this.worker?.terminate();
     this.worker = null;
-    for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(new Error(message)); }
+    for (const pending of this.pending.values()) { clearTimeout(pending.idle); clearTimeout(pending.total); pending.reject(new Error(message)); }
     this.pending.clear();
   }
 }

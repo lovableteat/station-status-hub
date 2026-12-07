@@ -11,6 +11,18 @@ export interface PdfLocation {
   found?: string[];
 }
 
+/** What the page says when PDF.js cannot open the file or draw a page: what happened, what to do, the original text. */
+export function pdfProblem(reason: unknown, stage: "open" | "page"): string {
+  const name = reason instanceof Error ? reason.name : "";
+  const detail = (reason instanceof Error ? reason.message : String(reason)).replace(/\s+/g, " ").trim();
+  const why = name === "PasswordException" ? "檔案有密碼"
+    : name === "InvalidPDFException" ? "檔案結構損壞或不完整"
+    : /memory|allocation/i.test(detail) ? "這台電腦的瀏覽器記憶體不夠" : "";
+  const head = stage === "open" ? "這份標註線路圖在網頁裡打不開" : "這一頁在網頁裡畫不出來";
+  const technical = detail.length > 160 ? `${detail.slice(0, 159)}…` : detail;
+  return `${head}${why ? `：${why}` : ""}。可以按「另開」用瀏覽器內建的 PDF 閱讀器看，或在「報表與完整資料」下載後開啟。${technical ? `（技術訊息：${technical}）` : ""}`;
+}
+
 export function describePdfAnnotation(location: PdfLocation | undefined, nets: string[]): string {
   if (location?.page === null) return "未定位到 PDF 頁面。";
   if (location?.page && location.boxed === false) return "只定位到這一頁，圖上沒有框。";

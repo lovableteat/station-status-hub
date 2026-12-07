@@ -32,11 +32,11 @@ import { ensureBackupCapacity, exportBackup, importBackup, recordedSourcePaths }
 import { listSessions, readSession, saveSession, readLibrary, saveLibrary } from "./storage";
 import { useComparisonFilters } from "./useComparisonFilters";
 import { runToken } from "./filters";
-import { dsnScopeNotice, changedRunSources, diagramSourceLabel, latestChartTabs, omitsUnavailableDrawing, pdfFontNotice, selectedNetlistFolder, singleRunMessages } from "./runPresentation";
+import { annotationFailureNotice, dsnPropertyBreakdown, dsnScopeNotice, changedRunSources, diagramSourceLabel, latestChartTabs, omitsUnavailableDrawing, pdfFontNotice, selectedNetlistFolder, singleRunMessages } from "./runPresentation";
 import { ComparisonFeedback } from "./feedback/ComparisonFeedback";
 import { ComparisonGuide } from "./ComparisonGuide";
 import { ComparisonFailureNotice, type ComparisonFailureState } from "./ComparisonFailureNotice";
-import { buildFailureLog, cleanLogText, clipLogText, filesNamedIn, previewInputFile, previewSheetRows, settlePreviews, shouldRecordFailure, summarizeEngineError, type InputFilePreview } from "./failureLog";
+import { buildFailureLog, cleanLogText, clipLogText, filesNamedIn, previewInputFile, previewSheetRows, settlePreviews, shouldRecordFailure, summarizeEngineError, type FailureLog, type InputFilePreview } from "./failureLog";
 import { flushFailureQueue, queueFailureRecord, sendFailureRecord, type FailureFlushResult, type FailureRecord } from "./failureLogStore";
 import { createSupabaseFeedbackAdapter } from "./feedback/supabaseAdapter";
 import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "./datasheetSelection";
@@ -282,15 +282,19 @@ export default function ComparisonWorkspace() {
     await Promise.race([look(), new Promise<void>(resolve => setTimeout(resolve, FAILURE_PREVIEW_MS))]);
     if (currentEpoch !== epoch.current) return;
     const previews = settlePreviews([...found]);
-    const single = mode === "single", text = (value: string, limit: number) => clipLogText(cleanLogText(value).trim(), limit, "");
-    const log = buildFailureLog({ job, message, at: new Date(), engine: engine.mode === "server" ? `伺服器 ${engineHost(engine.url)}` : "這台電腦的瀏覽器", projectName: names.name,
-      labels: single ? `單板 ${names.b}` : `A=${names.a} → B=${names.b}`, files: files.map(({ side, path, size }) => ({ side, path, size })), previews });
+    const log = failureLogFor(job, message, files, previews);
     const id = crypto.randomUUID();
     if (!canRecordFailures) { setFailure({ id, log, record: "off" }); return; }
     setFailure({ id, log, record: "sending" });
+    sendFailureLog(id, log, (state, recordNote) => setFailure(current => current?.id === id ? { ...current, record: state, recordNote } : current));
+  };
+  const failureLogFor = (job: string, message: string, files: ReadonlyArray<{ side: string; path: string; size: number }>, previews: InputFilePreview[]) =>
+    buildFailureLog({ job, message, at: new Date(), engine: engine.mode === "server" ? `伺服器 ${engineHost(engine.url)}` : "這台電腦的瀏覽器", projectName: names.name,
+      labels: mode === "single" ? `單板 ${names.b}` : `A=${names.a} → B=${names.b}`, files: files.map(({ side, path, size }) => ({ side, path, size })), previews });
+  const sendFailureLog = (id: string, log: FailureLog, settle: (state: ComparisonFailureState["record"], recordNote?: string) => void = () => {}) => {
+    const single = mode === "single", text = (value: string, limit: number) => clipLogText(cleanLogText(value).trim(), limit, "");
     const record: FailureRecord = { id, reporterId: accountId, title: log.title, description: log.description, tab: filters.tab === "diagram" || filters.tab === "control" ? "compare" : filters.tab, projectName: text(names.name, 120),
       context: { browser: text(navigator.userAgent, 400), width: window.innerWidth, height: window.innerHeight, revisionA: text(single ? "" : names.a, 80), revisionB: text(names.b, 80) }, at: Date.now(), tries: 0 };
-    const settle = (state: ComparisonFailureState["record"], recordNote?: string) => setFailure(current => current?.id === id ? { ...current, record: state, recordNote } : current);
     const store = localStore();
     // Kept on this computer first, so a closed tab or a dropped connection does not lose it.
     if (store && queueFailureRecord(store, record)) void flushFailures(accountId).then(result => {
@@ -490,11 +494,16 @@ export default function ComparisonWorkspace() {
         const waiting = result.ctrlPull?.tables.warn.length;
         const message = `${mode === "single" ? "單板檢查完成" : "比對完成"}，結果已儲存在此帳號的本機瀏覽器${waiting ? `；控制訊號 PU／PD 有 ${waiting} 筆待確認，在「控制訊號」分頁` : ""}`;
         if (saved.result.partial) {
-          const reason = saved.result.warnings.find(message => message.includes("無法標註"))
+          const reason = saved.result.warnings.find(message => message.includes("無法標註") && !message.startsWith("A 版"))
+            ?? saved.result.warnings.find(message => message.includes("無法標註"))
             ?? saved.result.warnings.at(-1) ?? "部分報表未產生。";
           const destination = saved.id === next.id ? `已儲存「${saved.projectName}」的可用報表。`
             : `原有的「${name}」已保留，本次可用的報表另存為「${saved.projectName}」。`;
-          setNotice({ tone: "info", message: `本次輸出未完整。${reason} ${destination}` });
+          // A drawing that could not be annotated is recorded like a failed run, so the cause can be looked up later.
+          const recorded = canRecordFailures && reason.includes("無法標註");
+          if (recorded) sendFailureLog(crypto.randomUUID(), failureLogFor("線路圖標註", reason, jobFiles.current, []));
+          const sentence = /[。！？]$/.test(reason) ? reason : `${reason}。`;
+          setNotice({ tone: "info", message: `本次輸出未完整。${sentence}${destination}${recorded ? "這次的原因也記到後台的失敗紀錄。" : ""}` });
         } else {
           if (mode !== "single" || !saved.result.source) setNotice({ tone: "success", message, shownInToast: compact });
           if (compact) toast.success(message);
@@ -620,6 +629,7 @@ export default function ComparisonWorkspace() {
     needReplyFilled: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent && session.replies[row.key]?.disp).length,
     childRows: session.result.rows.filter(row => row.parent).length,
     fixes: session.result.rows.filter(row => session.replies[row.key]?.disp === "修改").length } : null, [session]);
+  const propertyBreakdown = useMemo(() => session?.result.scope?.kind === "dsn" ? dsnPropertyBreakdown(session.result.rows) : [], [session?.result]);
   useEffect(() => {
     if (filters.tab === "compare" && (mode === "single" || openSources.current)) {
       workspace.current?.querySelector<HTMLDetailsElement>(".comparison-source-settings")?.setAttribute("open", "");
@@ -738,10 +748,19 @@ export default function ComparisonWorkspace() {
         </section>}
         {session.result.mode !== "single" && <div className="comparison-summary"><span><strong className="comparison-error-count">{counts?.errors}</strong> ERROR</span><span><strong className="comparison-warning-count">{counts?.warnings}</strong> WARN</span><span><strong>{counts?.answered} / {session.result.rows.length}</strong> 已回覆</span><span>引擎 {session.result.meta.tool_version} · 規則 {session.result.meta.rules_version}</span></div>}
         {session.result.mode !== "single" && <p className="comparison-help">{!session.result.scope && <>新增 ERROR {counts?.newErrors} · 新增 WARN {counts?.newWarnings} · </>}A → B 變更 {counts?.changes}{!session.result.scope && <> · 電容缺電壓未判定 {counts?.unresolved}</>}</p>}
+        {/* A DSN run lists one row per part whose properties differ; a library update can touch thousands of parts with
+            one property. Say which properties the rows come from, and let one click keep only that property's rows. */}
+        {session.result.mode !== "single" && (filters.tab === "compare" || filters.tab === "review") && !!propertyBreakdown.length && <div className="comparison-help comparison-dsn-properties">
+          <span>零件屬性變更，各屬性改了幾顆（按一下只看這一種）：</span>
+          {propertyBreakdown.slice(0, 12).map(([name, count]) => <Button key={name} variant="outline" size="sm" aria-pressed={filters.query === name}
+            title={filters.query === name ? `取消只看「${name}」，顯示全部結果。` : `只看「${name}」有變更的零件；條件會出現在下方的篩選列，可以單獨清除。`}
+            onClick={() => update("query", filters.query === name ? "" : name)}>{name} {count.toLocaleString()} 顆</Button>)}
+          {propertyBreakdown.length > 12 && <span>另有 {propertyBreakdown.length - 12} 種屬性，可在搜尋欄輸入屬性名稱。</span>}
+        </div>}
         {session.result.mode !== "single" && filters.tab === "review" && counts && <p className="comparison-help comparison-review-progress-line" title="同根因的子項不計入進度；子項的處置仍要各自填。">審查進度：ERROR + WARN（不含子項）{counts.needReply} 列 · 已填處置 {counts.needReplyFilled} · 未填處置 {counts.needReply - counts.needReplyFilled} · 處置為「修改」（真的要改）{counts.fixes}。子項 {counts.childRows} 列。同根因的子項不計入進度；子項的處置仍要各自填。</p>}
         {session.result.mode === "single" && (filters.tab === "compare" || filters.tab === "review") && <p className="comparison-notice comparison-single-notice"><span>這份是單板結果：Power Tree、I²C Map 與控制訊號 PU／PD 審查各在自己的分頁。單板的發現與追蹤列會隨結果備份。</span>{singleControlLink}</p>}
         {filters.tab === "compare" && session.result.mode !== "single" && !schematic && <p className="comparison-help">{sourcePdfB === undefined ? "這份舊結果沒有保存 B 版原始 PDF 的選檔資訊。請重新選檔比對，才能確認標註結果。" : sourcePdfB
-          ? "這次未能產生 B 版的框選標註檔。請查看下方的解析與輸出提示。"
+          ? annotationFailureNotice(session.result.warnings, "B")
           : "B 資料夾沒有線路圖 PDF，這次沒有產生框選標註檔。把 OrCAD 匯出的 PDF 放進 B 資料夾再跑即可。"}</p>}
         {!!unmatchedReplies.length && (filters.tab === "compare" || filters.tab === "review") && <div className="comparison-notice"><div><strong>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</strong><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></div></div>}
         {!singleMessages && !!listedIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {listedIssues.length} 項提醒</summary>{listedIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}

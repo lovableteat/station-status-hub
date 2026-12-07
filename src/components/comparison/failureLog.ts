@@ -122,7 +122,10 @@ export function explainFailure(summary: EngineErrorSummary): FailureExplanation 
     detail: "多半是這台電腦連不到 cdn.jsdelivr.net 或 PyPI（公司網路擋住，或剛好斷線），引擎的程式下載不下來。",
     steps: ["確認網路後重新整理這一頁再試一次。", "在公司一直不行，請管理員確認這兩個網址有沒有被擋，或改用伺服器處理。"],
   };
-  if (/執行超過 10 分鐘/.test(reason)) return { headline: "比對跑超過 10 分鐘，已經停止", detail: reason, steps: ["先不放 Datasheet 和選用資料再試一次；還是超過，請管理員看這筆紀錄。"] };
+  const overtime = /執行超過 (\d+) 分鐘/.exec(reason);
+  if (overtime) return { headline: `比對跑超過 ${overtime[1]} 分鐘，已經停止`, detail: reason, steps: ["先不放 Datasheet 和選用資料再試一次；還是超過，請管理員看這筆紀錄。"] };
+  // The browser engine reports every schematic page; silence this long means it stopped working, not a large board.
+  if (/(\d+) 分鐘沒有任何進度/.test(reason)) return { headline: "比對引擎很久沒有進度，已經停止", detail: reason, steps: ["關掉其他分頁後再比對一次；還是停住，請管理員看這筆紀錄。"] };
   if (/MemoryError|out of memory|Cannot enlarge memory|allocation failed/i.test(reason)) return {
     headline: "這台電腦的瀏覽器記憶體不夠",
     detail: "檔案太大，瀏覽器裡的比對引擎放不下。",

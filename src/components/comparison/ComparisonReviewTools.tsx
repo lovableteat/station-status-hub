@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { ComparisonPdfViewer } from "./ComparisonPdfViewer";
 import { ArrowRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ExternalLink, Save, SlidersHorizontal } from "lucide-react";
 import { DISPOSITIONS, EMPTY_REPLY, describePdfAnnotation, pdfTarget, savedCellsMessage, type PdfLocation, type ReplyPatch, type ReplyPatches } from "./reviewTools";
+import { annotationFailure } from "./runPresentation";
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
 
 export function ReviewReplyFields({ value, onChange, disabled, prefix }: { value: ReviewReply; onChange: (field: keyof ReplyPatch, value: string) => void; disabled: boolean; prefix: string }) {
@@ -25,7 +26,7 @@ export function ToolOriginal({ row, findingId }: { row: Pick<TrackRow, "rule" | 
   </details>;
 }
 
-function PdfFrame({ row, url, label, location, zoom, height, side, artifact }: { row: TrackRow; url?: string; label: string; location?: PdfLocation; zoom: number; height: number; side: "a" | "b"; artifact?: Artifact }) {
+function PdfFrame({ row, url, label, location, zoom, height, side, artifact, missing }: { row: TrackRow; url?: string; label: string; location?: PdfLocation; zoom: number; height: number; side: "a" | "b"; artifact?: Artifact; missing?: string }) {
   const container = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(600);
   useEffect(() => {
@@ -36,7 +37,7 @@ function PdfFrame({ row, url, label, location, zoom, height, side, artifact }: {
   const src = url ? (location?.page === null ? url : pdfTarget(url, row, location, zoom, width, height || 360)) : "";
   return <section className="comparison-pdf-pane" data-side={side} ref={container}>
     <header><b data-side={side}>{side.toUpperCase()}</b><strong title={label}>{label}</strong>{src && <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`另開 ${side.toUpperCase()} 線路圖`} title="另開線路圖"><ExternalLink aria-hidden="true" /><span>另開</span></a>}</header>
-    {!artifact || !url ? <p className="comparison-pdf-message">此版本沒有標註線路圖 PDF。</p>
+    {!artifact || !url ? <p className="comparison-pdf-message">{missing || "此版本沒有標註線路圖 PDF。"}</p>
       : <ComparisonPdfViewer artifact={artifact} row={row} location={location} zoom={zoom} height={height} width={width} label={`${side.toUpperCase()} · ${label}`} externalUrl={src} />}
   </section>;
 }
@@ -109,8 +110,8 @@ export function ComparisonSideBySide({ session, rows, onReviewKey, resumeKey, se
           <Button size="sm" variant={mobileSide === "a" ? "secondary" : "ghost"} title="切換到 A 版標註線路圖。" aria-pressed={mobileSide === "a"} onClick={() => setMobileSide("a")}>A · {session.result.meta.a.label}</Button>
           <Button size="sm" variant={mobileSide === "b" ? "secondary" : "ghost"} title="切換到 B 版標註線路圖。" aria-pressed={mobileSide === "b"} onClick={() => setMobileSide("b")}>B · {session.result.meta.b.label}</Button>
         </div>
-        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} />
-        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} />
+        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "A")} />
+        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "B")} />
       </div>}
       <div className="comparison-review-inspector">
         <section className="comparison-review-current" aria-label="目前審查項目">
