@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import {
-  BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_HEAD, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
+  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
 } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
@@ -162,7 +162,7 @@ test("bomCompareExportRows: one array per row, verdict label first, references j
   assert.equal(caps[3], rows.find(row => row.refs[0] === "C1").summary, "no remark: 差在哪 is the summary alone");
   assert.equal(caps[4], "OWN-C-0001");
   assert.equal(caps[10], "NV-100001");
-  assert.equal(caps[14], "ACME CAP0402X7R104K\nOTHERCO OC0402104K\nTHIRDCO TC104K0402（替代料）");
+  assert.equal(caps[14], "ACME CAP0402X7R104K、OTHERCO OC0402104K、THIRDCO TC104K0402（替代料）", "one line, so many alternates do not make the row tall");
   const at = rows.findIndex(row => row.verdict === "nvOnly"), nvOnly = exported[at];
   assert.equal(nvOnly[0], "只有 NV 有");
   assert.equal(nvOnly[4], "", "no own side: empty cells");
@@ -300,4 +300,40 @@ test("the export file: coloured header, green tab, red results, and a tick that 
     assert.equal(cell.fill?.fgColor?.argb, cell.value === "相同" ? undefined : colours.differs);
   }
   assert.ok(info.getColumn(1).values.includes("顏色"));
+});
+
+// 2026-12-07 「能不能自動排列整齊一點」: columns sized by what is in them, so short values never break onto a second line.
+test("the export file: every column as wide as its content, wrapping only the long-text columns past their cap", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const result = kit();
+  const marks = setBomCompareMark({}, bomCompareMarkKey(result.rows[0]), { ok: true, note: "示範：網站上打過勾" }, new Date("2026-12-07T03:00:00.000Z"));
+  const built = await buildBomComparisonWorkbook(result, { ownName: "demo_board.BOM", nvName: "nv_demo_plm.xlsx", nvSheet: "BOM", nvHeaderRow: 1, nvColumns: [] }, marks);
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(await built.xlsx.writeBuffer());
+
+  assert.ok(bomCompareTextWidth("差") > 2 * bomCompareTextWidth("0"), "a Chinese letter takes more than two digits");
+  assert.ok(bomCompareTextWidth("M") > bomCompareTextWidth("0") && bomCompareTextWidth("0") > bomCompareTextWidth("m"));
+  assert.ok(bomCompareTextWidth("規格不同", true) > bomCompareTextWidth("規格不同"), "bold is wider");
+
+  for (const name of ["比對結果", "逐位號"]) {
+    const sheet = book.getWorksheet(name);
+    sheet.getRow(1).eachCell((cell, at) => {
+      const header = String(cell.value), column = sheet.getColumn(at), cap = BOM_COMPARE_COLUMN_CAPS[header] ?? 60;
+      assert.ok(column.width >= bomCompareTextWidth(header, true) + 4, `${name} ${header}: the header fits on one line beside its filter button`);
+      assert.ok(column.width <= Math.max(cap, bomCompareTextWidth(header, true) + 4, 24) + 1, `${name} ${header}: no wider than its cap`);
+      for (const value of column.values.slice(2)) {
+        for (const line of value == null ? [] : String(value).split("\n")) {
+          const need = bomCompareTextWidth(line, header === "結果") + 2;
+          if (need <= cap) assert.ok(column.width >= need, `${name} ${header}: "${line}" stays on one line`);
+        }
+      }
+      const look = sheet.getCell(2, at).alignment;
+      assert.equal(look.vertical, "top", `${name} ${header}: rows read from the top`);
+      if (header.includes("廠商料號（含替代料）")) assert.ok(!look.wrapText, "NV's alternates stay on one line and do not make the row tall");
+      if (["位號數", "看過沒問題"].includes(header)) assert.equal(look.horizontal, "center");
+    });
+  }
+  const main = book.getWorksheet("比對結果"), headers = main.getRow(1).values;
+  assert.ok(main.getColumn(headers.indexOf("留言")).width >= 24, "room to type a note in Excel");
+  assert.equal(main.getCell(2, headers.indexOf("差在哪")).alignment.wrapText, true, "差在哪 wraps past its cap");
 });

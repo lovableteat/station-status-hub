@@ -22,8 +22,9 @@ export const bomCompareExportOrigin = (source: BomCompareExportSource): Array<[s
   ...(source.delta ? [["和上一次比", `和${source.delta.against}比：${source.delta.summary}`] as [string, string]] : []),
 ];
 
+/** In one line, joined by 、 (2026-12-07: one line each made a row with many alternates several lines taller than its text). */
 const sources = (list: NvBomSource[]) => list.filter(source => source.mpn || source.manufacturer)
-  .map(source => `${[source.manufacturer, source.mpn].filter(Boolean).join(" ")}${source.alternate ? "（替代料）" : ""}`).join("\n");
+  .map(source => `${[source.manufacturer, source.mpn].filter(Boolean).join(" ")}${source.alternate ? "（替代料）" : ""}`).join("、");
 
 /** 差在哪 with the comparison's own remark under it (2026-12-07: the separate 提示 column was dropped, as on screen). */
 const differenceText = (row: BomCompareRow) => row.note ? `${row.summary}\n⚠ ${row.note}` : row.summary;
@@ -59,16 +60,57 @@ export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomC
 type Sheet = import("exceljs").Worksheet;
 const solid = (argb: string) => ({ type: "pattern", pattern: "solid", fgColor: { argb } }) as const;
 
-/** A header row that stands out, frozen, with the filter buttons; every column wraps at the top. */
-function head(sheet: Sheet, widths: number[]) {
+/*
+ * Column layout (2026-12-07, 「能不能自動排列整齊一點」): every column is as wide as its longest line, so part numbers,
+ * names and descriptions stay on one line instead of losing their last letter to a second one; only the columns that
+ * hold long text stop at a cap and wrap there. A header always fits on one line beside its filter button.
+ */
+/**
+ * About how many of Excel's column units a line takes. Measured with Excel's own AutoFit on 40-letter samples in the font
+ * it shows these files in (新細明體 11): a Chinese, full-width or other non-ASCII letter 2.39, a capital 1.47, a digit 1.1,
+ * a small letter 1.0, a sign or space 0.8; bold adds 0.16 a letter. A little is added to each so a line never just misses.
+ */
+const letterWidth = (letter: string) =>
+  letter > "\u007f" ? 2.45 : /[A-Z]/.test(letter) ? 1.5 : /\d/.test(letter) ? 1.15 : /[a-z]/.test(letter) ? 1.05 : 0.9;
+export const bomCompareTextWidth = (text: string, bold = false) =>
+  [...text].reduce((total, letter) => total + letterWidth(letter) + (bold ? 0.17 : 0), 0);
+/** The columns that may wrap, and how wide they get first; every other column is capped at 60. */
+export const BOM_COMPARE_COLUMN_CAPS: Readonly<Record<string, number>> = {
+  "位號": 56, "差在哪": 80, "說明": 90, "NV 描述": 60, "NV 廠商料號（含替代料）": 70, "廠商料號（含替代料）": 70, "比了哪些": 50, "留言": 44,
+};
+/**
+ * NV's alternates stay on one line: wrapped, a list of five or six made its row several lines taller than the text the
+ * row is about. The whole list is in the cell (formula bar), and on its own sheet the column is the last one, free to run on.
+ */
+const ONE_LINE = new Set(["NV 廠商料號（含替代料）", "廠商料號（含替代料）"]);
+/** Room to type a note in Excel even when nobody wrote one on the website. */
+const COLUMN_MINIMUMS: Readonly<Record<string, number>> = { "留言": 24 };
+const OTHER_CAP = 60, FILTER_BUTTON = 4, CELL_PADDING = 2;
+const CENTRED = new Set(["位號數", "NV 數量", "數量", "NV Excel 列", "看過沒問題"]);
+/** Written in bold: the header, and a result that is not 相同. */
+const BOLD = new Set(["結果"]);
+const widest = (values: readonly unknown[], bold = false) =>
+  Math.max(0, ...values.flatMap(value => value == null ? [] : String(value).split("\n")).map(line => bomCompareTextWidth(line, bold)));
+
+/** A header row that stands out, frozen, with the filter buttons; each column as wide as it needs, wrapping only past its cap. */
+function head(sheet: Sheet, caps: Record<string, number> = {}) {
   const { head: fill, headText } = BOM_COMPARE_EXPORT_COLOURS;
+  const header = sheet.getRow(1);
   sheet.views = [{ state: "frozen", ySplit: 1 }];
-  sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: widths.length } };
-  sheet.columns.forEach((column, index) => { column.width = widths[index]; column.alignment = { vertical: "top", wrapText: true }; });
-  sheet.getRow(1).eachCell(cell => {
+  sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: header.cellCount } };
+  sheet.columns.forEach((column, index) => {
+    const name = String(header.getCell(index + 1).value ?? "");
+    const values: unknown[] = [];
+    column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > 1) values.push(cell.value); });
+    const cap = caps[name] ?? BOM_COMPARE_COLUMN_CAPS[name] ?? OTHER_CAP;
+    column.width = Math.ceil(Math.max(bomCompareTextWidth(name, true) + FILTER_BUTTON, COLUMN_MINIMUMS[name] ?? 0,
+      Math.min(widest(values, BOLD.has(name)) + CELL_PADDING, cap)));
+    column.alignment = { vertical: "top", wrapText: !ONE_LINE.has(name), ...(CENTRED.has(name) ? { horizontal: "center" as const } : {}) };
+  });
+  header.eachCell(cell => {
     cell.font = { bold: true, color: { argb: headText } };
     cell.fill = solid(fill);
-    cell.alignment = { vertical: "middle", wrapText: true };
+    cell.alignment = { vertical: "middle", wrapText: true, ...(CENTRED.has(String(cell.value)) ? { horizontal: "center" as const } : {}) };
   });
 }
 
@@ -108,7 +150,8 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const mainHead = [...BOM_COMPARE_EXPORT_HEAD, ...sinceHead];
   main.addRow(mainHead);
   main.addRows(bomCompareExportRows(result.rows, marks, since));
-  head(main, [17, 8, 36, 60, 18, 34, 34, 12, 14, 24, 18, 40, 12, 9, 44, 11, 30, 15, 44, ...(since ? [44] : [])]);
+  const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
+  head(main, sinceCap);
   markRows(main, 1, mainHead.indexOf("看過沒問題") + 1, result.rows.length, mainHead.length);
 
   const each = book.addWorksheet("逐位號");
@@ -122,21 +165,21 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
       refs++;
     }
   }
-  head(each, [14, 17, 60, 18, 34, 18, 40, 15, 44, ...(since ? [44] : [])]);
+  head(each, sinceCap);
   markRows(each, 2, eachHead.indexOf("看過沒問題") + 1, refs, eachHead.length);
 
   if (source.delta?.rows.length) {
     const changes = book.addWorksheet("和上次的差異");
     changes.addRow(["位號", "變化", "說明"]);
     changes.addRows(source.delta.rows);
-    head(changes, [14, 26, 90]);
+    head(changes);
   }
 
   if (result.unplaced.length) {
     const loose = book.addWorksheet("NV 沒有位號的項目");
     loose.addRow(["NV Excel 列", "NV 料號", "NV 描述", "數量", "廠商料號（含替代料）"]);
     for (const item of result.unplaced) loose.addRow([item.row, item.partNumber, item.description, item.qty, sources(item.sources)]);
-    head(loose, [11, 20, 44, 9, 44]);
+    head(loose);
   }
 
   const info = book.addWorksheet("讀檔資訊");
@@ -151,8 +194,11 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     ["顏色", `結果不是「相同」的用紅底白字。在「看過沒問題」那一欄${TICK_PROMPT}在這個檔案裡打的 ✓ 只留在這個檔案，不會回到網站。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);
-  info.getColumn(1).width = 20; info.getColumn(2).width = 110;
-  info.getColumn(2).alignment = { vertical: "top", wrapText: true };
+  const [labels, texts] = [info.getColumn(1), info.getColumn(2)];
+  labels.width = Math.ceil(widest(labels.values) + CELL_PADDING);
+  texts.width = Math.ceil(Math.min(widest(texts.values) + CELL_PADDING, 110));
+  labels.alignment = { vertical: "top" };
+  texts.alignment = { vertical: "top", wrapText: true };
   return book;
 }
 
