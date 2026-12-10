@@ -101,32 +101,41 @@ const BOLD = new Set(["結果", ...BOM_COMPARE_DESCRIPTION_COLUMNS]);
 const widest = (values: readonly unknown[], bold = false) =>
   Math.max(0, ...values.flatMap(value => value == null ? [] : String(value).split("\n")).map(line => bomCompareTextWidth(line, bold)));
 
+interface HeadLook { fill: string; text: string }
+interface HeadOptions {
+  /** The row the column names are on; the rows above it are left alone (the NV format keeps row 1 for its version). */
+  headerRow?: number;
+  /** A header colour per column (0-based) instead of the one colour of every sheet. */
+  look?: (index: number) => HeadLook;
+}
+
 /** A header row that stands out, frozen, with the filter buttons; each column as wide as it needs, wrapping only past its cap. */
-function head(sheet: Sheet, caps: Record<string, number> = {}) {
+function head(sheet: Sheet, caps: Record<string, number> = {}, { headerRow = 1, look }: HeadOptions = {}) {
   const { head: fill, headText } = BOM_COMPARE_EXPORT_COLOURS;
-  const header = sheet.getRow(1);
-  sheet.views = [{ state: "frozen", ySplit: 1 }];
-  sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: header.cellCount } };
+  const header = sheet.getRow(headerRow);
+  sheet.views = [{ state: "frozen", ySplit: headerRow }];
+  sheet.autoFilter = { from: { row: headerRow, column: 1 }, to: { row: headerRow, column: header.cellCount } };
   sheet.columns.forEach((column, index) => {
     const name = String(header.getCell(index + 1).value ?? "");
     const values: unknown[] = [];
-    column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > 1) values.push(cell.value); });
+    column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > headerRow) values.push(cell.value); });
     const cap = caps[name] ?? BOM_COMPARE_COLUMN_CAPS[name] ?? OTHER_CAP;
     column.width = Math.ceil(Math.max(bomCompareTextWidth(name, true) + FILTER_BUTTON, COLUMN_MINIMUMS[name] ?? 0,
       Math.min(widest(values, BOLD.has(name)) + CELL_PADDING, cap)));
     column.alignment = { vertical: "top", wrapText: !ONE_LINE.has(name), ...(CENTRED.has(name) ? { horizontal: "center" as const } : {}) };
-    if (BOM_COMPARE_DESCRIPTION_COLUMNS.has(name)) column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > 1) cell.font = { ...cell.font, bold: true }; });
+    if (BOM_COMPARE_DESCRIPTION_COLUMNS.has(name)) column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > headerRow) cell.font = { ...cell.font, bold: true }; });
   });
-  header.eachCell(cell => {
-    cell.font = { ...BOM_COMPARE_EXPORT_FONT, bold: true, color: { argb: headText } };
-    cell.fill = solid(fill);
+  header.eachCell((cell, at) => {
+    const colours = look?.(at - 1) ?? { fill, text: headText };
+    cell.font = { ...BOM_COMPARE_EXPORT_FONT, bold: true, color: { argb: colours.text } };
+    cell.fill = solid(colours.fill);
     cell.alignment = { vertical: "middle", wrapText: true, ...(CENTRED.has(String(cell.value)) ? { horizontal: "center" as const } : {}) };
   });
 }
 
 /** 新細明體 and all four borders on every cell of the table, the empty ones included, so a note typed later matches. */
-function frame(sheet: Sheet, columns: number) {
-  for (let line = 1; line <= sheet.rowCount; line++) {
+function frame(sheet: Sheet, columns: number, from = 1) {
+  for (let line = from; line <= sheet.rowCount; line++) {
     for (let at = 1; at <= columns; at++) {
       const cell = sheet.getCell(line, at);
       cell.font = { ...cell.font, ...BOM_COMPARE_EXPORT_FONT };
@@ -234,16 +243,28 @@ export const BOM_COMPARE_NV_HEAD = ["NV Part Number", "NV Part Description", "Ma
   "Pega Part Description", "Manufacturer", "Manufacturer Part Number", "Location"] as const;
 
 /**
+ * A Pega part that names no maker and no maker part is on a Pega virtual part number: one number for a package of parts
+ * from several companies, so there is no single maker to give (2026-12-10, 「有些用的是我們自己公司的虛擬料號，他一整包
+ * 裡面會有不同的公司…這邊幫我填上使用Pega自己的料號，描述清楚這件事」). Written in English like the rest of NV's sheet.
+ */
+export const BOM_COMPARE_NV_VIRTUAL_MAKER = "Multiple manufacturers";
+export const bomCompareNvVirtualPart = (partNumber: string) => `Pega P/N ${partNumber} (virtual P/N covering several manufacturers)`;
+
+/**
  * Every group that is not 相同, one row each, in the order of the comparison. NV's makers and maker parts (alternates
  * included, the main one first) one per line and in the same order, so line N of one belongs to line N of the other.
- * The Pega side is my BOM's part name (its description), maker and maker part; Location is the group's positions.
+ * The Pega side is my BOM's part name (its description), maker and maker part, or the Pega part number when the part is
+ * on a virtual one; Location is the group's positions.
  */
 export function bomCompareNvFormatRows(rows: readonly BomCompareRow[]) {
   return rows.filter(row => row.verdict !== "same").map(row => {
     const listed = row.nv?.sources.filter(source => source.mpn || source.manufacturer) ?? [];
+    const pega = row.own, virtual = Boolean(pega && !pega.maker && !pega.mpn && pega.partNumber);
     return [
       row.nv?.partNumber ?? "", row.nv?.description ?? "", listed.map(source => source.manufacturer ?? "").join("\n"), listed.map(source => source.mpn ?? "").join("\n"),
-      row.own ? row.own.name || row.own.description || "" : "", row.own?.maker ?? "", row.own?.mpn ?? "", row.refs.join(", "),
+      pega ? pega.name || pega.description || "" : "",
+      virtual ? BOM_COMPARE_NV_VIRTUAL_MAKER : pega?.maker ?? "", virtual ? bomCompareNvVirtualPart(pega!.partNumber) : pega?.mpn ?? "",
+      row.refs.join(", "),
     ];
   });
 }
@@ -254,14 +275,35 @@ async function newBook() {
   return new ExcelJS.Workbook();
 }
 
-/** NV's layout: one sheet, the same look as the full export (header colour, 新細明體, bold descriptions, all borders, widths from content). */
+/**
+ * The NV format's own look (2026-12-10): row 1 holds the NV BOM version, a label and an empty yellow cell to type it in
+ * (「要在Excel的第一列有地方填他對應的nv版本」); the column names move to row 2, NV's four columns in NV green, the Pega
+ * side and Location in orange (「NV的部分跟我們自己的部分用兩種不同的顏色」), black letters on both.
+ */
+export const BOM_COMPARE_NV_VERSION_LABEL = "NV BOM Version";
+export const BOM_COMPARE_NV_LOOK = { nv: { fill: "FF76B900", text: "FF000000" }, pega: { fill: "FFED7D31", text: "FF000000" }, versionInput: "FFFFF2CC" } as const;
+const NV_SIDE_COLUMNS = 4;
+
+/** NV's layout: one sheet, 新細明體, bold descriptions, all borders, widths from content, the version row on top. */
 export async function buildBomComparisonNvWorkbook(result: BomCompareResult) {
   const book = await newBook();
   const sheet = book.addWorksheet("BOM 差異料");
+  const { nv, pega, versionInput } = BOM_COMPARE_NV_LOOK;
+  sheet.addRow([BOM_COMPARE_NV_VERSION_LABEL, ""]);
   sheet.addRow([...BOM_COMPARE_NV_HEAD]);
   sheet.addRows(bomCompareNvFormatRows(result.rows));
-  head(sheet, { Location: 56 });
-  frame(sheet, BOM_COMPARE_NV_HEAD.length);
+  head(sheet, { Location: 56 }, { headerRow: 2, look: index => index < NV_SIDE_COLUMNS ? nv : pega });
+  frame(sheet, BOM_COMPARE_NV_HEAD.length, 2);
+  const [label, input] = [sheet.getCell(1, 1), sheet.getCell(1, 2)];
+  label.font = { ...BOM_COMPARE_EXPORT_FONT, bold: true, color: { argb: nv.text } };
+  label.fill = solid(nv.fill);
+  label.alignment = { vertical: "middle" };
+  input.font = { ...BOM_COMPARE_EXPORT_FONT };
+  input.fill = solid(versionInput);
+  input.alignment = { vertical: "middle" };
+  for (const cell of [label, input]) cell.border = ALL_BORDERS;
+  const first = sheet.getColumn(1);
+  first.width = Math.max(first.width ?? 0, Math.ceil(bomCompareTextWidth(BOM_COMPARE_NV_VERSION_LABEL, true) + CELL_PADDING));
   return book;
 }
 

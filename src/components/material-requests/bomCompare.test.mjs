@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import {
-  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_DESCRIPTION_COLUMNS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
+  BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_DESCRIPTION_COLUMNS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, BOM_COMPARE_NV_LOOK, BOM_COMPARE_NV_VERSION_LABEL, BOM_COMPARE_NV_VIRTUAL_MAKER, bomCompareNvVirtualPart, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
 } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
 import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
@@ -400,23 +400,48 @@ test("the NV format: every group that is not 相同, in NV's columns, makers and
   assert.deepEqual(nvOnly.slice(4, 7), ["", "", ""], "a position only NV has: the Pega side stays empty");
   const ownOnly = lines[differing.findIndex(row => row.verdict === "ownOnly")];
   assert.deepEqual(ownOnly.slice(0, 4), ["", "", "", ""], "a position only I have: the NV side stays empty");
+  // 2026-12-10: a Pega part with no maker and no maker part is on a Pega virtual part number (several companies in one).
+  const r9 = differing.find(row => row.refs.includes("R9"));
+  assert.equal(r9.own.maker + r9.own.mpn, "", "R9 names no maker in my BOM");
+  assert.deepEqual(ownOnly.slice(5, 7), [BOM_COMPARE_NV_VIRTUAL_MAKER, bomCompareNvVirtualPart("OWN-R-0004")], "the Pega part number stands in, said plainly");
+  assert.equal(bomCompareNvVirtualPart("OWN-R-0004"), "Pega P/N OWN-R-0004 (virtual P/N covering several manufacturers)");
+  assert.deepEqual(r4.slice(5, 7), ["ACME", "RC0402JR070RL"], "a part that names its maker keeps it");
 
   const { default: ExcelJS } = await import("exceljs");
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await (await buildBomComparisonNvWorkbook(result)).xlsx.writeBuffer());
   assert.deepEqual(book.worksheets.map(sheet => sheet.name), ["BOM 差異料"], "one sheet, nothing else");
   const sheet = book.worksheets[0];
-  assert.deepEqual(sheet.getRow(1).values.slice(1), [...BOM_COMPARE_NV_HEAD]);
-  assert.equal(sheet.rowCount, lines.length + 1);
-  assert.equal(sheet.getCell("A1").font.name, "新細明體");
+  // Row 1: the NV BOM version, a label and an empty yellow cell to type it in (2026-12-10).
+  assert.equal(sheet.getCell("A1").value, BOM_COMPARE_NV_VERSION_LABEL);
+  assert.equal(sheet.getCell("B1").value ?? "", "", "the version is left for the user to fill in");
+  assert.equal(sheet.getCell("B1").fill.fgColor.argb, BOM_COMPARE_NV_LOOK.versionInput);
+  assert.equal(sheet.getCell("A1").font.bold, true);
+  for (const address of ["A1", "B1"]) assert.equal(sheet.getCell(address).border.right.style, "thin", `${address} framed`);
+  assert.ok(sheet.getColumn(1).width >= bomCompareTextWidth(BOM_COMPARE_NV_VERSION_LABEL, true), "the label fits");
+  // Row 2: the column names, NV's four in one colour, the Pega side and Location in another; the table from row 3.
+  assert.deepEqual(sheet.getRow(2).values.slice(1), [...BOM_COMPARE_NV_HEAD]);
+  assert.equal(sheet.rowCount, lines.length + 2);
+  assert.equal(sheet.getCell(3, 8).value, lines[0][7]);
+  assert.deepEqual(sheet.views[0].ySplit, 2, "the version row and the column names stay on screen");
+  assert.equal(String(sheet.autoFilter), "A2:H2", "the filter buttons sit on the column names");
+  BOM_COMPARE_NV_HEAD.forEach((name, index) => {
+    const cell = sheet.getCell(2, index + 1), side = index < 4 ? BOM_COMPARE_NV_LOOK.nv : BOM_COMPARE_NV_LOOK.pega;
+    assert.equal(cell.fill.fgColor.argb, side.fill, `${name} (column ${index + 1}): ${index < 4 ? "NV" : "Pega"} colour`);
+    assert.equal(cell.font.color.argb, side.text);
+    assert.equal(cell.font.bold, true);
+  });
+  assert.notEqual(BOM_COMPARE_NV_LOOK.nv.fill, BOM_COMPARE_NV_LOOK.pega.fill, "two different colours");
+  for (let line = 1; line <= sheet.rowCount; line++) {
+    for (let at = 1; at <= 8; at++) if (line > 1 || at <= 2) assert.equal(sheet.getCell(line, at).font.name, "新細明體", `${sheet.getCell(line, at).address}: 新細明體`);
+  }
   for (const at of [2, 5]) {
-    for (let line = 2; line <= sheet.rowCount; line++) {
+    for (let line = 3; line <= sheet.rowCount; line++) {
       if (sheet.getCell(line, at).value) assert.equal(sheet.getCell(line, at).font.bold, true, `${BOM_COMPARE_NV_HEAD[at - 1]} row ${line}: bold`);
     }
   }
-  for (const at of [1, 3, 4, 6, 7, 8]) assert.ok(!sheet.getCell(2, at).font.bold, `${BOM_COMPARE_NV_HEAD[at - 1]}: not bold`);
-  assert.equal(sheet.getCell("A1").fill.fgColor.argb, BOM_COMPARE_EXPORT_COLOURS.head);
-  assert.equal(sheet.getCell(lines.length + 1, 8).border.right.style, "thin");
+  for (const at of [1, 3, 4, 6, 7, 8]) assert.ok(!sheet.getCell(3, at).font.bold, `${BOM_COMPARE_NV_HEAD[at - 1]}: not bold`);
+  assert.equal(sheet.getCell(lines.length + 2, 8).border.right.style, "thin");
   assert.equal(bomCompareExportName("demo board", "2026-12-07", "NV格式"), "BOM_COMPARE_NV格式_demo board_2026-12-07.xlsx");
   assert.equal(bomCompareExportName("demo board", "2026-12-07"), "BOM_COMPARE_demo board_2026-12-07.xlsx", "the full export keeps its name");
 });

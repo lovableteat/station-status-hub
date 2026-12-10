@@ -598,7 +598,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     setExporting("nv"); setExported("");
     try {
       const rows = await exportBomComparisonNv(result, board?.name);
-      setExported(rows ? `NV 格式已下載：${count(rows)} 組差異料（結果不是「相同」的每一組一列），欄位照 NV 要的 NV Part Number 到 Location。` : "NV 格式已下載：這次沒有差異料，只有表頭。");
+      setExported(rows ? `NV 格式已下載：${count(rows)} 組差異料（結果不是「相同」的每一組一列），欄位照 NV 要的 NV Part Number 到 Location；第一列的黃色格子留給你填 NV BOM 版本。` : "NV 格式已下載：這次沒有差異料，只有表頭；第一列的黃色格子留給你填 NV BOM 版本。");
     } catch { setExported("NV 格式沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
@@ -679,7 +679,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     title={`把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
     {exporting === "all" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "all" ? "產生中…" : "匯出 Excel"}</Button>
     <Button type="button" variant="outline" size="sm" className="bc-export" data-kind="nv" disabled={!!exporting} aria-busy={exporting === "nv"} onClick={() => void downloadNv()}
-      title="照 NV 要的格式匯出差異料：結果不是「相同」的每一組一列，欄位 NV Part Number、NV Part Description、Manufacturer、Manufacturer Part Number、Pega Part Description、Manufacturer、Manufacturer Part Number、Location">
+      title="照 NV 要的格式匯出差異料：第一列留一格填 NV BOM 版本；結果不是「相同」的每一組一列，欄位 NV Part Number、NV Part Description、Manufacturer、Manufacturer Part Number（NV，綠色表頭）、Pega Part Description、Manufacturer、Manufacturer Part Number、Location（我們，橘色表頭）；用 Pega 虛擬料號、沒有單一廠商的料填 Pega 料號">
       {exporting === "nv" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "nv" ? "產生中…" : "匯出 NV 格式"}</Button></>;
 
   type Status = { tone: "busy" | "ok" | "warn" | "info"; text: string; action?: { label: string; hint: string; run: () => void } };
