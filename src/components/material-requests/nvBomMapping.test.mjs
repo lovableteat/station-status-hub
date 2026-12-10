@@ -15,6 +15,17 @@ test("detects a NVIDIA report below its title and separates Number, MPN, Qty and
   assert.throws(() => validateNvBomHeaderMapping({ ...inferNvBomMapping(workbook), qty: 9 }, workbook), /Alt Qty.*不是數量/);
 });
 
+test("the Multi-Level BOM With AML export has no Find #: Number is still the NV part number", () => {
+  const workbook = sheet(
+    ["Nvidia Multi-Level BOM With AML"], ["Target Part :", "ASSEMBLY-A"], [],
+    ["Level", "Item Type", "Number", "Name", "Qty", "Ref Des", "Manufacturer Part Number", "Manufacturer"],
+    ["2", "Library Part", "0001", "Resistor", "2", "R1, R2", "R100", "QA maker"],
+  );
+  assert.deepEqual({ ...inferNvBomMapping(workbook) }, { headerRow: 4, partNumber: 3, mpn: 7, manufacturer: 8, description: 4, qty: 5, refs: 6 });
+  // Without the rest of that header a bare Number stays unread, as before.
+  assert.equal(inferNvBomMappingAt(sheet(["Level", "Number", "Name", "Qty", "Ref Des"], ["2", "0001", "Resistor", "1", "R1"]), 1).partNumber, null);
+});
+
 test("maps Location to reference designators only in the NV parent-number format", () => {
   const workbook = sheet(["Report"], [],
     ["Level", "Parent Number", "Part Number", "Part Description", "Manufacturer", "Manufacturer Part Number", "Qty", "Location"],

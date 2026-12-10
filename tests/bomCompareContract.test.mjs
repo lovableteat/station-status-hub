@@ -247,6 +247,15 @@ test("a comparison is set against the one before: what changed, and since when e
 
 // Until 2026-12-05 nothing left the browser. Since the per-board request the two files, the list of comparisons and the
 // ticks and notes are kept in the 料號申請 file store, and nowhere else.
+test("an NV file whose part-number column was not found says so on its own line, phones included", async () => {
+  assert.match(dialog, /nv\.mapping\.refs && !nv\.mapping\.partNumber && <p className="bc-read-missing" role="status">\{NV_PART_NUMBER_MISSING\}<\/p>/);
+  assert.match(dialog, /NV_PART_NUMBER_MISSING = "沒找到 NV 料號那一欄：結果和匯出的 NV Part Number 會是空的。請按「調整 NV 欄位」指出料號在哪一欄。"/);
+  const css = await read("bomCompare.css");
+  // Outside the reading line, which is cut to one line on computers and hidden on phones.
+  assert.match(css, /\.bc-read-missing \{[^}]*font-weight: 600/);
+  assert.doesNotMatch(css, /\.bc-read-missing[^{]*\{[^}]*display: none/);
+});
+
 test("no AI service; one module talks to the file store, and nothing goes into a table anyone can read", () => {
   for (const [name, source] of [["BomCompareDialog.tsx", dialog], ["engine", engine], ["bomCompareBoard.ts", board]]) {
     assert.doesNotMatch(source, /nvBomCompareAi/, name);

@@ -60,6 +60,8 @@ const NV_FIELDS: Array<{ key: NvBomField; label: string; hint: string }> = [
   { key: "mpn", label: "廠商料號", hint: "製造商的料號（MPN），可以一格寫好幾個" },
   { key: "qty", label: "數量", hint: "用來檢查 NV 自己的數量和位號個數有沒有對上" },
 ];
+/** Said in the reading line when no column was taken for NV's own part numbers, which would leave them blank everywhere. */
+const NV_PART_NUMBER_MISSING = "沒找到 NV 料號那一欄：結果和匯出的 NV Part Number 會是空的。請按「調整 NV 欄位」指出料號在哪一欄。";
 const BASIS: Record<NvSource["basis"], string> = {
   remembered: "照你上次調過的欄位讀", header: "照表頭名稱讀", content: "表頭名稱認不全，位號欄是看內容找到的，請確認", manual: "照你調的欄位讀", saved: "照這一次比對存下來的欄位讀", none: "",
 };
@@ -737,6 +739,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
           <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>
           <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>
         </p>}
+        {nv && sheet && !layoutOpen && nv.mapping.refs && !nv.mapping.partNumber && <p className="bc-read-missing" role="status">{NV_PART_NUMBER_MISSING}</p>}
         {nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
         {!result && <p className="bc-wait" role="status">
           {fetching ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />{restoring ? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"}</>

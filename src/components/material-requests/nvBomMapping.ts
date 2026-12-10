@@ -31,9 +31,9 @@ function inspectHeader(sheet: NvBomSheet, headerRow: number) {
   const row = sheet.rows[headerRow - 1] ?? [];
   const headers = row.map(normalize);
   const cells = new Set(headers);
-  // Bare Number is an NV part number only when the rest of the NVIDIA report header corroborates it.
-  const nvidia = ["LEVEL", "ITEMTYPE", "NUMBER", "REFDES", "MANUFACTURERPARTNUMBER"].every(label => cells.has(label))
-    && (cells.has("FIND#") || cells.has("FINDNUM"));
+  // Bare Number is an NV part number only when the rest of the NVIDIA report header corroborates it. Level, Item Type,
+  // Ref Des and Manufacturer Part Number are enough: the 「Multi-Level BOM With AML」 export has no Find # column.
+  const nvidia = ["LEVEL", "ITEMTYPE", "NUMBER", "REFDES", "MANUFACTURERPARTNUMBER"].every(label => cells.has(label));
   const parentLocationLayout = getNvBomParentLocationLayout(row);
   const meanings = headers.map(label => nvidia && label === "NUMBER" ? "partNumber" : parentLocationLayout && label === "LOCATION" ? "refs" : fieldByHeader.get(label));
   const mapping = blankMapping(headerRow);

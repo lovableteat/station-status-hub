@@ -133,6 +133,36 @@ test("the synthetic kit: what each row says", () => {
   assert.ok(result.warnings.includes("我的 BOM 有 1 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。"), result.warnings.join("\n"));
 });
 
+test("an NVIDIA Multi-Level BOM With AML: Number is the NV part number and its one-line-per-maker lines are one part", () => {
+  const header = ["Level", "Item Type", "Number", "Name", "Qty", "Ref Des", "Manufacturer Part Number", "Manufacturer"];
+  const cap = "CAP DEMO X6S 0805 22uF 20% 6.3V", res = "RES DEMO 0402 47kohm 1%";
+  const report = { name: "BOM", rows: [
+    ["Nvidia Multi-Level BOM With AML"], ["Target Part :", "ASSY-DEMO"], [], header,
+    ["0", "Project Part", "ASSY-DEMO", "Board", "", "", "", ""],
+    ["2", "Library Part", "NV-100001", cap, "2", "C1_A, C2_A", "AC0805226M", "ACME"],
+    ["2", "Library Part", "NV-100001", cap, "2", "C1_A, C2_A", "OC0805226M", "OTHERCO"],
+    ["2", "Library Part", "NV-100001", cap, "2", "C1_A, C2_A", "TC0805226M", "THIRDCO"],
+    ["3", "Document", "NV-900001", "Series spec", "", "-", "", ""],
+    ["2", "Library Part", "NV-200001", res, "1", "R1_A", "AR0402-4702F", "ACME"],
+    ["2", "Library Part", "NV-200001", res, "1", "R1_A", "TC0402-4702F", "THIRDCO"],
+  ] };
+  const found = findNvBomTable({ name: "nv.xlsx", sheets: [report] });
+  assert.deepEqual({ ...found.mapping }, { headerRow: 4, partNumber: 3, mpn: 7, manufacturer: 8, description: 4, qty: 5, refs: 6 });
+  const read = readNvBomItems(report, found.mapping);
+  assert.deepEqual(read.items.map(item => [item.partNumber, item.refs.join(","), item.sources.map(source => source.manufacturer).join(",")]),
+    [["NV-100001", "C1_A,C2_A", "ACME,OTHERCO,THIRDCO"], ["NV-200001", "R1_A", "ACME,THIRDCO"]]);
+  assert.equal(read.warnings.filter(warning => warning.includes("兩筆料")).length, 0, "the maker lines are merged, not reported as a reference listed twice");
+  // Our maker part is NV's second maker line: before, only the first line was kept and this read 廠商料號不同.
+  const own = ownBom(ownLines(["C1_A", "C2_A"], "OWN-C-0022", "SMD", "MLCC 22UF/6.3V(0805) X6S 20%", "OTHERCO/OC0805226M"),
+    ownLines(["R1_A"], "OWN-R-0100", "SMD", "RES FILM 47K ohm 1/16W 0402 1%", "THIRDCO/TC0402-4702F"));
+  const result = compareBoms(own, read);
+  for (const ref of ["C1_A", "R1_A"]) {
+    const row = byRef(result, ref);
+    assert.notEqual(row.verdict, "mpn", `${ref}: our maker part is one of NV's maker lines`);
+    assert.equal(row.nv.partNumber, ref === "C1_A" ? "NV-100001" : "NV-200001");
+  }
+});
+
 test("filterBomCompareRows: verdicts and every query word", () => {
   const { rows } = kit();
   assert.equal(filterBomCompareRows(rows, { query: "", verdict: "all" }).length, 12);

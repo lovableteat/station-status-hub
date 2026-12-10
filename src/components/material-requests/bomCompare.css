@@ -50,6 +50,8 @@
 .bc-slot-head button svg { width: 15px; height: 15px; }
 .bc-read { display: flex; flex: none; align-items: baseline; justify-content: flex-end; gap: 10px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.55; }
 .bc-read > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Its own line, so the truncated reading line above (hidden on phones) cannot swallow it. */
+.bc-read-missing { flex: none; margin: 0; color: hsl(38 92% 62%); font-size: 12px; font-weight: 600; line-height: 1.55; }
 
 /* Which column is what, when NV's table changes or is read wrong. */
 .bc-layout { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid hsl(var(--foreground) / .1); }
