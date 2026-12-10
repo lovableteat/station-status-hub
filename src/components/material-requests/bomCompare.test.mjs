@@ -433,7 +433,7 @@ test("the NV format: every group that is not 相同, in NV's columns, makers and
   });
   assert.notEqual(BOM_COMPARE_NV_LOOK.nv.fill, BOM_COMPARE_NV_LOOK.pega.fill, "two different colours");
   for (let line = 1; line <= sheet.rowCount; line++) {
-    for (let at = 1; at <= 8; at++) if (line > 1 || at <= 2) assert.equal(sheet.getCell(line, at).font.name, "新細明體", `${sheet.getCell(line, at).address}: 新細明體`);
+    for (let at = 1; at <= 8; at++) assert.equal(sheet.getCell(line, at).font?.name, "新細明體", `${sheet.getCell(line, at).address}: 新細明體, the empty cells of row 1 included`);
   }
   for (const at of [2, 5]) {
     for (let line = 3; line <= sheet.rowCount; line++) {

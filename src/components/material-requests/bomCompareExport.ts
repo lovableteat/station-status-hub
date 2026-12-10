@@ -302,6 +302,8 @@ export async function buildBomComparisonNvWorkbook(result: BomCompareResult) {
   input.fill = solid(versionInput);
   input.alignment = { vertical: "middle" };
   for (const cell of [label, input]) cell.border = ALL_BORDERS;
+  // The rest of row 1 is empty but typed-in text there is 新細明體 too (「所有的文字全部改成新細明體」).
+  for (let at = 3; at <= BOM_COMPARE_NV_HEAD.length; at++) sheet.getCell(1, at).font = { ...BOM_COMPARE_EXPORT_FONT };
   const first = sheet.getColumn(1);
   first.width = Math.max(first.width ?? 0, Math.ceil(bomCompareTextWidth(BOM_COMPARE_NV_VERSION_LABEL, true) + CELL_PADDING));
   return book;
