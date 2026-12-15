@@ -1,15 +1,17 @@
-import { useMemo, useRef, useState } from "react";
-import { ArrowRight, Crosshair, RotateCcw, Search, TriangleAlert, X } from "lucide-react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { ArrowRight, Crosshair, FileSpreadsheet, FileText, RefreshCw, RotateCcw, Search, TableProperties, TriangleAlert, X } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { Button } from "@/components/ui/button";
-import { type Circuit, type Plan, type Target, assignment, planCells, targetLabel } from "./couponModel";
-import type { readCouponBook } from "./couponWorkbook";
+import { type Circuit, type Plan, type Target, assignment, matchingTargets, planCells, targetLabel } from "./couponModel";
+import type { Book } from "./couponWorkbook";
 import CouponDrawing from "./CouponDrawing";
 import CouponGuide from "./CouponGuide";
 import CouponPreview from "./CouponPreview";
 
 type Props = {
-  book: Awaited<ReturnType<typeof readCouponBook>>;
+  book: Book;
+  replace: () => void;
+  sheetPicker: ReactNode;
   plan: Plan;
   pdf: PDFDocumentProxy;
   canEdit: boolean;
@@ -18,19 +20,19 @@ type Props = {
 const numberOf = (rows: Circuit[]) => rows.reduce((n, row) => n + row.signals.length, 0);
 const description = (row: Circuit) => [row.group, row.layer, row.length && row.length + " in"].filter(Boolean).join(" · ");
 const purpose = (row: Circuit) => row.kind === "loss" ? "插入損耗" : row.kind ? "阻抗測試" : "類型待確認";
-function TargetPicker({targets, label, value, change, disabled}: {
-  targets: Target[]; label: string; value: string; change: (cell: string) => void; disabled: boolean;
+function TargetPicker({targets, label, value, change, disabled, mixedLabel}: {
+  targets: Target[]; label: string; value: string; change: (cell: string) => void; disabled: boolean; mixedLabel?: string;
 }) {
   return <select aria-label={label} value={value} onChange={e => change(e.target.value)} disabled={disabled} data-assigned={!!value}>
-    {value === "mixed" && <option value="mixed" disabled>已分別指定</option>}
+    {value === "mixed" && <option value="mixed" disabled>{mixedLabel || "已分別指定"}</option>}
     <option value="">待指定 · 不填</option>
     {targets.map(t => <option key={t.cell} value={t.cell} disabled={!!t.existing}>
-      {targetLabel(t)}{t.existing ? "（已有值）" : ""}
+      {targetLabel(t)}{t.hidden ? "（隱藏）" : ""}{t.note ? "（待確認）" : ""}{t.existing ? "（已有值）" : ""}
     </option>)}
   </select>;
 }
 
-export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props) {
+export default function CouponReview({ book, plan, pdf, canEdit, reset, replace, sheetPicker }: Props) {
   const { rows, targets, excluded } = plan;
   const warnings = useMemo(() => rows.filter(r => r.issues.length > 0), [rows]);
   const groups = useMemo(() => {
@@ -60,6 +62,7 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props)
   const assigned = numberOf(rows.filter(targetFor));
   const outstanding = numberOf(warnings.filter(r => !targetFor(r)));
   const needsTarget = total - assigned - outstanding;
+  const hidden = targets.filter(t => t.hidden).length;
   const shown = rows.filter(r => {
     if (filter === "issues" ? !r.issues.length : filter === "todo" ? targetFor(r) || r.issues.length : filter && r.group !== filter) return false;
     return [description(r), ...r.refs, ...r.signals.map(s => s.name), targetFor(r)].join(" ").toUpperCase().includes(query.trim().toUpperCase());
@@ -78,16 +81,29 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props)
     list.current?.scrollTo(0,0);
   }
   const filterName = filter === "todo" ? "待指定" : filter === "issues" ? "異常" : filter;
-  return <section className="coupon" aria-label="Coupon 配對結果">
+  return <section aria-label="Coupon 配對結果">
     <header className="cp-overview">
-      <div className="cp-heading"><h2>Netlist 配對</h2><p title={book.source.name}>{book.source.name}</p></div>
+      <div className="cp-heading">
+        <FileSpreadsheet />
+        <div><h2>{book.source.name}</h2>
+          <div className="cp-meta">
+            {sheetPicker || <span>{book.sheetName} · Netlist 在 {book.netCol} 欄</span>}
+            <strong>讀到 {targets.length} 列規則</strong>
+            {!!hidden && <span className="cp-warn">含 {hidden} 列隱藏</span>}
+          </div>
+        </div>
+      </div>
+      <div className="cp-actions">
+        <Button variant="ghost" disabled={!canEdit} onClick={reset} title="清空本次檔案與指定，重新開始"><RotateCcw />重新選檔</Button>
+        <Button variant="outline" className="cp-replace" disabled={!canEdit} onClick={replace} title="沿用 Netlist 和 PDF，依新疊構重新配對"><RefreshCw />更換疊構</Button>
+        <CouponPreview book={book} cells={result.cells} assigned={assigned} total={total} canEdit={canEdit && !result.error} />
+      </div>
       <div role="status" className="cp-summary">
         <strong>已指定 {assigned} / {total} 條</strong>
+        <div className="cp-meter" aria-hidden><i style={{flex:assigned}} /><i style={{flex:needsTarget}} /><i style={{flex:outstanding}} /></div>
         <span className="cp-warn">待指定 {needsTarget}</span><span className={outstanding ? "cp-danger" : ""}>待覆核 {outstanding}</span>
         <span title={excluded.join("、")}>排除 {excluded.length}</span>
       </div>
-      <Button variant="outline" onClick={reset}><RotateCcw />重新選檔</Button>
-      <CouponPreview book={book} cells={result.cells} assigned={assigned} total={total} canEdit={canEdit && !result.error} />
     </header>
     {result.error && <p role="alert" className="cp-danger">{result.error}</p>}
     <div className="cp-layout">
@@ -102,16 +118,22 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props)
             const dest = choices.size === 1 ? targetFor(example) : "mixed";
             const target = targets.find(t => t.cell === dest);
             const mismatch = target && (target.kind !== example.kind || target.impedance !== example.impedance);
-            const candidates = targets.filter(t => t.kind === example.kind && t.impedance === example.impedance);
+            const candidates = matchingTargets(targets,example);
+            const manualOnly = targets.find(t => t.kind === example.kind && t.impedance === example.impedance && (t.hidden || t.note));
+            const missing = Array.from(new Set(group.map(r => r.missingLayer).filter(Boolean)));
             const reason = !example.kind || !example.impedance ? "請確認用途與阻抗" :
+              !candidates.length && manualOnly ? manualOnly.cell + (manualOnly.hidden ? " 已隱藏，需手動指定" : " 阻抗待確認") :
               !candidates.length ? "缺少同阻抗的" + purpose(example) + "列" :
-              candidates.length > 1 ? "有多個符合的欄位" : candidates[0].existing ? "原格已有內容" : purpose(example);
+              candidates.length > 1 ? "有多個符合的欄位" : candidates[0].existing ? "原格已有內容" : "已取消指定";
             return <div key={label} className="cp-group">
               <div><strong>{label}</strong> <span>{numberOf(group)} 條</span>
-                <p className={!dest || mismatch ? "cp-warn" : ""}>{mismatch ? "已手動跨類或跨阻抗指定" : !dest ? reason : purpose(example)}</p>
+                <p className={!dest || mismatch || missing.length ? "cp-warn" : ""}>{mismatch ? "已手動跨類或跨阻抗指定" :
+                  missing.length ? missing.join("、") + " 未列線寬" : !dest ? reason : purpose(example)}</p>
               </div>
               <ArrowRight />
-              <TargetPicker label={label + " 整組指定"} targets={targets} disabled={!canEdit} value={dest} change={cell => { edit(group,cell); setDrawing(false); }} />
+              <TargetPicker label={label + " 整組指定"} targets={targets} disabled={!canEdit} value={dest}
+                mixedLabel={choices.has("") ? "已指定 "+numberOf(group.filter(targetFor))+" / "+numberOf(group)+" 條" : undefined}
+                change={cell => { edit(group,cell); setDrawing(false); }} />
             </div>;
           })}
           {!groups.length && <p>所有訊號都需逐筆核對。</p>}
@@ -147,8 +169,8 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props)
       </div>
       <div ref={viewer} className="cp-panel cp-inspector">
         <div className="cp-mode" role="group" aria-label="核對方式">
-          <button aria-pressed={!drawing} onClick={() => setDrawing(false)}>Excel 怎麼填</button>
-          <button aria-pressed={drawing} onClick={() => setDrawing(true)}>PDF 線路對照</button>
+          <button aria-pressed={!drawing} onClick={() => setDrawing(false)}><TableProperties />Excel 填寫對照</button>
+          <button aria-pressed={drawing} onClick={() => setDrawing(true)}><FileText />PDF 線路對照</button>
         </div>
         {!drawing ? <CouponGuide plan={plan} edits={edits} cells={result.cells} /> : <>
         <div className="cp-detail">
@@ -158,6 +180,7 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props)
         <CouponDrawing key={jump} row={row} pdf={pdf} />
         <div className="cp-names">
           {row.issues.length > 0 && <p className="cp-danger"><TriangleAlert />{row.issues.join("。")}</p>}
+          {row.missingLayer && <p className="cp-warn">這份疊構的對應規則沒有 {row.missingLayer} 線寬，請核對後再指定。</p>}
           {row.signals.map((s,i) => <div key={i}><code>{s.name}</code>
             <small>{s.pins.map(p => p.ref+"."+p.pin).sort().join(" ↔ ")}</small>
           </div>)}

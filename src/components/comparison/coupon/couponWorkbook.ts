@@ -1,16 +1,13 @@
 import JSZip from "jszip";
-import { impedanceOf, targetKind, type Target } from "./couponModel";
+import { detectRules, folded, type RuleBlock, type RuleRow } from "./couponRules.ts";
 
-type Book = {
+export type Book = RuleBlock & {
   source: File;
   path: string;
+  sheetName: string;
   linkedPath?: string;
-  targets: Target[];
-  codeCol: string;
-  netCol: string;
   strings: string[];
 };
-const folded = (s: string) => s.toLowerCase().replace(/[\s_-]/g, "");
 const nodes = (parent: Document | Element, name: string) => Array.from(parent.getElementsByTagNameNS("*",name));
 const attr = (node: Element, name: string) => node.getAttribute(name) ?? "";
 const col = (addr: string) => addr.replace(/\d+$/, "");
@@ -30,43 +27,71 @@ const text = (item: Element) => nodes(item,"t").map(n => n.textContent).join("")
 function value(cell: Element, strings: string[]) {
   const raw = nodes(cell,"v")[0]?.textContent ?? "";
   if (attr(cell,"t") === "inlineStr") return text(cell);
-  return attr(cell,"t") === "s" ? strings[Number(raw)] ?? "" : raw;
+  return attr(cell,"t") === "s" && raw ? strings[Number(raw)] ?? "" : raw;
 }
 
-export async function readCouponBook(source: File): Promise<Book> {
-  const zip = await JSZip.loadAsync(await source.arrayBuffer());
-  const workbook = await xml(zip,"xl/workbook.xml");
-  const links = nodes(await xml(zip,"xl/_rels/workbook.xml.rels"),"Relationship");
-  function sheetPath(name: string) {
-    const sheet = nodes(workbook,"sheet").find(s => folded(attr(s,"name")) === folded(name));
-    if (!sheet) return;
+function readRows(sheet: Document, strings: string[]) {
+  const rows = new Map<number, RuleRow>();
+  for (const row of nodes(sheet,"row")) {
+    const n = Number(attr(row,"r"));
+    const values = new Map<string,string>();
+    const formulas = new Set<string>();
+    for (const cell of nodes(row,"c")) {
+      const column = col(attr(cell,"r"));
+      const val = value(cell,strings).trim();
+      if (val) values.set(column,val);
+      if (nodes(cell,"f").length) formulas.add(column);
+    }
+    if (n && (values.size || formulas.size)) rows.set(n,{ n, values, formulas, hidden: /^(1|true)$/.test(attr(row,"hidden")) });
+  }
+  for (const merge of nodes(sheet,"mergeCell")) {
+    const [a,b] = attr(merge,"ref").split(":");
+    if (!b || col(a) !== col(b) || number(a) === number(b)) continue;
+    const val = rows.get(number(a))?.values.get(col(a));
+    // Only propagate merged grouping labels. Do not duplicate a merged header
+    // or content in a destination cell.
+    if (!val || !/coupon|測試片|測試券/i.test(val)) continue;
+    for (const row of rows.values()) if (row.n > number(a) && row.n <= number(b)) row.values.set(col(a),val);
+  }
+  return Array.from(rows.values());
+}
+
+export async function readCouponBooks(source: File, signal?: AbortSignal): Promise<Book[]> {
+  const zip = await JSZip.loadAsync(await source.arrayBuffer()).catch(() => {
+    throw new Error("無法開啟檔案，請用 Excel 另存未加密的 .xlsx 或 .xlsm 後再選取。");
+  });
+  const [workbook, rels, shared] = await Promise.all([
+    xml(zip,"xl/workbook.xml"), xml(zip,"xl/_rels/workbook.xml.rels"),
+    zip.file("xl/sharedStrings.xml") ? xml(zip,"xl/sharedStrings.xml") : undefined,
+  ]);
+  const links = nodes(rels,"Relationship");
+  const strings = shared ? nodes(shared,"si").map(text) : [];
+  const sheets = nodes(workbook,"sheet").flatMap(sheet => {
     const id = sheet.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships","id") ?? sheet.getAttribute("r:id");
-    const target = links.find(s => attr(s,"Id") === id)?.getAttribute("Target");
-    if (target) return new URL(target,"https://workbook.invalid/xl/").pathname.slice(1);
+    const link = links.find(s => attr(s,"Id") === id);
+    if (!link || !attr(link,"Type").endsWith("/worksheet")) return [];
+    const path = new URL(attr(link,"Target"),"https://workbook.invalid/xl/").pathname.slice(1);
+    return [{sheetName:attr(sheet,"name"),path,hidden:/hidden/i.test(attr(sheet,"state"))}];
+  });
+  const linkedPath = sheets.find(s => folded(s.sheetName) === "impedanceinsertionloss")?.path;
+  const choices: Book[] = [];
+  const profiles = new Set<string>();
+  const netSheets: string[] = [];
+  for (const {path,sheetName,hidden} of sheets) {
+    signal?.throwIfAborted();
+    const sheet = await xml(zip,path);
+    const { blocks, stack, hasNetlist } = detectRules(readRows(sheet,strings), sheetName, hidden);
+    if (hasNetlist) netSheets.push(sheetName);
+    if (/stack|疊構|層疊/i.test(sheetName)) stack.forEach(z => profiles.add(z+"Ω"));
+    for (const block of blocks) choices.push({...block,source,path,sheetName,linkedPath,strings});
   }
-  const path = sheetPath("Physical Rule");
-  if (!path) throw new Error("請選擇包含 Physical Rule 的疊構 Excel。");
-  const strings = zip.file("xl/sharedStrings.xml") ? nodes(await xml(zip,"xl/sharedStrings.xml"),"si").map(text) : [];
-  const sheet = await xml(zip,path);
-  const rows = nodes(sheet,"row").map(row => ({
-    row,
-    items: nodes(row,"c").map(cell => ({ cell, column: col(attr(cell,"r")), val:value(cell,strings).trim() })),
-  }));
-  const header = (name: string) => rows.slice(0,40).flatMap(r => r.items).find(item => folded(item.val) === name)?.column;
-  const codeCol = header("buscode"), netCol = header("netlist");
-  if (!codeCol || !netCol) throw new Error("Physical Rule 需要 BusCode 及 Netlist 欄位。");
-  const targets: Target[] = [];
-  for (const {row,items} of rows) {
-    if (["1","true"].includes(attr(row,"hidden"))) continue;
-    const code = items.find(i => i.column === codeCol)?.val ?? "";
-    const kind = targetKind(code);
-    if (!kind) continue;
-    const net = items.find(i => i.column === netCol);
-    const existing = net && nodes(net.cell,"f").length ? "原有公式" : net?.val ?? "";
-    targets.push({cell:netCol+attr(row,"r"), code, kind, existing, impedance:impedanceOf(code)});
+  if (!choices.length) {
+    if (netSheets.length) throw new Error("「"+netSheets.join("、")+"」有 Netlist 欄，找不到阻抗或插入損耗 Coupon 列。請選含 Coupon 規則的 Layout Guide。");
+    const read = profiles.size ? "讀到疊構 "+[...profiles].join("、") : "已讀取 "+sheets.length+" 張工作表";
+    throw new Error(read+"，但沒有可填的 Netlist 欄。請改選含 Coupon 規則的 Layout Guide。");
   }
-  if (!targets.length) throw new Error("沒有可見的 ImpCoupon 或 ILCoupon 規則列。請檢查模板與 BusCode 公式結果。");
-  return { source, path, linkedPath:sheetPath("Impedance_InsertionLoss"), targets, strings, codeCol, netCol };
+  const rank = (b: Book) => (b.targets.every(t => t.hidden) ? 2 : 0) + Number(folded(b.sheetName) !== "physicalrule");
+  return choices.sort((a,b) => rank(a) - rank(b));
 }
 
 function writeXml(zip: JSZip, path: string, doc: Document) {
@@ -98,10 +123,11 @@ export async function fillCouponBook(book: Book, cells: Map<string,string[]>, se
     const is = sheet.createElementNS(cell.namespaceURI,"is");
     const t = sheet.createElementNS(cell.namespaceURI,"t");
     t.textContent = data;
-    is.append(t);
+    is.appendChild(t);
     cell.setAttribute("t","inlineStr");
-    cell.replaceChildren(is);
-    filled.set(rule.code,data);
+    while (cell.firstChild) cell.removeChild(cell.firstChild);
+    cell.appendChild(is);
+    if (book.codeCol && book.targets.filter(t => t.code === rule.code).length === 1) filled.set(rule.code,data);
   }
   writeXml(zip,book.path,sheet);
   // Refresh only cached values for the template's exact NetName lookup.
@@ -112,8 +138,9 @@ export async function fillCouponBook(book: Book, cells: Map<string,string[]>, se
     let changed = false;
     for (const cell of index.values()) {
       const f = nodes(cell,"f")[0]?.textContent ?? "";
-      const match = f.replace(/\$/g,"").match(/^VLOOKUP\(([A-Z]+\d+),'Physical Rule'!([A-Z]+):[A-Z]+,(\d+),(?:FALSE|0)\)$/i);
-      if (!match || match[2] !== book.codeCol || Number(match[3]) !== columnNumber(book.netCol)-columnNumber(book.codeCol)+1) continue;
+      const match = f.replace(/\$/g,"").match(/^VLOOKUP\(([A-Z]+\d+),(?:'((?:[^']|'')+)'|([^'!]+))!([A-Z]+):[A-Z]+,(\d+),(?:FALSE|0)\)$/i);
+      if (!match || (match[2]?.replaceAll("''","'") ?? match[3]) !== book.sheetName ||
+        match[4] !== book.codeCol || Number(match[5]) !== columnNumber(book.netCol)-columnNumber(book.codeCol)+1) continue;
       const source = index.get(match[1]);
       const data = source && filled.get(value(source,book.strings).trim());
       if (!data) continue;

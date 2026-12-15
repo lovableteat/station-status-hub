@@ -5,6 +5,9 @@ export type Target = {
   kind: CouponKind;
   impedance: string;
   existing: string;
+  hidden?: boolean;
+  note?: string;
+  geometry?: { layer: string; width: string; gap: string; unit: string }[];
 };
 export type Pin = { ref: string; pin: string };
 export function targetLabel(t: Target) {
@@ -25,19 +28,45 @@ export type Circuit = {
   issues: string[];
   spot?: Spot;
   suggested: string;
+  missingLayer?: string;
   group: string;
 };
 export type Locate = (signals: Signal[], refs: string[]) => { spot?: Spot; issue?: string };
 export type Plan = { rows: Circuit[]; excluded: string[]; targets: Target[] };
 
-export function impedanceOf(text: string) {
-  const value = text.toUpperCase().match(/(\d+(?:\.\d+)?)\s*(?:[_ -]?T[-_ ]?BO)?\s*(?:OHMS?|Ω)/);
-  return value ? value[1] + (/T[-_ ]?BO/i.test(text) ? "_T-BO" : "") : "";
+export function impedanceOf(text: string, field = false) {
+  const clean = text.normalize("NFKC").toUpperCase().replace(/T[\s_-]*B[O0]/g, "TBO");
+  const value = clean.match(/(\d+(?:\.\d+)?)[\s_-]*(?:TBO[\s_-]*)?(?:OHMS?|Ω)/) ??
+    (field && clean.trim().match(/^(\d+(?:\.\d+)?)(?:[\s_-]*TBO)?$/));
+  return value ? Number(value[1]).toString() + (clean.includes("TBO") ? "_T-BO" : "") : "";
 }
 
 export function targetKind(code: string): CouponKind | undefined {
-  if (/^(?:IL|Insertion[ _-]?Loss)[ _-]?Coupon\b/i.test(code.replaceAll("_", " "))) return "loss";
-  if (/^Imp(?:edance)?[ _-]?Coupon\b/i.test(code.replaceAll("_", " "))) return "impedance";
+  const token = code.normalize("NFKC").toLowerCase().replace(/[\s_.:/()-]+/g, "");
+  if (/^(?:(?:il|insertionloss|deltal|插入損耗)coupon|coupon(?:il|insertionloss|deltal|插入損耗))/.test(token)) return "loss";
+  if (/^(?:(?:imp(?:edance)?|tdr|阻抗)coupon|coupon(?:imp(?:edance)?|tdr|阻抗))/.test(token)) return "impedance";
+}
+
+export function matchingTargets(targets: Target[], signal: Pick<Circuit, "kind" | "impedance">) {
+  return targets.filter(t => !t.hidden && !t.note && signal.kind && signal.impedance &&
+    t.kind === signal.kind && t.impedance === signal.impedance);
+}
+
+// The PDF index, pin checks and signal groups belong to the drawing. Only
+// destinations depend on the selected workbook, even if its name is unchanged.
+export function applyTargets(plan: Plan, targets: Target[]): Plan {
+  const rows = plan.rows.map(row => {
+    const matching = matchingTargets(targets,row);
+    const target = matching.length === 1 && !matching[0].existing && !row.issues.length ? matching[0] : undefined;
+    const layer = row.layer.replace(/^IN/, "L");
+    const layers = target?.geometry?.map(g => g.layer);
+    // Require explicit inner layers only when this rule lists usable widths.
+    // Never infer the board's bottom layer from a file name.
+    const missingLayer = layers?.length && /^L\d+$/.test(layer) && !layers.some(l => l.includes("-")) &&
+      !layers.some(l => l.match(/\d+/g)?.includes(layer.slice(1))) ? layer : undefined;
+    return { ...row, missingLayer, suggested: target && !missingLayer ? target.cell : "" };
+  });
+  return { rows, targets, excluded:plan.excluded };
 }
 
 export function parseNets(text: string) {
@@ -157,14 +186,12 @@ export function analyze(nets: Signal[], targets: Target[], locate: Locate, partL
     if (grounds.size > 1) errors.add("同組接地網不同，請核對");
     issues.push(...errors);
     if (!spot) issues.push("PDF 未找到唯一位置");
-    const matching = targets.filter(t => meta.kind && t.kind === meta.kind && meta.impedance && t.impedance === meta.impedance);
-    const suggested = matching.length === 1 && !matching[0].existing && !issues.length ? matching[0].cell : "";
     const group = meta.family + " " + (meta.impedance ? meta.impedance + "Ω" : "未辨識");
-    rows.push({ ...meta, id, signals, refs, ground: Array.from(grounds).join(" / "), spot, issues, suggested, group });
+    rows.push({ ...meta, id, signals, refs, ground: Array.from(grounds).join(" / "), spot, issues, suggested:"", group });
   }
   rows.sort((a,b) => a.family.localeCompare(b.family) || a.impedance.localeCompare(b.impedance,"en",{numeric:true}) ||
     layerRank(a.layer) - layerRank(b.layer) || Number(a.length) - Number(b.length) || a.id.localeCompare(b.id));
-  return { rows, excluded, targets };
+  return applyTargets({ rows, excluded, targets:[] }, targets);
 }
 
 export function assignment(row: Circuit, edits: Record<string, string>) {
