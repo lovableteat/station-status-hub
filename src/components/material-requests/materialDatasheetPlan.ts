@@ -65,6 +65,7 @@ export function buildMaterialDatasheetPlan(records: readonly MaterialWorkbookRec
   const groups = new Map<string, MaterialDatasheetGroup>();
   const folderNames = new Set(["未編料", "匯出清單.csv"]);
   const unnumberedNames = new Set<string>();
+  const folderBases = new Map<MaterialDatasheetGroup, string>();
   const documentsByGroup = new Map<MaterialDatasheetGroup, Map<string, MaterialDatasheetFile>>();
   const namesByGroup = new Map<MaterialDatasheetGroup, Set<string>>();
 
@@ -74,11 +75,9 @@ export function buildMaterialDatasheetPlan(records: readonly MaterialWorkbookRec
     const key = partNumber ? `part:${partNumber.toLocaleUpperCase()}` : `missing:${missingKey}`;
     let group = groups.get(key);
     if (!group) {
-      const folder = partNumber
-        ? uniqueName(datasheetFileSegment(partNumber), folderNames)
-        : `未編料/${uniqueName(datasheetFileSegment(record.manufacturerPartNumber || record.name || record.id), unnumberedNames)}`;
-      group = { partNumber, folder, files: [], mpns: [], manufacturers: [], references: [] };
+      group = { partNumber, folder: "", files: [], mpns: [], manufacturers: [], references: [] };
       groups.set(key, group);
+      folderBases.set(group, datasheetFileSegment(partNumber || record.manufacturerPartNumber || record.name || record.id));
       documentsByGroup.set(group, new Map());
       namesByGroup.set(group, new Set());
     }
@@ -93,18 +92,26 @@ export function buildMaterialDatasheetPlan(records: readonly MaterialWorkbookRec
       }
       const base = datasheetFileSegment(group.partNumber || record.manufacturerPartNumber || record.name || record.id);
       const name = uniqueName(base, namesByGroup.get(group)!, extensionOf(document));
-      const file = { document: { ...document }, path: `${group.folder}/${name}`, partNumber: group.partNumber, recordIds: [record.id] };
+      const file = { document: { ...document }, path: name, partNumber: group.partNumber, recordIds: [record.id] };
       documentsByGroup.get(group)!.set(document.path, file);
       group.files.push(file);
     }
   }
-  const result = [...groups.values()];
+  const allGroups = [...groups.values()];
+  // Merge repeated Pega rows before deciding whether that material has a Datasheet.
+  const result = allGroups.filter(group => group.files.length > 0);
+  for (const group of result) {
+    group.folder = group.partNumber
+      ? uniqueName(folderBases.get(group)!, folderNames)
+      : `未編料/${uniqueName(folderBases.get(group)!, unnumberedNames)}`;
+    for (const file of group.files) file.path = `${group.folder}/${file.path}`;
+  }
   const files = result.flatMap(group => group.files);
   return {
-    groups: result, files, recordCount: records.length, fileCount: files.length,
+    groups: result, files, recordCount: new Set(files.flatMap(file => file.recordIds)).size, fileCount: files.length,
     partCount: result.filter(group => group.partNumber).length,
     missingPartNumberCount: result.filter(group => !group.partNumber).length,
-    missingSpecCount: result.filter(group => !group.files.length).length,
+    missingSpecCount: allGroups.length - result.length,
   };
 }
 
@@ -121,7 +128,6 @@ export function buildDatasheetManifest(plan: MaterialDatasheetPlan, failures: re
   for (const group of plan.groups) {
     const common = [group.partNumber, group.partNumber ? "已編料" : "未編實體料號", group.folder];
     const details = [group.mpns.join(" / "), group.manufacturers.join(" / "), group.references.join(" / ")];
-    if (!group.files.length) rows.push([...common, `${group.folder}/未上傳SPEC.txt`, "", ...details, "未上傳 SPEC", "資料夾內保留缺件說明"]);
     for (const file of group.files) rows.push([
       ...common, file.path, file.document.name, ...details,
       failed.has(file.path) ? "讀取失敗" : "已匯出",

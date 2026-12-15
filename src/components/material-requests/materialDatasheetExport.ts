@@ -77,12 +77,8 @@ export async function exportMaterialDatasheets({
     return data ? [{ path: file.path, data }] : [];
   });
   const downloadedCount = files.length;
+  if (!downloadedCount) throw new Error("沒有取得可匯出的 Datasheet，請稍後重試。");
   const encoder = new TextEncoder();
-  for (const group of plan.groups) {
-    if (!group.files.length) files.push({ path: `${group.folder}/未上傳SPEC.txt`, data: encoder.encode(`此料件尚未上傳 SPEC / Datasheet。\r\nPega 實體料號：${group.partNumber || "尚未編料"}\r\n廠商料號：${group.mpns.join(" / ")}\r\n位號：${group.references.join(" / ")}\r\n`) });
-    const groupFailures = failures.filter(failure => group.files.some(file => file.path === failure.path));
-    if (groupFailures.length) files.push({ path: `${group.folder}/附件讀取失敗.txt`, data: encoder.encode(groupFailures.map(failure => `${failure.path}\r\n${failure.message}`).join("\r\n\r\n")) });
-  }
   files.push({ path: "匯出清單.csv", data: encoder.encode(buildDatasheetManifest(plan, failures)) });
   onProgress?.({ stage: "compressing", completed: 0, total: plan.fileCount, percent: 0 });
   const blob = await archive({ files, format, signal, onProgress: percent => onProgress?.({ stage: "compressing", completed: downloadedCount, total: plan.fileCount, percent }) });

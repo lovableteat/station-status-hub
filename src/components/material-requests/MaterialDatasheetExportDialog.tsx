@@ -120,7 +120,7 @@ export default function MaterialDatasheetExportDialog({ open, onOpenChange, reco
       </DialogHeader>
 
       <div className="material-datasheet-body" ref={body}>
-        <p className="text-sm leading-6 text-muted-foreground">匯出這份 BOM 全部主料與替代料的 SPEC 原檔，包含 PDF、Office、圖片、工程檔與壓縮附件，不受搜尋、篩選或分頁影響。</p>
+        <p className="text-sm leading-6 text-muted-foreground">只匯出這份 BOM 中已上傳 Datasheet 的主料與替代料，包含 PDF、Office、圖片、工程檔與壓縮附件，不受搜尋、篩選或分頁影響。</p>
         {busy && <section className="material-datasheet-progress" aria-label="匯出進度" aria-live="polite">
           <div><strong>{progress?.stage === "compressing" ? `正在打包 ${format.toUpperCase()}` : "正在取得 SPEC 檔案"}</strong><span>{percent}%</span></div>
           <Progress value={percent} aria-label="匯出進度" className="h-2" />
@@ -137,7 +137,7 @@ export default function MaterialDatasheetExportDialog({ open, onOpenChange, reco
 
         {loadingRecords ? <div className="material-datasheet-loading" role="status"><Loader2 className="h-5 w-5 motion-safe:animate-spin" aria-hidden="true" />正在讀取完整 BOM…</div> : loadError ? <div className="material-datasheet-notice" role="alert"><TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><div><p>{loadError}</p><Button type="button" variant="outline" size="sm" onClick={() => void retryLoad()} className="mt-3 gap-2"><RotateCw className="h-4 w-4" aria-hidden="true" />重新載入</Button></div></div> : plan && <>
           <dl className="material-datasheet-summary">
-            <div><dt>料件記錄</dt><dd>{plan.recordCount.toLocaleString()}</dd></div>
+            <div><dt>有 Datasheet 的料件</dt><dd>{plan.groups.length.toLocaleString()}</dd></div>
             <div><dt>Pega 料號</dt><dd>{plan.partCount.toLocaleString()}</dd></div>
             <div><dt>SPEC 檔案</dt><dd>{plan.fileCount.toLocaleString()}</dd></div>
           </dl>
@@ -156,7 +156,8 @@ export default function MaterialDatasheetExportDialog({ open, onOpenChange, reco
             <p>檔名使用 Pega 料號並保留原副檔名；同料號多份附件加上 _02、_03。同料號、同一附件只收一份。</p>
           </section>
 
-          {(plan.missingSpecCount > 0 || plan.missingPartNumberCount > 0) && <p className="material-datasheet-missing"><TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><span>{plan.missingSpecCount > 0 && `${plan.missingSpecCount.toLocaleString()} 個料件尚未上傳 SPEC，資料夾內會附缺件說明。`}{plan.missingPartNumberCount > 0 && `${plan.missingPartNumberCount.toLocaleString()} 種料件沒有 Pega 實體料號，附件依廠商料號放在「未編料」資料夾。`}壓縮包附匯出清單，保留原檔名與對應資料。</span></p>}
+          {plan.missingSpecCount > 0 && <p className="text-xs leading-6 text-muted-foreground">已略過 {plan.missingSpecCount.toLocaleString()} 個沒有 Datasheet 的料件。</p>}
+          {plan.missingPartNumberCount > 0 && <p className="material-datasheet-missing"><TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" /><span>{plan.missingPartNumberCount.toLocaleString()} 種有 Datasheet 的料件尚無 Pega 實體料號，附件依廠商料號放在「未編料」資料夾。</span></p>}
           {!plan.fileCount && <p className="material-datasheet-empty" role="status">目前這份 BOM 尚未上傳可匯出的 SPEC 檔案。</p>}
         </>}
 

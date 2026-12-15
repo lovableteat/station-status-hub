@@ -38,13 +38,14 @@ test("all BOM vendor rows merge by physical Pega number, retain multi + legacy s
     row("3", "1234-002", [], { specDocument: a, isGroupStart: false }),
     row("4", "1234-003"),
   ]);
-  assert.equal(plan.recordCount, 4);
-  assert.equal(plan.partCount, 3);
+  assert.equal(plan.recordCount, 3);
+  assert.equal(plan.partCount, 2);
   assert.equal(plan.fileCount, 4);
   assert.equal(plan.missingSpecCount, 1);
   assert.equal(plan.groups[0].references.join(","), "R1,R2");
   assert.equal(plan.files.map(f => f.path).join("|"), "1234-001/1234-001.pdf|1234-001/1234-001_02.pdf|1234-001/1234-001.step|1234-002/1234-002.pdf");
   assert.equal(plan.files[0].recordIds.join(","), "1,2");
+  assert.equal(plan.groups.some(group => group.partNumber === "1234-003"), false);
 });
 
 test("missing or temporary physical Pega numbers never use the virtual number and still retain their original attachments", () => {
@@ -62,7 +63,7 @@ test("missing or temporary physical Pega numbers never use the virtual number an
   assert.equal(plan.files.some(f => f.path.includes("VIRTUAL-ONLY")), false);
 });
 
-test("one source downloads once across different part folders; partial failures and no-SPEC parts remain accounted for", async () => {
+test("one source downloads once across part folders; export contains only Datasheets and the manifest", async () => {
   const plan = buildMaterialDatasheetPlan([
     row("1", "P-1", [doc("one.pdf", "shared")]), row("2", "P-2", [doc("one.pdf", "shared"), doc("bad.zip", "broken")]), row("3", "P-3"),
   ]);
@@ -80,14 +81,50 @@ test("one source downloads once across different part folders; partial failures 
   assert.equal(result.fileName, "Vera_Datasheets_20261215.7z");
   assert.equal(packed.format, "7z");
   assert.equal(packed.files.filter(f => f.path.endsWith(".pdf")).length, 2);
-  assert.equal(packed.files.some(f => f.path === "P-2/附件讀取失敗.txt"), true);
-  assert.equal(packed.files.some(f => f.path === "P-3/未上傳SPEC.txt"), true);
+  assert.equal(packed.files.length, 3);
+  assert.equal(packed.files.some(f => f.path.endsWith(".txt")), false);
+  assert.equal(packed.files.some(f => f.path.startsWith("P-3/")), false);
   const csv = new TextDecoder().decode(packed.files.find(f => f.path === "匯出清單.csv").data);
   assert.match(csv, /QA missing object/);
   assert.match(csv, /one.pdf/);
   assert.match(csv, /讀取失敗/);
-  assert.match(csv, /未上傳 SPEC/);
+  assert.doesNotMatch(csv, /P-3|未上傳 SPEC/);
   assert.equal(progress.at(-1).percent, 100);
+});
+
+test("a material with a Datasheet is retained after merging even when its first row has no attachment", () => {
+  const plan = buildMaterialDatasheetPlan([
+    row("first", "P-1"), row("attached", "P-1", [doc("later.pdf")]),
+    row("blank", "", [], { manufacturerPartNumber: "NO-SPEC-MPN" }),
+  ]);
+  assert.equal(plan.groups.length, 1);
+  assert.equal(plan.partCount, 1);
+  assert.equal(plan.missingPartNumberCount, 0);
+  assert.equal(plan.groups[0].references.join(","), "Rfirst,Rattached");
+  assert.doesNotMatch(buildDatasheetManifest(plan), /NO-SPEC-MPN/);
+});
+
+test("all failed attachments do not download an archive containing only placeholder files", async () => {
+  const plan = buildMaterialDatasheetPlan([row("1", "P-1", [doc("missing.pdf")])]);
+  let wroteArchive = false;
+  await assert.rejects(exportMaterialDatasheets({
+    plan, format: "zip", sourceName: "QA",
+    loadDocument: async () => { throw new Error("missing object"); },
+    archive: async () => { wroteArchive = true; return new Blob(); },
+  }), /沒有取得可匯出的 Datasheet/);
+  assert.equal(wroteArchive, false);
+});
+
+test("materials without Datasheets reserve no folder names or unnumbered export slots", () => {
+  const plan = buildMaterialDatasheetPlan([
+    row("empty", "A/B"), row("attached", "A_B", [doc("spec.pdf")]), row("unnumbered", ""),
+  ]);
+  assert.equal(plan.files[0].path, "A_B/A_B.pdf");
+  assert.equal(plan.missingPartNumberCount, 0);
+  const empty = buildMaterialDatasheetPlan([row("none", "P-1"), row("none2", "")]);
+  assert.equal(empty.groups.length, 0);
+  assert.equal(empty.fileCount, 0);
+  assert.equal(empty.partCount, 0);
 });
 
 test("a large export has four concurrent downloads and cancellation never creates a partial success download", async () => {
