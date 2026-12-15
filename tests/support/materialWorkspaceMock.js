@@ -80,7 +80,13 @@ export const supabase = { ...baseSupabase, from(table) {
     files.set(path, file);
     return { error: null };
   },
-  async createSignedUrl(path) { return files.has(path) ? { data: { signedUrl: URL.createObjectURL(files.get(path)) } } : { error: new Error('QA file not found') }; },
+  async createSignedUrl(path) {
+    const query = new URLSearchParams(window.location.search);
+    if (query.has('qaDatasheets') && query.has('qaDatasheetSlow')) {
+      await new Promise(resolve => setTimeout(resolve, Number(query.get('qaDatasheetSlow')) || 750));
+    }
+    return files.has(path) ? { data: { signedUrl: URL.createObjectURL(files.get(path)) } } : { error: new Error('QA file not found') };
+  },
   async remove(paths) { paths.forEach(path => files.delete(path)); return { error: null }; },
 }; } } };
 
@@ -132,6 +138,56 @@ if (new URLSearchParams(window.location.search).has('qaManualV2')) {
 // an upload before the fix wiped them, so finished parts were listed as needing an application again.
 if (new URLSearchParams(window.location.search).has('qaWiped')) {
   for (const index of [2, 5]) records[index] = { ...records[index], partNumber: '', virtualAlternative: '', schematicPart: '', pcbFootprint: '' };
+}
+// ?qaDatasheets: byte-identical original attachments, two same-named PDFs, repeated positions, an alternate vendor,
+// an unnumbered part, one missing Storage object and one part without a SPEC. Default QA data is unchanged.
+if (new URLSearchParams(window.location.search).has('qaDatasheets')) {
+  const encode = text => new TextEncoder().encode(text);
+  const pdf = label => {
+    const stream = `BT /F1 16 Tf 40 100 Td (${label}) Tj ET\n`;
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      `<< /Length ${stream.length} >>\nstream\n${stream}endstream`,
+    ];
+    let text = '%PDF-1.4\n';
+    const offsets = [0];
+    objects.forEach((body, index) => { offsets.push(text.length); text += `${index + 1} 0 obj\n${body}\nendobj\n`; });
+    const xref = text.length;
+    text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    text += offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+    text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return encode(text);
+  };
+  const originalFiles = [
+    { path: 'qa-datasheets/p1-first.pdf', name: 'same-name.pdf', type: 'application/pdf', bytes: pdf('QA P1 FIRST ORIGINAL') },
+    { path: 'qa-datasheets/p1-second.pdf', name: 'same-name.pdf', type: 'application/pdf', bytes: pdf('QA P1 SECOND ORIGINAL') },
+    { path: 'qa-datasheets/p2-legacy.zip', name: 'legacy-source.zip', type: 'application/zip', bytes: Uint8Array.from(atob('UEsDBBQAAAAAAAAAj11suQmGEwAAABMAAAANAAAAZGF0YXNoZWV0LnR4dFFBLVAyLVpJUC1PUklHSU5BTApQSwECFAAUAAAAAAAAAI9dbLkJhhMAAAATAAAADQAAAAAAAAAAAAAAgAEAAAAAZGF0YXNoZWV0LnR4dFBLBQYAAAAAAQABADsAAAA+AAAAAAA='), character => character.charCodeAt(0)) },
+    { path: 'qa-datasheets/unnumbered.step', name: 'box-original.step', type: 'application/octet-stream', bytes: encode("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('QA UNNUMBERED ORIGINAL'),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n") },
+  ];
+  const documents = originalFiles.map(file => {
+    files.set(file.path, new File([file.bytes], file.name, { type: file.type }));
+    return { name: file.name, path: file.path, mimeType: file.type, size: file.bytes.byteLength, uploadedAt: '2026-12-15T01:00:00.000Z', uploadedBy: 'QA 目前使用者' };
+  });
+  const broken = { name: 'missing-original.pdf', path: 'qa-datasheets/missing-object.pdf', mimeType: 'application/pdf', size: 123, uploadedAt: '2026-12-15T01:00:00.000Z' };
+  const common = { name: 'QA Datasheet 元件', manufacturer: 'QA Datasheet Vendor', virtualAlternative: 'QA-VIRTUAL-SHARED', trackingStatus: '', trackingHistory: [], specDocument: undefined, specDocuments: undefined };
+  records.splice(0, records.length,
+    makeRecord('U900', 900, { ...common, partNumber: 'PEGA-P1', manufacturerPartNumber: 'QA-DS-P1', specDocuments: [documents[0], documents[1]], specDocument: documents[0] }),
+    makeRecord('U900', 902, { ...common, partNumber: 'PEGA-P2', manufacturerPartNumber: 'QA-DS-P2-ALT', manufacturer: 'QA Alternate Vendor', isGroupStart: false, specDocument: documents[2] }),
+    makeRecord('U901', 901, { ...common, partNumber: 'PEGA-P1', manufacturerPartNumber: 'QA-DS-P1', specDocument: documents[0] }),
+    makeRecord('U902', 903, { ...common, partNumber: '', manufacturerPartNumber: 'QA-DS-UNNUMBERED', virtualAlternative: 'VIRTUAL-ONLY', specDocument: documents[3] }),
+    makeRecord('U903', 904, { ...common, partNumber: 'PEGA-FAILED', manufacturerPartNumber: 'QA-DS-FAILED', specDocument: broken }),
+    makeRecord('U904', 905, { ...common, partNumber: 'PEGA-NO-SPEC', manufacturerPartNumber: 'QA-DS-NO-SPEC' }),
+  );
+  // Test-only expected original bytes for comparing files extracted from the downloaded ZIP and 7z.
+  globalThis.__qaDatasheetFixture = {
+    recordCount: 6, partCount: 4, groupCount: 5, uniqueAttachmentCount: 5, missingPartNumberCount: 1, missingSpecCount: 1,
+    originals: originalFiles.map(file => ({ path: file.path, name: file.name, bytes: Array.from(file.bytes) })),
+    expectedSuccessfulPaths: ['PEGA-P1/PEGA-P1.pdf', 'PEGA-P1/PEGA-P1_02.pdf', 'PEGA-P2/PEGA-P2.zip', '未編料/QA-DS-UNNUMBERED/QA-DS-UNNUMBERED.step'],
+    expectedFailedPath: 'PEGA-FAILED/PEGA-FAILED.pdf',
+  };
 }
 const seriesId = 'series:qa';
 const stamp = (daysAgo) => new Date(Date.now() - daysAgo * 86400000).toISOString();

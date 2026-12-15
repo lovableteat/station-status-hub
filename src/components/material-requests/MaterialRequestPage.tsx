@@ -178,6 +178,7 @@ import { getMaterialTrackingStatusMeaning, isTrackedMaterialApplication, MATERIA
 import { MaterialWeeklyProgressDialog } from "./MaterialWeeklyProgressDialog";
 import { useSpecFillNavigation } from "./useSpecFillNavigation";
 const MaterialSpecFillDialog = recoverableLazy(() => import("./MaterialSpecFillDialog").then(module => ({ default: module.MaterialSpecFillDialog })));
+const MaterialDatasheetExportDialog = recoverableLazy(() => import("./MaterialDatasheetExportDialog"));
 const CircuitChangesWorkspace = recoverableLazy(() => import("../circuit-changes/CircuitChangesWorkspace"));
 const MaterialQuestionsDialog = recoverableLazy(() => import("./MaterialQuestionsDialog"));
 const BomCompareDialog = recoverableLazy(() => import("./BomCompareDialog"));
@@ -3571,6 +3572,7 @@ export function MaterialRequestPage() {
   const [workspaceListSettled, setWorkspaceListSettled] = useState(false);
   const [isWorkspaceLoading, setIsWorkspaceLoading] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [datasheetExportOpen, setDatasheetExportOpen] = useState(false);
   const [exportSnapshotRequested, setExportSnapshotRequested] = useState(false);
   const [exportSnapshot, setExportSnapshot] = useState<MaterialReportSnapshot | null>(null);
   const [exportProgress, setExportProgress] = useState<MaterialExportProgress | null>(null);
@@ -6584,6 +6586,17 @@ export function MaterialRequestPage() {
         progress={exportProgress}
         snapshot={exportSnapshot}
       />
+      {datasheetExportOpen && canViewModuleAccess && user?.userId && <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-background/70"><Loader2 className="h-6 w-6 motion-safe:animate-spin" aria-label="載入 Datasheet 匯出" /></div>}>
+        <MaterialDatasheetExportDialog
+          key={`${user?.userId}:${activeWorkspace.id}`}
+          open={datasheetExportOpen}
+          onOpenChange={setDatasheetExportOpen}
+          records={activeWorkspace.payload.records}
+          workspaceName={activeWorkspace.name}
+          loading={!isFullDatasetLoaded}
+          onLoadRecords={() => loadVersionRecords(activeWorkspace.id)}
+        />
+      </Suspense>}
       <AlertDialog open={Boolean(pendingDelete)} onOpenChange={(open) => !open && setPendingDelete(null)}>
         <AlertDialogContent data-dialog-tone="danger" className="gap-4 p-5 sm:p-6">
           <AlertDialogHeader>
@@ -6666,7 +6679,7 @@ export function MaterialRequestPage() {
             </Button>
             <Drawer open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} shouldScaleBackground={false}>
               <DrawerTrigger asChild><Button type="button" variant="outline" className="material-mobile-tools-trigger h-11 gap-1.5 rounded-lg px-3" aria-label="排序與工具"><MoreHorizontal className="h-4 w-4" />工具</Button></DrawerTrigger>
-              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || questionsOpen || bomCompareOpen || pendingDialogOpen || exportDialogOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
+              <DrawerContent data-testid="material-mobile-tools" className="material-mobile-tools-sheet" onCloseAutoFocus={event => { if (bomManagerOpen || circuitChangesOpen || questionsOpen || bomCompareOpen || pendingDialogOpen || exportDialogOpen || datasheetExportOpen || nonPvlDialogOpen || pageTrackerDialogOpen || rlcPriorityOpen || guideOpen || tableSettingsOpen) event.preventDefault(); }}>
                 <DrawerHeader className="material-mobile-tools-heading">
                   <div><DrawerTitle>排序與工具</DrawerTitle><DrawerDescription>{activeSeriesName}</DrawerDescription></div>
                   <DrawerClose asChild><Button type="button" variant="ghost" className="h-11 w-11 rounded-full p-0" aria-label="關閉排序與工具"><X className="h-5 w-5" /></Button></DrawerClose>
@@ -6680,6 +6693,7 @@ export function MaterialRequestPage() {
                       {isImporting && !uploadDialogOpen ? "讀取 Excel…" : "上傳 BOM"}<ChevronRight />
                     </Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => void prepareExportSnapshot()} disabled={isWorkspaceLoading}><Download className="text-info" />匯出報表<ChevronRight /></Button></DrawerClose>
+                    <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-datasheet-export" onClick={() => setDatasheetExportOpen(true)}><FileArchive className="text-primary" />匯出 Datasheet<ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" onClick={() => setNonPvlDialogOpen(true)} disabled={isWorkspaceLoading}><FileSpreadsheet className="text-warning" />不建議料匯出<span>{discouragedMaterialCount.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-questions" onClick={() => setQuestionsOpen(true)} disabled={!user?.userId}><MessageSquareText className="text-[hsl(24_95%_58%)]" />問題收集<span aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</span><ChevronRight /></Button></DrawerClose>
                     <DrawerClose asChild><Button type="button" variant="ghost" data-testid="material-mobile-bom-compare" onClick={() => setBomCompareOpen(true)}><ArrowLeftRight className="text-[hsl(322_84%_62%)]" />BOM COMPARE<ChevronRight /></Button></DrawerClose>
@@ -6808,6 +6822,9 @@ export function MaterialRequestPage() {
             </Button>
             <Button type="button" variant="outline" size="sm" onClick={() => void prepareExportSnapshot()} disabled={isWorkspaceLoading} className="h-9 border-info/60 bg-info px-3 text-sm font-bold text-info-foreground hover:bg-info/85 hover:text-info-foreground disabled:cursor-wait disabled:opacity-60">
               <Download className="mr-1 h-3.5 w-3.5" />匯出報表
+            </Button>
+            <Button type="button" variant="outline" size="sm" data-testid="material-datasheet-export" onClick={() => setDatasheetExportOpen(true)} title="匯出目前 BOM 全部料件的 SPEC 原檔，依 Pega 實體料號分資料夾並選擇 ZIP 或 7z" className="h-9 border-primary/50 bg-primary/15 px-3 text-sm font-bold text-primary hover:bg-primary/25">
+              <FileArchive className="mr-1 h-3.5 w-3.5" />匯出 Datasheet
             </Button>
             <Button type="button" size="sm" onClick={() => openCreate()} disabled={!canEdit || !isCollaborativeReady || !isFullDatasetLoaded} className="h-9 border border-primary/60 bg-primary px-3.5 text-sm font-bold text-primary-foreground hover:bg-primary/85 hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50">
               <Plus className="mr-1 h-3.5 w-3.5" />新增料件
