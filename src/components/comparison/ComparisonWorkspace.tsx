@@ -46,6 +46,7 @@ import "./comparisonLegend.css";
 import { legacyDiagramPages } from "./diagramViews";
 import { applyReplyPatches, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
 
+const ComparisonCoupon = recoverableLazy(() => import("./coupon/CouponWorkspace"));
 const ComparisonDiagramEditor = recoverableLazy(() => import("./ComparisonDiagramWorkspace"));
 /** How a saved result is listed. An automatic name already is the version pair (or the board), so it is not said twice. */
 function sessionTitle(item: ComparisonSession): string {
@@ -76,7 +77,7 @@ const SOURCE_PATH_REMINDER = "這份結果是舊版產生的，裡面記錄了�
 // A page reload starts a new set. Editing replies or importing a backup never marks a run as new.
 const generatedOnPage = new Map<string, string>();
 const runIdentity = (account: string, id: string) => JSON.stringify([account, id]);
-const tabLabels = { compare: "比對檢查", review: "審查追蹤", power: "Power Tree", i2c: "I²C Map", control: "控制訊號", library: "位址庫", diagram: "圖表編輯器" } as const;
+const tabLabels = { compare: "比對檢查", coupon: "COUPON_NETLIST 自動填入", review: "審查追蹤", power: "Power Tree", i2c: "I²C Map", control: "控制訊號", library: "位址庫", diagram: "圖表編輯器" } as const;
 const tabTitles: Partial<Record<keyof typeof tabLabels, string>> = { control: "控制訊號 PU／PD 審查：名稱像 PRSNT、EN、RST、PG、ALERT 的訊號在板子上有沒有上件的上下拉" };
 // The feedback API keeps its established five tabs; pages added later report under 比對檢查 with their name in the project line.
 const feedbackTabNames: Partial<Record<keyof typeof tabLabels, string>> = { diagram: "圖表編輯器", control: "控制訊號 PU／PD" };
@@ -293,7 +294,7 @@ export default function ComparisonWorkspace() {
       labels: mode === "single" ? `單板 ${names.b}` : `A=${names.a} → B=${names.b}`, files: files.map(({ side, path, size }) => ({ side, path, size })), previews });
   const sendFailureLog = (id: string, log: FailureLog, settle: (state: ComparisonFailureState["record"], recordNote?: string) => void = () => {}) => {
     const single = mode === "single", text = (value: string, limit: number) => clipLogText(cleanLogText(value).trim(), limit, "");
-    const record: FailureRecord = { id, reporterId: accountId, title: log.title, description: log.description, tab: filters.tab === "diagram" || filters.tab === "control" ? "compare" : filters.tab, projectName: text(names.name, 120),
+    const record: FailureRecord = { id, reporterId: accountId, title: log.title, description: log.description, tab: filters.tab === "coupon" || filters.tab === "diagram" || filters.tab === "control" ? "compare" : filters.tab, projectName: text(names.name, 120),
       context: { browser: text(navigator.userAgent, 400), width: window.innerWidth, height: window.innerHeight, revisionA: text(single ? "" : names.a, 80), revisionB: text(names.b, 80) }, at: Date.now(), tries: 0 };
     const store = localStore();
     // Kept on this computer first, so a closed tab or a dropped connection does not lose it.
@@ -671,8 +672,13 @@ export default function ComparisonWorkspace() {
   };
   // The feedback API keeps its established tab contract; identify the newer
   // pages in its existing project context without changing the cloud format.
-  const feedbackPage = feedbackTabNames[filters.tab];
-  const feedbackTab = feedbackPage ? "compare" : filters.tab as Exclude<typeof filters.tab, "diagram" | "control">;
+  const couponOpen = filters.tab === "coupon";
+  const [couponAccount, setCouponAccount] = useState("");
+  useEffect(() => {
+    if (couponOpen || couponAccount !== accountId) setCouponAccount(couponOpen ? accountId : "");
+  }, [accountId, couponAccount, couponOpen]);
+  const feedbackPage = couponOpen ? tabLabels.coupon : feedbackTabNames[filters.tab];
+  const feedbackTab = feedbackPage ? "compare" : filters.tab as Exclude<typeof filters.tab, "diagram" | "control" | "coupon">;
   const feedbackProjectName = feedbackPage ? [names.name.slice(0, 117 - feedbackPage.length), feedbackPage].filter(Boolean).join(" · ") : names.name.slice(0, 120);
   const startSingle = (returnTab: typeof singleReturnTab.current) => {
     singleReturnTab.current = returnTab;
@@ -703,11 +709,17 @@ export default function ComparisonWorkspace() {
       <div className="comparison-engine-footer"><Button variant="outline" title="返回檢查來源" onClick={() => setMixedSources(null)}>返回選檔</Button><Button title="使用上列三條路徑開始檢查" onClick={() => { if (mixedSources) void start(mixedSources); setMixedSources(null); }}>確認來源並開始</Button></div>
     </DialogContent></Dialog>
     <div className="comparison-topbar">
-    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={<>{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" title="開啟說明、備份、引擎版本與處理位置設定。" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonEngineVersion /><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title={sourcePathsRecorded ? `匯出備份：下載這份比對的 .autocheck.zip。${SOURCE_PATH_REMINDER}` : "匯出備份：下載這份比對的 .autocheck.zip"} disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); clearRevisionSources(); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
+    <section className="comparison-page-header"><MaintenancePageHeader title="AutoCheck" description="線路改版比對與審查追蹤" icon={GitCompareArrows} wrapActionsOnMobile actions={couponOpen ? <Badge variant="outline">本機分析</Badge> : <>{compact ? <Button variant="outline" size="icon" aria-label="AutoCheck 工具" title="開啟說明、備份、引擎版本與處理位置設定。" aria-expanded={mobileToolsOpen} data-testid="comparison-mobile-tools-trigger" onClick={() => setMobileToolsOpen(true)}><MoreHorizontal /></Button> : <><ComparisonEngineVersion /><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" title={sourcePathsRecorded ? `匯出備份：下載這份比對的 .autocheck.zip。${SOURCE_PATH_REMINDER}` : "匯出備份：下載這份比對的 .autocheck.zip"} disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" title="匯入備份：讀回之前匯出的 .autocheck.zip" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{canEdit ? <EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy} /> : <Badge variant="outline">唯讀</Badge>}</>}<Button variant="outline" title="清空目前的輸入，開始另一份比對" disabled={!canEdit || busy} onClick={() => { selectRun(""); setCurrent(null); setMode("compare"); clearRevisionSources(); setSingleLabel(""); singleReturnTab.current = "power"; setProjectName(""); setNotice(null); setFailure(null); update("tab", "compare"); }}><Plus />新比對</Button></>} /></section>
     <div className="comparison-workspace-nav"><nav aria-label="比對系統頁面">{Object.entries(tabLabels).map(([key, label]) => <Button key={key} variant={filters.tab === key ? "secondary" : "ghost"} aria-current={filters.tab === key ? "page" : undefined} title={tabTitles[key as keyof typeof tabLabels]} onClick={() => { update("tab", key as keyof typeof tabLabels); if (key === "review" && session && session.result.mode !== "single") requestAnimationFrame(() => workspace.current?.querySelector(".comparison-review-anchor:not([hidden])")?.scrollIntoView({ block: "start" })); }}>{label}</Button>)}</nav></div>
     </div>
     {compact && <MobileToolsSheet testId="comparison-mobile-tools" open={mobileToolsOpen} onOpenChange={setMobileToolsOpen} title="AutoCheck 工具" description="查看引擎版本、使用說明、備份與比對處理位置。" sections={[{ key: "tools", content: <div className="comparison-mobile-tools"><ComparisonEngineVersion /><div><ComparisonGuide processing={datasheetProcessing} /><ComparisonFeedback tab={feedbackTab} projectName={feedbackProjectName} revisionA={names.a} revisionB={names.b} /><Button variant="ghost" disabled={!session || busy} onClick={() => void exportSession()}><Download />匯出備份</Button><Button variant="ghost" disabled={!canEdit || busy} onClick={() => importInput.current?.click()}><Upload />匯入備份</Button>{sourcePathsRecorded && <p className="comparison-backup-paths-note" data-testid="comparison-backup-paths-note"><Info aria-hidden="true" />{SOURCE_PATH_REMINDER}</p>}<EngineSettingsControl settings={engine} canRecordFailures={canRecordFailures} onChange={changeEngine} disabled={busy || !canEdit} /></div></div> }]} />}
     <input ref={importInput} type="file" accept=".zip" className="sr-only" aria-label="匯入 AutoCheck 備份" onChange={event => { const file = event.target.files?.[0]; if (file) void importSession(file); event.target.value = ""; }} />
+    {accountId && (couponOpen || couponAccount === accountId) && <div hidden={!couponOpen} className="min-w-0">
+      <Suspense fallback={<p role="status">正在載入 COUPON_NETLIST…</p>}>
+        <ComparisonCoupon key={accountId} canEdit={canEdit} />
+      </Suspense>
+    </div>}
+    {!couponOpen && <>
     {!!sessions.length && <div className="comparison-session-picker"><Label>已儲存的比對</Label><Select value={session?.id ?? "new"} disabled={busy} onValueChange={chooseSession}><SelectTrigger aria-label="已儲存的比對" title="依檢查時間選擇已儲存的結果。"><SelectValue placeholder="選擇比對" /></SelectTrigger><SelectContent className="comparison-session-menu" collisionPadding={12}>{!session && <SelectItem value="new" disabled>新比對</SelectItem>}{sessions.map(item => <SelectItem className="comparison-filter-option" key={item.id} value={item.id} title={`開啟 ${sessionTitle(item)} 的比對結果。`}>{sessionTitle(item)}</SelectItem>)}</SelectContent></Select><span>儲存於目前帳號與瀏覽器</span></div>}
     {error && <div className="comparison-alert" role="alert"><TriangleAlert /><p>{error}</p><Button variant="ghost" size="icon" aria-label="關閉錯誤訊息" onClick={() => setError("")}>×</Button></div>}
     {failure && <ComparisonFailureNotice failure={failure} onClose={() => setFailure(null)} />}
@@ -781,6 +793,7 @@ export default function ComparisonWorkspace() {
       {!session && filters.tab === "control" && <ControlSignalsStart disabled={!canEdit || busy} onSingle={() => startSingle("control")} />}
       {!session && filters.tab !== "control" && filters.tab !== "compare" && filters.tab !== "library" && filters.tab !== "diagram" && <section className="comparison-section comparison-start-empty"><GitCompareArrows /><h2>先建立一份比對</h2><p>選擇 A／B 資料後執行檢查，結果會出現在審查表與圖表中。也可以匯入之前的備份。</p><Button onClick={() => update("tab", "compare")}>前往比對檢查</Button></section>}
       {filters.tab === "library" && <ComparisonLibrary key={accountId} selection={sheetSession} setSelection={setSheetSession} onFiles={setDatasheets} processing={datasheetProcessing} missing={missingAddresses} missingSource={session ? `${session.projectName} · ${session.result.mode === "single" ? `單板 ${session.result.meta.b.label}` : `${session.result.meta.a.label} → ${session.result.meta.b.label}`}` : ""} runtime={runtimeRef.current} yaml={libraryYaml} entries={libraryEntries} onEntries={setLibraryEntries} onSave={saveUserLibrary} canEdit={canEdit} signedBy={user?.displayName ?? ""} busy={busy} runJob={runJob} />}
+    </>}
     </>}
     {/* Keep the same account's draft mounted while permission changes refresh comparison records. */}
     {filters.tab === "diagram" && (accountId ? <Suspense fallback={<div className="comparison-loading" role="status"><span className="comparison-progress-indicator" aria-hidden="true" />正在載入圖表編輯器…</div>}><ComparisonDiagramEditor key={accountId} accountId={accountId} session={editorSession} canEdit={canEdit && !busy} pdfUrl={editorSession ? urls.schematic : undefined} initialSource={editorInitialSource} onSourceConsumed={consumeDiagramSource} capturePersistence={captureDiagramPersistence} /></Suspense> : <section className="comparison-section"><p>請先登入後使用圖表編輯器。</p></section>)}

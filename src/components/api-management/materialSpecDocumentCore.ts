@@ -27,7 +27,8 @@ export async function extractMaterialSpecArchive(bytes: Uint8Array, wasmBinary: 
   const entries = output.join("\n").split(/\r?\n\s*\r?\n/).flatMap(block => {
     const name = block.match(/^Path = (.*)$/m)?.[1].replace(/\r$/, "");
     const size = block.match(/^Size = (\d+)$/m)?.[1];
-    if (!name || size === undefined || /^Folder = \+/m.test(block)) return [];
+    // 7z lists Windows directories as "Attributes = D", ZIP may use "Folder = +".
+    if (!name || size === undefined || /^(?:Folder = \+|Attributes = D)/m.test(block)) return [];
     return [{ name, size: Number(size), encrypted: /^Encrypted = \+/m.test(block), link: /^(?:Symbolic Link|Hard Link) = \S/m.test(block) }];
   });
   validateMaterialSpecArchiveEntries(entries);

@@ -1,7 +1,7 @@
 import { ruleName } from "./ruleNames.ts";
 import type { FindingWording, ReviewReply, TrackRow } from "./types";
 
-export const comparisonTabs = ["compare", "review", "power", "i2c", "control", "library", "diagram"] as const;
+export const comparisonTabs = ["compare", "coupon", "review", "power", "i2c", "control", "library", "diagram"] as const;
 export type ComparisonTab = typeof comparisonTabs[number];
 export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", rule: "compareRule", page: "comparePage", disposition: "compareDisposition", key: "compareKey", group: "compareGroup" } as const;
 export type ReviewMode = "side" | "batch" | "list";

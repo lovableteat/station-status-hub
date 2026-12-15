@@ -1,0 +1,176 @@
+import { useMemo, useRef, useState } from "react";
+import { ArrowRight, Crosshair, RotateCcw, Search, TriangleAlert, X } from "lucide-react";
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { Button } from "@/components/ui/button";
+import { type Circuit, type Plan, type Target, assignment, planCells, targetLabel } from "./couponModel";
+import type { readCouponBook } from "./couponWorkbook";
+import CouponDrawing from "./CouponDrawing";
+import CouponGuide from "./CouponGuide";
+import CouponPreview from "./CouponPreview";
+
+type Props = {
+  book: Awaited<ReturnType<typeof readCouponBook>>;
+  plan: Plan;
+  pdf: PDFDocumentProxy;
+  canEdit: boolean;
+  reset: () => void;
+};
+const numberOf = (rows: Circuit[]) => rows.reduce((n, row) => n + row.signals.length, 0);
+const description = (row: Circuit) => [row.group, row.layer, row.length && row.length + " in"].filter(Boolean).join(" · ");
+const purpose = (row: Circuit) => row.kind === "loss" ? "插入損耗" : row.kind ? "阻抗測試" : "類型待確認";
+function TargetPicker({targets, label, value, change, disabled}: {
+  targets: Target[]; label: string; value: string; change: (cell: string) => void; disabled: boolean;
+}) {
+  return <select aria-label={label} value={value} onChange={e => change(e.target.value)} disabled={disabled} data-assigned={!!value}>
+    {value === "mixed" && <option value="mixed" disabled>已分別指定</option>}
+    <option value="">待指定 · 不填</option>
+    {targets.map(t => <option key={t.cell} value={t.cell} disabled={!!t.existing}>
+      {targetLabel(t)}{t.existing ? "（已有值）" : ""}
+    </option>)}
+  </select>;
+}
+
+export default function CouponReview({ book, plan, pdf, canEdit, reset }: Props) {
+  const { rows, targets, excluded } = plan;
+  const warnings = useMemo(() => rows.filter(r => r.issues.length > 0), [rows]);
+  const groups = useMemo(() => {
+    const map = new Map<string,Circuit[]>();
+    for (const r of rows) {
+      if (r.issues.length) continue;
+      if (!map.has(r.group)) map.set(r.group, []);
+      map.get(r.group)!.push(r);
+    }
+    return Array.from(map);
+  }, [rows]);
+  const [edits, setEdits] = useState<Record<string,string>>({});
+  const [row, setRow] = useState(warnings[0] ?? rows[0]);
+  const [jump, setJump] = useState(0);
+  const [drawing, setDrawing] = useState(false);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("");
+  const viewer = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const total = numberOf(rows);
+  const targetFor = (r: Circuit) => assignment(r, edits);
+  const current = targets.find(t => t.cell === targetFor(row));
+  const result = useMemo(() => {
+    try { return {cells: planCells(plan, edits), error: ""}; }
+    catch (e) { return {cells: new Map<string,string[]>(), error: e instanceof Error ? e.message : "請檢查指定欄位。"}; }
+  }, [plan, edits]);
+  const assigned = numberOf(rows.filter(targetFor));
+  const outstanding = numberOf(warnings.filter(r => !targetFor(r)));
+  const needsTarget = total - assigned - outstanding;
+  const shown = rows.filter(r => {
+    if (filter === "issues" ? !r.issues.length : filter === "todo" ? targetFor(r) || r.issues.length : filter && r.group !== filter) return false;
+    return [description(r), ...r.refs, ...r.signals.map(s => s.name), targetFor(r)].join(" ").toUpperCase().includes(query.trim().toUpperCase());
+  });
+  function select(r: Circuit) {
+    setRow(r);
+    setDrawing(true);
+    setJump(n => n+1);
+    requestAnimationFrame(() => viewer.current?.scrollIntoView({block:"nearest"}));
+  }
+  function edit(items: Circuit[], cell: string) {
+    setEdits(prev => ({...prev, ...Object.fromEntries(items.map(r => [r.id,cell]))}));
+  }
+  function narrow(value: string, text: string) {
+    setFilter(value); setQuery(text);
+    list.current?.scrollTo(0,0);
+  }
+  const filterName = filter === "todo" ? "待指定" : filter === "issues" ? "異常" : filter;
+  return <section className="coupon" aria-label="Coupon 配對結果">
+    <header className="cp-overview">
+      <div className="cp-heading"><h2>Netlist 配對</h2><p title={book.source.name}>{book.source.name}</p></div>
+      <div role="status" className="cp-summary">
+        <strong>已指定 {assigned} / {total} 條</strong>
+        <span className="cp-warn">待指定 {needsTarget}</span><span className={outstanding ? "cp-danger" : ""}>待覆核 {outstanding}</span>
+        <span title={excluded.join("、")}>排除 {excluded.length}</span>
+      </div>
+      <Button variant="outline" onClick={reset}><RotateCcw />重新選檔</Button>
+      <CouponPreview book={book} cells={result.cells} assigned={assigned} total={total} canEdit={canEdit && !result.error} />
+    </header>
+    {result.error && <p role="alert" className="cp-danger">{result.error}</p>}
+    <div className="cp-layout">
+      <div className="cp-left">
+        <section className="cp-panel">
+          <div className="cp-bar"><h3>整組指定</h3>
+            <button disabled={!Object.keys(edits).length || !canEdit} onClick={() => setEdits({})}><RotateCcw />還原建議</button>
+          </div>
+          {groups.map(([label, group]) => {
+            const example = group[0];
+            const choices = new Set(group.map(targetFor));
+            const dest = choices.size === 1 ? targetFor(example) : "mixed";
+            const target = targets.find(t => t.cell === dest);
+            const mismatch = target && (target.kind !== example.kind || target.impedance !== example.impedance);
+            const candidates = targets.filter(t => t.kind === example.kind && t.impedance === example.impedance);
+            const reason = !example.kind || !example.impedance ? "請確認用途與阻抗" :
+              !candidates.length ? "缺少同阻抗的" + purpose(example) + "列" :
+              candidates.length > 1 ? "有多個符合的欄位" : candidates[0].existing ? "原格已有內容" : purpose(example);
+            return <div key={label} className="cp-group">
+              <div><strong>{label}</strong> <span>{numberOf(group)} 條</span>
+                <p className={!dest || mismatch ? "cp-warn" : ""}>{mismatch ? "已手動跨類或跨阻抗指定" : !dest ? reason : purpose(example)}</p>
+              </div>
+              <ArrowRight />
+              <TargetPicker label={label + " 整組指定"} targets={targets} disabled={!canEdit} value={dest} change={cell => { edit(group,cell); setDrawing(false); }} />
+            </div>;
+          })}
+          {!groups.length && <p>所有訊號都需逐筆核對。</p>}
+          {warnings.length > 0 && <div className="cp-alerts">
+            <strong><TriangleAlert />異常 {warnings.length} 組，整組指定時略過</strong>
+            <div>{warnings.map(r => <button key={r.id} aria-pressed={row === r} onClick={() => select(r)}>
+              <span>{r.refs.join(" / ") || r.signals[0].name} · {r.issues[0]}</span>
+              <b>{targetFor(r) || (r.spot ? "第 " + r.spot.page + " 頁" : "核對")} <Crosshair /></b>
+            </button>)}</div>
+          </div>}
+        </section>
+        <div className="cp-panel cp-browser">
+          <div className="cp-search"><label><Search /><input type="search" placeholder="搜尋線名、位號、格號" aria-label="搜尋線名、位號、格號" value={query} onChange={e => narrow(filter,e.target.value)} /></label>
+            <select value={filter} aria-label="篩選訊號" onChange={e => narrow(e.target.value, query)}>
+              <option value="">全部 {rows.length} 組</option>
+              <option value="todo">待指定</option><option value="issues">異常</option>
+              {Array.from(new Set(rows.map(r => r.group))).map(group => <option key={group}>{group}</option>)}
+            </select>
+          </div>
+          {(query || filter) && <div className="cp-chips">
+            {query && <button onClick={() => narrow(filter,"")}>{query}<X /></button>}
+            {filter && <button onClick={() => narrow("",query)}>{filterName}<X /></button>}
+            <button onClick={() => narrow("","")}>全部清除</button>
+          </div>}
+          <div className="cp-rows" ref={list}>
+            {shown.map(r => <button key={r.id} onClick={() => select(r)} aria-pressed={row === r} title={r.signals.map(s => s.name).join("\n")}>
+              <span>{description(r)}<small>{r.refs.join(" / ") || r.signals[0].name} {r.spot && " · 第 " + r.spot.page + " 頁"}</small></span>
+              <strong className={targetFor(r) ? "cp-done" : r.issues.length ? "cp-danger" : "cp-warn"}>{targetFor(r) || (r.issues.length ? "異常" : "待指定")}</strong>
+            </button>)}
+            {!shown.length && <p>沒有符合的訊號</p>}
+          </div>
+        </div>
+      </div>
+      <div ref={viewer} className="cp-panel cp-inspector">
+        <div className="cp-mode" role="group" aria-label="核對方式">
+          <button aria-pressed={!drawing} onClick={() => setDrawing(false)}>Excel 怎麼填</button>
+          <button aria-pressed={drawing} onClick={() => setDrawing(true)}>PDF 線路對照</button>
+        </div>
+        {!drawing ? <CouponGuide plan={plan} edits={edits} cells={result.cells} /> : <>
+        <div className="cp-detail">
+          <h3>{row.issues.length > 0 && "線名 · "}{description(row)}</h3>
+          <strong>{row.refs.join(" / ")}{row.ground && " · " + row.ground}</strong>
+        </div>
+        <CouponDrawing key={jump} row={row} pdf={pdf} />
+        <div className="cp-names">
+          {row.issues.length > 0 && <p className="cp-danger"><TriangleAlert />{row.issues.join("。")}</p>}
+          {row.signals.map((s,i) => <div key={i}><code>{s.name}</code>
+            <small>{s.pins.map(p => p.ref+"."+p.pin).sort().join(" ↔ ")}</small>
+          </div>)}
+        </div>
+        <div className="cp-choice">
+          <div><strong>{row.signals.length === 2 ? "指定這一對" : "指定這組訊號"}</strong>
+            <p>{current ? current.code : row.issues.length ? "確認後手動指定，保留原線名" : "尚未指定，不會寫入"}</p></div>
+          <TargetPicker label="指定所選訊號" targets={targets} value={targetFor(row)} disabled={!canEdit} change={cell => edit([row],cell)} />
+        </div>
+        {current && (current.impedance !== row.impedance || current.kind !== row.kind) && <p className="cp-warn">已手動指定到不同測試類型或阻抗。</p>}
+        </>}
+      </div>
+    </div>
+    <p className="cp-foot">建議規則採用 Delta-L → 插入損耗、TDR → 阻抗測試，只配對相同阻抗的空格。{excluded.length > 0 && "已排除 " + excluded.join("、") + "。"}</p>
+  </section>;
+}
