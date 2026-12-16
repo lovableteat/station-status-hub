@@ -5,6 +5,19 @@ let runtime;
 let sequence = 0;
 let queue = Promise.resolve();
 
+// A page opened before this engine was published keeps running and loads this same file name, with its own revision in the
+// address. It refuses to store fields it does not know, so it gets the result in the form it was built for (2026-12-16).
+const pageRevision = new URL(self.location.href).searchParams.get('revision');
+const olderPage = pageRevision !== null && pageRevision < '2026-12-15';
+function forOlderPage({ engine051, heldRows, bomLookup, ...result }) {
+  const { input_gate, ...meta } = result.meta;
+  return {
+    ...result, meta,
+    rows: result.rows.map(({ refdesAll, fingerprint, dgReason, toolSeverity, verdict, verdict_reasons, ...row }) => row),
+    artifacts: result.artifacts.filter(item => !['viewer', 'schematic_clean_a', 'schematic_clean_b', 'bom_compare'].includes(item.key)),
+  };
+}
+
 function progress(id, message) {
   self.postMessage({ id, type: 'progress', message });
 }
@@ -185,7 +198,8 @@ async function execute({ id, type, payload }) {
     const prepared = writeInputs(pyodide, root, type, validated);
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
     pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
-    const result = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
+    const full = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
+    const result = olderPage && (type === 'run' || type === 'single') ? forOlderPage(full) : full;
     const transfers = [];
     const artifact = ({ path, ...rest }) => {
       const bytes = pyodide.FS.readFile(path).slice().buffer;

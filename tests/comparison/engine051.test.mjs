@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -134,4 +135,23 @@ test("server progress frames may split across UTF-8 bytes", async t => {
     (text, event) => { if (event) messages.push([text, event]); });
   assert.deepEqual(messages, [["報告", detail]]);
   assert.deepEqual(data, { artifacts: [] });
+});
+
+test("a page opened before 0.5.1 gets a result without the fields it would refuse to store", () => {
+  const source = readFileSync(new URL("../../public/comparison/autocheck.worker.js", import.meta.url), "utf8");
+  const result = { meta: { tool_version: "0.5.1", input_gate: { apply_verdict: true } }, findings: [{ id: "f" }], engine051: {}, heldRows: [], bomLookup: {},
+    rows: [{ key: "a", title: "t", refdesAll: [], fingerprint: "v1:0", dgReason: "", toolSeverity: "WARN", verdict: "", verdict_reasons: [] }],
+    artifacts: ["xlsx", "schematic", "viewer", "schematic_clean_a", "schematic_clean_b", "bom_compare"].map(key => ({ key })) };
+  const worker = query => {
+    const context = vm.createContext({ self: { location: { href: "https://site.test/comparison/autocheck.worker.js" + query } }, URL, result });
+    vm.runInContext(source, context);
+    return { older: vm.runInContext("olderPage", context), out: JSON.parse(vm.runInContext("JSON.stringify(forOlderPage(result))", context)) };
+  };
+  const { older, out } = worker("?revision=2026-12-03&inputs=3");
+  assert.equal(older, true);
+  assert.deepEqual(out, { meta: { tool_version: "0.5.1" }, findings: [{ id: "f" }], rows: [{ key: "a", title: "t" }], artifacts: [{ key: "xlsx" }, { key: "schematic" }] });
+  const runtime = readFileSync(new URL("../../src/components/comparison/runtime.ts", import.meta.url), "utf8");
+  const current = /autocheck\.worker\.js(\?revision=[^`"&]+)/.exec(runtime)[1];
+  assert.equal(worker(current).older, false, "this page receives the full result");
+  assert.equal(worker("").older, false);
 });

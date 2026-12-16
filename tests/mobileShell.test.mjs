@@ -83,11 +83,13 @@ test("the dock only lists destinations that can actually render", async () => {
 });
 
 test("AutoCheck on phones uses the tools sheet and result cards with the same empty text and filters", async () => {
-  const [workspace, results, css] = await Promise.all([read("src/components/comparison/ComparisonWorkspace.tsx"), read("src/components/comparison/ComparisonResults.tsx"), read("src/components/comparison/comparison.css")]);
-  assert.doesNotMatch(workspace, /<Popover>/, "header tools are a bottom sheet, not a popover");
-  assert.match(workspace, /data-testid="comparison-mobile-tools-trigger"/);
-  assert.match(workspace, /<MobileToolsSheet testId="comparison-mobile-tools"/);
-  assert.match(workspace, /<ComparisonGuide processing=\{datasheetProcessing\} \/><ComparisonFeedback/, "the mobile guide receives the current processing location and keeps the feedback and backup controls");
+  const [workspace, shell, results, css] = await Promise.all([read("src/components/comparison/ComparisonWorkspace.tsx"), read("src/components/comparison/ComparisonShell.tsx"), read("src/components/comparison/ComparisonResults.tsx"), read("src/components/comparison/comparisonResults.css")]);
+  // Since 0.5.1 the work bar, its tools and the phone page menu live in ComparisonShell.
+  assert.doesNotMatch(workspace + shell, /<Popover>/, "header tools are a dialog sheet, not a popover");
+  assert.match(shell, /data-testid="comparison-mobile-tools-trigger"/);
+  assert.match(shell, /data-testid="comparison-mobile-tools"/);
+  assert.match(workspace, /feedback=\{<ComparisonFeedback /, "feedback stays on the work bar at every width");
+  assert.match(workspace, /tools=\{<><ComparisonEngineVersion \/><ComparisonGuide processing=\{datasheetProcessing\} \/>/, "the guide in the tools receives the current processing location");
   assert.match(results, /const showCards = compact && mobileView === "cards";/);
   assert.match(results, /data-testid="comparison-result-cards"/);
   assert.match(results, /aria-label="結果呈現方式"/);

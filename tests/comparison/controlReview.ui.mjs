@@ -1365,7 +1365,7 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
           };
         }, { mode, host });
         const page = await context.newPage();
-        page.setDefaultTimeout(15000);
+        page.setDefaultTimeout(60000); // each library step starts its own Python process
         page.on("pageerror", e => errors.push(e.message));
         page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
         await page.goto(origin + "/?workspace=comparison");

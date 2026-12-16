@@ -52,7 +52,7 @@ function component(path, exported, replacements) {
       return new Proxy({}, { get: (_, key) => String(key) });
     },
   };
-  vm.runInNewContext(source, context, { filename: path });
+  vm.runInNewContext(source, Object.assign(context, { setTimeout, clearTimeout }), { filename: path });
   return { ...hook, render(props) { hook.reset(); return exports[exported](props); } };
 }
 
