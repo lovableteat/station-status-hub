@@ -132,3 +132,26 @@ export function omitsUnavailableDrawing(result: ComparisonResult, key: string) {
   }
   return false;
 }
+
+export type RunProgress = string | {
+  message: string; step: number; percent: number;
+  sides?: { label: string; page: number; pages: number; phase: string }[];
+};
+
+type SummaryResult = ComparisonResult & {
+  engine051?: { inputNotes?: { lines?: string[]; alerts?: string[]; skuAlert?: string | boolean } };
+};
+
+export function inputSummary(result: SummaryResult) {
+  const notes = result.engine051?.inputNotes;
+  const lines = [...(notes?.lines ?? [])];
+  const alerts = [...(notes?.alerts ?? []), ...result.warnings];
+  if (notes?.skuAlert) alerts.push(typeof notes.skuAlert === "string" ? notes.skuAlert : "請核對 SKU 組態與上件狀態。");
+  for (const [level, message] of result.inputIssues) (level === "INFO" ? lines : alerts).push(message);
+  for (const side of result.mode === "single" ? ["b"] as const : ["a", "b"] as const) {
+    const { label, sources } = result.meta[side];
+    const files = (sources ?? []).map(source => String(source.path || source.file || source.name || "").replaceAll("\\", "/").split("/").pop()).filter(Boolean);
+    lines.push((result.mode === "single" ? "單板" : side.toUpperCase()) + " · " + label + "　" + (files.join("、") || "沒有記錄輸入檔名"));
+  }
+  return { lines: [...new Set(lines)], alerts: [...new Set(alerts)] };
+}

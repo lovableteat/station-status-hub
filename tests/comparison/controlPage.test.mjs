@@ -17,6 +17,12 @@ const byText = (root, label) => root.root.find(node => node.type === "stub" && n
 const description = root => JSON.stringify(root.toJSON());
 const text = node => typeof node === "string" ? node : node.children.map(text).join("");
 
+function selectDesktopRow(root, net) {
+  const row = root.root.find(node => node.type === "stub" && node.props["data-signal-current"] !== undefined
+    && node.findAll(button => button.type === "button" && text(button) === net).length === 1);
+  row.props.onClick();
+}
+
 const annotationCases = [
   { net: "SYN_EN_N", sidecar: { pdf_page: 2, boxed: true, found: ["J1"] }, expected: /相關零件.*J1/ },
   { net: "SYN_EN", sidecar: { pdf_page: 2, boxed: true, found: ["SYN_EN"] }, expected: /net 名已框/ },
@@ -47,6 +53,7 @@ for (const compact of [false, true]) {
       })); });
       const review = net => root.root.find(n => n.type === "stub" && n.props["aria-label"] === "審查 " + net);
       for (const { net, sidecar, expected } of annotationCases) {
+        if (!compact) await act(async () => selectDesktopRow(root, net));
         const actions = review(net).parent.parent;
         const links = actions.findAll(n => n.type === "a" && n.props["aria-label"] === "看圖 " + net);
         assert.equal(links.length, sidecar.pdf_page ? 1 : 0, net);
@@ -121,13 +128,25 @@ for (const compact of [false, true]) {
       await act(async () => { root = create(React.createElement(ComparisonControlSignals, {
         session: reviewSession(), pdfUrl: "blob:synthetic", canEdit: true, onReview: key => { reviewed = key; },
       })); });
-      const links = root.root.findAll(node => node.type === "a" && node.props.href?.includes("#page="));
+      const readLinks = () => root.root.findAll(node => node.type === "a" && node.props.href?.includes("#page=")).map(link => ({ props: link.props }));
+      const reviewButtons = () => root.root.findAll(node => node.type === "stub" && node.props["aria-label"]?.startsWith("審查 "));
+      const links = readLinks();
+      const labels = reviewButtons().map(button => button.props["aria-label"]);
+      if (!compact) {
+        const pick = async net => act(async () => selectDesktopRow(root, net));
+        await pick("CARD_RST_N");
+        links.push(...readLinks()); labels.push(...reviewButtons().map(button => button.props["aria-label"]));
+        await pick("FAN_EN");
+        assert.equal(readLinks().length, 0);
+        assert.equal(reviewButtons().length, 0);
+        await pick("CARD_RST");
+      }
       assert.deepEqual(links.map(link => link.props.href), ["blob:synthetic#page=2", "blob:synthetic#page=3"]);
       assert.match(links[0].props.title, /net 名已框/);
       assert.match(links[1].props.title, /只定位到這一頁，圖上沒有框/);
       assert.doesNotMatch(description(root), /只列在表裡：已由其他規則報告/);
       const review = root.root.findAll(node => node.type === "stub" && node.props["aria-label"]?.startsWith("審查 "));
-      assert.deepEqual(review.map(button => button.props["aria-label"]), ["審查 CARD_RST", "審查 CARD_RST_N"]);
+      assert.deepEqual(labels, ["審查 CARD_RST", "審查 CARD_RST_N"]);
       await act(async () => review[0].props.onClick());
       assert.equal(reviewed, shortKey);
       const rows = reviewSession().result.rows;
