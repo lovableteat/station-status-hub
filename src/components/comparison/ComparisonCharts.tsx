@@ -94,6 +94,7 @@ function DiagramPanel({ kind, views, sourceTools, switcher, hidden, artifact, dr
   return <section hidden={hidden} className="comparison-section comparison-diagram" aria-label={heading}>
     <details className="ac-legend">
       <summary>圖例與讀圖說明<ChevronDown /></summary>
+    <div className="ac-legend-body">
     <div className="comparison-section-heading"><div>
       <h2>{heading}</h2>
       {views.title && <p className="comparison-diagram-subtitle">{views.title}</p>}
@@ -106,7 +107,7 @@ function DiagramPanel({ kind, views, sourceTools, switcher, hidden, artifact, dr
       {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{views.samples[i] && <i aria-hidden="true" className={`comparison-legend-sample ${views.samples[i]}`} />}{line}</li>)}</ul>}
     </div>}
     {notes.map(note => <p key={note} className="comparison-notice">{note}</p>)}
-    </details>
+    </div></details>
     <div className="ac-chart-row">{sourceTools}{switcher}
     {artifact && <div className="comparison-diagram-tools" role="group" aria-label={`${heading} 圖表工具`}>
       {rendered && <>

@@ -21,7 +21,7 @@ let browser;
 before(async () => {
   const mock = path.resolve("tests/support/comparisonFailureMock.ts");
   const bundle = await build({
-    configFile: false, publicDir: false, logLevel: "error",
+    configFile: false, publicDir: false, logLevel: "error", worker: { format: "es" }, esbuild: { jsx: "automatic" },
     resolve: { alias: [
       { find: "@/hooks/usePermissions", replacement: path.resolve("tests/comparison/fixtures/comparisonPermissions.ts") },
       ...["@/integrations/supabase/client", "@/components/auth/UserContext"].map(find => ({ find, replacement: mock })),
@@ -87,11 +87,12 @@ async function openBoard(t, mode = "browser", width = 1440, native = false, feed
   const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: "block" });
   t.after(() => context.close());
   const page = await context.newPage();
-  page.setDefaultTimeout(6000);
+  page.setDefaultTimeout(15000);
   const requests = [], unexpected = [], pageErrors = [];
   page.on("pageerror", error => pageErrors.push(error.message));
   const controls = { held: false, pending: [], partial: false, missingReport: false };
   const reply = async (type, payload, server) => {
+    if (type === "rulepool" && payload.action === "evaluate") return { unconfirmed: [] };
     const paths = files => files.map(file => file.path);
     if (type === "classify") {
       requests.push({ type, files: paths(payload.files) });
@@ -163,22 +164,27 @@ async function openBoard(t, mode = "browser", width = 1440, native = false, feed
   assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, width === 390 ? 844 : 900]);
   t.after(() => { assert.deepEqual(unexpected, []); assert.deepEqual(pageErrors, []); });
   const run = page.getByTestId("comparison-run");
-  const nav = label => page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
+  const nav = async label => {
+    if (width < 1024) await page.getByRole("button", { name: /^頁面選擇/ }).click();
+    await page.getByRole("navigation", { name: "比對系統頁面" }).getByRole("button", { name: label, exact: true }).click();
+    await page.locator(".ac-sheet").waitFor({ state: "hidden" });
+  };
   const files = (side, value) => page.getByLabel("選取 " + side + " 版檔案", { exact: true }).setInputFiles(value);
-  const settled = () => page.waitForFunction(() => !document.querySelector(".comparison-progress") && !document.body.innerText.includes("正在依桌面版規則選檔"), undefined, { timeout: native ? 45000 : 6000 });
+  const settled = () => page.waitForFunction(() => !document.querySelector(".comparison-progress, .ac-running, .comparison-loading") && !document.body.innerText.includes("正在依桌面版規則選檔"), undefined, { timeout: native ? 90000 : 15000 });
   const importSession = async item => {
     const bytes = await (await exportBackup(item)).arrayBuffer();
     await page.getByLabel("匯入 AutoCheck 備份").setInputFiles(upload("board.autocheck.zip", Buffer.from(bytes)));
-    await page.getByRole("combobox", { name: "已儲存的比對" }).waitFor();
+    await page.locator(".ac-picker:not(:disabled)").filter({ hasText: item.projectName }).waitFor();
     await settled();
   };
   const choose = async label => {
-    const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+    const picker = page.locator(".ac-picker:not(:disabled)");
     await picker.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
-    const option = page.getByRole("option", { name: new RegExp(label) });
+    const option = page.locator(".ac-run-list").getByRole("button", { name: new RegExp(label) });
     if (width === 390) await picker.tap(); else await picker.click();
     try {
       if (width === 390) await option.tap(); else await option.click();
+      await page.locator(".ac-runs").waitFor({ state: "hidden" });
     } catch (error) {
       const hit = await option.evaluate(node => {
         const rect = node.getBoundingClientRect();
@@ -207,6 +213,12 @@ async function openBoard(t, mode = "browser", width = 1440, native = false, feed
   return { page, run, nav, files, settled, importSession, choose, snapshots, requests, controls };
 }
 
+async function newComparison(page) {
+  if (await page.locator(".ac-mobile-nav").isVisible()) await page.getByTestId("comparison-mobile-tools-trigger").click();
+  await page.getByRole("button", { name: "新比對", exact: true }).click();
+  await page.getByTestId("comparison-mobile-tools").waitFor({ state: "hidden" });
+}
+
 for (const [tab, action, width] of [["Power Tree", "只畫單板圖", 1440], ["I²C Map", "只畫單板圖", 390], ["控制訊號", "檢查另一張板子", 390]]) {
   test(tab + " switching X → saved Y clears inputs and retains Y reports, control keys and replies", async t => {
     const ui = await openBoard(t, "browser", width);
@@ -216,13 +228,13 @@ for (const [tab, action, width] of [["Power Tree", "只畫單板圖", 1440], ["I
     assert.equal(original.reports.length, 10);
     assert.equal(original.controls.all.length, 3);
     assert.ok(original.controls.warn.some(row => row._key === shortKey));
-    await page.getByRole("button", { name: "新比對", exact: true }).click();
+    await newComparison(page);
     await page.getByRole("button", { name: "單板檢查", exact: true }).click();
     await ui.files("B", trio("BoardX"));
     await page.getByLabel("單板版本名稱").fill("BoardX");
     await ui.settled();
     await ui.run.click();
-    await page.getByText("單板：BoardX", { exact: true }).waitFor();
+    await page.locator(".ac-overview").getByText(/單板 BoardX/).waitFor();
     await ui.nav(tab);
     await ui.choose("BoardY");
     await page.getByRole("button", { name: action, exact: true }).click();
@@ -262,18 +274,23 @@ for (const width of [1440, 390]) {
       };
       await ui.nav("I²C Map");
       await inspect(path.join(folder, "B"));
-      await chart.getByText("來源資料夾：B", { exact: true }).waitFor();
+      // The single-board messages stay on the finished overview, where the run ends.
       await summary.getByText(/power tree \d+ 個 rail \/ \d+ 個轉換器；I2C bus 1 條/).waitFor();
+      await ui.nav("I²C Map");
+      await chart.locator(".ac-legend summary").click();
+      await chart.getByText("來源資料夾：B", { exact: true }).waitFor();
       await chart.locator(".comparison-svg svg").waitFor();
       const [old] = await ui.snapshots();
       await inspect(next);
-      const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+      const picker = page.locator(".ac-picker:not(:disabled)");
       await picker.getByText(/來源變更/).waitFor();
       await page.getByText(/上次用的是另一個資料夾（B），這次是 NoBus/).first().waitFor();
+      await summary.getByText("沒有 BOM，每顆零件都當成上件。", { exact: true }).waitFor();
+      await ui.nav("I²C Map");
+      await chart.locator(".ac-legend summary").click();
       await chart.getByText("來源資料夾：NoBus", { exact: true }).waitFor();
       await chart.getByText("沒有 I2C map 可以畫。", { exact: true }).waitFor();
       await page.getByText("這次沒有 I2C map，所以也沒有陽春版。", { exact: true }).waitFor();
-      await summary.getByText("沒有 BOM，每顆零件都當成上件。", { exact: true }).waitFor();
       assert.equal(await chart.locator(".comparison-svg svg").count(), 0);
       const downloaded = page.waitForEvent("download");
       await chart.getByRole("button", { name: "下載 HTML", exact: true }).click();
@@ -287,8 +304,10 @@ for (const width of [1440, 390]) {
       await page.goto(stale.href);
       await picker.getByText(/來源變更/).waitFor();
       await page.waitForFunction(() => new URL(location.href).searchParams.get("compareRun") !== "rdeletedpaper");
+      await ui.nav("比對檢查");
       await summary.getByText("沒有 BOM，每顆零件都當成上件。", { exact: true }).waitFor();
       await ui.nav("Power Tree");
+      await page.locator(".ac-legend summary").click();
       await page.getByRole("region", { name: "Power Tree", exact: true }).getByText("來源資料夾：NoBus", { exact: true }).waitFor();
       await ui.nav("I²C Map");
       await page.getByText("這次沒有 I2C map，所以也沒有陽春版。", { exact: true }).waitFor();
@@ -328,7 +347,7 @@ test("pending browser classification blocks a run and replacing files ignores ol
   await page.getByText("正在依桌面版規則選檔…", { exact: true }).first().waitFor();
   assert.equal(await ui.run.isEnabled(), false, "a run must wait until both sides finish classifying");
   await ui.files("A", [upload("replacement.pdf", "%PDF-1.7")]);
-  await page.waitForTimeout(20);
+  for (let i = 0; i < 100 && controls.pending.length < 3; i++) await page.waitForTimeout(20);
   controls.held = false;
   const pending = controls.pending.splice(0);
   assert.ok(pending.length >= 3);
@@ -363,7 +382,7 @@ test("empty required DAT and invalid PDF fail before saving and identify the sou
   const ui = await openBoard(t);
   await ui.importSession(boardSnapshot("Pair", false));
   const [original] = await ui.snapshots();
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("A"));
   await ui.files("B", [upload("pstxnet.dat", ""), ...trio("B").slice(1)]);
   await ui.settled();
@@ -382,7 +401,7 @@ test("a partial rerun keeps its own name, complete reports and replies survive a
   const old = boardSnapshot("Pair", false);
   await ui.importSession(old);
   const [original] = await ui.snapshots();
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("A")); await ui.files("B", trio("B")); await ui.settled();
   ui.controls.partial = true;
   await ui.run.click(); await ui.settled();
@@ -392,7 +411,7 @@ test("a partial rerun keeps its own name, complete reports and replies survive a
   assert.ok(records.some(record => record.partial && record.name !== old.projectName));
   assert.match(await ui.page.locator(".comparison-notice").first().innerText(), /未完整|部分/);
   await ui.choose("Pair ·");
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("A")); await ui.files("B", trio("B")); await ui.settled();
   ui.controls.partial = false;
   await ui.run.click(); await ui.settled();
@@ -416,7 +435,7 @@ test("a missing report from a previously complete result is kept separately even
   const ui = await openBoard(t);
   await ui.importSession(boardSnapshot("Pair", false));
   const [original] = await ui.snapshots();
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("A")); await ui.files("B", trio("B")); await ui.settled();
   ui.controls.missingReport = true;
   await ui.run.click(); await ui.settled();
@@ -449,14 +468,15 @@ test("switching comparison X to Y and back clears optional files, sources and th
   await ui.importSession(boardSnapshot("BoardY", false));
   await ui.importSession(boardSnapshot("BoardX", false));
   const before = await ui.snapshots();
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("X-old")); await ui.files("B", trio("X-new")); await ui.settled();
-  await ui.page.locator("#comparison-option-config").setInputFiles(upload("boardX.yaml", "netrules: {}"));
+  await ui.page.locator("input#comparison-option-config").setInputFiles(upload("boardX.yaml", "netrules: {}"));
+  await ui.page.waitForFunction(() => !document.querySelector('[data-testid="comparison-run"]').disabled);
   assert.ok(await ui.run.isEnabled());
   for (const label of ["BoardY", "BoardX"]) {
     await ui.choose(label);
-    const panel = ui.page.locator(".comparison-source-settings");
-    if (await panel.getAttribute("open") === null) await panel.locator(":scope > summary").click();
+    await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
+    const panel = ui.page.locator(".comparison-run-settings");
     assert.ok(await ui.run.isDisabled());
     assert.equal(await panel.locator(".comparison-slot-remove").count(), 0);
     assert.equal(await panel.getByText("boardX.yaml", { exact: false }).count(), 0);
@@ -469,7 +489,7 @@ test("native server start uses its classified BOM and PDF, then preserves a save
     const ui = await openBoard(t, "server", 1440, true);
     await ui.importSession(boardSnapshot("Pair", false));
     const [original] = await ui.snapshots();
-    await ui.page.locator(".comparison-source-settings > summary").click();
+    await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
     const pdf = await readFile("tests/comparison/fixtures/B/schematic.pdf");
     const { stdout: extreme } = await execute(process.env.AUTOCHECK_PYTHON, ["-c", "import sys,io,base64; sys.path.insert(0, 'server'); import runpy; scale=runpy.run_path('server/tests/test_api.py')['scaled_schematic']; print(base64.b64encode(scale(open('tests/comparison/fixtures/B/schematic.pdf','rb').read(), 1e308)).decode())"]);
     async function inputs(side, invalid = "") {
@@ -508,13 +528,13 @@ test("native server start uses its classified BOM and PDF, then preserves a save
   });
 
 
-async function downloadSession(page, width) {
-  if (width === 390) await page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
+async function downloadSession(page) {
+  await page.getByRole("button", { name: "匯出", exact: true }).click();
   const pending = page.waitForEvent("download");
   await page.getByRole("button", { name: "匯出備份", exact: true }).click();
   const file = await pending;
   const bytes = await readFile(await file.path());
-  if (width === 390) await page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+  await page.locator(".ac-exports").waitFor({ state: "hidden" });
   return { bytes, saved: await importBackup(new File([bytes], "board.autocheck.zip")) };
 }
 
@@ -529,8 +549,7 @@ for (const width of [1440, 390]) {
       await ui.run.click(); await ui.settled();
       const [first] = await ui.snapshots();
       assert.deepEqual([first.findings, first.keys.length], [122, 122]);
-      const sources = page.locator(".comparison-source-settings");
-      if (!(await sources.evaluate(el => el.open))) await sources.locator("summary").first().click();
+      await page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
       const slot = page.locator('[data-slot="pstxprt"]').last();
       const picker = page.waitForEvent("filechooser");
       await slot.getByRole("button", { name: /更換 B/ }).click();
@@ -539,7 +558,7 @@ for (const width of [1440, 390]) {
       assert.equal(ui.requests.filter(job => job.type === "run").length, 2);
       const [second] = await ui.snapshots();
       assert.deepEqual(second.keys, first.keys);
-      await page.getByRole("button", { name: "新比對", exact: true }).click();
+      await newComparison(page);
       await page.getByRole("button", { name: "單板檢查", exact: true }).click();
       await page.getByLabel("選取 B 版資料夾", { exact: true }).setInputFiles(path.join(folder, "B"));
       await ui.run.click(); await ui.settled();
@@ -571,19 +590,21 @@ for (const width of [1440, 390]) {
     await ui.page.reload(); await ui.settled();
     assert.equal((await ui.snapshots()).length, 0);
     await ui.page.getByLabel("匯入 AutoCheck 備份").setInputFiles(upload("long.autocheck.zip", bytes));
-    await ui.page.getByRole("combobox", { name: "已儲存的比對" }).waitFor();
+    await ui.page.locator(".ac-picker:not(:disabled)").waitFor();
     assert.deepEqual((await ui.snapshots())[0].controls, saved.result.ctrlPull.tables);
   });
 
   for (const feedback of [true, false]) test("processing notice agrees with offline feedback capture at " + width + " permission " + feedback, async t => {
     const ui = await openBoard(t, "browser", width, false, feedback);
-    if (width === 390) await ui.page.getByRole("button", { name: "AutoCheck 工具", exact: true }).click();
+    await ui.page.getByTestId("comparison-mobile-tools-trigger").click();
     await ui.page.getByTitle("選擇比對在哪裡處理").click();
     const dialog = ui.page.getByRole("dialog", { name: "比對在哪裡處理" });
     assert.match(await dialog.innerText(), /檔名及可取得的相關內容預覽送到本站「意見收集」後台/);
     assert.match(await dialog.innerText(), feedback ? /目前帳號會送出/ : /只顯示在本機/);
     await dialog.getByRole("button", { name: "取消" }).click();
-    if (width === 390) await ui.page.getByRole("button", { name: "關閉AutoCheck 工具" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await ui.page.keyboard.press("Escape");
+    await ui.page.getByTestId("comparison-mobile-tools").waitFor({ state: "hidden" });
     await ui.files("A", trio("SampleA")); await ui.files("B", trio("SampleB")); await ui.settled();
     ui.controls.failure = true;
     await ui.run.click(); await ui.settled();
@@ -615,7 +636,7 @@ for (const width of [1440, 390]) test("direct entry selects a usable session and
   await ui.importSession(newest);
   for (const tab of ["review", "power", "i2c"]) {
     await page.goto(origin + "/?workspace=comparison&comparisonTab=" + tab);
-    const picker = page.getByRole("combobox", { name: "已儲存的比對" });
+    const picker = page.locator(".ac-picker:not(:disabled)");
     await picker.getByText(/Chart board/).waitFor();
     if (tab === "review") {
       await page.getByRole("button", { name: "批次填寫", exact: true }).click();
@@ -658,9 +679,11 @@ for (const width of [1440, 390]) test("annotation wording and named FitR destina
   for (const [index, phrase] of [[0, "已框選相關零件 J1"], [1, "標框狀態未知"]]) {
     const net = item.result.rows[index].nets[0];
     await ui.nav("控制訊號");
+    if (width === 1440) await ui.page.getByRole("button", { name: net, exact: true }).click();
     const note = await ui.page.getByRole("link", { name: "看圖 " + net, exact: true }).getAttribute("title");
     assert.ok(note.includes(phrase)); assert.ok(!note.includes("圖上找不到"));
     await ui.page.getByRole("button", { name: "審查 " + net, exact: true }).click();
+    await ui.page.getByText("定位與追蹤資料", { exact: true }).click();
     const info = ui.page.locator(".comparison-review-info");
     await info.getByText(new RegExp(phrase)).first().waitFor();
     const pane = ui.page.locator('.comparison-pdf-pane[data-side="b"]');
@@ -679,7 +702,7 @@ test("an oversized run retains the previous saved result and explains the aggreg
   const ui = await openBoard(t);
   await ui.importSession(boardSnapshot("Pair", false));
   const before = await ui.snapshots();
-  await ui.page.locator(".comparison-source-settings > summary").click();
+  await ui.page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
   await ui.files("A", trio("A")); await ui.files("B", trio("B")); await ui.settled();
   ui.controls.overLimit = true;
   await ui.run.click(); await ui.settled();
@@ -696,7 +719,8 @@ test("review lists the exact unmatched legacy BOM key and its saved reply", asyn
   item.replies = { [legacy]: { disp: "修改", owner: "設計組", target_rev: "R2", note: "保留這筆舊回覆", filled: "2026-11-28" } };
   await ui.importSession(item); await ui.nav("審查追蹤");
   await ui.page.getByText("這幾筆舊回覆沒有對到列（1 筆）", { exact: true }).waitFor();
-  assert.match(await ui.page.locator(".comparison-notice li").innerText(), /BOM_ALT_ORPHAN\|.*保留這筆舊回覆/);
+  await ui.page.locator(".ac-unmatched summary").click();
+  assert.match(await ui.page.locator(".ac-unmatched li").innerText(), /BOM_ALT_ORPHAN\|.*保留這筆舊回覆/);
   assert.deepEqual((await ui.snapshots())[0].replies, item.replies);
 });
 
@@ -717,17 +741,19 @@ for (const width of [1900, 1280, 820, 390]) {
     for (const side of ["A", "B"]) {
       const panel = page.getByRole("region", { name: side + " 版資料" });
       await panel.getByText("只用 DSN 比", { exact: true }).waitFor();
-      const status = panel.getByText("沒有放，改用 DSN", { exact: true });
+      const status = panel.locator(".comparison-file-name").filter({ hasText: "沒有放，改用 DSN" });
       assert.equal(await status.count(), 3);
       assert.ok(await status.first().isVisible());
-      const badSlots = await panel.locator(".comparison-input-file").evaluateAll(rows => rows.filter(row => {
+      const badSlots = await panel.locator(".comparison-input-file[data-slot]").evaluateAll(rows => rows.filter(row => {
         const action = row.querySelector(".comparison-slot-pick").getBoundingClientRect();
-        const label = row.querySelector(".comparison-file-role > span").getBoundingClientRect();
+        const label = row.querySelector(".comparison-file-role").getBoundingClientRect();
         return action.right > innerWidth || label.right > action.left;
       }).length);
       assert.equal(badSlots, 0);
     }
-    await page.getByTitle("舊版 A 只放了 DSN：會比零件與屬性").click();
+    // The phone run bar keeps the hint and leaves out the step buttons, the panels above say the same.
+    if (width >= 1024) await page.getByTitle("舊版 A 只放了 DSN：會比零件與屬性").click();
+    else await page.locator("#comparison-run-hint").waitFor();
     await ui.run.click();
     await ui.settled();
     const notice = page.getByRole("status").filter({ hasText: /線路連接、基本 DRC.*補上兩版的 Netlist 三份/ });

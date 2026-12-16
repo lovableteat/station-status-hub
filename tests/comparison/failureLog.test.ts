@@ -113,9 +113,13 @@ test("the header rules are the engine's own: same column names, same split, same
   const block = orcad.slice(orcad.indexOf("HEAD = {"), orcad.indexOf("\n}\n", orcad.indexOf("HEAD = {")));
   const engine = Object.fromEntries([...block.matchAll(/"(\w+)":\s*\[([^\]]*)\]/g)].map(match => [match[1], [...match[2].matchAll(/"([^"]*)"/g)].map(name => name[1])]));
   assert.deepEqual(engineColumns, engine, "ORCAD_HEAD must follow bom_orcad.HEAD after an engine update");
-  const { cname, pkgtype, ...legacy } = engine;
-  assert.deepEqual([cname, pkgtype, legacy.desc.pop()], [["component name"], ["package type"], "part description"]);
-  assert.deepEqual(ORCAD_HEAD, legacy, "the existing diagnostic aliases still match every original engine column");
+  assert.deepEqual(ORCAD_HEAD, engine, "the failure preview accepts all current engine aliases");
+  for (const alias of ["Part Description", "Component_Name", "Package_Type"]) {
+    const row = ["Reference", "Part", alias];
+    assert.equal(findOrcadHeader([row])?.index, 0);
+    assert.equal(previewInputFile(utf8(row.join("\t")), note(), true).headerFound, true);
+    assert.equal(findOrcadHeader([["Reference", "Quantity", alias]]), null);
+  }
   assert.deepEqual(orcadColumns(["Part Description", "Component_Name", "Package_Type", "Part"]), { desc: 0, cname: 1, pkgtype: 2, value: 3 });
   assert.match(orcad, /def find_header\(rows: list\[list\[str\]\], scan: int = 60\)/);
   assert.match(orcad, /"ref" in cols and \(\{"value", "pn", "mpn"\} & cols\.keys\(\)\) and len\(cols\) >= 3/);

@@ -135,13 +135,11 @@ export function ComparisonShell(props: Props) {
   </div>;
 }
 
-export function ComparisonEmptyPage({ tab, session, onSetup, children }: { tab: "rules" | "bom" | "nobom"; session: ComparisonSession | null; onSetup: () => void; children?: ReactNode }) {
-  if (children) return <>{children}</>;
+export function ComparisonEmptyPage({ tab, session, onSetup }: { tab: "bom" | "nobom"; session: ComparisonSession | null; onSetup: () => void }) {
   const [label, , Icon] = pages[tab];
   return <section className="comparison-section comparison-start-empty">
     <Icon /><h2>{label}</h2>
-    {tab === "rules" ? <p>目前使用引擎內建規則。若有自訂規則，請到比對檢查的「選用設定」加入規則 YAML。Coupon 規則與 COUPON_NETLIST 自動填入工具分開使用。</p>
-      : <p>{!session ? "請先選擇兩版設計與 BOM。" : session.result.mode === "single" ? "單板檢查沒有兩版 BOM 可以對照。" : "這份結果沒有保存逐顆零件的 BOM 對照資料。原有報表與回覆仍可在比對檢查查看。"}</p>}
-    <Button onClick={onSetup}>{tab === "rules" ? "前往選用設定" : session ? "重新比對" : "前往比對檢查"}</Button>
+    <p>{!session ? "請先選擇兩版設計與 BOM。" : session.result.mode === "single" ? "單板檢查沒有兩版 BOM 可以對照。" : "這份結果沒有保存逐顆零件的 BOM 對照資料。請提供兩版 BOM，重新比對後可用。原有報表與回覆仍可查看。"}</p>
+    <Button onClick={onSetup}>{session ? "重新比對" : "前往比對檢查"}</Button>
   </section>;
 }

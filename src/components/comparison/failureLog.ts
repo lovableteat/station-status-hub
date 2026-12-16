@@ -165,7 +165,9 @@ export const ORCAD_HEAD: Record<string, readonly string[]> = {
   pn: ["part number", "partnumber", "pn", "p/n", "part no", "internal pn", "company pn", "pegatron pn", "pegatron part number", "料號", "公司料號", "stock code"],
   mpn: ["manufacturer part number", "manufacturer pn", "mfr part number", "mfr pn", "mfr p/n", "mpn", "vendor part number", "vendor pn"],
   mfr: ["manufacturer", "mfr", "mfr name", "manufacturer name", "vendor"],
-  desc: ["description", "desc"],
+  desc: ["description", "desc", "part description"],
+  cname: ["component name"],
+  pkgtype: ["package type"],
   fp: ["pcb footprint", "footprint", "package"],
 };
 /** bom_erp.COLS: a row with a 料號 name and a 位號 name is the header, and then all five columns must be there. */
@@ -177,7 +179,7 @@ export const ERP_HEAD: Record<string, readonly string[]> = {
   ref: ["插件位置", "Reference", "RefDes", "Designator"],
 };
 const ERP_LABEL: Record<string, string> = { pn: "料號（主件料號／Part Number）", desc: "品名（Description）", spec: "規格（Spec）", qty: "用量（組成用量／Qty）", ref: "位號（插件位置／Reference）" };
-const COLUMN_LABEL: Record<string, string> = { item: "項次", qty: "數量", ref: "位號", value: "零件值", pn: "料號", mpn: "廠商料號", mfr: "廠商", desc: "說明", fp: "Footprint" };
+const COLUMN_LABEL: Record<string, string> = { item: "項次", qty: "數量", ref: "位號", value: "零件值", pn: "料號", mpn: "廠商料號", mfr: "廠商", desc: "說明", cname: "元件名稱", pkgtype: "封裝類型", fp: "Footprint" };
 const REF_WORDS = ["reference", "ref des", "refdes", "ref_des", "designator", "插件位置"];
 const PART_WORDS = ["part", "value", "comment", "料號", "p/n", "mpn"];
 
@@ -189,7 +191,7 @@ const strip = (text: string) => text.replace(PY_EDGES, "");
 const cellText = (cell: unknown) => { const text = cell == null ? "" : strip(String(cell)); return text.toLowerCase() === "nan" ? "" : text; };
 const normalized = (cell: unknown) => strip(cellText(cell).toLowerCase().replace(PY_BLANKS, " "));
 
-function matchOrcadColumns(cells: readonly unknown[]): Record<string, number> {
+export function orcadColumns(cells: readonly unknown[]): Record<string, number> {
   const columns: Record<string, number> = {};
   cells.forEach((cell, index) => {
     const name = normalized(cell);
@@ -201,7 +203,7 @@ function matchOrcadColumns(cells: readonly unknown[]): Record<string, number> {
 /** bom_orcad.find_header: a RefDes column, something that names the part, and at least three known columns. */
 export function findOrcadHeader(rows: readonly (readonly unknown[])[], scan = HEADER_SCAN): { index: number; columns: Record<string, number> } | null {
   for (let index = 0; index < Math.min(scan, rows.length); index++) {
-    const columns = matchOrcadColumns(rows[index]);
+    const columns = orcadColumns(rows[index]);
     if ("ref" in columns && ("value" in columns || "pn" in columns || "mpn" in columns) && Object.keys(columns).length >= 3) return { index, columns };
   }
   return null;
@@ -326,7 +328,7 @@ function diagnoseRows(rows: readonly (readonly unknown[])[], lineText: (index: n
     if (text.length <= 400 && REF_WORDS.some(word => text.includes(word)) && PART_WORDS.some(word => text.includes(word))) candidate = index;
   }
   if (candidate < 0) return { notes: [`前 ${HEADER_SCAN} ${unit}找不到表頭${unit}。${NEEDED}。`], focus: null, headerFound: false };
-  const place = `第 ${candidate + 1} ${unit}`, cells = rows[candidate].map(cellText).filter(Boolean), columns = matchOrcadColumns(rows[candidate]);
+  const place = `第 ${candidate + 1} ${unit}`, cells = rows[candidate].map(cellText).filter(Boolean), columns = orcadColumns(rows[candidate]);
   if (cut && cells.length < 3) {
     const line = lineText(candidate);
     const separator = line.includes(",") ? "逗號" : line.includes(";") ? "分號" : line.includes("|") ? "直線「|」" : "單一空白";

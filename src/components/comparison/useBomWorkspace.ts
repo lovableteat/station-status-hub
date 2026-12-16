@@ -2,43 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { readProfiles } from "./profileStore";
 import { bomModel, defaultMarks, markSignature, type DrawingSettings } from "./bomPage";
 import type { ComparisonResult } from "./types";
-import type { RuleProfile } from "./rulePool";
+import type { RuleSelection } from "./useRuleProfile";
 
-// Replace this adapter with the shared profile hook when the rule editor lands.
-async function currentBomProfile(account: string, admin: boolean) {
-  const state = await readProfiles(account);
-  if (!state.activeId) return null;
-  const profile = state.profiles.find(p => p.profile_id === state.activeId);
-  if (!profile || (!admin && (profile.options?.dev_unlock || profile.force_on?.length))) {
-    throw new Error("無法使用目前設定組，請到 Rule pool 重新選擇。");
-  }
-  return profile;
-}
-
-export function useBomWorkspace(account: string, result: ComparisonResult | undefined, tab: string, admin: boolean) {
-  const [current, setCurrent] = useState<{ account: string; admin: boolean; profile: RuleProfile | null; error?: string }>();
-  const data = result?.bomLookup;
-  useEffect(() => {
-    if (!account || !data) return;
-    let seq = 0;
-    const read = async () => {
-      const request = ++seq;
-      try {
-        const profile = await currentBomProfile(account, admin);
-        if (seq === request) setCurrent({ account, admin, profile });
-      } catch {
-        if (seq === request) setCurrent({ account, admin, profile: null, error: "無法讀取目前設定組。請確認瀏覽器允許本機儲存，再到 Rule pool 選擇設定組。" });
-      }
-    };
-    void read();
-    window.addEventListener("focus", read);
-    return () => { ++seq; window.removeEventListener("focus", read); };
-  }, [account, data, admin, tab]);
-  const ready = current?.account === account && current?.admin === admin;
-  const profile = ready ? current.profile : null;
-  const error = ready ? current.error : "";
-  const model = useMemo(() => data && ready && !error ? bomModel(result, profile, admin) : undefined,
-    [data, ready, error, result, profile, admin]);
+export function useBomWorkspace(result: ComparisonResult | undefined, rules: RuleSelection) {
+  const { profile, isAdmin, loading, error } = rules;
+  const model = useMemo(() => result?.bomLookup && !loading && !error ? bomModel(result, profile, isAdmin) : undefined,
+    [result, profile, isAdmin, loading, error]);
   return { model, error };
 }
 

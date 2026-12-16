@@ -24,7 +24,7 @@ async function fail(page,root,name){
   await page.locator('input[aria-label="選取 A 版資料夾"]').setInputFiles(path.join(root,'A'));
   await page.locator('input[aria-label="選取 B 版資料夾"]').setInputFiles(path.join(root,'B'));
   await page.fill('#comparison-project',name);
-  await page.locator('[data-testid="comparison-run"], .comparison-run-actions > button').first().click();
+  await page.locator('[data-testid="comparison-run"], .comparison-run-actions > button').first().click({timeout:180000}); // the first file choice waits for the engine download
   await notice(page).waitFor({timeout:600000});
   await page.waitForFunction(()=>!document.querySelector('.comparison-progress'),null,{timeout:60000});
 }

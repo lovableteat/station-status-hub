@@ -1,31 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ChevronDown, ChevronRight, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { groups, layout, memberOf, rdOf, topSev, tri } from "./refdesGroups";
 import { findTargets } from "./reviewBoard";
 import type { ComparisonSession, TrackRow } from "./types";
 
-export function ReviewJump({ all, pick }: { all: TrackRow[]; pick: (key: string) => void }) {
+/** `done` runs after a jump that had one answer, so a sheet holding this box can close. */
+export function ReviewJump({ all, pick, done }: { all: TrackRow[]; pick: (key: string) => boolean | void; done?: () => void }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [index, setIndex] = useState(0);
   const { keys, candidates } = useMemo(() => findTargets(all, search), [all, search]);
   const go = (text: string) => {
     setQuery(text); setSearch(text.trim()); setIndex(0);
-    const first = findTargets(all, text).keys[0];
-    if (first) pick(first);
+    const found = findTargets(all, text).keys;
+    if (found.length && pick(found[0]) !== false && found.length === 1) done?.();
   };
   const step = (i: number) => { setIndex(i); pick(keys[i]); };
   return <form className="rv-jump" onSubmit={e => { e.preventDefault(); go(query); }}>
     <Input aria-label="跳到項目" placeholder="#編號或 RefDes" value={query} onChange={e => { setQuery(e.target.value); setSearch(""); }} />
-    <Button variant="outline" type="submit">跳轉</Button>
+    {(!search || keys.length === 1) && <Button variant="outline" type="submit">跳轉</Button>}
     {search && keys.length !== 1 && <div className="rv-match" role="status">
       {candidates.length ? <select aria-label="候選零件" value="" onChange={e => go(e.target.value)}>
         <option disabled value="">選擇零件（{candidates.length}）</option>{candidates.map(c => <option key={c}>{c}</option>)}</select>
-        : keys.length ? <><Button variant="ghost" type="button" onClick={() => step((index + keys.length - 1) % keys.length)}>上一個符合</Button>
-          {index + 1}／{keys.length}<Button type="button" variant="ghost" onClick={() => step((index + 1) % keys.length)}>下一個符合</Button></>
-          : "找不到符合的項目"}
+        : keys.length ? <><Button variant="ghost" type="button" aria-label="上一個符合" title="上一個符合" onClick={() => step((index + keys.length - 1) % keys.length)}><ChevronLeft /></Button>
+          {index + 1}／{keys.length}<Button type="button" variant="ghost" aria-label="下一個符合" title="下一個符合" onClick={() => step((index + 1) % keys.length)}><ChevronRight /></Button></>
+          : "找不到"}
       <Button type="button" aria-label="關閉跳轉結果" variant="ghost" onClick={() => setSearch("")}><X /></Button>
     </div>}
   </form>;

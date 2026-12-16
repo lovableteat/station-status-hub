@@ -53,7 +53,7 @@ import { legacyDiagramPages } from "./diagramViews";
 import { boardCandidate, checkedReview, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
 import { useLiveReview } from "./useLiveReview";
 import { allRows } from "./reviewScope";
-import { previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
+import { reviewCounts, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
 
 const ComparisonCoupon = recoverableLazy(() => import("./coupon/CouponWorkspace"));
 const ComparisonDiagramEditor = recoverableLazy(() => import("./ComparisonDiagramWorkspace"));
@@ -97,7 +97,7 @@ function initialChartSide(item: ComparisonSession, tab: string): "a" | "b" {
   return !has("") && has("_a") ? "a" : "b";
 }
 function preferredSession(items: ComparisonSession[], tab: string) {
-  if (tab === "review") return items.find(item => item.result.mode !== "single" && item.result.rows.length > 0) ?? items[0];
+  if (tab === "review") return items.find(item => item.result.mode !== "single" && (item.result.rows.length || item.result.heldRows?.length)) ?? items[0];
   if (latestChartTabs.includes(tab)) {
     const sorted = [...items].sort(byCheckTime);
     const keys = tab === "power" ? ["ptree_html"] : ["i2c_html", "i2c_block_html"];
@@ -135,7 +135,7 @@ export default function ComparisonWorkspace() {
   const [started, setStarted] = useState<number | null>(null);
   const [duration, setDuration] = useState<number>();
   const { user, sessionMode } = useUser();
-  const { canEditModule, canViewModule, isAdmin } = usePermissions();
+  const { canEditModule, canViewModule } = usePermissions();
   const canEdit = canEditModule("ai-chat");
   const accountId = user?.userId ?? "";
   const scope = useWorkspaceMutationScope(accountId || null, canEdit);
@@ -298,11 +298,11 @@ export default function ComparisonWorkspace() {
     sendFailureLog(id, log, (state, recordNote) => setFailure(current => current?.id === id ? { ...current, record: state, recordNote } : current));
   };
   const failureLogFor = (job: string, message: string, files: ReadonlyArray<{ side: string; path: string; size: number }>, previews: InputFilePreview[]) =>
-    buildFailureLog({ job, message, at: new Date(), engine: engine.mode === "server" ? `伺服器 ${engineHost(engine.url)}` : "這台電腦的瀏覽器", projectName: names.name,
+    buildFailureLog({ job, message, at: new Date(), engine: engine.mode === "server" ? `伺服器 ${engineHost(engine.url)}` : "這台電腦的瀏覽器", projectName: feedbackProjectName,
       labels: mode === "single" ? `單板 ${names.b}` : `A=${names.a} → B=${names.b}`, files: files.map(({ side, path, size }) => ({ side, path, size })), previews });
   const sendFailureLog = (id: string, log: FailureLog, settle: (state: ComparisonFailureState["record"], recordNote?: string) => void = () => {}) => {
     const single = mode === "single", text = (value: string, limit: number) => clipLogText(cleanLogText(value).trim(), limit, "");
-    const record: FailureRecord = { id, reporterId: accountId, title: log.title, description: log.description, tab: feedbackTab, projectName: text(names.name, 120),
+    const record: FailureRecord = { id, reporterId: accountId, title: log.title, description: log.description, tab: feedbackTab, projectName: text(feedbackProjectName, 120),
       context: { browser: text(navigator.userAgent, 400), width: window.innerWidth, height: window.innerHeight, revisionA: text(single ? "" : names.a, 80), revisionB: text(names.b, 80) }, at: Date.now(), tries: 0 };
     const store = localStore();
     // Kept on this computer first, so a closed tab or a dropped connection does not lose it.
@@ -665,18 +665,11 @@ export default function ComparisonWorkspace() {
     setLibraryYaml(outcome.saved === true ? yaml : outcome.currentYaml);
     return outcome;
   };
-  const currentSession = session;
-  const liveReview = useLiveReview(accountId, filters.tab === "review" ? session : null);
-  const counts = useMemo(() => {
-    const session = liveReview?.session ?? currentSession;
-    return session ? { errors: session.result.rows.filter(row => row.severity === "ERROR").length, warnings: session.result.rows.filter(row => row.severity === "WARN").length, answered: session.result.rows.filter(row => session.replies[row.key]?.disp).length, newErrors: session.result.findings.filter(row => row.severity === "ERROR" && row.status === "NEW").length, newWarnings: session.result.findings.filter(row => row.severity === "WARN" && row.status === "NEW").length, changes: session.result.findings.filter(row => row.status === "CHANGE").length, unresolved: session.result.capRows.filter(row => row.verdict === "UNRESOLVED").length,
-    // Review progress as the desktop 審查回覆 page counts it: ERROR + WARN rows, consequence rows of a root cause left out.
-    needReply: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent).length,
-    needReplyFilled: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent && session.replies[row.key]?.disp).length,
-    childRows: session.result.rows.filter(row => row.parent).length,
-    fixes: session.result.rows.filter(row => session.replies[row.key]?.disp === "修改").length } : null;
-  }, [currentSession, liveReview]);
-  const propertyBreakdown = useMemo(() => session?.result.scope?.kind === "dsn" ? dsnPropertyBreakdown(session.result.rows) : [], [session?.result]);
+  const editorSession = restoredAccountId === accountId ? session : null;
+  const liveReview = useLiveReview(editorSession, rules);
+  const displayed = liveReview?.session ?? editorSession;
+  const counts = useMemo(() => displayed ? reviewCounts(displayed) : null, [displayed]);
+  const propertyBreakdown = useMemo(() => displayed?.result.scope?.kind === "dsn" ? dsnPropertyBreakdown(displayed.result.rows) : [], [displayed?.result]);
   const sourcePdfB = session && (session.result.hasSchematicPdfB ?? session.result.ctrlPull?.hasPdf);
   const schematic = session?.result.artifacts.find(artifact => artifact.key === "schematic");
   const chartPdfKey = chartSide === "a" && session?.result.mode !== "single" ? "schematic_a" : "schematic";
@@ -700,13 +693,7 @@ export default function ComparisonWorkspace() {
       return true;
     }, "下載 Excel 追蹤表");
   };
-  const editorSession = restoredAccountId === accountId ? session : null;
-  const { model: bom, error: bomError } = useBomWorkspace(accountId, editorSession?.result, filters.tab, isAdmin);
-  const bomReview = useMemo(() => {
-    if (!bom || filters.tab !== "review" || !filters.key || !session.result.heldRows?.some(row => row.key === filters.key)) return session;
-    // A rule can make a previously held item visible again. Keep the original item numbers for this exact jump.
-    return { ...session, result: { ...session.result, rows: bom.payload.rows, heldRows: [] } };
-  }, [bom, filters.tab, filters.key, session]);
+  const { model: bom, error: bomError } = useBomWorkspace(editorSession?.result, rules);
   const exportBom = bom ? () => void runJob(() => runtimeRef.current.request<Artifact>("bom_export", bom.payload, showProgress), "下載 BOM 對照 Excel")
     .then(file => { if (file) downloadLocal(file.bytes, file.name, file.mime); }) : undefined;
   const editorSource = diagramSource?.accountId === accountId && diagramSource.sessionId === editorSession?.id ? diagramSource : undefined;
@@ -809,7 +796,7 @@ export default function ComparisonWorkspace() {
     <ComparisonShell tab={filters.tab} navigate={navigate} compact={compact} canEdit={canEdit} busy={busy}
       session={session} sessions={sessions} title={sessionTitle} choose={chooseSession} counts={counts}
       bomCount={bom?.review.odd.size} noBomCount={bom?.counts.all} onBomExport={exportBom}
-      bomLink={bom && filters.tab === "review" && <BomReviewLink session={session} model={bom} filters={filters} commit={commit} />}
+      bomLink={bom && filters.tab === "review" && <BomReviewLink session={displayed} model={bom} filters={filters} commit={commit} />}
       running={started !== null ? progress : undefined} profileName={rules.name} profileDirty={rules.dirty}
       onNew={newComparison} onImport={() => importInput.current?.click()} onExport={() => void exportSession()}
       backupNote={sourcePathsRecorded ? SOURCE_PATH_REMINDER : undefined} onDownload={downloadArtifact}
@@ -852,6 +839,7 @@ export default function ComparisonWorkspace() {
         {overview && counts && <div className="ac-overview">
           <div className="ac-row"><h2>完成總覽</h2><span className="ac-muted">{session.result.mode === "single" ? "單板 " + session.result.meta.b.label : session.result.meta.a.label + " → " + session.result.meta.b.label} · 引擎 {session.result.meta.tool_version}{session.result.meta.rules_version && " · 規則 " + session.result.meta.rules_version}{duration !== undefined && " · 用時 " + duration + " 秒"}</span>
             <Button variant="outline" disabled={busy} onClick={setup}><FolderOpen />更換來源檔，重新比對</Button></div>
+          {(liveReview?.loading || liveReview?.error) && <p role="status">{liveReview.name}，暫時顯示比對當時的結果。</p>}
           <div className="ac-kpis">{(session.result.mode === "single" ? [
             ["已檢查訊號", session.result.ctrlPull?.tables.all?.length], ["待確認", session.result.ctrlPull?.tables.warn.length],
             ["無法判定", session.result.ctrlPull?.tables.unknown?.length], ["輸出檔案", session.result.artifacts.length],
@@ -860,11 +848,12 @@ export default function ComparisonWorkspace() {
           ] : [
             ["新增 ERROR", counts.newErrors], ["新增 WARN", counts.newWarnings], ["A → B 變更", counts.changes], ["電容未判定（缺電壓）", counts.unresolved],
           ]).map(([label, value]) => <div key={label} data-metric={label}><span>{label}</span><b>{value ?? "—"}</b></div>)}</div>
+          {session.result.mode !== "single" && !session.result.engine051 && <p className="ac-muted">舊版結果保留原有報表、回覆與歷程。即時規則與新版查料功能重新比對後可用。</p>}
           <div className="ac-next">
             {session.result.mode !== "single" ? <>
-              <div><b>開始審查</b><p>{counts.needReply - counts.needReplyFilled} 筆待回覆 · 共 {session.result.rows.length} 列</p><Button onClick={() => navigate("review")}>前往審查追蹤</Button></div>
-              <div><b>查看 BOM 異常</b><p>核對兩版料號與規格</p><Button variant="outline" onClick={() => navigate("bom")}>BOM 對照</Button></div>
-              <div><b>確認未列入 BOM 的零件</b><p>核對圖面上件標示</p><Button variant="outline" onClick={() => navigate("nobom")}>查看零件</Button></div>
+              <div><b>開始審查</b><p>{counts.needReply - counts.needReplyFilled} 筆待回覆 · 共 {counts.total} 列</p><Button onClick={() => navigate("review")}>前往審查追蹤</Button></div>
+              <div><b>查看 BOM 異常</b><p>{bom ? bom.review.odd.size + " 顆異常零件" : "核對兩版料號與規格"}</p><Button variant="outline" onClick={() => navigate("bom")}>BOM 對照</Button></div>
+              <div><b>確認未列入 BOM 的零件</b><p>{bom ? bom.counts.all + " 顆未列入" : "核對圖面上件標示"}</p><Button variant="outline" onClick={() => navigate("nobom")}>查看零件</Button></div>
             </> : <>
               <div><b>電源上下游</b><Button onClick={() => navigate("power")}>Power Tree</Button></div>
               <div><b>匯流排與位址</b><Button variant="outline" onClick={() => navigate("i2c")}>I²C Map</Button></div>
@@ -872,9 +861,8 @@ export default function ComparisonWorkspace() {
             <div><b>控制訊號上下拉</b><p>{session.result.ctrlPull ? session.result.ctrlPull.tables.warn.length + " 條待確認" : "這次沒有控制訊號資料"}</p><Button variant="outline" onClick={() => navigate("control")}>控制訊號</Button></div>
           </div>
         </div>}
+        {session.result.scope?.kind === "dsn" && (overview || ["review", "control", "power", "i2c"].includes(filters.tab)) && <p className="comparison-notice" data-tone="warning" role="status"><TriangleAlert />{dsnScopeNotice(session.result)}</p>}
         {overview && <div className="ac-reminders">
-
-        {session.result.scope?.kind === "dsn" && <p className="comparison-notice" data-tone="warning" role="status"><TriangleAlert />{dsnScopeNotice(session.result)}</p>}
         {!session.result.wordingMode && <p className="comparison-help">這份結果由舊版引擎產生，說明與細節顯示工具原文。</p>}
         {pdfFont && <p className={pdfFont.kind === "notice" ? "comparison-notice comparison-pdf-font" : "comparison-help comparison-pdf-font"} role="status">{pdfFont.text}</p>}
         {session.result.warnings.filter(message => message.includes("這個標籤上次用的是另一個資料夾")).map(message => <p key={message} className="comparison-notice" role="status">{message}</p>)}
@@ -902,7 +890,7 @@ export default function ComparisonWorkspace() {
         {!!unmatchedReplies.length && filters.tab === "review" && <details className="ac-unmatched"><summary>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</summary><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></details>}
         <div className={overview ? "ac-output" : "contents"}>
         {overview && !singleMessages && !!listedIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {listedIssues.length} 項提醒</summary>{listedIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
-        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={liveReview?.session ?? session} liveReview={liveReview} sessions={sessions} onDecide={decideReview} onRerun={() => { setMode("compare"); setup(); }} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
+        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={displayed} liveReview={liveReview} sessions={sessions} onDecide={decideReview} onRerun={() => { setMode("compare"); setup(); }} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle()} onCheckSide={side => startSingle(side)} onRerun={() => { setMode("compare"); setup(); }} />}
         {(filters.tab === "power" || filters.tab === "i2c") && (session.result.scope?.kind === "dsn" ? <p className="comparison-help">這次沒有 Netlist，{filters.tab === "power" ? "Power Tree" : "I²C Map"} 沒有檢查。</p> : <ComparisonCharts sourceTools={chartSource} key={filters.tab} kind={filters.tab} sourceLabel={diagramSourceLabel(session.result)}
           artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)}

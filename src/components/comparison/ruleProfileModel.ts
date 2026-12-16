@@ -36,6 +36,43 @@ export function newConfirmations(base: RuleProfile, profile: RuleProfile, evalua
   return profile.disabled_rule_ids.filter(id => !base.disabled_rule_ids.includes(id)
     && evaluation.needs_confirm[id]?.length && !evaluation.gaps.some(g => g.rules.includes(id)));
 }
+export function profileSignature(p: RuleProfile | null) {
+  return p && JSON.stringify([p.profile_id, p.revision, [...p.disabled_rule_ids].sort(), [...p.force_on ?? []].sort(),
+    { ...defaultOptions, ...p.options }]);
+}
+
+// undefined means the selection cannot be read. null is an explicit built-in selection.
+export function projectReview(original: ComparisonResult, profile: RuleProfile | null | undefined) {
+  const all = [...original.rows, ...original.heldRows ?? []];
+  const info = original.engine051;
+  if (!info || profile === undefined) {
+    return { original, all, result: original, changed: false, hidden: all.length - original.rows.length };
+  }
+  const judge = liveJudge(info.downgradeSnapshot, switchesOf(profile));
+  const rows = all.filter(row => !liveHidden(row, profile, info)).map(row => {
+    const [severity, dgReason] = judge(row);
+    return { ...row, severity, dgReason };
+  });
+  // One finding can expand to several review rows. Preserve its display order and count it once.
+  const levels = new Map<string, string>();
+  for (const row of rows) {
+    const old = levels.get(row.gid);
+    if (!old || old === "INFO" || row.severity === "ERROR") levels.set(row.gid, row.severity);
+  }
+  const grouped = new Set(all.map(row => row.gid));
+  const indexes = new Map<number, number>();
+  const findings = original.findings.flatMap((finding, index) => {
+    const id = String(finding.id);
+    if (grouped.has(id) && !levels.has(id)) return [];
+    indexes.set(index, indexes.size);
+    return [{ ...finding, severity: levels.get(id) ?? finding.severity }];
+  });
+  const findingWording = original.findingWording?.flatMap(item =>
+    indexes.has(item.index) ? [{ ...item, index: indexes.get(item.index)! }] : []);
+  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording },
+    changed: profileSignature(profile) !== profileSignature(info.settings), hidden: all.length - rows.length };
+}
+
 export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null) {
   const counts = new Map<string, number>();
   for (const row of result.findings) if (typeof row.rule === "string") counts.set(row.rule, (counts.get(row.rule) ?? 0) + 1);

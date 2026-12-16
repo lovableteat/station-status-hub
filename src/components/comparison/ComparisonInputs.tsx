@@ -90,8 +90,10 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
       const list = await directoryFiles(handle);
       if (generation === runtime.generation) loadFolder(list, handle);
     } catch (e) {
-      if (generation === runtime.generation && (e as Error).name !== "AbortError")
-        setProblem("無法讀取資料夾。請重新選取、拖入資料夾或逐檔加入。");
+      if (generation !== runtime.generation || (e as Error).name === "AbortError") return;
+      // A browser policy can refuse the folder dialog. The plain folder input still works there.
+      if ((e as Error).name === "SecurityError" || (e as Error).name === "NotAllowedError") folder.current?.click();
+      else setProblem("無法讀取資料夾。請重新選取、拖入資料夾或逐檔加入。");
     }
   };
   // Loose files are added to the version, so sources kept in different folders can be picked one after another.

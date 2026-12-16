@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { PdfFrame, ReviewReplyFields, ToolOriginal } from "./ComparisonReviewTools";
 import { useReviewLayout } from "./ReviewLayout";
-import { ReviewList } from "./ReviewList";
+import { ReviewJump, ReviewList } from "./ReviewList";
 import { ReviewDrawings } from "./ReviewDrawings";
 import { ConflictDialog, ReplyText } from "./ReviewDecisions";
 import { statusLabels } from "./filters";
@@ -14,8 +14,10 @@ import { EMPTY_REPLY, describePdfAnnotation, savedCellsMessage, type PdfLocation
 import { plan, prune, summary, toggleGroup } from "./refdesGroups";
 import { ReviewConflict, reviewVersions, type SaveReview, type ReviewBase } from "./reviewBoard";
 import type { ComparisonSession, TrackRow } from "./types";
-export function ReviewBench({ notices, original, session, rows, onReviewKey, resumeKey, selectedKey, onSelect, locationsA, locationsB, urls, canEdit, busy, onSave, onRemember, all, numbers, chips, pick, compact, onBom }: {
+export function ReviewBench({ notices, original, session, rows, onReviewKey, resumeKey, selectedKey, onSelect, locationsA, locationsB, urls, canEdit, busy, onSave, onRemember, all, numbers, chips, pick, compact, onBom, controls, overview }: {
   notices: ReactNode; original: ComparisonSession["result"]; all: TrackRow[]; numbers: Map<string, number>; compact: boolean; chips: ReactNode; pick: (key: string) => void; onBom: (ref: string) => void;
+  /** Phone only: the filter bar that belongs to the list in the sheet, and one line saying what is filtered. */
+  controls?: ReactNode; overview?: ReactNode;
   session: ComparisonSession; rows: TrackRow[]; onReviewKey: (key: string) => void; resumeKey: string; selectedKey: string; onSelect: (key: string) => void;
   locationsA: Map<string, PdfLocation>; locationsB: Map<string, PdfLocation>; urls: { a?: string; b?: string };
   canEdit: boolean; busy: boolean; onSave: SaveReview; onRemember: (key: string) => Promise<void>;
@@ -26,6 +28,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
 
   const [mobileSide, setMobileSide] = useState<"a" | "b">("b");
   const [open, setOpen] = useState(false);
+  const [tools, setTools] = useState(false);
   const [sync, setSync] = useState(true);
   const [follow, setFollow] = useState(true);
   const [home, setHome] = useState(0);
@@ -98,30 +101,13 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
   const dual = !!session.result.engine051 && ["viewer", "schematic_clean_a", "schematic_clean_b"].every(k => session.result.artifacts.some(a => a.key === k));
   const list = <ReviewList session={session} rows={rows} numbers={numbers} current={row?.key} checked={checked} toggle={toggle} pick={jump} busy={saving} />;
   const title = <div className="rv-list-title">{chips}
-    {!!checked.size && <Button disabled={saving} variant="outline" onClick={clear}>清除勾選 {chosen.length}</Button>}</div>;
-  const fallback = row && <div className="comparison-pdf-grid" data-mobile-side={mobileSide}>
-        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "A")} />
-        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "B")} />
-
-</div>;
-  return <div className="rv-board" data-collapsed={layout.collapsed} style={{ "--rv-width": layout.width + "%", "--rv-lower": layout.lower + "px" } as CSSProperties}>
-    {!compact && !layout.collapsed && <><aside>{notices}{title}{list}</aside>{divider(true)}</>}
-    <div className="comparison-review-side" data-has-pdf={showPdf}>
-      {(compact || layout.collapsed) && <>{notices}{title}</>}
-      {compact && <Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline"><List />審查清單 · {rows.length} 筆</Button></SheetTrigger>
-        <SheetContent side="bottom" className="rv-sheet"><SheetTitle>審查清單</SheetTitle><SheetDescription>勾選兩筆以上可批次回覆</SheetDescription>
-          {title}{list}<Button onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>}
-      {!row ? <p className="comparison-empty-result">目前篩選條件沒有符合的比對結果</p> : <>
-      <div className="comparison-review-navigation">
-      <div className="comparison-review-stepper">
-        <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
-        <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
-        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
-        <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
-        <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
-      </div>
-      <span className="comparison-review-progress">第 {index + 1} / {rows.length} 筆</span>
-      <div className="comparison-review-shortcuts">
+    {compact && !!checked.size && <Button disabled={saving} variant="outline" onClick={clear}>清除勾選 {chosen.length}</Button>}</div>;
+  const sheet = compact && <Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline" aria-label={`審查清單 · ${rows.length} 筆`}><List />清單 {rows.length}</Button></SheetTrigger>
+    <SheetContent side="bottom" className="rv-sheet"><SheetTitle>審查清單</SheetTitle><SheetDescription>勾選兩筆以上可批次回覆</SheetDescription>
+      <ReviewJump all={all} pick={pick} done={() => setOpen(false)} />
+      <div className="rv-sheet-controls">{controls}</div>
+      {notices}{title}{list}<Button onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>;
+  const shortcuts = (row: TrackRow) => <div className="comparison-review-shortcuts">
         <Button size="sm" variant="ghost" disabled={!row.refdes.length || saving} onClick={() => { for (let offset = 1; offset < rows.length; offset++) { const next = rows[(index + offset) % rows.length]; if (next.refdes.join(",") === row.refdes.join(",")) { jump(next.key); return; } } setMessage("目前篩選結果沒有下一個相同 RefDes。"); }}>同 RefDes</Button>
         <Button size="sm" variant="ghost" title="回到目前篩選範圍內上次審查的項目。" disabled={!resumeKey || saving} onClick={() => jump(resumeKey)}>回上次審到</Button>
 
@@ -132,15 +118,41 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
           <Button variant="outline" onClick={() => setHome(f => f + 1)}>回到這一筆</Button>
         </>}
         {settings}
-      </div></div>
-      {showPdf && <>
-        {compact && <div className="comparison-pdf-mobile-sides" role="group" aria-label="切換線路圖">
+      </div>;
+  const fallback = row && <div className="comparison-pdf-grid" data-mobile-side={mobileSide}>
+        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "A")} />
+        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "B")} />
+
+</div>;
+  return <div className="rv-board" data-collapsed={layout.collapsed} style={{ "--rv-width": layout.width + "%", "--rv-lower": layout.lower + "px" } as CSSProperties}>
+    {!compact && !layout.collapsed && <><aside>{notices}{title}{list}</aside>{divider(true)}</>}
+    <div className="comparison-review-side" data-has-pdf={showPdf}>
+      {(compact || layout.collapsed) && notices}
+      {compact ? <p className="rv-overview">{overview}</p> : layout.collapsed && title}
+      {!row && sheet}
+      {!row ? <p className="comparison-empty-result">目前篩選條件沒有符合的比對結果</p> : <>
+      <div className="comparison-review-navigation">
+      <div className="comparison-review-stepper">
+        <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
+        <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
+        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
+        <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
+        <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
+      </div>
+      <span className="comparison-review-progress">第 {index + 1} / {rows.length} 筆</span>
+      {compact ? sheet : shortcuts(row)}</div>
+      {compact && <div className="rv-phone-bar">
+        {showPdf && <div className="comparison-pdf-mobile-sides" role="group" aria-label="切換線路圖">
           {(["a", "b"] as const).map(side => <Button key={side} variant="outline" aria-pressed={side === mobileSide} onClick={() => setMobileSide(side)}>{side.toUpperCase()} · {session.result.meta[side].label}</Button>)}
         </div>}
+        <Button variant="outline" aria-expanded={tools} onClick={() => setTools(!tools)}>工具</Button>
+        {tools && shortcuts(row)}
+      </div>}
+      {showPdf && <>
         <div className="rv-images">
           {dual ? <ReviewDrawings result={original} levels={session.result.rows} current={row.key} zoom={zoom} sync={sync} follow={follow} fit={fit} home={home} mobile={mobileSide}
             pick={key => { if (!saving) pick(key); }} fallback={fallback} /> : <div className="rv-fallback">
-              <span>使用原檢視器。請補齊兩版原始 PDF 並重新比對，即可使用雙圖同步功能。</span>{fallback}</div>}
+              <span>使用原檢視器。請補齊兩版原始 PDF，重新比對後可用雙圖同步功能。</span>{fallback}</div>}
         </div>
         {!compact && divider(false)}
       </>}
@@ -174,7 +186,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
           <details><summary>定位與追蹤資料</summary><p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
             {(["a", "b"] as const).map(side => <span key={side}> · {side.toUpperCase()} 版：{describePdfAnnotation((side === "a" ? locationsA : locationsB).get(row.key), row.nets)}</span>)}</p></details>
           <details open className="comparison-review-evidence" key={`evidence:${row.key}`}><summary title="展開或收合這筆差異的細節、Net 與 Pin。">細節（工具）</summary><p>{(row.wording ?? row).detail || "這筆沒有其他細節。"}</p>{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>
-          {session.result.bomLookup && row.refdes.map(rd => <Button variant="link" key={rd} onClick={() => onBom(rd)}>在 BOM 對照看 {rd}</Button>)}
+          {session.result.bomLookup && !!row.refdes.length && <div className="rv-bom-links">{row.refdes.map(rd => <Button variant="link" key={rd} onClick={() => onBom(rd)}>在 BOM 對照看 {rd}</Button>)}</div>}
           {row.wording && <ToolOriginal key={row.key} row={row} />}
           {row.parent && rows.some(item => item.key === row.parent) && <Button size="sm" variant="link" disabled={saving} title="前往這筆子項的同根因父項。" onClick={() => jump(row.parent!)}>查看根因 #{numbers.get(row.parent)}</Button>}
           {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看同根因全部子項的處置，點選項次可前往該筆。">同根因子項 · {children.length} 筆</summary>

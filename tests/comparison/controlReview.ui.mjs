@@ -72,6 +72,12 @@ async function closeTools(page) {
   await page.keyboard.press("Escape");
   await page.getByTestId("comparison-mobile-tools").waitFor({ state: "hidden" });
 }
+/** On a phone the filters, their chips, the jump box and the list share one sheet. */
+async function inList(page, phone, work) {
+  if (phone) { await page.getByRole("button", { name: /^審查清單/ }).click(); await page.locator(".rv-sheet").waitFor(); }
+  await work();
+  if (phone) { await page.getByRole("button", { name: "返回看圖與回覆" }).click(); await page.locator(".rv-sheet").waitFor({ state: "hidden" }); }
+}
 async function newRun(page) {
   if (await page.locator(".ac-mobile-nav").isVisible()) await tools(page);
   await page.getByRole("button", { name: "新比對", exact: true }).click();
@@ -89,11 +95,15 @@ async function importSession(page, session) {
   await page.waitForFunction(() => !document.querySelector(".comparison-progress"));
 }
 
+/** Chrome's own folder dialog has no test hook. Without it the page falls back to its folder input. */
+function plainFolderInput() { delete window.showDirectoryPicker; }
+
 test("phone title and open review settings at 390 × 844", { timeout: 180000 }, async t => {
   const files = await buildFixture();
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+    await context.addInitScript(plainFolderInput);
     await context.route("**/*", route => {
       const url = new URL(route.request().url());
       const asset = url.origin === origin && files.get(url.pathname);
@@ -124,6 +134,7 @@ test("phone title and open review settings at 390 × 844", { timeout: 180000 }, 
       const a = sides.getByRole("button", { name: "A · A1" }), b = sides.getByRole("button", { name: "B · B1" });
       await a.click();
       const settings = page.locator(".comparison-review-settings");
+      await page.getByRole("button", { name: "工具", exact: true }).click();
       await settings.locator("summary").click();
       await settings.getByLabel("定位縮放").waitFor();
       assert.equal(await settings.getAttribute("open"), "");
@@ -148,6 +159,7 @@ test("offline workspace review and single-board controls on desktop and phone", 
   try {
     for (const width of [1440, 390]) await t.test(String(width), async () => {
       const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: "block" });
+      await context.addInitScript(plainFolderInput);
       const unexpected = [], errors = [];
       try {
         await context.route("**/*", async route => {
@@ -204,19 +216,25 @@ test("offline workspace review and single-board controls on desktop and phone", 
           assert.equal(new URL(page.url()).searchParams.get("compareKey"), shortKey);
           assert.equal(await picker.inputValue(), shortKey);
           assert.deepEqual(await picker.locator("option").allTextContents(), ["#1 · WARN · U1, J1 · 控制訊號沒有上下拉"]);
-          assert.ok((await page.getByRole("button", { name: "清除追蹤 Key條件" }).innerText()).includes("追蹤 Key：" + shortKey));
+          // The condition is named on the phone page itself, not only inside the sheet.
+          if (width === 390) assert.ok((await page.locator(".rv-overview").innerText()).includes("追蹤 Key：" + shortKey));
+          await inList(page, width === 390, async () => {
+            assert.ok((await page.getByRole("button", { name: "清除追蹤 Key條件" }).innerText()).includes("追蹤 Key：" + shortKey));
+          });
         };
         await verifyExact();
         await page.reload();
         await verifyExact();
-        await page.getByRole("button", { name: "清除追蹤 Key條件" }).scrollIntoViewIfNeeded();
-        await page.screenshot({ path: path.join(evidence, width + "-review.png") });
-        await page.getByRole("button", { name: "清除追蹤 Key條件" }).click();
+        await inList(page, width === 390, async () => {
+          await page.getByRole("button", { name: "清除追蹤 Key條件" }).scrollIntoViewIfNeeded();
+          await page.screenshot({ path: path.join(evidence, width + "-review.png") });
+          await page.getByRole("button", { name: "清除追蹤 Key條件" }).click();
+        });
         assert.equal(await picker.locator("option").count(), 2);
         assert.equal(new URL(page.url()).searchParams.has("compareKey"), false);
         await nav("控制訊號");
         await review.click();
-        await page.locator(".comparison-filter-chips").getByRole("button", { name: "全部清除" }).click();
+        await inList(page, width === 390, () => page.locator(".comparison-filter-chips").getByRole("button", { name: "全部清除" }).click());
         assert.equal(await picker.locator("option").count(), 2);
         assert.equal(new URL(page.url()).searchParams.get("workspace"), "comparison");
         await page.getByRole("button", { name: "批次填寫", exact: true }).click();
@@ -303,6 +321,7 @@ test("offline chart tools, downloads, edit links and single-board return on desk
       const phone = width === 390;
       const size = { width, height: phone ? 844 : 900 };
       const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone, reducedMotion: "reduce", serviceWorkers: "block" });
+      await context.addInitScript(plainFolderInput);
       const errors = [], unexpected = [];
       try {
         await context.route("**/*", async route => {
@@ -574,6 +593,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
       const phone = width === 390;
       const size = { width, height: phone ? 844 : 900 };
       const context = await browser.newContext({ viewport: size, isMobile: phone, hasTouch: phone, serviceWorkers: "block" });
+      await context.addInitScript(plainFolderInput);
       const unexpected = [], errors = [], posts = [];
       let manifests = 0;
       try {
@@ -641,7 +661,10 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         assert.equal(await page.locator("#comparison-project").getAttribute("placeholder"), "A → B");
         assert.equal(await run.isDisabled(), true);
         const pickFolder = s => choose(panel(s).getByRole("button", { name: "選擇資料夾" }), folder);
+        // A company policy can block Chrome's folder dialog. The button then opens the folder input instead.
+        await page.evaluate(() => { window.showDirectoryPicker = () => Promise.reject(new DOMException("blocked", "SecurityError")); });
         await pickFolder("A");
+        await page.evaluate(() => { delete window.showDirectoryPicker; });
         await jobCount(1);
         await panel("A").getByText("正在依桌面版規則選檔…", { exact: true }).waitFor();
         const manual = row("A", "pstxprt").getByRole("combobox");
@@ -720,8 +743,10 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         assert.equal(await page.locator("#side-reply-note").inputValue(), "重新比對前留下的處置說明");
         const reopened = await context.newPage();
         await reopened.goto(page.url());
-        await reopened.locator(".ac-previous summary").click();
-        await reopened.getByText(/這是 .* 的結果。要看最新的結果/).waitFor();
+        await inList(reopened, phone, async () => {
+          await reopened.locator(".ac-previous summary").click();
+          await reopened.getByText(/這是 .* 的結果。要看最新的結果/).waitFor();
+        });
         assert.equal(await reopened.getByRole("combobox", { name: "審查項目" }).inputValue(), remembered);
         assert.equal(await reopened.locator("#side-reply-note").inputValue(), "重新比對前留下的處置說明");
         await reopened.getByRole("button", { name: "批次填寫" }).click();
@@ -824,6 +849,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
     for (const width of [1440, 390]) await t.test(String(width), async () => {
       const phone = width === 390, height = phone ? 844 : 900;
       const context = await browser.newContext({ viewport: { width, height }, isMobile: phone, hasTouch: phone, serviceWorkers: "block" });
+      await context.addInitScript(plainFolderInput);
       const unexpected = [], errors = [];
       try {
         await context.route("**/*", route => {
@@ -869,7 +895,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
             await searchPage.getByRole("button", { name: mode, exact: true }).click();
             const hits = [];
             for (const [search, expected] of searchCases) {
-              await searchBox.fill(search);
+              await inList(searchPage, phone && mode === "並排瀏覽", () => searchBox.fill(search));
               const keys = mode === "並排瀏覽" ? await sideKeys.evaluateAll(items => items.map(item => item.value)) : await batchKeys.allTextContents();
               assert.deepEqual(keys, expected, `${width} ${mode}: ${search}`);
               hits.push(keys.length);
@@ -953,7 +979,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
           // The link carries a code of the saved result, never its name or version labels.
           assert.equal(new URL(page.url()).searchParams.get("compareRun"), runToken(paper.id));
           assert.ok(!page.url().includes(encodeURIComponent(paper.projectName)));
-          assert.match(await chips.innerText(), /發現：F-1/);
+          await inList(page, phone, async () => assert.match(await chips.innerText(), /發現：F-1/));
           if (phone) await tools(page);
           const counts = page.locator(phone ? ".ac-tools .ac-counts" : ".ac-bar .ac-counts");
           assert.match(await counts.textContent(), /待審 2已填 1未填 1/);
@@ -978,9 +1004,11 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await verify();
         await page.reload();
         await verify();
-        await page.locator(".ac-previous summary").click();
-        await page.getByText(/這是 2026-12-01 13:45 的結果/).waitFor();
-        await page.locator(".ac-previous summary").click();
+        await inList(page, phone, async () => {
+          await page.locator(".ac-previous summary").click();
+          await page.getByText(/這是 2026-12-01 13:45 的結果/).waitFor();
+          await page.locator(".ac-previous summary").click();
+        });
         if (!phone) assert.equal(await page.locator(".comparison-review-settings").getByLabel("線路圖高度").inputValue(), "205");
         const sideA = page.locator(".comparison-pdf-pane[data-side=a]");
         if (phone) await button("A · A1").click();
@@ -1048,7 +1076,7 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         await query.fill("保留原備註");
         assert.equal(await batch.getByLabel("#2 備註").count(), 0);
         await button("並排瀏覽").click();
-        assert.equal(await query.inputValue(), "");
+        await inList(page, phone, async () => assert.equal(await query.inputValue(), ""));
         await button("批次填寫").click();
         assert.equal(await query.inputValue(), "保留原備註");
         await chips.getByRole("button", { name: "清除搜尋條件" }).click();
@@ -1078,19 +1106,26 @@ test("finding drilldown, old sessions, PDF positioning and durable per-key repli
         assert.equal(await batch.getByLabel("#3 備註").inputValue(), "子項回覆");
         await batch.getByLabel("#3 備註", { exact: true }).locator("xpath=ancestor::tr").getByRole("button", { name: "看圖" }).click();
         assert.equal(await picker.inputValue(), "pin-two");
-        await chips.getByRole("button", { name: "清除追蹤 Key條件" }).click();
+        await inList(page, phone, () => chips.getByRole("button", { name: "清除追蹤 Key條件" }).click());
         assert.equal(new URL(page.url()).searchParams.has("compareGroup"), false);
-        await page.getByRole("combobox", { name: "處置篩選" }).click();
-        await page.getByRole("option", { name: "已填", exact: true }).click();
+        await inList(page, phone, async () => {
+          await page.getByRole("combobox", { name: "處置篩選" }).click();
+          await page.getByRole("option", { name: "已填", exact: true }).click();
+        });
         assert.equal(await picker.inputValue(), "root");
-        await chips.getByRole("button", { name: "清除處置條件" }).click();
-        await page.getByRole("combobox", { name: "負責人", exact: true }).click();
-        await page.getByRole("option", { name: "設計組", exact: true }).click();
+        await inList(page, phone, async () => {
+          await chips.getByRole("button", { name: "清除處置條件" }).click();
+          await page.getByRole("combobox", { name: "負責人", exact: true }).click();
+          await page.getByRole("option", { name: "設計組", exact: true }).click();
+        });
         assert.equal(await picker.inputValue(), "root");
-        await chips.getByRole("button", { name: "清除負責人條件" }).click();
-        await query.fill("outside");
+        await inList(page, phone, async () => {
+          await chips.getByRole("button", { name: "清除負責人條件" }).click();
+          await query.fill("outside");
+        });
+        if (phone) await button("工具").click();
         assert.ok(await button("回上次審到").isDisabled());
-        await chips.getByRole("button", { name: "全部清除" }).click();
+        await inList(page, phone, () => chips.getByRole("button", { name: "全部清除" }).click());
         await button("回上次審到").click();
         assert.equal(await picker.inputValue(), "pin-two");
         await page.getByText("定位與追蹤資料", { exact: true }).click(); await page.locator(".comparison-review-info").scrollIntoViewIfNeeded();
@@ -1176,6 +1211,7 @@ test("匯出備份 reminds about recorded source folders of an older result and 
     for (const width of [1440, 390]) await t.test(String(width), async () => {
       const phone = width === 390, height = phone ? 844 : 900;
       const context = await browser.newContext({ viewport: { width, height }, isMobile: phone, hasTouch: phone, serviceWorkers: "block", acceptDownloads: true });
+      await context.addInitScript(plainFolderInput);
       const errors = [];
       try {
         await context.route("**/*", route => {
@@ -1279,6 +1315,7 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
       const mobile = width === 390;
       const context = await browser.newContext({ viewport: { width, height: mobile ? 844 : 900 },
         isMobile: mobile, hasTouch: mobile, timezoneId: "Asia/Taipei", serviceWorkers: "block" });
+      await context.addInitScript(plainFolderInput);
       const errors = [], unexpected = [], requests = [];
       let failNextLibraryRead = false;
       const invoke = (type, payload, parts = {}) => {
@@ -1514,7 +1551,7 @@ test("shared datasheets and manual signoff with the native bridge in offline Chr
         await panel.getByText("0 份 PDF", { exact: true }).waitFor();
         assert.equal(await yaml.count(), 0);
         await page.getByRole("button", { name: "目前的庫" }).click();
-        await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor();
+        await page.locator(".comparison-library-main tbody").getByText("ZZ9000GF", { exact: true }).waitFor({ timeout: 60000 }); // the bridge starts a Python process for each read
         for (const rule of savedRules) await page.locator(".comparison-library-main tbody strong").getByText(rule.name, { exact: true }).waitFor();
         const search = page.getByRole("textbox", { name: "搜尋位址庫" });
         failNextLibraryRead = true;

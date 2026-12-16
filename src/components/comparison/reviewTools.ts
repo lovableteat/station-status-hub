@@ -1,5 +1,20 @@
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
 
+export function reviewCounts({ result, replies }: ComparisonSession) {
+  const { rows, findings } = result;
+  const need = rows.filter(row => !row.parent && (row.severity === "ERROR" || row.severity === "WARN"));
+  const filled = (row: TrackRow) => replies[row.key]?.disp;
+  return {
+    total: rows.length, needReply: need.length, needReplyFilled: need.filter(filled).length,
+    childRows: rows.filter(row => row.parent).length, fixes: rows.filter(row => filled(row) === "修改").length,
+    answered: rows.filter(filled).length,
+    newErrors: findings.filter(row => row.severity === "ERROR" && row.status === "NEW").length,
+    newWarnings: findings.filter(row => row.severity === "WARN" && row.status === "NEW").length,
+    changes: findings.filter(row => row.status === "CHANGE").length,
+    unresolved: result.capRows.filter(row => row.verdict === "UNRESOLVED").length,
+  };
+}
+
 export const DISPOSITIONS = ["修改", "刻意設計", "誤報", "待討論", "N/A"];
 export const EMPTY_REPLY: ReviewReply = { disp: "", owner: "", target_rev: "", note: "", filled: "" };
 export type ReplyPatch = Partial<Pick<ReviewReply, "disp" | "owner" | "target_rev" | "note">>;

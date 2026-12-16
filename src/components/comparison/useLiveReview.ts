@@ -1,39 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { readProfiles } from "./profileStore";
-import { liveJudge, liveHidden, defaultOptions, type RuleProfile } from "./rulePool";
-import { allRows } from "./reviewScope";
+import { useMemo } from "react";
+import type { RuleSelection } from "./useRuleProfile";
+import { projectReview } from "./ruleProfileModel";
 import type { ComparisonSession } from "./types";
 
-export function useLiveReview(account: string, session: ComparisonSession | null) {
-  const info = session?.result.engine051;
-  const [active, setActive] = useState<{ account: string; profile: RuleProfile | null; error?: boolean }>();
-  useEffect(() => {
-    if (!account || !info) return;
-    let disposed = false;
-    const load = () => void readProfiles(account).then(state => {
-      const profile = state.profiles.find(p => p.profile_id === state.activeId) ?? null;
-      if (!disposed) setActive({ account, profile });
-    }).catch(() => { if (!disposed) setActive({ account, profile: null, error: true }); });
-    load();
-    window.addEventListener("focus", load);
-    return () => { disposed = true; window.removeEventListener("focus", load); };
-  }, [account, info]);
-
+// Use the workspace's single useRuleProfile subscription, also used for runs and exports.
+export function useLiveReview(session: ComparisonSession | null, rules: RuleSelection) {
   const result = session?.result;
+  const { profile, loading, error, name, dirty } = rules;
   const data = useMemo(() => {
-    if (!info || !result) return;
-    const available = active?.account === account && !active.error;
-    const profile = available ? active.profile : info.settings;
-    const changed = JSON.stringify(profile) !== JSON.stringify(info.settings);
-    const all = allRows(result);
-    const judge = liveJudge(info.downgradeSnapshot, { ...defaultOptions, ...profile?.options });
-    const visible = changed ? all.filter(row => !liveHidden(row, profile, info)).map(row => {
-      const [severity, dgReason] = judge(row);
-      return { ...row, severity, dgReason };
-    }) : result.rows;
-    return { all, original: result, result: { ...result, rows: visible }, changed, hidden: all.length - visible.length,
-      name: profile?.name ?? "內建設定", error: active?.error && active.account === account };
-  }, [result, info, active, account]);
+    if (!result?.engine051 || result.mode === "single") return;
+    const unavailable = loading || !!error;
+    const projection = projectReview(result, unavailable ? undefined : profile);
+    return { ...projection, name: name + (dirty ? "（未儲存）" : ""), loading, error };
+  }, [result, profile, loading, error, name, dirty]);
   return useMemo(() => session && data ? { ...data, session: { ...session, result: data.result } } : undefined, [data, session]);
 }
 export type LiveReview = ReturnType<typeof useLiveReview>;

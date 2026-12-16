@@ -7,11 +7,13 @@
 }
 .rv-controls { flex: none; }
 .rv-controls .comparison-filterbar { min-width: 0; flex: 1; }
-.rv-controls .comparison-filterbar > button, .rv-controls .comparison-filterbar > [role=combobox] { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.rv-controls .comparison-filterbar > [role=combobox] span { overflow: hidden; text-overflow: ellipsis; display: block; }
-.rv-jump { position: relative; flex: none; }
+:is(.rv-controls, .rv-sheet-controls) .comparison-filterbar > :is(button, [role=combobox]) { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+:is(.rv-controls, .rv-sheet-controls) .comparison-filterbar > [role=combobox] span { overflow: hidden; text-overflow: ellipsis; display: block; }
+.rv-jump { flex: none; }
 .rv-jump input { width: 140px; }
-.rv-match { position: absolute; top: 100%; right: 0; z-index: 8; width: max-content; max-width: 92vw; font-size: 13px; padding: 6px; background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: 8px; }
+.rv-match { flex: none; gap: 2px; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rv-match button.app-button { padding: 0; width: 28px; }
+.rv-match select { max-width: 140px; min-height: 34px; background: hsl(var(--popover)); border: 1px solid hsl(var(--border)); border-radius: 8px; }
 .rv-board { height: 100%; display: grid; grid-template-columns: var(--rv-width) 10px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
 .rv-board[data-collapsed=true] { grid-template-columns: minmax(0,1fr); }
 .rv-board > aside, .rv-board .comparison-review-side, .rv-drawing, .rv-fallback { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
@@ -58,6 +60,7 @@
 .rv-board .comparison-review-inspector { flex: 0 0 min(var(--rv-lower), 48%); min-height: 0; grid-template-columns: 1.12fr 1fr; border: none; background: none; align-items: stretch; gap: 8px; grid-template-rows: minmax(0,1fr); }
 .rv-board [data-has-pdf=false] .comparison-review-inspector { flex: 1; }
 .rv-board .comparison-review-inspector > section { padding: 9px 12px; }
+.rv-board .comparison-review-compose { position: relative; }
 .rv-board .comparison-review-compose h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .rv-board .comparison-review-compose .comparison-review-fields-inline { margin-top: 0; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
 .rv-board .comparison-review-compose .comparison-review-fields-inline label:first-child { grid-column: auto; }
@@ -158,7 +161,7 @@
   .rv-drawing header span:first-of-type { flex: 1; }
   .rv-pair[data-mobile-side=a] [data-side=b], .rv-pair[data-mobile-side=b] [data-side=a] { visibility: hidden; }
   .rv-board .comparison-review-inspector { display: flex; flex-direction: column; flex: auto; }
-  .rv-wide { display: none; }
+  .ac-shell .rv-board .rv-wide { display: none; }
   .rv-jump input { flex: 1; }
   .rv-board .comparison-review-compose .comparison-review-fields-inline { grid-template-columns: 1fr 1fr; }
   .rv-board .comparison-review-compose .comparison-review-fields-inline label:nth-child(3) { grid-column: 1 / -1; }
@@ -197,4 +200,31 @@
   .rv-board .comparison-review-side { gap: 3px; }
   .rv-board .comparison-review-inspector { display: flex; }
 
+}
+
+.rv-bom-links { display: flex; flex-wrap: wrap; column-gap: 14px; }
+.rv-bom-links button.app-button { padding-inline: 0; }
+/* Phone: one line of filters in effect, then the stepper and the drawing. Filters, jump and list share the sheet. */
+.rv-overview { margin: 0; font-size: 12px; line-height: 18px; color: hsl(var(--muted-foreground)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1023px) {
+  .ac-shell .rv-controls { display: flex; flex-direction: row; }
+  .ac-shell .rv-controls .comparison-review-modes { flex: 1; }
+  .rv-board .comparison-review-side > .comparison-review-navigation { display: flex; flex-wrap: nowrap; gap: 4px; }
+  .rv-board .comparison-review-side > .comparison-review-navigation .comparison-review-stepper { flex: 1 1 0; min-width: 0; }
+  .rv-board .comparison-review-stepper > button:first-child, .rv-board .comparison-review-stepper > button:last-child { display: none; }
+  .rv-board .comparison-review-navigation > button.app-button { flex: none; padding-inline: 10px; }
+  .rv-phone-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .rv-phone-bar .comparison-pdf-mobile-sides { flex: 1; min-width: 0; }
+  .rv-phone-bar .comparison-pdf-mobile-sides button { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .rv-phone-bar > button[aria-expanded] { flex: none; margin-left: auto; padding-inline: 12px; }
+  .rv-phone-bar > button[aria-expanded=true] { background: hsl(var(--accent)); }
+  .rv-phone-bar .comparison-review-shortcuts { flex: 1 1 100%; flex-wrap: wrap; }
+  .rv-sheet-controls { flex: none; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .rv-sheet-controls > label { display: flex; align-items: center; gap: 6px; }
+  .rv-sheet-controls .comparison-filterbar { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; padding: 0; }
+  .rv-sheet .rv-sheet-controls .comparison-filterbar > * { flex: none; width: auto; max-width: 190px; }
+  .rv-sheet-controls .comparison-filterbar > .comparison-search { min-width: 190px; }
+  .rv-sheet .rv-jump input { font-size: 16px; }
+  .rv-sheet .rv-match button.app-button { width: 44px; }
+  .rv-sheet { height: 88dvh; }
 }

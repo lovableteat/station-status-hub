@@ -17,7 +17,7 @@ import "./comparisonBom.css";
 
 type Context = { session: ComparisonSession; model: BomModel; commit: CommitBom };
 export function BomReviewLink({ session, model, commit, filters }: Context & { filters: ComparisonFilters }) {
-  const matches = filterTrackingRows(model.payload.rows, session.replies, filters);
+  const matches = filterTrackingRows(session.result.rows, session.replies, filters);
   const row = matches.find(r => r.key === (filters.key || session.lastReviewKey)) ?? matches[0];
   if (!row) return null;
   const refs = new Set(refsOf(row));

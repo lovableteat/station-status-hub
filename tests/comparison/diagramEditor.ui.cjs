@@ -1180,16 +1180,19 @@ test('workspace permission refresh keeps the same mounted draft available in rea
     './engineSettings': { readEngineSettings: () => ({ mode: 'browser' }), writeEngineSettings() {}, engineHost: () => 'QA' },
     './EngineSettingsControl': { EngineSettingsControl: () => null },
     './storage': { listSessions: () => pendingRefresh?.promise ?? Promise.resolve([]), readLibrary: async () => 'devices: []\n' },
-    './files': { inspectRevision: () => ({}), validateRevision: () => [], revisionProgress: () => ({ ready: 0, total: 5 }), sameRevisionSources: () => false, formatBytes: value => String(value) },
     './ComparisonInputs': { ComparisonInputs: () => null },
     './ComparisonResults': { ComparisonResults: () => null },
     './ComparisonLibrary': { ComparisonLibrary: () => null },
     './DatasheetFiles': { DatasheetFiles: () => null },
     './ComparisonCharts': { ComparisonCharts: () => null },
     './ComparisonGuide': { ComparisonGuide: () => null },
+    './feedback/supabaseAdapter': { createSupabaseFeedbackAdapter: () => ({}) },
+    './useRuleProfile': { useComparisonRules: () => ({ switches: {}, options: {}, name: '內建設定' }) },
+    './useComparisonHistory': { useComparisonHistory: () => ({}) },
+    './ComparisonShell': { ComparisonShell: ({ children }) => React.createElement(React.Fragment, null, children) },
     './feedback/ComparisonFeedback': { ComparisonFeedback: () => null },
     './ComparisonDiagramWorkspace': { default: DraftProbe },
-    './downloads': {}, './backup': {}, './datasheetSelection': {},
+    './downloads': {}, './backup': {},
   } });
   const Workspace = load('src/components/comparison/ComparisonWorkspace.tsx').default;
   let tree;

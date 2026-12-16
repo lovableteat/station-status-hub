@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import harness from "../support/renderHarness.cjs";
-import { changeCount, currentRules, newConfirmations, ruleImpact, switchesChanged } from "../../src/components/comparison/ruleProfileModel.ts";
+import { changeCount, currentRules, newConfirmations, projectReview, ruleImpact, switchesChanged } from "../../src/components/comparison/ruleProfileModel.ts";
+import { reviewCounts } from "../../src/components/comparison/reviewTools.ts";
 
 const { React, create, act, loader, browser } = harness;
 const profile = { profile_id: "a", revision: 1, name: "主板", type: "personal", disabled_rule_ids: [] };
@@ -130,4 +131,39 @@ test("rule list locks protected and configuration-off rows, keeps rule filters s
     assert.equal(window.location.searchParams.has("ruleSearch"), false);
     assert.equal(switches().length, 3);
   } finally { await act(async () => view?.unmount()); }
+});
+
+test("the review list, its counts and the Rule pool impact agree, and replies of hidden rows stay stored", () => {
+  const row = (key, gid, rule, refdes, severity, extra = {}) => ({ key, gid, rule, refdes: [refdes], severity, status: "NEW", nets: [], pins: [], ...extra });
+  const result = {
+    findings: [{ id: "g1", rule: "PART_ADDED", severity: "WARN", status: "NEW" }, { id: "g2", rule: "PIN_MOVED", severity: "ERROR", status: "NEW" },
+      { id: "g3", rule: "PIN_MOVED", severity: "WARN", status: "CHANGE" }],
+    rows: [row("a", "g1", "PART_ADDED", "R1", "WARN"), row("b", "g1", "PART_ADDED", "R2", "WARN"), row("c", "g2", "PIN_MOVED", "U1", "ERROR"),
+      row("d", "g3", "PIN_MOVED", "TP1", "WARN")],
+    heldRows: [], capRows: [],
+    engine051: { settings: null, rulePool: {}, downgradeSnapshot: { downgrade_version: 1, tp: { schema: 1, regex: "", refdes: ["TP1"] } } },
+  };
+  const replies = { a: { disp: "修改" }, c: { disp: "誤報" } };
+  const before = JSON.stringify({ result, replies });
+  const at = selected => {
+    const view = projectReview(result, selected);
+    const impact = ruleImpact(result, selected);
+    const counts = reviewCounts({ result: view.result, replies });
+    assert.equal(counts.total, impact.visible, "overview and Rule pool show the same number of rows");
+    assert.equal(view.result.rows.length + view.hidden, impact.total);
+    assert.ok(view.result.findings.every(f => view.result.rows.some(r => r.gid === f.id)), "no finding is left without a row");
+    return counts;
+  };
+  const all = at(null);
+  assert.deepEqual([all.total, all.needReply, all.needReplyFilled, all.fixes, all.newErrors, all.newWarnings, all.changes], [4, 4, 2, 1, 1, 1, 1]);
+  const hidden = at({ ...profile, disabled_rule_ids: ["PART_ADDED"] });
+  assert.deepEqual([hidden.total, hidden.needReply, hidden.needReplyFilled, hidden.fixes, hidden.newWarnings], [2, 2, 1, 0, 0]);
+  const points = at({ ...profile, options: { include_power: true, power_net_review: true, tp_review: false, coupon_review: false } });
+  assert.deepEqual([points.total, points.needReply], [4, 3], "a test point becomes INFO and no longer waits for a reply");
+  assert.equal(at(null).needReplyFilled, 2, "switching the rule on again brings the stored reply back");
+  assert.equal(JSON.stringify({ result, replies }), before, "a switch never edits the stored result or replies");
+
+  // Results from before 0.5.1 carry no rule snapshot, so a profile leaves them as they were checked.
+  const { engine051: _none, heldRows: _held, ...old } = result;
+  assert.equal(projectReview(old, { ...profile, disabled_rule_ids: ["PART_ADDED"] }).result, old);
 });

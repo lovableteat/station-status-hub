@@ -1,5 +1,6 @@
 import { NB_ORDER, noBomCounts, noBomRows, prefix, search, stats, view, type BomLookup, type BomPart, type NoBomRow, type Side } from "./bomLookup.ts";
-import { defaultOptions, liveHidden, type RuleProfile } from "./rulePool.ts";
+import { profileSignature } from "./ruleProfileModel.ts";
+import { liveHidden, type RuleProfile } from "./rulePool.ts";
 import { runToken, writeComparisonFilter } from "./filters.ts";
 import type { BomExportRequest, ComparisonResult, ComparisonSession } from "./types.ts";
 
@@ -29,10 +30,6 @@ export function bomModel(result: ComparisonResult, profile: RuleProfile | null, 
 }
 export type BomModel = NonNullable<ReturnType<typeof bomModel>>;
 
-function profileSignature(p: RuleProfile | null) {
-  return p && JSON.stringify([p.profile_id, p.revision, [...p.disabled_rule_ids].sort(), [...p.force_on ?? []].sort(),
-    { ...defaultOptions, ...p.options }]);
-}
 
 export const defaultMarks = { props: ["Optional", "POP?"], values: ["NI", "NOPOP"], install: ["I", "POP", "MOUNT"] };
 export type DrawingSettings = BomLookup["sides"]["A"]["dnp"];
