@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 
 from ..model import BomItem
+from . import bom_raw, bom_skips
 
 HEAD = {
     "level": ["Level"],
@@ -86,6 +87,7 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
     if hit is None:
         raise ValueError("NVIDIA multi-level BOM header (Level / Item Type / Number / Find # / Ref Des) not found")
     h, c = hit
+    bom_raw.table(rows[h], lambda no: rows[no - 1], c)
 
     def cell(row, key):
         j = c.get(key)
@@ -100,11 +102,18 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         lvl_s = cell(row, "level")
         if not re.fullmatch(r"\d+", lvl_s):
             if lvl_s:
+                for j in range(i, len(rows)):           # Coupon switch v2 (kind c): a RefDes on the stop row itself (Codex round 7 P2-d)
+                    if split_refdes(cell(rows[j], "ref")):  # or after it is not read
+                        bom_skips.note("c", f"row {j + 1}: {cell(rows[j], 'ref')}")
                 break                                   # "End Of Report"
+            if split_refdes(cell(row, "ref")):          # Codex round 7: a row without Level is never read as a part
+                bom_skips.note("a", f"row {i + 1}: {cell(row, 'ref')} (Level blank)")
             continue
         lvl = int(lvl_s)
         pn, typ = cell(row, "pn"), cell(row, "type")
         if not pn:
+            if cell(row, "ref"):
+                bom_skips.note("a", f"row {i + 1}: {cell(row, 'ref')}")
             continue
         for d in [d for d in sub_bom if d >= lvl]:
             del sub_bom[d]
@@ -112,9 +121,14 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         if (typ == "Project Part" and not refs) or re.fullmatch(r"SBOM\w*", cell(row, "ref")):
             sub_bom[lvl] = pn                           # assembly / sub-BOM: grouping only
             continue
+        if cell(row, "primary").lower() != "false":   # Coupon switch v2 (kind b): text the RefDes split drops
+            for t in re.split(r"[,;\s]+", cell(row, "ref")):
+                if t and t != "-" and not PLAIN_REF.match(t) and not bom_skips.SOCKET_RX.match(t):
+                    bom_skips.note("b", f"row {i + 1}: {t}")
         if not refs:
             continue                                    # documents, '-' rows
         if cell(row, "primary").lower() == "false":
+            bom_raw.spare(i + 1, refs, "Primary = False")
             continue                                    # unselected variant (CPLD FW 36D vs 36P: qty 0, same RefDes)
         parent = sub_bom.get(lvl - 1) if lvl - 1 in sub_bom else (sub_bom[max(sub_bom)] if sub_bom else None)
         mfr, mpn = cell(row, "mfr"), cell(row, "mpn")
@@ -126,9 +140,10 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         main = by_key.get(key)
         if main is not None and main.pn == pn and main.refdes == refs:
             main.alternates.append((pn, cell(row, "desc"), tag))   # AML row of the same item
+            main.src.append((i + 1, bom_raw.ALT))
             continue
         it = BomItem(pn=pn, desc=cell(row, "desc"), spec=tag, qty=_qty(cell(row, "qty")), refdes=refs, row=i + 1,
-                     parent_pn=parent)
+                     parent_pn=parent, src=[(i + 1, bom_raw.MAIN)])
         by_key[key] = it
         items.append(it)
     seen: dict[str, BomItem] = {}

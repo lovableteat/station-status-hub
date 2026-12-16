@@ -25,7 +25,7 @@ import yaml
 from ..findings import Finding
 from ..model import Design, natkey
 from ..values import parse_res_loose
-from .drc import _prefix, is_nettie, present
+from .drc import _prefix, always_built, is_nettie, on_board, present
 from .netrules import NetGraph
 
 LIB_DEFAULT = Path(__file__).resolve().parent.parent.parent / "config" / "i2c_devices.yaml"
@@ -352,7 +352,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         r = k[0]
         if _prefix(r) not in ic_px:
             continue
-        name = d.pin_name.get(k, "")
+        name = d.base_pin_name(k)          # v0.5.1 DC03: 'SDA#K5' on pin K5 is an SDA pin
         ent = main_entry.get(r)
         if ent is not None and ent.kind == "mux":
             for line, key in (("SDA", "channel_sda"), ("SCL", "channel_scl")):
@@ -420,7 +420,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         for nd in sorted(nodes, key=lambda x: natkey(x.rep)):
             sid = f"{line}:{_hub(d, nd)}"
             ups = [p for p in nd.pulls if p.v is None or p.v > 0]
-            conns = [f"{r}.{p} {d.pin_name.get((r, p), '')}".strip() for r, p in nd.pins if _prefix(r) in g.off_px]
+            conns = [f"{r}.{p} {d.shown_pin_name((r, p))}".strip() for r, p in nd.pins if _prefix(r) in g.off_px]
             devs = sorted({r for (r, p) in nd.pins if (r, p) in line_pins}, key=natkey)
             seg = Segment(sid=sid, line=line, nets=sorted(nd.nets, key=natkey),
                           built_pullups=[p.text(d) for p in ups if p.built],
@@ -444,7 +444,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
                                 lib=ent.name if ent else "", lib_src=ent.src if ent else "",
                                 fmax=ent.fmax if ent else None, page=d.page_of(r))
         dv = devices[r]
-        txt = f"{r}.{k[1]} {d.pin_name.get(k, '')}" + (f" [{port}]" if port else "")
+        txt = f"{r}.{k[1]} {d.shown_pin_name(k)}".strip() + (f" [{port}]" if port else "")
         sid = seg_of_net.get(d.pin_net[k], "")
         net = d.pin_net[k]
         if (line, net) not in dv.line_nets:
@@ -523,10 +523,10 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         dl = sorted((r for r, nn in dnp_link.items() if nn[0] in nets), key=natkey)
         bid = _bus_name(comp_nets, comp_line, roots, d)
         b = Bus(bid=bid, sda_nets=sda, scl_nets=scl, segments=segs, devices=devs, connectors=conns, dnp_links=dl)
-        b.conn_pins = sorted({(s.line, d.pin_net[k], f"{k[0]}.{k[1]} {d.pin_name.get(k, '')}".strip())
+        b.conn_pins = sorted({(s.line, d.pin_net[k], f"{k[0]}.{k[1]} {d.shown_pin_name(k)}".strip())
                               for s in segs for k in s._node.pins if _prefix(k[0]) in g.off_px},  # type: ignore[attr-defined]
                              key=lambda t: (t[0] != "SDA", natkey(t[1]), natkey(t[2])))
-        b.host_pins = sorted({(s.line, d.pin_net[k], f"{k[0]}.{k[1]} {d.pin_name.get(k, '')}".strip())
+        b.host_pins = sorted({(s.line, d.pin_net[k], f"{k[0]}.{k[1]} {d.shown_pin_name(k)}".strip())
                               for s in segs for k in s._node.pins  # type: ignore[attr-defined]
                               if _prefix(k[0]) in ic_px and k not in line_pins and k[0] not in devs},
                              key=lambda t: (t[0] != "SDA", natkey(t[1]), natkey(t[2])))
@@ -668,9 +668,8 @@ def _strap_state(d: Design, g: NetGraph, k, own_sda: set[str], own_scl: set[str]
         return "SDA"
     if any(h in own_scl for h in hops):
         return "SCL"
-    passive = {"C"} | set(g.cfg["parts"].get("always_built_prefixes", []))
-    others = [x for x in nd.pins if x != k and x[0] != k[0] and _prefix(x[0]) not in passive
-              and present(d, x[0], g.cfg)]
+    others = [x for x in nd.pins if x != k and x[0] != k[0] and _prefix(x[0]) != "C"
+              and not always_built(d, x[0], g.cfg) and on_board(d, x[0], g.cfg)]
     if hops or others:
         return "?"
     return "Z"
@@ -705,7 +704,7 @@ def _strap_parts(d: Design, g: NetGraph, k, own_sda: set[str], own_scl: set[str]
 def _decode_device(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry], dv: Device, segments) -> None:
     own_sda = {n for s in dv.sda_seg for n in segments[s].nets}
     own_scl = {n for s in dv.scl_seg for n in segments[s].nets}
-    pins = {d.pin_name.get(k, "").upper(): k for k in d.pins_of(dv.refdes)}
+    pins = {d.base_pin_name(k).upper(): k for k in d.pins_of(dv.refdes)}
     seen = set()
     for src, text in _candidates(d, dv.refdes):
         ent = _match(lib, text)
@@ -741,7 +740,7 @@ def _decode_device(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry], dv: D
         rx = g.roles.rx.get("strap")
         ps = []
         for k in d.pins_of(dv.refdes):
-            nm = d.pin_name.get(k, "")
+            nm = d.base_pin_name(k)
             if rx is not None and rx.fullmatch(nm):
                 ps.append(f"{nm}={_strap_state(d, g, k, own_sda, own_scl)}")
                 sb, sd = _strap_parts(d, g, k, own_sda, own_scl)

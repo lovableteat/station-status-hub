@@ -15,12 +15,24 @@ def meta(res) -> dict:
         "a": {"label": res.a.label, "sources": [vars(s) for s in res.a.sources]},
         "b": {"label": res.b.label, "sources": [vars(s) for s in res.b.sources]},
         "warnings": res.warnings,
+        # rule fix D04 4.6 (GPT 2026-12-09): the config hash does not show the effective switch, so it is written out
+        "input_gate": {"apply_verdict": bool(((getattr(res, "coverage", None) or {}).get("INPUT") or {}).get("applied"))},
     }
 
 
 def write_json(res, path: Path) -> None:
-    payload = {"meta": meta(res), "findings": [f.to_dict() for f in res.findings]}
+    payload = {"meta": meta(res), "findings": [_fd(f) for f in res.findings]}
+    if getattr(res, "downgrade", None):           # owner 2026-12-11 TP / Coupon switches of this compare
+        payload["meta"]["downgrade"] = res.downgrade
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _fd(f) -> dict:
+    """to_dict + the tool severity of a grouped finding whose rows ALL went down for TP / Coupon (no key when nothing changed)."""
+    d = f.to_dict()
+    if getattr(f, "tool_severity", "") and f.tool_severity != f.severity:
+        d["tool_severity"] = f.tool_severity
+    return d
 
 
 def write_csv(rows: list[dict], path: Path, fields: list[str] | None = None) -> None:

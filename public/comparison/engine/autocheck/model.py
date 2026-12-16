@@ -63,6 +63,14 @@ class BomItem:
     row: int = 0                            # source row in the BOM file (traceability)
     ref_tokens: list[str] = field(default_factory=list)  # Ref Des entries that are not a plain RefDes,
     #                                         e.g. Agile "FOR J2" (socketed part); resolved by bom_socket.py
+    remark: str = ""                        # free-text note column kept apart from the value text (2026-12-09, D04):
+    #                                         shown and searched for a maker / MPN, never parsed as value / rating
+    desc_src: str = ""                      # header of the column desc came from when it is not a Part / Value column
+    value_ok: bool | None = None            # R / L / C whose desc came from desc_src: did it parse as that kind's value
+    no_mpn_col: bool = False                # owner 2026-12-10: the BOM file has NO manufacturer-part-number column at all
+    pkg_type: str = ""                      # Package_Type column: display only, never part of the MPN evidence
+    src: list[tuple[int, str]] = field(default_factory=list)    # v0.5.0: rows of the file this item was read from + role
+    #                                         (parsers/bom_raw.py); display only, no rule reads it
 
 
 @dataclass
@@ -84,6 +92,10 @@ class Design:
     bom_items: list[BomItem] = field(default_factory=list)
     bom: dict[str, BomItem] | None = None    # refdes -> item; None means "no BOM supplied"
     bom_problems: list[tuple[str, str]] = field(default_factory=list)  # (rule, detail)
+    # Coupon switch v2 (2026-12-11): rows / tokens the BOM parser passed over that may carry a RefDes (parsers/bom_skips.py);
+    # {kind: {"n", "examples"}}, empty = not recorded (no BOM). Never a review finding.
+    bom_skips: dict = field(default_factory=dict)
+    bom_raw: dict = field(default_factory=dict)           # v0.5.0: the BOM file's own rows (parsers/bom_raw.kept); display only
     bom_links: list[dict] = field(default_factory=list)   # bom_socket.py: BOM token -> netlist RefDes decisions
     pages: dict[int, str] = field(default_factory=dict)               # page number -> title
     change_history: list[tuple[str, list[str]]] = field(default_factory=list)  # (page title, lines)
@@ -94,6 +106,11 @@ class Design:
     dsn_props: dict[str, dict[str, str]] = field(default_factory=dict)
     bom_format: str = ""                     # ERP / Agile / NVIDIA / OrCAD ("" = no BOM)
     ni: set[str] = field(default_factory=set)
+    # 2026-12-09 (rule fix D02): every placed part the DSN lists, whether or not the netlist has it. None = no DSN
+    # given. checks/coverage.py compares it with the netlist of the SAME side.
+    dsn_refs: set[str] | None = None
+    dsn_error: str = ""
+    dsn_unverified: set[str] = field(default_factory=set)   # RefDes-like DSN names without a PCB Footprint, not in the netlist
     ni_applies: bool = False                 # True: DSN NI decides DNP (see dnp.apply_ni)
 
     # ---- convenience -------------------------------------------------
@@ -114,6 +131,25 @@ class Design:
         if self.bom is None:
             return True
         return refdes in self.bom
+
+    def shown_pin_name(self, k: PinKey) -> str:
+        """Pin name for DISPLAY text only: "" when the symbol's pin name just repeats the pin number (connectors,
+        passives: 'J55.9 9' -> 'J55.9'). Owner 2026-12-04. Never use it for pin-role / regex matching."""
+        name = self.pin_name.get(k, "")
+        return "" if name.strip().upper() == str(k[1]).strip().upper() else name
+
+    def base_pin_name(self, k: PinKey) -> str:
+        """Pin name for ROLE matching only (v0.5.1 DC03): OrCAD's duplicate-name suffix NAME#<own pin number> cut (VIN#4,
+        VCC_DDR_VDDQ#M6). Only the pin's own number is cut, case ignored, so RESET#, ALERT_N#, VDD_B1 and VDD#B12 on pin B2
+        stay as they are. Net topology, shown names and Finding keys always use pin_name."""
+        name = self.pin_name.get(k, "")
+        suf = f"#{k[1]}"
+        return name[: -len(suf)] if len(name) > len(suf) and name.upper().endswith(suf.upper()) else name
+
+    def pin_paren(self, k: PinKey) -> str:
+        """' (NAME)' after 'RefDes.pin' in display text, or '' when the name is empty or equals the pin number."""
+        name = self.shown_pin_name(k)
+        return f" ({name})" if name else ""
 
     def pins_of(self, refdes: str) -> list[PinKey]:
         """Pins of one part, natural pin order. Speed fix 2026-10-21 (HANDOVER 0p15): was a scan of every pin per call
@@ -149,6 +185,15 @@ class Design:
 def _natkey(s: str):
     import re
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
+
+
+def unquote_pin(name: str) -> str:
+    r"""Pin name without the netlist's own quoting: '\GND_3\' -> 'GND_3' (2026-12-14, rule fix A / B). Only a name
+    wrapped on BOTH ends is touched; an OrCAD overbar name (R\S\T\) is left alone. For pattern matching and display."""
+    s = (name or "").strip()
+    if len(s) >= 3 and s[0] == "\\" and s[-1] == "\\" and "\\" not in s[1:-1]:
+        return s[1:-1].strip()
+    return s
 
 
 def natkey(s: str):

@@ -1,43 +1,37 @@
-"""RD replies to the tracking rows, kept in one SQLite file (stdlib, no server).
+"""RD replies to the tracking rows: the names the pages and the CLI have always used, on top of review_store.py (2026-12-09).
 
-One run = one compare (tag "<A>_vs_<B>", same as static/<tag>/). Each compare re-syncs the run's row
-snapshot; replies are keyed by (run, tracking key) and survive re-runs. Every field change is logged in
-`history` (who is not tracked yet: no login on the test machine).
+What changed underneath (QA audit F1 / F2, spec QD01..QD08): a reply no longer belongs to a compare NAME. Every compare is a run with
+its own id, rows, drawings and tracker; replies belong to a scope (one board's line of review) and to the engineering content of the
+finding. `run` in every function below is a RUN ID (review.runs()[i]["run"]); the name "<A>_vs_<B>" is only what the reader sees.
+The file is <folder of the configured review.db>/review_v2.db; the old review.db is read once to build it and never written again.
 
 Reply fields = the yellow Excel columns: 處置 / 負責人 / 預計版次 / 備註 / 填寫日期 (auto).
 """
 from __future__ import annotations
 
 import datetime as _dt
+from . import review_store as rs
 from . import wording_zh
 import io
-import json
-import sqlite3
-from contextlib import contextmanager
+import os
+from copy import copy, deepcopy
 from pathlib import Path
 
-REPLY_FIELDS = ["處置", "負責人", "預計版次", "備註"]
-DATE_FIELD = "填寫日期"
-# SQL column names (ASCII) for the reply fields
-_SQL = {"處置": "disp", "負責人": "owner", "預計版次": "target_rev", "備註": "note", "填寫日期": "filled"}
-_RCOLS = ", ".join(_SQL[f] for f in REPLY_FIELDS)
+from .review_store import Refused  # noqa: F401  (the pages catch it)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runs (
-    run TEXT PRIMARY KEY, a_label TEXT, b_label TEXT, updated TEXT,
-    pdf_url TEXT, xlsx_name TEXT, xlsx BLOB
-);
-CREATE TABLE IF NOT EXISTS rows (
-    run TEXT, key TEXT, n INTEGER, data TEXT, PRIMARY KEY (run, key)
-);
-CREATE TABLE IF NOT EXISTS replies (
-    run TEXT, key TEXT, disp TEXT DEFAULT '', owner TEXT DEFAULT '', target_rev TEXT DEFAULT '',
-    note TEXT DEFAULT '', filled TEXT DEFAULT '', updated TEXT, PRIMARY KEY (run, key)
-);
-CREATE TABLE IF NOT EXISTS history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT, key TEXT, field TEXT, old TEXT, new TEXT, at TEXT
-);
-"""
+REPLY_FIELDS = rs.REPLY_FIELDS
+DATE_FIELD = rs.DATE_FIELD
+STATIC = Path(__file__).resolve().parent.parent / "static"
+
+
+def store(db: Path) -> Path:
+    """The file replies live in now, next to the configured one. Built from the old file the first time it is asked for (drawings of
+    old compares are copied only for the real file, never for a throw-away one of a test)."""
+    db = Path(db)
+    new = db.with_name("review_v2.db" if db.name == "review.db" else f"{db.stem}_v2{db.suffix}")
+    if not new.exists() and db.exists():
+        rs.migrate(db, new, None if os.environ.get("AUTOCHECK_REVIEW_DB") else STATIC)
+    return new
 
 
 def _now() -> str:
@@ -58,35 +52,42 @@ def stale_note(run_info: dict, started: str | None = None) -> str:
             "「看圖」連到的也是那次產生的框選線路圖。")
 
 
-# columns added after the first release (2026-10-20, 0p9 side-by-side viewer): an existing review.db is upgraded in
-# place with ALTER TABLE (SQLite has no ADD COLUMN IF NOT EXISTS), so old runs keep their replies.
-_ADDED_COLS = (("runs", "pdf_url_a", "TEXT"),      # A-side annotated PDF url ("" when A has no PDF)
-               ("runs", "last_key", "TEXT"))       # last tracking key viewed in 並排瀏覽 ("回上次審到")
+def sheet_of_page(sidecar: dict | None) -> dict[int, int]:
+    """physical page of ONE annotated PDF (index pages counted) -> the schematic page number to show for it. First the
+    sheet number printed in that page's own title block (sidecar printed_sheet, 2026-12-10); else the page map, where
+    exactly one schematic page claims the page AND the page was found by proof (override / sheet / title), not by a title
+    seen somewhere in the text or by "page N is the N-th page". A sidecar written before 2026-12-10 has neither field:
+    its page map is used as it was."""
+    sc = sidecar or {}
+    ev = sc.get("page_evidence")
+    back: dict[int, int | None] = {}
+    for sch, phys in (sc.get("page_map") or {}).items():
+        if isinstance(phys, int) and not isinstance(phys, bool) and str(sch).isdigit():
+            ok = ev is None or ev.get(str(sch)) in ("override", "sheet", "title")
+            back[phys] = None if phys in back or not ok else int(sch)
+    out = {p: n for p, n in back.items() if n}
+    for phys, n in (sc.get("printed_sheet") or {}).items():
+        if str(phys).isdigit() and isinstance(n, int) and not isinstance(n, bool):
+            out[int(phys)] = n
+    return out
 
 
-def _migrate(con: sqlite3.Connection) -> None:
-    for table, col, typ in _ADDED_COLS:
-        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
-        if col not in have:
-            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ} DEFAULT ''")
-
-
-@contextmanager
-def _db(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(path), timeout=15)
-    try:
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(_SCHEMA)
-        _migrate(con)
-        yield con
-        con.commit()
-    finally:
-        con.close()
+def sheet_pages(sidecar: dict | None) -> dict:
+    """key -> schematic page number (the number the RD reads on the drawing) of the page a row is placed on, for ONE
+    annotated PDF: sheet_of_page of the row's physical page, never computed by subtracting the index pages. A row on a page
+    without a proven number gets none and the UI says "PDF 第 N 頁" instead (owner 2026-12-09: 第 72 頁 on screen, Sheet 36
+    on the drawing; 2026-12-10: "頁碼要正確")."""
+    back = sheet_of_page(sidecar)
+    out = {}
+    for key, info in ((sidecar or {}).get("rows") or {}).items():
+        page = (info or {}).get("pdf_page")
+        if isinstance(page, int) and back.get(page):
+            out[key] = back[page]
+    return out
 
 
 def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None, rowno: dict | None = None,
-             boxed=None) -> dict:
+             boxed=None, sheet=None, sheet_a=None) -> dict:
     """TrackRow -> the tool-side columns of the Excel 追蹤表 (same names). "PDF 頁 A" (2026-10-20) = page of the
     same key in the A-side annotated PDF, None when A has no PDF or the part is not in A (NEW parts).
     B-full (2026-10-27): "父項" = 項次 of the root-cause row (None = top level), "父項 Key" its tracking key,
@@ -103,146 +104,396 @@ def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None,
             "RefDes": ", ".join(row.refdes), "Pin": ", ".join(row.pins), "Net": ", ".join(row.nets),
             "說明 (工具)": _zh[0], "細節 (工具)": _zh[1], "說明原文": row.title, "細節原文": row.detail, "關聯 ID": ", ".join(row.related),
             "PDF 頁": pdf_page, "PDF 目的地": row.dest, "PDF 頁 A": pdf_page_a,
+            # schematic page number of that physical page on each drawing (2026-12-09, sheet_pages); display only,
+            # jumps keep using the physical page
+            "圖頁": sheet if pdf_page else None, "圖頁 A": sheet_a if pdf_page_a else None,
             # box centre [x, y] in pt from the page top-left (None = no box): explicit zoom in the 並排 viewer
-            "PDF 中心": centre, "PDF 中心 A": centre_a}
+            "PDF 中心": centre, "PDF 中心 A": centre_a,
+            # owner 2026-12-10 live filter: True = hidden by the compare-time settings, not in that compare's Excel / PDF
+            "比對時隱藏": bool(getattr(row, "held", False)),
+            # owner 2026-12-11: a compare-time downgrade (-GP D+) keeps the reply: what the row was before it, for the fingerprint
+            "比對時降級": _dg_original(row),
+            # 2026-12-14: the parts the TP / Coupon / Power switches judge by, when RefDes above shows only the first of them
+            **({"判定位置號": list(row.refdes_all)} if getattr(row, "refdes_all", None) else {})}
+
+
+def _dg_original(row):
+    """比對時降級 of one row: a TP / Coupon downgrade of this compare (owner 2026-12-11, same field and fingerprint rule as -GP:
+    the reply fingerprint stays the one of the row at its tool severity), else the -GP D+ record, else None."""
+    why = getattr(row, "dg_reason", "")
+    if why and getattr(row, "tool_severity", ""):
+        return {"原嚴重度": row.tool_severity, "原細節原文": row.detail, "原因": why}
+    return _gp_original(row.severity, row.detail, row.rule)
+
+
+def _gp_original(severity: str, detail: str, rule: str):
+    from .checks import gp_suffix
+    return gp_suffix.original(severity, detail, rule)
 
 
 def sync_run(db: Path, run: str, a_label: str, b_label: str, rows: list, pdf_pages: dict, pdf_url: str,
              pdf_pages_a: dict | None = None, pdf_url_a: str = "", centres: dict | None = None,
-             centres_a: dict | None = None, boxed: dict | None = None) -> None:
-    """Replace the run's row snapshot (replies and last_key untouched). boxed: key -> bool from the B-side sidecar."""
+             centres_a: dict | None = None, boxed: dict | None = None, sheets: dict | None = None,
+             sheets_a: dict | None = None, *, manifest: dict | None = None, input_changed: list | None = None,
+             refdes_a=(), refdes_b=(), run_id: str | None = None, files: dict | None = None, finish: bool = True,
+             snapshot: dict | None = None, lookup: tuple[int, str] | None = None) -> dict:
+    """Store one compare as a NEW run (run = the compare name "<A>_vs_<B>"); nothing of an earlier run is touched.
+    manifest = review_store.manifest() of the input files: only identical input continues an existing review by itself, anything else
+    waits for the reader's decision on the review page. finish=False: the caller still has files to write and calls finish() itself.
+    Returns {run_id, scope_id, state, reason}."""
     pa, ce, cea, bx = pdf_pages_a or {}, centres or {}, centres_a or {}, boxed or {}
+    sh, sha = sheets or {}, sheets_a or {}
     rowno = {r.key: n for n, r in enumerate(rows, 1)}
-    with _db(db) as con:
-        con.execute("DELETE FROM rows WHERE run=?", (run,))
-        con.executemany("INSERT INTO rows(run, key, n, data) VALUES (?,?,?,?)",
-                        [(run, r.key, n, json.dumps(row_dict(r, n, pdf_pages.get(r.key), pa.get(r.key), ce.get(r.key),
-                                                              cea.get(r.key), rowno, bx.get(r.key)), ensure_ascii=False))
-                         for n, r in enumerate(rows, 1)])
-        con.execute("INSERT INTO runs(run, a_label, b_label, updated, pdf_url, pdf_url_a) VALUES (?,?,?,?,?,?) "
-                    "ON CONFLICT(run) DO UPDATE SET a_label=excluded.a_label, b_label=excluded.b_label, "
-                    "updated=excluded.updated, pdf_url=excluded.pdf_url, pdf_url_a=excluded.pdf_url_a",
-                    (run, a_label, b_label, _now(), pdf_url, pdf_url_a or ""))
+    data = [row_dict(r, n, pdf_pages.get(r.key), pa.get(r.key), ce.get(r.key), cea.get(r.key), rowno, bx.get(r.key), sh.get(r.key),
+                     sha.get(r.key)) for n, r in enumerate(rows, 1)]
+    got = rs.register_run(store(db), run, a_label, b_label, data, manifest or {}, input_changed=input_changed or None,
+                          refdes_a=refdes_a, refdes_b=refdes_b, run_id=run_id, snapshot=snapshot, lookup=lookup)
+    if finish:
+        rs.finish_run(store(db), got["run_id"], pdf_url, pdf_url_a or "", files)
+    return got
 
 
-def last_key(db: Path, run: str) -> str:
-    """Tracking key the RD last viewed in 並排瀏覽 ("" when none)."""
-    if not db.exists():
-        return ""
-    with _db(db) as con:
-        r = con.execute("SELECT last_key FROM runs WHERE run=?", (run,)).fetchone()
-        return (r[0] if r else "") or ""
-
-
-def set_last_key(db: Path, run: str, key: str) -> None:
-    with _db(db) as con:
-        con.execute("UPDATE runs SET last_key=? WHERE run=?", (key or "", run))
+def finish(db: Path, run: str, pdf_url: str = "", pdf_url_a: str = "", files: dict | None = None, xlsx: Path | None = None) -> None:
+    """Every file of the run is written: record the drawings (files = file name -> sha256) and its tracker, the run is complete."""
+    rs.finish_run(store(db), run, pdf_url, pdf_url_a or "", files, xlsx.name if xlsx else "", xlsx.read_bytes() if xlsx else None)
 
 
 def store_xlsx(db: Path, run: str, xlsx: Path) -> None:
-    """Keep the generated tracker as the export template (survives moving / deleting the output folder)."""
-    with _db(db) as con:
-        con.execute("UPDATE runs SET xlsx=?, xlsx_name=? WHERE run=?", (xlsx.read_bytes(), xlsx.name, run))
+    """Keep the generated tracker of a run that has none yet (a run's own files never change afterwards)."""
+    with rs._db(store(db), write=True) as con:
+        blob = xlsx.read_bytes()
+        con.execute("UPDATE runs SET xlsx=?, xlsx_name=?, xlsx_sha=? WHERE run_id=? AND xlsx IS NULL", (blob, xlsx.name, rs._sha(blob), run))
+
+
+def _info(i: dict) -> dict:
+    return {"run": i["run_id"], "scope": i["scope_id"], "name": i["name"], "a_label": i["a_label"], "b_label": i["b_label"],
+            "updated": (i["updated"] or "")[:19], "pdf_url": i["pdf_url"], "pdf_url_a": i["pdf_url_a"], "state": i["state"],
+            "status": i["status"], "pdf_state": i["pdf_state"], "snapshot": i.get("snapshot") or {},
+            "dir_a": ((i.get("manifest") or {}).get("a") or {}).get("dir", ""), "dir_b": ((i.get("manifest") or {}).get("b") or {}).get("dir", "")}
+
+
+def run_info(db: Path, run: str) -> dict | None:
+    """One run by id (also one that is not the newest of its review any more), shaped as an entry of runs()."""
+    if not run or not store(db).exists():
+        return None
+    i = rs.run_info(store(db), run)
+    return _info(i) if i else None
 
 
 def runs(db: Path) -> list[dict]:
-    if not db.exists():
+    """The newest run of every review (scope), newest first. An older run stays readable through run_info()."""
+    if not store(db).exists():
         return []
-    with _db(db) as con:
-        cur = con.execute("SELECT run, a_label, b_label, updated, pdf_url, pdf_url_a FROM runs ORDER BY updated DESC")
-        return [dict(zip(["run", "a_label", "b_label", "updated", "pdf_url", "pdf_url_a"], r)) for r in cur.fetchall()]
+    return [x for x in (run_info(db, s["run_id"]) for s in rs.scopes(store(db))) if x]
 
 
-def replies(db: Path, run: str) -> dict[str, dict]:
-    if not db.exists():
-        return {}
-    with _db(db) as con:
-        cur = con.execute(f"SELECT key, {_RCOLS}, filled FROM replies WHERE run=?", (run,))
-        return {r[0]: dict(zip(REPLY_FIELDS + [DATE_FIELD], r[1:])) for r in cur.fetchall()}
+def last_key(db: Path, run: str) -> str:
+    """Tracking key the RD last viewed in 並排瀏覽 ("" when none); kept per review."""
+    i = run_info(db, run)
+    return rs.last_key(store(db), i["scope"]) if i else ""
+
+
+def set_last_key(db: Path, run: str, key: str) -> None:
+    if i := run_info(db, run):
+        rs.set_last_key(store(db), i["scope"], key)
 
 
 def load(db: Path, run: str) -> list[dict]:
-    """Rows of a run in 項次 order, tool columns + reply columns."""
-    with _db(db) as con:
-        cur = con.execute("SELECT key, data FROM rows WHERE run=? ORDER BY n", (run,))
-        out = [json.loads(d) for _k, d in cur.fetchall()]
-    rep = replies(db, run)
+    """Rows of ONE run in 項次 order, tool columns + reply columns (+ 指紋 / 版次 / 舊回覆 / 歷史, see review_store.load)."""
+    out = rs.load(store(db), run) if store(db).exists() else []
     for d in out:
         d.setdefault("PDF 頁 A", None)                      # rows synced before 2026-10-20
+        d.setdefault("圖頁", None)                         # rows synced before 2026-12-09: no schematic page number
+        d.setdefault("圖頁 A", None)
         d.setdefault("PDF 中心", None)
         d.setdefault("PDF 中心 A", None)
         d.setdefault("父項", None)                         # rows synced before 2026-10-27 (B-full)
         d.setdefault("父項 Key", "")
         d.setdefault("子項", [])
         d.setdefault("PDF 框", None)
-        r = rep.get(d["追蹤 Key"], {})
-        for f in REPLY_FIELDS + [DATE_FIELD]:
-            d[f] = r.get(f, "") or ""
+        d.setdefault("比對時隱藏", False)
+    return out
+
+
+def filled(d: dict) -> bool:
+    """Does this row count as answered? A reply typed before the upgrade and not confirmed since does not."""
+    return rs.counts_as_filled(d)
+
+
+def replies(db: Path, run: str) -> dict[str, dict]:
+    """key -> reply fields of the rows of that run that have one (the reply for the row's own engineering content)."""
+    return _replies_of(load(db, run))
+
+
+def _replies_of(rows: list[dict]) -> dict[str, dict]:
+    return {d["追蹤 Key"]: {f: d[f] for f in REPLY_FIELDS + [DATE_FIELD, "回覆來源", "批次編號"]} for d in rows if d["版次"]}
+
+
+def new_batch_id() -> str:
+    import uuid
+    return "B" + _dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+
+
+def save_batch(db: Path, run: str, changes: dict[str, dict[str, str]], base: dict[str, tuple[str, int]]) -> dict:
+    """批次回覆 (2026-12-10): one transaction for every finding in `changes`, all or nothing (review_store.save_batch).
+    -> {"status": "saved", "rows", "cells", "revs", "batch_id"} | {"status": "stale", "keys": [...]} (a reply moved on since the page
+    was drawn: nothing written, reload) | {"status": "refused", "code"}."""
+    i = run_info(db, run)
+    if not i:
+        return {"status": "refused", "code": "no_run"}
+    bid = new_batch_id()
+    try:
+        got = rs.save_batch(store(db), i["scope"], run, changes, base, bid)
+    except rs.Refused as e:
+        if e.code == "stale":
+            return {"status": "stale", "keys": e.info.get("keys", [])}
+        return {"status": "refused", "code": e.code, "keys": e.info.get("keys", [])}
+    return {**got, "batch_id": bid}
+
+
+def save_checked(db: Path, run: str, changes: dict[str, dict[str, str]], base: dict[str, tuple[str, int]], via: str = "form") -> dict:
+    """changes: key -> {field: new value}; base: key -> (指紋, 版次) as the reader's page showed them. One transaction per finding.
+    -> {"saved": cells stored, "conflicts": {key: {"theirs": {field: stored value}, "rev": n}}, "refused": {key: code},
+        "revs": {key: version of the reply after this call, for every finding that was stored or already held these values}}.
+    A conflict or a refusal stores nothing for that finding and the caller keeps what was typed."""
+    out = {"saved": 0, "conflicts": {}, "refused": {}, "revs": {}}
+    i = run_info(db, run)
+    for key, fields in changes.items():
+        if not i or key not in base:
+            out["refused"][key] = "no_run" if not i else "no_such_finding"
+            continue
+        try:
+            r = rs.save(store(db), i["scope"], run, key, base[key][0], fields, base[key][1], via)
+        except rs.Refused as e:
+            out["refused"][key] = e.code
+            continue
+        if r["status"] in ("saved", "same"):
+            out["saved"] += r.get("n", 0)
+            out["revs"][key] = r["rev"]
+        elif r["status"] == "conflict":
+            out["conflicts"][key] = {"theirs": r["theirs"], "rev": r["rev"]}
     return out
 
 
 def save(db: Path, run: str, changes: dict[str, dict[str, str]]) -> int:
-    """changes: key -> {field: new value} (REPLY_FIELDS only). Writes only real changes, stamps 填寫日期,
-    logs history. Returns the number of changed cells."""
-    n = 0
-    today = _dt.date.today().isoformat()
-    with _db(db) as con:
-        for key, fields in changes.items():
-            cur = con.execute(f"SELECT {_RCOLS} FROM replies WHERE run=? AND key=?", (run, key))
-            old = dict(zip(REPLY_FIELDS, cur.fetchone() or [""] * len(REPLY_FIELDS)))
-            diff = {f: ("" if v is None else str(v)).strip() for f, v in fields.items() if f in REPLY_FIELDS}
-            diff = {f: v for f, v in diff.items() if v != (old.get(f) or "")}
-            if not diff:
-                continue
-            con.execute("INSERT OR IGNORE INTO replies(run, key) VALUES (?,?)", (run, key))
-            sets = ", ".join(f"{_SQL[f]}=?" for f in diff)
-            con.execute(f"UPDATE replies SET {sets}, filled=?, updated=? WHERE run=? AND key=?",
-                        [*diff.values(), today, _now(), run, key])
-            con.executemany("INSERT INTO history(run, key, field, old, new, at) VALUES (?,?,?,?,?,?)",
-                            [(run, key, f, old.get(f) or "", v, _now()) for f, v in diff.items()])
-            n += len(diff)
-    return n
+    """Store over whatever is there now (scripts, tests). The pages use save_checked with the versions their reader saw.
+    Returns the number of changed cells; raises Refused when a finding cannot take a reply."""
+    base = {d["追蹤 Key"]: (d["指紋"], d["版次"]) for d in load(db, run)}
+    got = save_checked(db, run, changes, base, "script")
+    if got["refused"]:
+        raise rs.Refused(next(iter(got["refused"].values())), keys=list(got["refused"]))
+    return got["saved"]
 
 
 def history(db: Path, run: str, limit: int = 200) -> list[dict]:
-    with _db(db) as con:
-        cur = con.execute("SELECT at, key, field, old, new FROM history WHERE run=? ORDER BY id DESC LIMIT ?",
-                          (run, limit))
-        return [dict(zip(["時間", "追蹤 Key", "欄位", "原值", "新值"], r)) for r in cur.fetchall()]
+    i = run_info(db, run)
+    return rs.history(store(db), i["scope"], limit) if i else []
 
 
-def export_xlsx(db: Path, run: str) -> tuple[str, bytes] | None:
-    """The run's tracker workbook with the current replies filled into the yellow columns."""
+def export_xlsx(db: Path, run: str, judge=None, state: str = "") -> tuple[str, bytes] | None:
+    """The tracker workbook THIS run wrote, with the current replies filled into the yellow columns. judge = the review page's
+    downgrade.LiveJudge (owner 2026-12-11 TP / Coupon switches): the copy that is downloaded follows the CURRENT switches (嚴重度,
+    its colour and the 〔TP / Coupon 開關關閉，原 X〕 mark; Excel recalculates every formula on open); the stored blob never changes.
+    A sheet whose keys do not map one to one onto the run's rows is not rewritten, and its 版本資訊 says so.
+    v0.5.0: called from Streamlit's download thread, which has no session_state: run, judge and state come with the call
+    (tracker_download). Rows and replies are read once, in one read transaction (review_store.load) on a connection of this
+    thread, so a batch that is being stored at that moment is in the file completely or not at all."""
     from openpyxl import load_workbook
-    with _db(db) as con:
-        r = con.execute("SELECT xlsx_name, xlsx FROM runs WHERE run=?", (run,)).fetchone()
-    if not r or not r[1]:
+    from .report import xlsx_safe          # before any cell is written: a reply may hold a character Excel refuses (2026-12-14)
+    got = rs.xlsx_of(store(db), run) if store(db).exists() else None
+    if not got:
         return None
-    name, blob = r
+    name, blob = got
     wb = load_workbook(io.BytesIO(blob))
-    fill_replies(wb["追蹤表"], replies(db, run))
+    rows = load(db, run)
+    if judge is not None:           # design 3.6 point 8: a sheet that cannot be mapped is not produced at all
+        why = relevel_sheet(wb, rows, judge, state)
+        if why:
+            raise ExportRefused(why)
+    fill_replies(wb["追蹤表"], _replies_of(rows))
+    if "版本資訊" in wb.sheetnames:
+        ws0 = wb["版本資訊"]
+        n = ws0.max_row + 1
+        ws0.cell(n, 1, DOWNLOAD_NOTE)
+        ws0.cell(n, 2, f"匯出時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}；嚴重度依下載鈕畫出時的 TP / Coupon 開關，回覆依匯出當時")
     buf = io.BytesIO()
-    wb.save(buf)
+    xlsx_safe.save(wb, buf)
     return name, buf.getvalue()
+
+
+DOWNLOAD_NOTE = "下載說明"
+
+
+def tracker_download(db: Path, run: str, judge, state: str):
+    """The function behind the review page's 下載 Excel button. Streamlit 1.65 calls it in a background thread without a
+    ScriptRunContext: st.session_state read there is empty, so until v0.4.0 the file silently kept the switches of the compare
+    (sample: 337 of 984 rows differed from the page). Everything it needs is fixed here, when the button is drawn; the judge is
+    a copy of its own. judge = None: the stored file already has the current switches."""
+    judge = deepcopy(judge)
+
+    def make() -> bytes:
+        return (export_xlsx(db, run, judge, state) or ("", b""))[1]
+    return make
+
+
+class ExportRefused(Exception):
+    """The downloaded Excel could not follow the current TP / Coupon switches; str(e) = why, for the page."""
+
+
+def relevel_check(db: Path, run: str, judge) -> str:
+    """"" when export_xlsx(db, run, judge) can rewrite the sheet, else why not (the page disables the download and says so)."""
+    from openpyxl import load_workbook
+    got = rs.xlsx_of(store(db), run) if store(db).exists() else None
+    if not got:
+        return "這次比對沒有存 Excel"
+    return relevel_sheet(load_workbook(io.BytesIO(got[1])), load(db, run), judge, "")
+
+
+def relevel_sheet(wb, rows: list[dict], judge, state: str) -> str:
+    """Rewrite 嚴重度 / 說明 (工具) of the 追蹤表 copy by the current switches. "" = done, else why nothing was changed (the
+    design's abort rules: header missing, a key twice in the sheet, a sheet key the run does not have)."""
+    from . import downgrade as dg
+    from .report.xlsx_safe import key_text
+    from .report.xlsx_tracker import SEV_FILL
+    ws = wb["追蹤表"]
+    col = {str(ws.cell(1, j).value).strip(): j for j in range(1, ws.max_column + 1) if ws.cell(1, j).value}
+    if not all(h in col for h in ("追蹤 Key", "嚴重度", "說明 (工具)")):
+        return "追蹤表少了 追蹤 Key / 嚴重度 / 說明 (工具) 欄"
+    byk = {key_text(d["追蹤 Key"]): d for d in rows}
+    seen: dict[str, int] = {}
+    for i in range(2, ws.max_row + 1):
+        k = ws.cell(i, col["追蹤 Key"]).value
+        if not k:
+            continue
+        if k in seen:
+            return f"追蹤 Key {k} 在表裡出現兩次"
+        if k not in byk:
+            return f"追蹤 Key {k} 不在這次比對的資料裡"
+        seen[k] = i
+    for k in seen:
+        if dg.base_severity(byk[k]) not in dg.SEV_RANK:
+            return f"追蹤 Key {k} 沒有工具嚴重度"
+    for k, i in seen.items():
+        sev, why = judge(byk[k])
+        c = ws.cell(i, col["說明 (工具)"])
+        text = dg.strip_prefix(str(c.value or ""))
+        if why:
+            text = dg.prefix(why, dg.base_severity(byk[k])) + text
+        c.value = text
+        s = ws.cell(i, col["嚴重度"])
+        s.value = sev
+        s.fill = SEV_FILL.get(sev, SEV_FILL["INFO"])
+    wb.calculation.fullCalcOnLoad = True
+    if state:
+        ws0 = wb["版本資訊"]
+        ws0.cell(6, 1, "審核開關")
+        ws0.cell(6, 2, f"{state}；下載時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}（下載時依目前開關重寫）")
+    return ""
+
+
+def locked(info: dict | None) -> str:
+    """Why the run takes no replies right now ("" = it does), as a sentence for the reader."""
+    if not info:
+        return "找不到這次比對"
+    if info["status"] == "invalid_input":
+        return "比對進行中輸入檔被換過，這次結果不能填回覆，請重新比對"
+    if info["status"] == "incomplete":
+        return "這次比對沒有跑完，不能填回覆，請重新比對"
+    if info["state"] == "pending":
+        return "先在頁面上方決定這次比對要接續哪一次審查"
+    return "" if info["state"] in ("normal", "unconfirmed") else "這次比對已經併到另一個審查，請重新整理頁面"
+
+
+def candidates(db: Path, run: str) -> list[dict]:
+    return rs.candidates(store(db), run)
+
+
+def attach_preview(db: Path, run: str, scope: str) -> dict:
+    """Also splits "gone": a reply whose rule this run's Rule pool profile hid (snapshot.rule_pool.hidden_rules) is not a problem
+    that went away. gone_hidden / gone_keys_hidden count those; gone stays the total."""
+    pv = rs.attach_preview(store(db), run, scope)
+    info = rs.run_info(store(db), run) or {}
+    snap = info.get("snapshot") or {}
+    hid = {h.get("rule") for h in ((snap.get("rule_pool") or {}).get("hidden_rules") or [])}
+    gk = pv.get("gone_keys") or []
+    pv["gone_keys_hidden"] = [k for k in gk if k.split("|", 1)[0] in hid]
+    pv["gone_hidden"] = len(pv["gone_keys_hidden"])
+    return pv
+
+
+def attach(db: Path, run: str, scope: str, token: str) -> dict:
+    return rs.attach(store(db), run, scope, token)
+
+
+def decide_new(db: Path, run: str) -> None:
+    rs.decide_new(store(db), run)
+
+
+def confirm_board(db: Path, run: str) -> None:
+    if i := run_info(db, run):
+        rs.confirm_board(store(db), i["scope"])
+
+
+def confirm_replies(db: Path, run: str, keys: list[str] | None = None) -> int:
+    i = run_info(db, run)
+    return rs.confirm_replies(store(db), i["scope"], keys) if i else 0
+
+
+def old_file_drift(db: Path) -> dict:
+    """Replies written into the OLD file since the upgrade (an old AutoCheck still in use); {} = none."""
+    return rs.old_file_drift(Path(db), store(db))
+
+
+REFUSED_ZH = {"scope_pending": "這次比對還沒決定要接續哪一次審查，先在頁面上方選好才能填", "scope_merged": "這次比對已經併到另一個審查，請重新整理頁面",
+              "run_incomplete": "這次比對沒有跑完，不能填回覆，請重新比對", "run_invalid_input": "這次比對進行中輸入檔被換過，結果不可靠，請重新比對",
+              "no_such_finding": "這一筆在這次比對裡已經不是同一個內容，請重新整理頁面", "run_not_in_scope": "頁面上的資料已經過期，請重新整理頁面",
+              "no_scope": "找不到這個審查，請重新整理頁面", "no_run": "找不到這次比對，請重新整理頁面", "lost_race": "同時有另一個儲存，請再按一次"}
+
+
+def refused_zh(code: str) -> str:
+    return REFUSED_ZH.get(code, f"沒有儲存（{code}）")
 
 
 def fill_replies(ws, rep: dict[str, dict]) -> int:
     """Write replies into the 追蹤表 sheet by matching the 追蹤 Key column. Returns rows filled.
+    The sheet holds keys as xlsx_safe.key_text writes them (a control character Excel refuses is spelled out).
     Column positions come from the sheet's OWN header row, not from xlsx_tracker.COL: export_xlsx fills a workbook stored
     when the run was made, whose columns may predate a later layout change (2026-10-27: 父項 inserted; QA)."""
+    from .report.xlsx_safe import key_text
+    rep = {key_text(k): v for k, v in rep.items()}
     col = {str(ws.cell(1, j).value).strip(): j for j in range(1, ws.max_column + 1) if ws.cell(1, j).value}
     missing = [h for h in ["追蹤 Key", *REPLY_FIELDS, DATE_FIELD] if h not in col]
     if missing:
         raise ValueError(f"追蹤表 header lacks {missing}")
+    # 批次回覆 (2026-12-10): two columns at the right end, added when the stored workbook has none; still one line per finding
+    last = ws.max_row
+    for h in SOURCE_COLS:
+        if h not in col:
+            j = max(col.values()) + 1
+            src = ws.cell(1, col[DATE_FIELD])
+            c = ws.cell(1, j, h)
+            c.font, c.fill, c.border, c.alignment = copy(src.font), copy(src.fill), copy(src.border), copy(src.alignment)
+            ws.column_dimensions[c.column_letter].width = 11
+            col[h] = j
     n = 0
-    for i in range(2, ws.max_row + 1):
-        r = rep.get(ws.cell(i, col["追蹤 Key"]).value)
+    for i in range(2, last + 1):
+        k = ws.cell(i, col["追蹤 Key"]).value
+        if not k:
+            continue
+        r = rep.get(k)
+        src_ = (r or {}).get("回覆來源") or ""
+        ws.cell(i, col["回覆來源"]).value = SOURCE_ZH.get(src_ or "INDIVIDUAL") if r else None
+        ws.cell(i, col["批次編號"]).value = ((r or {}).get("批次編號") or None) if src_ == "BATCH" else None
         if not r:
             continue
         for f in REPLY_FIELDS + [DATE_FIELD]:
             ws.cell(i, col[f]).value = r.get(f) or None
         n += 1
     return n
+
+
+SOURCE_COLS = ("回覆來源", "批次編號")
+SOURCE_ZH = {"INDIVIDUAL": "個別", "BATCH": "批次"}
 
 def view_hint(cfg: dict) -> str:
     a = cfg.get("annotate", {}) or {}

@@ -1,6 +1,6 @@
 """Minimal read-only access to an OrCAD Capture .DSN (OLE compound file).
 
-Only three things are extracted, verified on CATANIA PDB EVT/DVT DSN (Capture 17.4):
+Only three things are extracted, verified on reference PDB EVT/DVT DSN (Capture 17.4):
   * page titles:  stream names under Views/<schematic>/Pages/<NN.Title>
   * change history text: text objects on pages whose title contains 'History'.
     Text in page streams is stored as <uint16 little-endian length><bytes><0x00>.
@@ -9,7 +9,7 @@ Only three things are extracted, verified on CATANIA PDB EVT/DVT DSN (Capture 17
     a placed part in a page stream carries <uint16 n> + n x (<uint32 name index> <uint32 value index>) into that
     table, followed by the 4-byte tag ff e4 5c 39, before its reference designator <uint16 len><RefDes><0x00>.
     Reverse-engineered, not a Cadence spec. Verified: Vera CPU TPM test kit (19/19 parts, Optional=NI exactly the
-    6 parts printed 'NI' in the PDF) and CATANIA EVT / DVT (992 / 991 netlist parts all found; DVT Optional=NI 447
+    6 parts printed 'NI' in the PDF) and reference EVT / DVT (992 / 991 netlist parts all found; DVT Optional=NI 447
     parts = exactly the parts absent from the ERP BOM, I / N/A 476 = exactly the parts in it). Anything that does not
     parse is skipped, never guessed; the caller reports coverage.
 Nothing here edits the DSN.
@@ -129,15 +129,21 @@ def read_part_props(path: str | Path, wanted: set[str] | None = None) -> dict[st
     return out
 
 
+PLACED_PART_PROP = "PCB Footprint"
+REFDES_LIKE = re.compile(r"^[A-Z]{1,4}\d{1,5}[A-Z]?$")
+
+
 def load_dsn(design: Design, path: str | Path) -> list[str]:
     import olefile
 
     warnings: list[str] = []
     path = Path(path)
     design.sources.append(SourceFile(role="dsn", path=str(path), sha256=sha256_of(path)))
+    design.dsn_refs = set()
     try:
         ole = olefile.OleFileIO(str(path))
     except Exception as e:  # noqa: BLE001
+        design.dsn_error = f"not readable as OLE compound file: {e}"
         return [f"DSN not readable as OLE compound file: {e}"]
     with ole:
         for entry in ole.listdir():
@@ -157,6 +163,20 @@ def load_dsn(design: Design, path: str | Path) -> list[str]:
     if not design.pages:
         warnings.append("no schematic pages found in DSN")
     props = read_part_props(path, wanted=set(design.parts))
+    # every placed part, for the part-coverage check (2026-12-09). The unfiltered pass also returns net aliases,
+    # off-page symbols and the title block (they carry 'Net Name' / 'Doc' properties): a placed part is a name that
+    # carries PLACED_PART_PROP and has a digit in it (one-letter hits 'R' / 'Z' / 'j' are string fragments). Netlist parts come from the wanted= pass above (the unfiltered pass loses some of
+    # them: its search bound moves with the extra names), so that pass stays byte-for-byte what it was.
+    try:
+        allp = read_part_props(path)
+        design.dsn_refs = {r for r, p in props.items() if r in design.parts} | {
+            r for r, p in allp.items() if PLACED_PART_PROP in p and any(c.isdigit() for c in r)}
+        # GPT review 2026-12-09: a name that looks like a RefDes but carries no footprint (a real part whose
+        # footprint is not assigned yet?) cannot be told from a stray name: listed as "not verified", never counted.
+        design.dsn_unverified = {r for r, p in allp.items() if PLACED_PART_PROP not in p and REFDES_LIKE.match(r)
+                                 and r not in design.parts}
+    except Exception as e:  # noqa: BLE001
+        design.dsn_error = f"part list not readable ({type(e).__name__}: {e})"
     design.dsn_props = {r: p for r, p in props.items() if r in design.parts}
     if design.parts and len(design.dsn_props) < len(design.parts):
         miss = sorted(set(design.parts) - set(design.dsn_props))

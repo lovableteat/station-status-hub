@@ -22,11 +22,16 @@ def _group(fs: list[Finding], rule: str, keyf, build) -> list[Finding]:
     keep, groups = [], defaultdict(list)
     for f in fs:
         if f.rule == rule:
-            groups[keyf(f)].append(f)
+            groups[(keyf(f), f.verdict)].append(f)     # 2026-12-09 D04: UNKNOWN never shares a group with normal
         else:
             keep.append(f)
-    for k, g in groups.items():
-        keep.append(build(k, sorted(g, key=lambda x: natkey(x.refdes[0]) if x.refdes else [])))
+    for (k, verdict), g in groups.items():
+        made = build(k, sorted(g, key=lambda x: natkey(x.refdes[0]) if x.refdes else []))
+        if verdict:
+            made.verdict = verdict
+            for f in g:
+                made.verdict_reasons += [w for w in f.verdict_reasons if w not in made.verdict_reasons]
+        keep.append(made)
     return keep
 
 
@@ -97,7 +102,8 @@ def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
 
 
 def cross_reference(fs: list[Finding], limit: int = 8) -> None:
-    """Fill Finding.related with ids of other findings that share a RefDes (most specific first)."""
+    """Fill Finding.related with ids of other findings that share a RefDes (most specific first; the same number of parts: by
+    Finding.key, so the list does not follow the order the findings came in, which changed with Python's hash seed. v0.5.0)."""
     by_ref = defaultdict(list)
     for f in fs:
         for r in set(f.refdes):
@@ -109,8 +115,8 @@ def cross_reference(fs: list[Finding], limit: int = 8) -> None:
         for r in f.refdes:
             for o in by_ref[r]:
                 if o is not f and len(o.refdes) <= 60:
-                    rel.setdefault(o.id, (len(o.refdes), o))
-        f.related = [o.id for _, o in sorted(rel.values(), key=lambda t: t[0])][:limit]
+                    rel.setdefault(o.id, (len(o.refdes), o.key, o))
+        f.related = [o.id for _, _, o in sorted(rel.values(), key=lambda t: t[:2])][:limit]
 
 
 def page_overview(fs: list[Finding], cap_rows: list[dict], b: Design) -> list[dict]:

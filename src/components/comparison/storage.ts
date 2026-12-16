@@ -111,7 +111,10 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source", "scope"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["engine051", "heldRows", "bomLookup", "rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source", "scope"]), "比對結果結構");
+  require(result.engine051 === undefined || validEngine(result.engine051), "比對設定與輸入摘要");
+  require(result.bomLookup === undefined || (validLookup(result.bomLookup)
+    && (!record(result.engine051) || result.bomLookup.run_id === result.engine051.runId)), "BOM 對照資料");
   require(result.wordingMode === undefined || result.wordingMode === "zh" || result.wordingMode === "raw", "說明語言設定");
   require(result.pdfWording === undefined || result.pdfWording === "zh" || result.pdfWording === "raw" || result.pdfWording === "no-cjk", "PDF 字型狀態");
   require(result.pdfFont === undefined || result.pdfFont === "embedded" || result.pdfFont === "cid" || result.pdfFont === "none", "PDF 字型來源");
@@ -145,7 +148,9 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(result.bomCheck === undefined || jsonRecord(result.bomCheck), "BOM 一致性檢查");
   require(result.rootcause === undefined || jsonRecord(result.rootcause), "根因摘要");
   const meta = result.meta;
-  require(record(meta) && keys(meta, ["tool_version", "generated", "a", "b"], ["rules_version", "config_hash", "warnings"]), "報表中繼資料");
+  require(record(meta) && (meta.input_gate === undefined || (record(meta.input_gate) && keys(meta.input_gate, ["apply_verdict"])
+    && typeof meta.input_gate.apply_verdict === "boolean")), "輸入完整性設定");
+  require(record(meta) && keys(meta, ["tool_version", "generated", "a", "b"], ["rules_version", "config_hash", "warnings", "input_gate"]), "報表中繼資料");
   require(text(meta.tool_version, true, 120) && text(meta.generated, true, 80), "工具版本或產生時間");
   require(["rules_version", "config_hash"].every(key => meta[key] === undefined || text(meta[key], false, 256)), "規則版本或設定雜湊");
   require(meta.warnings === undefined || strings(meta.warnings), "中繼資料警告");
@@ -169,9 +174,15 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(Array.isArray(result.inputIssues) && result.inputIssues.length <= MAX_ROWS && result.inputIssues.every(item => Array.isArray(item) && item.length === 2 && item.every(value => text(value))), "輸入問題清單");
   require(Array.isArray(result.rows) && result.rows.length <= MAX_ROWS, "追蹤列數不可超過 100000");
   const rowKeys = new Set<string>();
-  for (const row of result.rows) {
+  require(result.heldRows === undefined || (Array.isArray(result.heldRows) && result.heldRows.length + result.rows.length <= MAX_ROWS), "隱藏追蹤列");
+  for (const row of [...result.rows, ...(Array.isArray(result.heldRows) ? result.heldRows : [])]) {
     // The 2026-10-27 engine adds evidence / parent / children; sessions saved by earlier engines have none of them.
-    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording"]), "追蹤列結構");
+    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording", "refdesAll", "fingerprint", "dgReason", "toolSeverity", "verdict", "verdict_reasons"]), "追蹤列結構");
+    require(row.fingerprint === undefined || (text(row.fingerprint) && /^v\d+:[a-f0-9]{64}$/.test(row.fingerprint)), "追蹤列指紋");
+    require(row.refdesAll === undefined || strings(row.refdesAll), "完整位號清單");
+    require(row.toolSeverity === undefined || (text(row.toolSeverity) && ["ERROR", "WARN", "INFO"].includes(row.toolSeverity)), "工具嚴重度");
+    require(row.dgReason === undefined || row.dgReason === "" || row.dgReason === "TP" || row.dgReason === "Coupon", "降級原因");
+    require((row.verdict === undefined || text(row.verdict)) && (row.verdict_reasons === undefined || records(row.verdict_reasons)), "判定依據");
     require(row.wording === undefined || toolWording(row.wording), "追蹤列顯示文字");
     require(row.evidence === undefined || jsonRecord(row.evidence), "追蹤列證據");
     require(row.parent === undefined || text(row.parent, false, 1024), "追蹤列父項");
@@ -210,7 +221,8 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     require(text(artifact.key, true, 120) && isSafeRelativePath(artifact.name) && !artifact.name.includes("/") && /\.(pdf|xlsx|json|csv|txt|html|db|drawio)$/i.test(artifact.name) && text(artifact.mime, true, 120), "報表檔名或型別");
     require(artifact.mime === ARTIFACT_MIMES[(artifact.name as string).split(".").at(-1)!.toLowerCase()], "報表 MIME 與檔名不一致");
     require(artifact.bytes instanceof ArrayBuffer, "報表缺少二進位資料");
-    require(artifact.key !== "schematic" || artifact.mime === "application/pdf", "線路圖必須是 PDF");
+    require(!["viewer", "bom_compare"].includes(artifact.key as string) || artifact.mime === "application/json", "比對資料必須是 JSON");
+    require(!["schematic", "schematic_a", "schematic_clean_a", "schematic_clean_b"].includes(artifact.key as string) || artifact.mime === "application/pdf", "線路圖必須是 PDF");
     require(artifact.mime !== "application/pdf" || new TextDecoder().decode(new Uint8Array(artifact.bytes, 0, Math.min(5, artifact.bytes.byteLength))) === "%PDF-", "PDF 檔頭無效");
     require(!artifactKeys.has(artifact.key as string) && !artifactNames.has((artifact.name as string).toLowerCase()), "報表 Key 或檔名重複");
     artifactKeys.add(artifact.key as string);
@@ -380,4 +392,58 @@ export async function readLibrary(accountId: string): Promise<string> {
       transaction.onerror = transaction.onabort = () => reject(new Error(`本機位址庫儲存讀取失敗：${transaction.error?.message || "瀏覽器拒絕讀取"}`));
     });
   } finally { db.close(); }
+}
+
+function validEngine(x: unknown): boolean {
+  if (!jsonRecord(x) || !keys(x, ["runId", "manifest", "refdes", "inputNotes", "downgradeSnapshot", "gpSuffix", "rulePool", "settings", "powerParts"])
+      || !text(x.runId) || !/^[a-f0-9]{32}$/.test(x.runId)) return false;
+  const { manifest, refdes, inputNotes: notes, downgradeSnapshot: snap, rulePool: pool, settings, powerParts } = x;
+  if (!record(manifest) || !keys(manifest, ["a", "b"]) || !record(refdes) || !keys(refdes, ["a", "b"])) return false;
+  for (const s of ["a", "b"]) {
+    const side = manifest[s];
+    if (!strings(refdes[s]) || !record(side) || !keys(side, ["files"]) || !record(side.files)) return false;
+    if (!Object.values(side.files).every(f => record(f) && keys(f, ["name", "size", "sha256"]) && text(f.name, true)
+      && !/[\\/:]/.test(f.name) && nonnegativeInt(f.size) && text(f.sha256) && /^[a-f0-9]{64}$/.test(f.sha256))) return false;
+  }
+  if (!record(notes) || !keys(notes, ["lines", "alerts", "skuAlert"]) || !strings(notes.lines)
+      || !strings(notes.alerts) || !text(notes.skuAlert)) return false;
+  if (!record(snap) || !keys(snap, [], ["tp", "coupon", "switches", "downgrade_version"])) return false;
+  if (snap.downgrade_version !== undefined && (snap.downgrade_version !== 1 || !record(snap.switches)
+      || typeof snap.switches.tp_review !== "boolean" || typeof snap.switches.coupon_review !== "boolean"
+      || !record(snap.tp) || !strings(snap.tp.refdes) || !text(snap.tp.regex))) return false;
+  if (snap.coupon !== undefined && (!record(snap.coupon) || !strings(snap.coupon.excludable)
+      || !strings(snap.coupon.a) || !strings(snap.coupon.b))) return false;
+  if (settings !== null && (!record(settings) || !text(settings.profile_id, true) || !text(settings.name, true)
+      || !nonnegativeInt(settings.revision) || !strings(settings.disabled_rule_ids) || !record(settings.options)
+      || ![1, 2].includes(settings.schema_version as number) || (settings.force_on !== undefined && !strings(settings.force_on)))) return false;
+  return record(pool) && record(pool.profile) && text(pool.profile.sha256, true) && nonnegativeInt(pool.total)
+    && records(pool.gaps) && records(pool.hidden_rules) && records(pool.yaml_off_rules)
+    && (x.gpSuffix === null || record(x.gpSuffix)) && record(powerParts) && text(powerParts.refdes_regex) && strings(powerParts.rules);
+}
+
+function validLookup(x: unknown): x is Record<string, unknown> {
+  if (!record(x) || !keys(x, ["schema", "run_id", "compare", "generated", "cross_design", "sides", "populations", "parts", "bom"])
+    || x.schema !== 3 || !text(x.run_id, true) || !text(x.compare) || !text(x.generated)
+    || typeof x.cross_design !== "boolean" || !jsonRecord(x.populations) || !nonnegativeInt(x.populations.U_bom)
+    || !jsonRecord(x.sides) || !keys(x.sides, ["A", "B"]) || !record(x.bom) || !keys(x.bom, ["A", "B"])
+    || !records(x.parts) || x.parts.length !== x.populations.U_all) return false;
+  for (const s of ["A", "B"]) {
+    const side = x.sides[s], raw = x.bom[s];
+    if (!record(side) || !text(side.label) || !text(side.bom_file) || /[\\/:]/.test(side.bom_file)
+      || !record(side.dnp) || !strings(side.dnp.props) || !strings(side.dnp.values) || !strings(side.dnp.install)
+      || !record(raw) || !keys(raw, ["header", "names", "rows"]) || !strings(raw.header) || !jsonRecord(raw.names)
+      || !Object.values(raw.names).every(nonnegativeInt) || !record(raw.rows)
+      || !Object.entries(raw.rows).every(([key, cells]) => /^\d+$/.test(key) && strings(cells))) return false;
+    for (const p of x.parts) {
+      if (!text(p.refdes, true) || !text(p.kind) || !strings(p.results) || !strings(p.row_keys) || !strings(p.dup_keys)
+        || !record(p.in_netlist) || typeof p.in_netlist[s] !== "boolean" || !record(p.in_bom) || typeof p.in_bom[s] !== "boolean"
+        || !record(p.company_pn) || !text(p.company_pn[s]) || !record(p.side) || !record(p.mpn)) return false;
+      const d = p.side[s], mpn = p.mpn[s];
+      if (!record(mpn) || !strings(mpn.weak) || !strings(mpn.strong) || !record(d) || !record(d.dsn)
+        || !Object.values(d.dsn).every(v => text(v)) || !text(d.value) || !text(d.desc) || !Array.isArray(d.rows)
+        || !d.rows.every(r => Array.isArray(r) && r.length === 3 && nonnegativeInt(r[0]) && text(r[1]) && nonnegativeInt(r[2]))
+        || (d.reads !== undefined && !records(d.reads)) || (d.conflict_rec !== undefined && !records(d.conflict_rec))) return false;
+    }
+  }
+  return true;
 }

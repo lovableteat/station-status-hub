@@ -1,9 +1,10 @@
+import type { ProgressDetail } from "./types.ts";
 import { classificationReadsContent } from "./files.ts";
 
 /** The page talks to the AutoCheck engine through this interface, whether it runs in a worker here or on a server. */
 export interface EngineRuntime {
   readonly generation: number;
-  request<T>(type: string, payload: unknown, progress?: (message: string) => void): Promise<T>;
+  request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T>;
   cancel(message?: string): void;
 }
 
@@ -19,7 +20,7 @@ export const WORKER_TOTAL_TIMEOUT = 1_800_000;
 const IDLE_MESSAGE = "比對引擎 10 分鐘沒有任何進度，已停止；請縮小輸入或重新執行";
 const TOTAL_MESSAGE = "執行超過 30 分鐘，已停止；請縮小輸入或重新執行";
 
-interface PendingRequest { resolve: (result: unknown) => void; reject: (error: Error) => void; progress?: (message: string) => void; idle: ReturnType<typeof setTimeout>; total: ReturnType<typeof setTimeout> }
+interface PendingRequest { resolve: (result: unknown) => void; reject: (error: Error) => void; progress?: (message: string, detail?: ProgressDetail) => void; idle: ReturnType<typeof setTimeout>; total: ReturnType<typeof setTimeout> }
 
 export class ComparisonRuntime implements EngineRuntime {
   private cancellationGeneration = 0;
@@ -28,16 +29,17 @@ export class ComparisonRuntime implements EngineRuntime {
   private nextId = 0;
   private pending = new Map<number, PendingRequest>();
 
-  request<T>(type: string, payload: unknown, progress?: (message: string) => void): Promise<T> {
+  request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-03&inputs=3`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-15&inputs=3`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
         if (data.type === "progress") {
           clearTimeout(pending.idle);
           pending.idle = setTimeout(() => this.cancel(IDLE_MESSAGE), WORKER_IDLE_TIMEOUT);
-          pending.progress?.(data.message);
+          if (typeof data.message === "string") pending.progress?.(data.message);
+          else pending.progress?.(data.message.message, data.message);
           return;
         }
         clearTimeout(pending.idle); clearTimeout(pending.total);
@@ -136,6 +138,12 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     if (!Array.isArray(body.rows) || body.rows.length > 100000) throw new Error("追蹤列格式或數量無效");
     account(body.template.byteLength);
     request = { ...body, template: { part: attach(body.template, "template.xlsx") } };
+  } else if (type === "rulepool" || type === "bom_export") {
+    if (type === "bom_export" && (!body.bomLookup || !Array.isArray(body.rows) || body.rows.length > 100000)) {
+      throw new Error("請提供 BOM 對照資料與追蹤列。");
+    }
+    if (type === "rulepool" && new TextEncoder().encode(JSON.stringify(body)).length > TEXT_LIMIT) throw new Error("設定組資料超過 2 MiB。");
+    request = body;
   } else if (type === "library") {
     for (const key of ["yaml", "entryYaml"]) {
       const value = body[key];
@@ -163,7 +171,7 @@ export function decodeResult(type: string, data: unknown): unknown {
     if (!Array.isArray(result.artifacts)) throw new Error("伺服器回應格式無效");
     return { ...result, artifacts: result.artifacts.map(artifact => ({ ...(artifact as Record<string, unknown>), bytes: fromBase64((artifact as { bytes?: unknown }).bytes) })) };
   }
-  if (type === "tracker") return { ...(data as Record<string, unknown>), bytes: fromBase64((data as { bytes?: unknown }).bytes) };
+  if (type === "tracker" || type === "bom_export") return { ...(data as Record<string, unknown>), bytes: fromBase64((data as { bytes?: unknown }).bytes) };
   return data;
 }
 
@@ -206,7 +214,7 @@ export class RemoteRuntime implements EngineRuntime {
 
   constructor(server: EngineServer) { this.server = { url: server.url.replace(/\/+$/, ""), token: server.token }; }
 
-  async request<T>(type: string, payload: unknown, progress?: (message: string) => void): Promise<T> {
+  async request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     const controller = new AbortController();
     this.controllers.add(controller);
     const timeout = setTimeout(() => controller.abort(new Error("執行超過 10 分鐘，已停止；請縮小輸入或重新執行")), TIMEOUT);
@@ -219,6 +227,26 @@ export class RemoteRuntime implements EngineRuntime {
           if (controller.signal.aborted) throw error;
           throw new Error(`無法連線到比對伺服器 ${host}（${error instanceof Error ? error.message : String(error)}）；確認伺服器已啟動、位址正確，且允許這個網站存取`);
         });
+      if (response.ok && response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+        if (!response.body) throw new Error("伺服器未傳回比對資料");
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) throw new Error("比對結果傳輸中斷");
+            buffer += value;
+            let end;
+            while ((end = buffer.indexOf("\n")) !== -1) {
+              const frame = JSON.parse(buffer.slice(0, end));
+              buffer = buffer.slice(end + 1);
+              if ("error" in frame) throw new Error(frame.error);
+              if ("result" in frame) return decodeResult(type, frame.result) as T;
+              progress?.(frame.progress.message, frame.progress);
+            }
+          }
+        } finally { reader.releaseLock(); }
+      }
       const data = await readJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : `伺服器回應 HTTP ${response.status}`);
       return decodeResult(type, data) as T;

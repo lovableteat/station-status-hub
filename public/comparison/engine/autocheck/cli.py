@@ -22,9 +22,16 @@ ROOT = Path(__file__).resolve().parent.parent      # the AutoCheck folder (app.p
 
 
 def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: str | None = None,
-                  publish: bool = True) -> dict[str, Path]:
+                  publish: bool = True, final_out: Path | None = None, rerun_of: str = "",
+                  static_stage: Path | None = None, job=None) -> dict[str, Path]:
     """Write every artefact. schematic_pdf: B-side OrCAD PDF to annotate (default: the .pdf found in B's
-    folder). publish: copy the annotated PDF under <ROOT>/static/<run>/ so the Excel links work over http."""
+    folder). publish: copy the annotated PDF under <ROOT>/static/<run>/ so the Excel links work over http.
+    final_out / rerun_of (「儲存並重跑」, rerun.execute): the files are written into a staging folder `out` and moved into final_out
+    only when all of them are there; the run records final_out as its output folder and the run it re-ran. static_stage (the same
+    re-run, Codex round 2): the tool pages' copies of the power tree / I2C files go there instead of static/<tag>/ and are swapped in
+    together with the output folder (the annotated drawings under static/_review/<run id>/ are a new folder of their own).
+    v0.5.0: the main page's compare is written the same way (final_out without rerun_of, rerun.compare). job (compare_job): told
+    each step with job.step(n), and job.draw(tasks) annotates both drawings at once in child processes; None = in this process."""
     import shutil
 
     from .report.circuit_text import circuit_text
@@ -35,6 +42,13 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
 
     out.mkdir(parents=True, exist_ok=True)
     tag = f"{res.a.label}_vs_{res.b.label}"
+    # Every compare is a run of its own (2026-12-09, QA audit F1 / F2): its annotated drawings go to static/_review/<run id>/, a
+    # folder no later compare writes to, so a review page that is open keeps the drawings its rows were made with. The power tree /
+    # I2C files stay under static/<tag>/ (pages 2 to 4 list those folders one level deep and never see _review/).
+    import uuid
+    from . import lookup, review, review_store
+    run_id = uuid.uuid4().hex
+    pubtag = f"{review_store.REVIEW_DIR}/{run_id}"
     paths = {
         "pdf": out / f"AutoCheck_{tag}.pdf",
         "xlsx": out / f"AutoCheck_tracker_{tag}.xlsx",
@@ -45,13 +59,38 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
         "circuit_b": out / f"circuit_{res.b.label}.txt",
         "circuit_a": out / f"circuit_{res.a.label}.txt",
     }
+    ext_pdf = None
+    if schematic_pdf and Path(schematic_pdf).is_file() and (getattr(res, "compare_params", None) or {}).get("a_files"):
+        # v0.5.0: --pdf names a drawing that is in neither input folder: a re-run needs the path, and the same bytes
+        fp = dict(res.compare_params.get("inputs_fp") or {})
+        if "schematic_pdf" not in fp:                   # a re-run brings the one of the compare it repeats (rerun.execute)
+            fp["schematic_pdf"] = review_store.file_entry(Path(schematic_pdf))
+        res.compare_params.update(schematic_pdf=str(Path(schematic_pdf).resolve()), inputs_fp=fp)
+        ext_pdf = (Path(schematic_pdf), fp["schematic_pdf"])
     schematic_pdf = schematic_pdf or res.files.get("b", {}).get("pdf")
     if schematic_pdf:
         paths["schematic"] = out / f"AutoCheck_{tag}_schematic_{res.b.label}.pdf"
     for k, p in list(paths.items()):
         paths[k] = _writable(p)
-    build_pdf(res, paths["pdf"])
+    rows = expand_rows(res.findings, res.cap_rows, res.b)
+    # B-full (2026-10-27): mark consequence rows of a root cause (NET_SHORTED / CAP_ONLY_NET) as children; rows keep their
+    # key / severity / title, the Excel gets a 父項 column, the web page folds them, the PDF boxes only the parent
+    n_child = link_root_causes(rows, res.cfg)
+    res.rootcause = {"children": n_child, "parents": sum(1 for r in rows if r.children)}
+    _seen = {r.key for r in rows}
+    rows_h = [r for r in expand_rows(getattr(res, "held", None) or [], [], res.b) if r.key not in _seen]
+    for r in rows_h:
+        r.held = True                   # owner 2026-12-10: stored for the live filter, not in the Excel / PDF of this compare
+    # owner 2026-12-11 TP / Coupon switches: judged per review row AFTER the rows are expanded (keys and groups never depend on a
+    # switch), BEFORE every output (summary report, Excel, annotated PDFs, viewer data, review DB), so they all show one result.
+    dg_snap = _downgrade(res, rows, rows_h, run_id)
+    _build_report(res, paths["pdf"], build_pdf)
     write_json(res, paths["json"])
+    if getattr(res, "bom_compare", None):       # 2026-12-09 rule fix D04 4.7: per-part BOM comparison data, written once
+        import json as _json
+        paths["bom_compare"] = out / f"bom_compare_{tag}.json"
+        _writable(paths["bom_compare"]).write_text(_json.dumps(res.bom_compare, ensure_ascii=False, indent=1),
+                                                   encoding="utf-8")
     write_csv(res.cap_rows, paths["caps"])
     write_csv(res.rail_todo, paths["todo"], ["net", "voltage", "note"])
     from .checks.netrules import DOMAIN_FIELDS
@@ -59,67 +98,90 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
     paths["circuit_b"].write_text(circuit_text(res.b, res.cfg), encoding="utf-8")
     paths["circuit_a"].write_text(circuit_text(res.a, res.cfg), encoding="utf-8")
 
-    rows = expand_rows(res.findings, res.cap_rows, res.b)
-    # B-full (2026-10-27): mark consequence rows of a root cause (NET_SHORTED / CAP_ONLY_NET) as children; rows keep their
-    # key / severity / title, the Excel gets a 父項 column, the web page folds them, the PDF boxes only the parent
-    n_child = link_root_causes(rows, res.cfg)
-    res.rootcause = {"children": n_child, "parents": sum(1 for r in rows if r.children)}
     sidecar, url, pdf_name = None, "", ""
+    a_pdf = res.files.get("a", {}).get("pdf")
+    drawn: dict = {}
+    if job:
+        job.step(3)
+        tasks = {}
+        if schematic_pdf:
+            tasks["b"] = _draw_b(res, rows, schematic_pdf, paths["schematic"])
+        if a_pdf and res.a.label != res.b.label:
+            paths["schematic_a"] = _writable(out / f"AutoCheck_{tag}_schematic_{res.a.label}.pdf")
+            tasks["a"] = _draw_a(res, rows, a_pdf, paths["schematic_a"])
+        drawn = job.draw(tasks) if tasks else {}         # both or an error: one side failing fails the compare (design P4)
     if schematic_pdf:
         from .report.pdf_annotate import annotate_pdf
-        sidecar = annotate_pdf(Path(schematic_pdf), rows, res.b.pages, paths["schematic"], res.cfg,
-                               res.a.label, res.b.label)
+        sidecar = drawn["b"]["sidecar"] if drawn else annotate_pdf(**_draw_b(res, rows, schematic_pdf, paths["schematic"]))
         res.warnings += [f"annotate: {w}" for w in sidecar.get("warnings", [])]
         res.rootcause["annotate"] = sidecar.get("summary", {})
         pdf_name = paths["schematic"].name
         pub = res.cfg.get("publish", {}) or {}
         base = (base_url or pub.get("base_url") or "").rstrip("/")
         if publish and base:
-            dest = ROOT / pub.get("static_dir", "static") / tag
+            dest = ROOT / pub.get("static_dir", "static") / pubtag
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(paths["schematic"], dest / pdf_name)
             paths["published"] = dest / pdf_name
-            url = f"{base}/{tag}/{pdf_name}"
+            url = f"{base}/{pubtag}/{pdf_name}"
         elif base:
-            url = f"{base}/{tag}/{pdf_name}"
+            url = f"{base}/{pubtag}/{pdf_name}"
     # A-side annotated PDF (2026-10-20, 0p9 並排瀏覽): the SAME tracking rows boxed on A's schematic PDF, so the viewer
     # can show the A and B drawings of one key side by side. Page mapping uses A's DSN page titles (sch_pages of A);
     # a RefDes not on the mapped page is accepted on exactly one other page (pdf_annotate.locate), which is all
     # a CRB without DSN can offer. Parts that do not exist in A (NEW) end up unplaced -> "A 無此件" in the UI.
     # Optional: no A PDF, or any annotate error, only drops the A side (warning), never the run.
     sidecar_a, url_a = None, ""
-    a_pdf = res.files.get("a", {}).get("pdf")
     if a_pdf and res.a.label == res.b.label:
         res.warnings.append(f"annotate {res.a.label}: A and B have the same label, A-side schematic skipped "
                             "(the two annotated PDFs would share one file name)")
         a_pdf = None
     if a_pdf:
-        import dataclasses
         from .report.pdf_annotate import annotate_pdf
-        paths["schematic_a"] = _writable(out / f"AutoCheck_{tag}_schematic_{res.a.label}.pdf")
+        if not drawn:
+            paths["schematic_a"] = _writable(out / f"AutoCheck_{tag}_schematic_{res.a.label}.pdf")
         try:
-            # TrackRow.page is B's schematic page number; A's pages are matched by TITLE (page numbers may shift
-            # between revisions). No title match (or A without DSN) -> page None -> pdf_annotate.locate falls back
-            # to the unique-page search by RefDes; net-only rows then stay unplaced ("A 無此件") instead of landing
-            # on a wrong page.
-            a_num = {t: n for n, t in res.a.pages.items() if t}
-            rows_a = [dataclasses.replace(r, page=a_num.get(r.page_title)) for r in rows]
-            sidecar_a = annotate_pdf(Path(a_pdf), rows_a, res.a.pages, paths["schematic_a"], res.cfg,
-                                     res.a.label, res.b.label, side="A")
+            sidecar_a = drawn["a"]["sidecar"] if drawn else annotate_pdf(**_draw_a(res, rows, a_pdf, paths["schematic_a"]))
             res.warnings += [f"annotate {res.a.label}: {w}" for w in sidecar_a.get("warnings", [])]
             pub = res.cfg.get("publish", {}) or {}
             base = (base_url or pub.get("base_url") or "").rstrip("/")
             if base:
                 if publish:
-                    dest = ROOT / pub.get("static_dir", "static") / tag
+                    dest = ROOT / pub.get("static_dir", "static") / pubtag
                     dest.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(paths["schematic_a"], dest / paths["schematic_a"].name)
                     paths["published_a"] = dest / paths["schematic_a"].name
-                url_a = f"{base}/{tag}/{paths['schematic_a'].name}"
+                url_a = f"{base}/{pubtag}/{paths['schematic_a'].name}"
         except Exception as e:  # noqa: BLE001
+            if final_out is not None and (Path(final_out) / paths["schematic_a"].name).is_file():
+                # Codex round 6 P2 (re-run only, design T45): the output folder holds A's drawing of the compare being re-run; going on
+                # would swap in a set without it and delete it as stale. The re-run fails instead: rerun.execute drops the staging
+                # folders and keeps every file of the output folder; this run is never recorded, so its published drawings go too.
+                if "published" in paths:
+                    shutil.rmtree(paths["published"].parent, ignore_errors=True)
+                raise RuntimeError(f"A 版標註 PDF 畫不出來（{type(e).__name__}: {e}）") from e
             res.warnings.append(f"annotate {res.a.label}: A-side schematic not annotated ({type(e).__name__}: {e})")
             paths.pop("schematic_a", None)
             sidecar_a = None
+    # files of the review page's dual viewer (2026-12-09): clean drawings + one data file, into the SAME folders as the annotated
+    # PDF (out and the published one). Display only; any error costs the new viewer, never the run (the page then uses Chrome's).
+    if job:
+        job.step(4)
+    if sidecar and schematic_pdf:
+        try:
+            from .report import viewer_data
+            srcs = {"b": (res.b.label, Path(schematic_pdf), sidecar)}
+            if sidecar_a and a_pdf:
+                srcs["a"] = (res.a.label, Path(a_pdf), sidecar_a)
+            pub_dir = paths["published"].parent if "published" in paths else None       # where the annotated PDF was published
+            got = viewer_data.write(out, paths["schematic"], rows, srcs, tag, res.cfg, pub_dir, {"a": res.a, "b": res.b},
+                                    norm={s: d.get("norm") for s, d in drawn.items()})
+            drawn = {}                                  # two drawings' bytes: not needed any more
+            if got:
+                paths["viewer"] = got
+        except Exception as e:  # noqa: BLE001
+            res.warnings.append(f"viewer: files of the dual viewer not written ({type(e).__name__}: {e}); "
+                                "the review page shows the drawings with the browser's own PDF viewer")
     pmap = (sidecar or {}).get("page_map", {})
 
     def page_url(page):
@@ -129,43 +191,87 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
                                 getattr(res, "i2c_map", None) or {}, res.a.label, res.b.label, res.generated, res.cfg,
                                 res.warnings, out, tag, page_url, publish,
                                 source={"a": source_folder((getattr(res, "files", None) or {}).get("a")),
-                                        "b": source_folder((getattr(res, "files", None) or {}).get("b"))}))
-    # RD replies: sync this run's rows into the review DB, pre-fill the Excel with replies already given
-    from . import review
+                                        "b": source_folder((getattr(res, "files", None) or {}).get("b"))}, static_tag=static_stage))
+    # RD replies: this compare becomes a new run in the review DB. Which review it continues is decided there: identical input
+    # files -> the same review and its replies; anything else waits for the reader on the review page. The input files are hashed
+    # again here: one that changed while the compare ran makes the run invalid (no replies, compare again).
+    if job:
+        job.step(5)
     db, rep = review_db(res.cfg), {}
-    pdf_pages = {k: v.get("pdf_page") for k, v in (sidecar or {}).get("rows", {}).items()}
-    pdf_pages_a = {k: v.get("pdf_page") for k, v in (sidecar_a or {}).get("rows", {}).items()}
-    centres = {k: v.get("centre_top") for k, v in (sidecar or {}).get("rows", {}).items()}
-    centres_a = {k: v.get("centre_top") for k, v in (sidecar_a or {}).get("rows", {}).items()}
-    boxed = {k: v.get("boxed") for k, v in (sidecar or {}).get("rows", {}).items()}
+    side = lambda sc, f: {k: v.get(f) for k, v in (sc or {}).get("rows", {}).items()}  # noqa: E731
+    files = getattr(res, "files", None) or {}
+    man0, moved = getattr(res, "manifest", None) or {}, []
     try:
-        review.sync_run(db, tag, res.a.label, res.b.label, rows, pdf_pages, url, pdf_pages_a, url_a, centres, centres_a,
-                        boxed)
-        rep = review.replies(db, tag)
+        if man0:
+            moved = review_store.changed(man0, review_store.manifest(files.get("a"), files.get("b"), source_folder(files.get("a")),
+                                                                    source_folder(files.get("b"))))
+        if ext_pdf and review_store.file_entry(ext_pdf[0]) != ext_pdf[1]:      # Codex v0.5.0 P2: in neither folder = not in the manifest
+            moved = [*moved, f"{ext_pdf[0].name} (--pdf)"]
+    except OSError as e:
+        moved = [f"unreadable ({type(e).__name__})"]
+    if moved:
+        res.warnings.append("review: input files changed while the compare was running (" + ", ".join(moved) + "): this result takes "
+                            "no replies, run the compare again / 比對進行中輸入檔被換過，這次結果不能填回覆，請重新比對")
+    registered = False
+    try:
+        review.sync_run(db, tag, res.a.label, res.b.label, rows + rows_h, side(sidecar, "pdf_page"), url, side(sidecar_a, "pdf_page"), url_a,
+                        side(sidecar, "centre_top"), side(sidecar_a, "centre_top"), side(sidecar, "boxed"),
+                        review.sheet_pages(sidecar), review.sheet_pages(sidecar_a), manifest=man0, input_changed=moved,
+                        refdes_a=list(res.a.parts), refdes_b=list(res.b.parts), run_id=run_id, finish=False,
+                        lookup=(lookup.FORMAT, lookup.LEVEL) if publish else None,
+                        snapshot=dict({k: v for k, v in (("rule_pool", (res.coverage or {}).get("RULE_POOL")),
+                                                           ("gp_suffix", _gp_snap(res.coverage)),
+                                                           ("input_notes", (res.coverage or {}).get("INPUT_NOTES"))) if v}, live_filter=1,
+                                      **dg_snap, **_compare_params(res, final_out or out), outputs_locked=_locked_names(out),
+                                      **({"rerun_of": rerun_of} if rerun_of else {"staged": 1} if final_out else {})))
+        registered = True
+        rep = review.replies(db, run_id)
     except Exception as e:  # noqa: BLE001  (DB problems must not block the reports)
         res.warnings.append(f"review: database not updated ({type(e).__name__}: {e})")
+    if registered and publish:
+        _store_lookup(res, rows, rows_h, db, run_id, tag, ROOT / (res.cfg.get("publish") or {}).get("static_dir", "static") / pubtag)
     write_tracker(res, rows, paths["xlsx"], base_url=url, pdf_name=pdf_name, sidecar=sidecar, replies=rep)
-    try:
-        review.store_xlsx(db, tag, paths["xlsx"])
-    except Exception as e:  # noqa: BLE001
-        res.warnings.append(f"review: Excel template not stored ({type(e).__name__}: {e})")
+    if registered:
+        try:                                             # last step: only a run whose files are all there counts as complete
+            shas = {paths[k].name: review_store.file_entry(paths[k])["sha256"] for k in ("published", "published_a") if k in paths}
+            review.finish(db, run_id, url, url_a, shas, paths["xlsx"])
+        except Exception as e:  # noqa: BLE001
+            res.warnings.append(f"review: run not completed in the database ({type(e).__name__}: {e})")
     res.publish_url = url
     res.publish_url_a = url_a
     res.run_tag = tag
+    res.run_id = run_id
     return paths
 
 
 
+def _store_lookup(res, rows: list, rows_h: list, db, run_id: str, tag: str, dest: Path) -> None:
+    """BOM page data of this run (v0.5.0, lookup.py), after the run is in the database and before it counts as complete. Display only:
+    any error leaves no half-written folder, marks the run as "no BOM page data" and costs nothing else of the compare."""
+    from . import lookup, review, review_store
+    try:
+        lookup.write(dest, lookup.build(res, rows, rows_h, run_id, tag))
+        review_store.set_lookup_state(review.store(db), run_id, "ok")
+    except Exception as e:  # noqa: BLE001
+        lookup.drop(dest)
+        res.warnings.append(f"BOM page: data not stored ({type(e).__name__}: {e}) / BOM 對照頁這次沒有資料，其他結果不受影響")
+        try:
+            review_store.set_lookup_state(review.store(db), run_id, "failed")
+        except Exception:  # noqa: BLE001  (stays 'pending': the page treats it the same way)
+            pass
+
+
 def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label: str, generated: str, cfg: dict,
                    warnings: list[str], out: Path, tag: str, page_url=None, publish: bool = True,
-                   source: dict | None = None) -> dict[str, Path]:
+                   source: dict | None = None, static_tag: Path | None = None) -> dict[str, Path]:
     """Power tree (.html + .drawio) and I2C map (.csv + .html + 陽春版 .html / .drawio) of one design, written under
     out/ and, when publish, under <ROOT>/static/<tag>/ for pages/2 and pages/3. Shared by write_outputs (compare run,
     B side, A only for the change colours) and the single-board run (pt_a = None, im without change marks, 2026-10-19).
-    page_url(page) -> http URL of the annotated PDF page or None (no links). Drawing errors go to warnings."""
+    page_url(page) -> http URL of the annotated PDF page or None (no links). Drawing errors go to warnings. static_tag: write the
+    published copies there instead of <ROOT>/static/<tag>/ (re-run staging folder, rerun.execute)."""
     # B1 power tree as boxes: standalone .html (SVG). Links open the annotated PDF at the converter's page.
     paths: dict[str, Path] = {}
-    static = ROOT / (cfg.get("publish", {}) or {}).get("static_dir", "static") / tag
+    static = static_tag or ROOT / (cfg.get("publish", {}) or {}).get("static_dir", "static") / tag
     if pt.get("edges") is None:
         # 2026-12-03: no power tree this time (skipped / failed) -> the previous run's drawing of the same tag must go
         _drop([out / f"power_tree_{b_label}.html", out / f"power_tree_{b_label}.drawio"]
@@ -292,7 +398,8 @@ def write_diagrams(pt: dict, pt_a: dict | None, im: dict, a_label: str, b_label:
     # Codex 2026-12-03 (P0): record the source only after every drawing of this run is in place. A drawing error
     # above raises out of this function, so the folder keeps the old board's files AND the old board's source.
     if publish and source:
-        note_source(static, source, generated, warnings)
+        note_source(static, source, generated, warnings,
+                    ROOT / (cfg.get("publish", {}) or {}).get("static_dir", "static") / tag if static_tag else None)
     return paths
 
 
@@ -338,21 +445,23 @@ def _drop(files, label: str = "") -> None:
 SOURCE_FILE = "source.json"             # static/<tag>/source.json: which folders the published files came from
 
 
-def note_source(static_tag: Path, source: dict, generated: str, warnings: list[str]) -> None:
+def note_source(static_tag: Path, source: dict, generated: str, warnings: list[str], last: Path | None = None) -> None:
     """Record the input folders of this run next to its published files (2026-12-03). A tag is only the labels
     (EVT_vs_DVT, 單板_EVT), so two different boards run with the same labels overwrite each other: when the recorded
-    folder differs from this run's, warn. source = {"a": folder or "", "b": folder}; never raises."""
+    folder differs from this run's, warn. source = {"a": folder or "", "b": folder}; never raises. last = where the last run's record
+    is when static_tag is only a staging folder (v0.5.0)."""
     import json
     f = static_tag / SOURCE_FILE
     try:
-        prev = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+        p = (last or static_tag) / SOURCE_FILE
+        prev = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
     except Exception:  # noqa: BLE001
         prev = {}
     now = {k: str(v or "") for k, v in source.items()}
     for side in ("a", "b"):
         was, cur = str(prev.get(side) or ""), now.get(side, "")
         if was and cur and Path(was) != Path(cur):
-            warnings.append(f"{static_tag.name}：這個標籤上次用的是另一個資料夾 ({was})，這次是 {cur}；"
+            warnings.append(f"{(last or static_tag).name}：這個標籤上次用的是另一個資料夾 ({was})，這次是 {cur}；"
                             "舊的圖已被這次覆蓋。不同板子建議用不同的版本名稱。")
     try:
         static_tag.mkdir(parents=True, exist_ok=True)
@@ -377,22 +486,200 @@ def review_db(cfg: dict) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+REPORT_ERROR_LOG = "pdf_report_error.log"
+
+
+def local_base_url(base: str | None, port) -> str | None:
+    """publish.base_url with the port of the Streamlit server that is actually running (2026-12-07: the UI on 8503 wrote
+    links to localhost:8501, where another AutoCheck answered 404, so the review page showed no drawing). Only a
+    localhost / 127.0.0.1 URL is touched; a real host name or an unknown port is returned as written."""
+    import re as _re
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return base
+    if not base or port <= 0:
+        return base
+    return _re.sub(r"^(https?://(?:localhost|127\.0\.0\.1))(?::\d+)?(?=/|$)", rf"\g<1>:{port}", base.strip())
+
+
+def _build_report(res, pdf: Path, build) -> bool:
+    """The PDF report must never take the other outputs down with it (2026-12-07, sample: a LayoutError in the first step
+    left the folder empty). On failure: traceback -> pdf_report_error.log next to the report, a one-page notice PDF in
+    its place (never a stale or half-written report), a warning for the CLI / UI. The error is not hidden: it is in the
+    warning, the notice page and the log. True = the real report was written."""
+    import traceback
+    log = pdf.with_name(REPORT_ERROR_LOG)
+    try:
+        build(res, pdf)
+        log.unlink(missing_ok=True)                  # an old run's log in the same folder would point at nothing
+        return True
+    except Exception as e:  # noqa: BLE001
+        err = f"{type(e).__name__}: {str(e)[:300]}"
+        try:
+            log.write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            from .report.pdf_report import build_fallback_pdf
+            build_fallback_pdf(res, pdf, err)
+            what = f"{pdf.name} 只有一頁說明"
+        except Exception as e2:  # noqa: BLE001
+            try:
+                pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
+            what = f"{pdf.name} 沒有寫出（說明頁也失敗：{type(e2).__name__}）"
+        res.warnings.append(f"PDF 報告產生失敗，{what}；其他輸出（Excel 追蹤表、findings json、框選線路圖）不受影響。"
+                            f"請把 {REPORT_ERROR_LOG} 交給工具維護者。錯誤：{err}")
+        return False
+
+
+def _downgrade(res, rows, rows_h, run_id: str) -> dict:
+    """TP / Coupon switches (owner 2026-12-11, design v2 r10): judge the review rows in place, lift the grouped findings to the
+    highest effective severity of their rows, add the run lines; returns the snapshot blocks ("tp", "coupon", "downgrade_version").
+    A failure leaves every row at its tool severity and says so (the snapshot then has no downgrade_version: the review page treats
+    the run like an old one)."""
+    from . import downgrade as _dg
+    from .rulepool import PROTECTED_RULES
+    dgc = (res.coverage or {}).get("DOWNGRADE") or {}
+    tp_on, cp_on = bool(dgc.get("tp_review", True)), bool(dgc.get("coupon_review", True))
+    res.downgrade = {"tp_review": tp_on, "coupon_review": cp_on, "run_id": run_id, "rows": {"TP": 0, "Coupon": 0}}
+    try:
+        tpb = _dg.tp_block(res.cfg, res.a, res.b, [r for x in list(rows) + list(rows_h) for r in (x.refdes or [])])
+        cpb = dgc.get("coupon")
+        e_t = frozenset() if tp_on else frozenset(tpb["refdes"])
+        e_c = frozenset() if (cp_on or not isinstance(cpb, dict)) else frozenset(cpb.get("excludable") or [])
+        n = _dg.apply_rows(rows, e_t, e_c, PROTECTED_RULES)
+        _dg.apply_findings(res.findings, rows)
+        res.warnings.extend(_dg.run_lines(n, tp_on, cp_on))
+        res.downgrade["rows"] = n
+        snap = {"tp": tpb, "downgrade_version": _dg.DOWNGRADE_VERSION,
+                "switches": {"tp_review": tp_on, "coupon_review": cp_on}}       # the state the output files were written with
+        if isinstance(cpb, dict):
+            snap["coupon"] = cpb
+        return snap
+    except Exception as e:  # noqa: BLE001
+        for r in rows:
+            if getattr(r, "dg_reason", "") and getattr(r, "tool_severity", ""):
+                r.severity, r.dg_reason = r.tool_severity, ""
+        res.warnings.append(f"TP / Coupon switch not applied ({type(e).__name__}: {e}): every row keeps its tool severity")
+        return {}
+
+
+def _draw_b(res, rows, pdf, out_pdf: Path) -> dict:
+    """annotate_pdf's arguments for B's drawing (also what a child process gets, annotate_jobs)."""
+    return {"schematic_pdf": Path(pdf), "rows": rows, "sch_pages": res.b.pages, "out_pdf": out_pdf, "cfg": res.cfg,
+            "a_label": res.a.label, "b_label": res.b.label, "state": _state(res)}
+
+
+def _draw_a(res, rows, pdf, out_pdf: Path) -> dict:
+    """The same for A's drawing. TrackRow.page is B's schematic page number; A's pages are matched by TITLE (page numbers may shift
+    between revisions). No title match (or A without DSN) -> page None -> pdf_annotate.locate falls back to the unique-page search by
+    RefDes; net-only rows then stay unplaced ("A 無此件") instead of landing on a wrong page."""
+    a_num = {t: n for n, t in res.a.pages.items() if t}
+    return {"schematic_pdf": Path(pdf), "rows": _a_rows(rows, a_num), "sch_pages": res.a.pages, "out_pdf": out_pdf, "cfg": res.cfg,
+            "a_label": res.a.label, "b_label": res.b.label, "side": "A", "state": _state(res)}
+
+
+def _a_rows(rows, a_num: dict) -> list:
+    """Rows for A's drawing: B's schematic page number swapped for A's (matched by page title). The TP / Coupon switch marks
+    (dg_reason / tool_severity, plain attributes that downgrade.apply_rows sets) go along with each row: dataclasses.replace
+    copies fields only, and without them A's drawing dropped the box of every downgraded row (design v2 3.4 point 2: drawn
+    the INFO way on both drawings; found on a sample board 2026-12-12)."""
+    import dataclasses
+    out = []
+    for r in rows:
+        ra = dataclasses.replace(r, page=a_num.get(r.page_title))
+        for at in ("dg_reason", "tool_severity"):
+            if hasattr(r, at):
+                setattr(ra, at, getattr(r, at))
+        out.append(ra)
+    return out
+
+
+def _state(res) -> str:
+    """The TP / Coupon state line every output file carries ("" when the switches were not judged)."""
+    d = getattr(res, "downgrade", None) or {}
+    if not d:
+        return ""
+    from .downgrade import state_line
+    return state_line(d.get("tp_review", True), d.get("coupon_review", True), d.get("run_id", ""), res.generated)
+
+
+def _compare_params(res, out: Path) -> dict:
+    """What a re-run needs (owner 2026-12-11 「儲存並重跑」): both input folders, the output folder, labels, optional inputs. Only
+    paths and labels; the inputs themselves are protected by the manifest hashes the snapshot already holds."""
+    p = dict(getattr(res, "compare_params", None) or {})
+    if not p.get("a_files") or not p.get("b_files"):
+        return {}                       # not made by pipeline.run (a test double): nothing a re-run could use
+    files = getattr(res, "files", None) or {}
+    p["a_dir"] = str(source_folder(files.get("a")) or "")
+    p["b_dir"] = str(source_folder(files.get("b")) or "")
+    p["out_dir"] = str(Path(out).resolve())
+    return {"compare_params": p}
+
+
+def output_names(a_label: str, b_label: str) -> set[str]:
+    """Every file name write_outputs can leave in its output folder for labels A / B (Codex 2026-12-11 P2-2: the re-run swaps exactly
+    these, rerun.managed). A new output file of write_outputs / write_diagrams must be added here; tests/test_coupon_switch.py checks a
+    real compare against this list."""
+    tag = f"{a_label}_vs_{b_label}"
+    names = {f"AutoCheck_{tag}.pdf", f"AutoCheck_tracker_{tag}.xlsx", f"findings_{tag}.json", f"bom_compare_{tag}.json",
+             f"cap_table_{b_label}.csv", "rail_map_todo.csv", f"rail_domain_{b_label}.csv", f"circuit_{b_label}.txt",
+             f"circuit_{a_label}.txt", REPORT_ERROR_LOG, f"power_tree_{b_label}.html", f"power_tree_{b_label}.drawio",
+             f"i2c_map_{b_label}.csv", f"i2c_map_{b_label}.html", f"i2c_block_{b_label}.html", f"i2c_block_{b_label}.drawio"}
+    for x in (b_label, a_label):                    # annotated drawing, its sidecar, the dual viewer's clean copy
+        s = f"AutoCheck_{tag}_schematic_{x}"
+        names |= {s + ".pdf", s + ".annotations.json", s + "_clean.pdf"}
+    names.add(f"AutoCheck_{tag}_schematic_{b_label}.viewer.json")
+    return names
+
+
+def static_names(b_label: str) -> set[str]:
+    """Every file write_diagrams can leave in static/<tag>/ of a compare (the tool pages read them there): rerun swaps exactly these."""
+    return {f"power_tree_{b_label}.html", f"power_tree_{b_label}.drawio", f"i2c_map_{b_label}.csv", f"i2c_map_{b_label}.html",
+            f"i2c_block_{b_label}.html", f"i2c_block_{b_label}.drawio", SOURCE_FILE}
+
+
+def _locked_names(out: Path) -> list[list[str]]:
+    """Output files that were open in another program and got a time-stamped name instead (design 3.6 point 8, CP56)."""
+    return [[a.name, b.name] for a, b in LOCKED]
+
+
 def _writable(p: Path) -> Path:
     """Windows locks files that are open in a viewer (e.g. the previous PDF report). Instead of failing,
-    fall back to a time-stamped name and tell the caller via res-independent print/UI message."""
-    import datetime as _dt
-    if not p.exists():
+    fall back to a time-stamped name and tell the caller via res-independent print/UI message.
+    v0.5.0: a file written into a staging folder is judged by the file it will replace (STAGED): that one is open = the new file gets
+    the time-stamped name from the start, exactly as when the main page still wrote straight into the output folder."""
+    fin = STAGED.get(str(p.parent))
+    q = fin / p.name if fin else p
+    if not q.exists() or not _held_open(q, rename=bool(fin)):
         return p
+    alt = stamped(q)
+    LOCKED.append((q, alt))
+    return p.with_name(alt.name)
+
+
+def stamped(p: Path) -> Path:
+    import datetime as _dt
+    return p.with_name(f"{p.stem}_{_dt.datetime.now().strftime('%H%M%S')}{p.suffix}")
+
+
+def _held_open(p: Path, rename: bool = False) -> bool:
     try:
         with open(p, "r+b"):
-            return p
+            pass
     except PermissionError:
-        alt = p.with_name(f"{p.stem}_{_dt.datetime.now().strftime('%H%M%S')}{p.suffix}")
-        LOCKED.append((p, alt))
-        return alt
+        return True
+    if not rename:
+        return False
+    from .rerun import in_use               # the swap moves the old file away: a program may allow writing and still refuse that
+    return in_use(p)
 
 
 LOCKED: list[tuple[Path, Path]] = []
+STAGED: dict[str, Path] = {}                # staging folder -> the output folder its files are moved into (rerun.compare)
 
 
 def _compare(args) -> int:
@@ -400,11 +687,46 @@ def _compare(args) -> int:
 
     a = classify(files_in(args.a))
     b = classify(files_in(args.b))
+    prof = None
+    if getattr(args, "profile", None):          # Rule pool: no --profile = nothing hidden
+        from . import rulepool as _rp
+        from .config import load_config as _lc
+        try:
+            prof = _rp.load(args.profile)
+        except _rp.ProfileError as e:
+            print(f"[rule pool] STOP: {e}")
+            return 2
+        if prof.get("_unknown"):
+            print("[rule pool] 設定組裡有這一版沒有的規則代號，已略過：" + "、".join(prof["_unknown"]))
+        gp = _rp.gaps(_lc(args.config), prof, None)
+        if gp and not getattr(args, "confirm_gaps", False):
+            print("[rule pool] STOP: 這個設定組隱藏的規則是下列範圍唯一的檢查，確認後請加 --confirm-gaps 再跑：")
+            for g in gp:
+                print(f"  - {g['gap']}（{'、'.join(g['rules'])}）")
+            return 2
     res = run(a, b, args.a_label, args.b_label, args.config, args.rail_map, args.rail_domain,
-              getattr(args, "i2c_declared", None), getattr(args, "datasheets", None))
-    paths = write_outputs(res, Path(args.out), Path(args.pdf) if args.pdf else None, args.base_url,
-                          publish=not args.no_publish)
-    c = Counter((f.severity, f.status) for f in res.findings)
+              getattr(args, "i2c_declared", None), getattr(args, "datasheets", None),
+              include_power=True if getattr(args, "include_power", False) else None, rule_profile=prof)
+    # v0.5.0 (design P1b): the command line never looks at a port, so it can meet a running AutoCheck on the same output folder. It still
+    # writes straight into the folder, but only while nobody else does, and after a swap that was cut off there has been put back.
+    from .outlock import FolderBusy, FolderLock
+    from .rerun import put_back, static_dir
+    lock = FolderLock()
+    try:
+        lock.add(Path(args.out))
+        if not args.no_publish:
+            lock.add(static_dir({"a_label": args.a_label, "b_label": args.b_label, "config": args.config}))
+        from . import review as _review
+        db = _review.store(review_db(res.cfg))
+        if db.exists():
+            put_back(db, Path(args.out), lock)
+        paths = write_outputs(res, Path(args.out), Path(args.pdf) if args.pdf else None, args.base_url, publish=not args.no_publish)
+    except FolderBusy as e:
+        print(f"STOP: 另一個 AutoCheck 正在使用此資料夾：{e.folder}（另一個比對正在寫這裡，請等它跑完再跑一次；這次沒有動任何檔）")
+        return 3
+    finally:
+        lock.release()
+    c = Counter((f.severity, f.status) for f in res.findings if not getattr(f, "verdict", ""))   # D04: UNKNOWN not counted
     print(f"{len(res.findings)} findings | NEW ERROR {c[('ERROR', 'NEW')]} | NEW WARN {c[('WARN', 'NEW')]} | "
           f"changes {sum(v for (s, st), v in c.items() if st == 'CHANGE')}")
     rc = getattr(res, "rootcause", None) or {}
@@ -412,6 +734,16 @@ def _compare(args) -> int:
         an = rc.get("annotate") or {}
         print(f"root cause: {rc.get('parents', 0)} parent rows / {rc.get('children', 0)} child rows"
               + (f" | annotated rows {an.get('rows')} located {an.get('located')} boxed {an.get('boxed')}" if an else ""))
+    inp = (res.coverage or {}).get("INPUT") or {}
+    if inp:     # 2026-12-09 rule fix D04: part coverage per side + how many results cannot be judged
+        nu = sum(1 for f in res.findings if getattr(f, "verdict", ""))
+        sides = " | ".join(f"{c.get('label')} {c.get('state')}" + (f" missing {len(c.get('missing') or [])}" if c.get("missing") else "")
+                           + (f" extra {len(c.get('extra') or [])}" if c.get("extra") else "")
+                           for c in (inp.get("A") or {}, inp.get("B") or {}))
+        print(f"input coverage: {sides} | cannot judge {nu} finding(s)"
+              + ("" if inp.get("applied") else f" (verdict off: {(inp.get('unknown') or {}).get('total', 0)} affected before grouping, still counted above)"))
+    for ln in ((res.coverage or {}).get("INPUT_NOTES") or {}).get("lines") or []:
+        print("input summary:", ln)
     cov = (res.coverage or {}).get("DECOUPLE")
     if cov:
         print(f"coverage DECOUPLE: {cov['supply_nets']} supply nets / {cov['supply_pins']} IC supply pins / "
@@ -610,6 +942,12 @@ def main(argv=None) -> int:
     c.add_argument("--rail-domain", help="rail_domain_<rev>.csv reviewed by the owner (confirmed = Y rows -> WARN)")
     c.add_argument("--i2c-declared", help="transcribed I2C block diagram csv (default: i2c_map_declared*.csv in B's folder)")
     c.add_argument("--datasheets", help="I2C datasheet PDF folder (default: config i2c.datasheets_dir = AutoCheck/datasheets)")
+    c.add_argument("--include-power", action="store_true",
+                   help="also compare power-section parts (RefDes P + letters); default: left out, config compare.power_parts")
+    c.add_argument("--profile", help="Rule pool profile (.json): the rules it lists are left out of this compare; "
+                                     "default: nothing hidden")
+    c.add_argument("--confirm-gaps", action="store_true",
+                   help="with --profile: I have read the coverage gaps this profile leaves and accept them")
     c.add_argument("--out", default="out")
     c.add_argument("--pdf", help="B schematic PDF to annotate (default: the .pdf found in B's folder)")
     c.add_argument("--base-url", help="http base for Excel links (default: config publish.base_url)")
@@ -646,6 +984,16 @@ def main(argv=None) -> int:
     k.set_defaults(func=_i2c_accept)
     args = ap.parse_args(argv)
     return args.func(args)
+
+
+def _gp_snap(coverage: dict | None) -> dict | None:
+    """Design D+ (owner 2026-12-11): the -GP setting of THIS run + its run line, stored with the run (settings snapshot).
+    Outside the Finding key and the reply fingerprint. None when D+ was off (snapshot unchanged)."""
+    g = (coverage or {}).get("GP_SUFFIX")
+    if not g:
+        return None
+    return {"enabled": True, "line": g.get("line", ""), "shown_a": g.get("shown_a", 0), "shown_b": g.get("shown_b", 0),
+            "hidden": g.get("hidden", 0)}
 
 
 if __name__ == "__main__":

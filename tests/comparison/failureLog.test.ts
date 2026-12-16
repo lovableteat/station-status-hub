@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { ORCAD_HEAD as engineColumns, orcadColumns } from "../../src/components/comparison/orcadHeaders.ts";
 import { buildFailureLog, cleanLogText, clipLogText, csvRows, engineTextRows, ERP_HEAD, explainFailure, FAILURE_DESCRIPTION_LIMIT, FAILURE_LOG_PREFIX, FAILURE_TITLE_LIMIT, filesNamedIn, findErpHeader, findOrcadHeader, isFailureLogTitle, ORCAD_HEAD, previewInputFile, previewSheetRows, settlePreviews, shouldRecordFailure, summarizeEngineError, tailLogText } from "../../src/components/comparison/failureLog.ts";
 import { FAILURE_KEEP_MS, FAILURE_QUEUE_LIMIT, FAILURE_SEND_TRIES, failureQueueKey, flushFailureQueue, isConnectionProblem, isContentRefusal, queueFailureRecord, readFailureQueue, sendFailureRecord, type FailureLogSink, type FailureRecord } from "../../src/components/comparison/failureLogStore.ts";
 import { filterFeedbackReports } from "../../src/components/comparison/feedback/core.ts";
@@ -111,7 +112,11 @@ test("the header rules are the engine's own: same column names, same split, same
   const orcad = await readFile(new URL("../../public/comparison/engine/autocheck/parsers/bom_orcad.py", import.meta.url), "utf8");
   const block = orcad.slice(orcad.indexOf("HEAD = {"), orcad.indexOf("\n}\n", orcad.indexOf("HEAD = {")));
   const engine = Object.fromEntries([...block.matchAll(/"(\w+)":\s*\[([^\]]*)\]/g)].map(match => [match[1], [...match[2].matchAll(/"([^"]*)"/g)].map(name => name[1])]));
-  assert.deepEqual(JSON.parse(JSON.stringify(ORCAD_HEAD)), engine, "ORCAD_HEAD must follow bom_orcad.HEAD after an engine update");
+  assert.deepEqual(engineColumns, engine, "ORCAD_HEAD must follow bom_orcad.HEAD after an engine update");
+  const { cname, pkgtype, ...legacy } = engine;
+  assert.deepEqual([cname, pkgtype, legacy.desc.pop()], [["component name"], ["package type"], "part description"]);
+  assert.deepEqual(ORCAD_HEAD, legacy, "the existing diagnostic aliases still match every original engine column");
+  assert.deepEqual(orcadColumns(["Part Description", "Component_Name", "Package_Type", "Part"]), { desc: 0, cname: 1, pkgtype: 2, value: 3 });
   assert.match(orcad, /def find_header\(rows: list\[list\[str\]\], scan: int = 60\)/);
   assert.match(orcad, /"ref" in cols and \(\{"value", "pn", "mpn"\} & cols\.keys\(\)\) and len\(cols\) >= 3/);
   assert.ok(orcad.includes('return [re.split(r"\\s{2,}", ln.strip()) for ln in lines]'), "a report without a tab is split on two or more spaces");

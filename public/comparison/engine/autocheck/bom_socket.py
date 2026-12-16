@@ -2,7 +2,7 @@
 
 Company practice (owner, 2026-10-13): a programmed part that is inserted into a socket (SPI flash in a
 SOIC socket) has no placement of its own, so the BOM writes its location as "FOR <socket>". The schematic
-draws the part as its own symbol stacked on the socket (OTA01: socket J2, flash J2_1, same 16 nets).
+draws the part as its own symbol stacked on the socket (sample: socket J2, flash J2_1, same 16 nets).
 
 Resolution goes by netlist topology, not by naming:
   1. config bom.socket_ref_patterns (regex, group 1 = socket RefDes) recognises the token;

@@ -9,7 +9,7 @@ import re
 from collections import defaultdict
 
 from ..findings import Finding
-from ..model import Design, natkey
+from ..model import Design, natkey, unquote_pin
 from ..values import close, parse_cap, parse_res
 
 
@@ -35,10 +35,89 @@ def is_nettie(d: Design, r: str, cfg: dict) -> bool:
     return bool(pr and re.search(g["nettie_name_regex"], f"{pr.name} {pr.value}", re.I))
 
 
+BARE_TEST_PAD = r"^(?:TEST_POINT|TPAD\d+-OP(?:-\d+)?(?:-GP)?)$"      # config parts.bare_test_pad_part_name_regex
+
+
+def is_bare_test_pad(d: Design, r: str, cfg: dict) -> bool:
+    """Bare copper test pad (rule fix C, 2026-12-14): the part-name property (PART_NAME) matches the configured pattern
+    as a whole, case ignored, AND the symbol defines exactly one pin. Identity only: says nothing about built or not.
+    Each revision is judged on its own data; the RefDes (T<n>, TP<n>) is never used."""
+    pr = d.prim(r)
+    if pr is None or len(pr.all_pin_numbers()) != 1:
+        return False
+    rx = cfg["parts"].get("bare_test_pad_part_name_regex", BARE_TEST_PAD)
+    return bool(rx and re.fullmatch(rx, (pr.part_name or "").strip(), re.I))
+
+
+def always_built(d: Design, r: str, cfg: dict) -> bool:
+    """Copper-only part that is on the board whatever the BOM / NI marking says: a RefDes prefix in
+    parts.always_built_prefixes (TP: unchanged, also with a BOM row and NI), or a bare test pad WITHOUT a row in this
+    revision's BOM (rule fix C). A test point that HAS a BOM row (soldered terminal) is an ordinary part: NI is respected.
+    The ONE function behind present() and the four other users of the always-built list."""
+    if _prefix(r) in set(cfg["parts"].get("always_built_prefixes", [])):
+        return True
+    return is_bare_test_pad(d, r, cfg) and not (d.bom is not None and r in d.bom)
+
+
 def present(d: Design, r: str, cfg: dict) -> bool:
-    """Part physically exists on the built board (stuffed, copper net-tie, or test pad)."""
-    return (d.stuffed(r) or is_nettie(d, r, cfg)
-            or _prefix(r) in set(cfg["parts"].get("always_built_prefixes", [])))
+    """Part physically exists on the built board (stuffed, copper net-tie, or test pad). Four conditions, any one is
+    enough, order does not matter: stuffed by the BOM, net-tie, always-built prefix, bare test pad without a BOM row."""
+    return d.stuffed(r) or is_nettie(d, r, cfg) or always_built(d, r, cfg)
+
+
+# v0.5.1 DC05: copper that is part of the PCB itself (gold finger). It has no "built or not", but the DSN may mark its symbol
+# NI and no BOM lists it. Code default, config key pcb_conductor overrides; '' in refdes_regex = off.
+PCB_CONDUCTOR = {"refdes_regex": r"(?:CN|J|CON|P|GF)\d+|.*GF\d*", "part_type_regex": r"gold(?:en)?[\s_-]*finger|(?:^|[\\/])GF$",
+                 "footprint_regex": r"(?:^|[_-])GF(?:[_-]|\d|$)|finger"}
+
+
+def pcb_conductor(d: Design, r: str, cfg: dict) -> dict | None:
+    """Why this NOT built part is still electrically there: RefDes AND part type AND (footprint OR no part number) all match.
+    None = an ordinary part, or a built one. stuffed() / present() and every part count are unchanged by it."""
+    pc = dict(PCB_CONDUCTOR, **(cfg.get("pcb_conductor") or {}))
+    if not pc["refdes_regex"] or not re.fullmatch(pc["refdes_regex"], r, re.I) or r not in d.parts or present(d, r, cfg):
+        return None
+    p = d.dsn_props.get(r) or {}
+    ptype = next((str(p[k]).strip() for k in ("PartType", "Part Type") if str(p.get(k) or "").strip()), "")
+    if not re.search(pc["part_type_regex"], ptype, re.I):
+        return None
+    pr = d.prim(r)
+    foot = next((f for f in (str(p.get("PCB Footprint") or "").strip(), pr.jedec if pr else "")
+                 if f and re.search(pc["footprint_regex"], f, re.I)), "")
+    if foot:
+        third = f"footprint {foot}"
+    elif not str(p.get("Part Number") or "").strip():
+        third = "沒有料號"
+    else:
+        return None
+    return {"refdes": r, "part_type": ptype, "third": third}
+
+
+def pcb_conductors(d: Design, cfg: dict) -> list[dict]:
+    return [c for c in (pcb_conductor(d, r, cfg) for r in sorted(d.parts, key=natkey)) if c]
+
+
+def on_board(d: Design, r: str, cfg: dict) -> bool:
+    """Electrically there: present(), or PCB copper marked not built. For connectivity rules only (is this pin connected to
+    anything); its pins are never joined to each other."""
+    return present(d, r, cfg) or pcb_conductor(d, r, cfg) is not None
+
+
+def dummy_fixed_part(d: Design, r: str, cfg: dict) -> bool:
+    """Rule fix A (2026-12-14), TWO_PIN_SHORTED only: every pin of the part sits on a dummy net (config drc.dummy_nets,
+    exact name) AND the part is not a passive (RefDes prefix table cross_design.kinds) AND every pin name, netlist
+    quoting removed, matches drc.fixed_pin_name_regex (default '^NP', case-sensitive). No pins, or a pin without a
+    name, never qualifies."""
+    from . import passive_cmp
+    dc = cfg.get("drc") or {}
+    dummy = {str(n) for n in (dc.get("dummy_nets") if dc.get("dummy_nets") is not None else ["NC"])}
+    rx = dc.get("fixed_pin_name_regex", "^NP")
+    ks = d.pins_of(r)
+    if not ks or not dummy or not rx or passive_cmp.kind_of(r, cfg):
+        return False
+    if any(d.pin_net.get(k) not in dummy for k in ks):
+        return False
+    return all(unquote_pin(d.pin_name.get(k, "")) and re.match(rx, unquote_pin(d.pin_name.get(k, ""))) for k in ks)
 
 
 def is_tie(d: Design, r: str, cfg: dict) -> bool:
@@ -86,20 +165,20 @@ def drc(d: Design, cfg: dict) -> list[Finding]:
         refs = sorted({p[0] for p in pins}, key=natkey)
         if len(pins) == 1:
             k = pins[0]
-            intended = bool(nc_net.search(net) or nc_pin.match(d.pin_name.get(k, "")))
+            intended = bool(nc_net.search(net) or nc_pin.match(d.base_pin_name(k)))
             out.append(_f(d, category="DRC", rule="SINGLE_PIN_NET", severity="INFO" if intended else "WARN",
-                          title=f"net {net} has only one pin ({k[0]}.{k[1]} {d.pin_name.get(k, '')})",
+                          title=f"net {net} has only one pin ({k[0]}.{k[1]}{(' ' + d.shown_pin_name(k)) if d.shown_pin_name(k) else ''})",
                           detail=("named as an intentional no-connect" if intended else
                                   "dangling net: missing wire / net label, or an intentional stub to document"),
                           refdes=[k[0]], nets=[net], pins=[f"{k[0]}.{k[1]}"]))
         elif cfg["drc"]["floating_after_dnp"] and (d.bom is not None or (d.ni_applies and d.ni)):
-            stuffed = [p for p in pins if present(d, p[0], cfg)]
+            stuffed = [p for p in pins if on_board(d, p[0], cfg)]
             if (len(stuffed) == 1 and _prefix(stuffed[0][0]) in active and not gnd_re.fullmatch(net)
-                    and not nc_pin.match(d.pin_name.get(stuffed[0], "")) and present(d, stuffed[0][0], cfg)):
+                    and not nc_pin.match(d.base_pin_name(stuffed[0]))):
                 k = stuffed[0]
-                dnp = sorted({p[0] for p in pins if not present(d, p[0], cfg)}, key=natkey)
+                dnp = sorted({p[0] for p in pins if not on_board(d, p[0], cfg)}, key=natkey)
                 out.append(_f(d, category="DRC", rule="FLOATING_AFTER_DNP", severity="WARN",
-                              title=f"{k[0]}.{k[1]} ({d.pin_name.get(k, '')}) floats in this build: "
+                              title=f"{k[0]}.{k[1]}{d.pin_paren(k)} floats in this build: "
                                     f"every other part on {net} is DNP",
                               detail=f"DNP on this net: {', '.join(dnp)}. Confirm the pin may be left open "
                                      f"(datasheet: internal pull / NC allowed).",
@@ -130,7 +209,7 @@ def drc(d: Design, cfg: dict) -> list[Finding]:
                           title=f"unnamed net {net} (tool-generated name)",
                           detail=f"pins: {', '.join(f'{p[0]}.{p[1]}' for p in pins)}. "
                                  "Usually a wire without net label; check for a broken connection.",
-                          refdes=refs[:6], nets=[net]))
+                          refdes=refs[:6], refdes_all=refs, nets=[net]))
 
     for r in sorted(d.parts, key=natkey):
         pr = d.prim(r)
@@ -139,10 +218,12 @@ def drc(d: Design, cfg: dict) -> list[Finding]:
             continue
         if pr and len(pr.all_pin_numbers()) == 2 and len(ks) == 2 and d.pin_net[ks[0]] == d.pin_net[ks[1]]:
             st = d.stuffed(r)
-            out.append(_f(d, category="DRC", rule="TWO_PIN_SHORTED", severity="WARN" if st else "INFO",
+            fixed = dummy_fixed_part(d, r, cfg)      # rule fix A: mechanical fixing pins parked on the NC net = INFO
+            out.append(_f(d, category="DRC", rule="TWO_PIN_SHORTED", severity="WARN" if st and not fixed else "INFO",
                           title=f"{r} both pins on {d.pin_net[ks[0]]}" + ("" if st else " (DNP)"),
-                          detail=f"{pr.value}: part is shorted by its own net", refdes=[r],
-                          nets=[d.pin_net[ks[0]]]))
+                          detail=(f"{pr.value}: every pin is a fixing pin on the no-connect net {d.pin_net[ks[0]]} "
+                                  f"(for reference only)" if fixed else f"{pr.value}: part is shorted by its own net"),
+                          refdes=[r], nets=[d.pin_net[ks[0]]]))
 
     if cfg["drc"]["similar_names"]:
         groups = defaultdict(list)
@@ -170,13 +251,14 @@ def drc(d: Design, cfg: dict) -> list[Finding]:
     for net in sorted(d.nets):
         if net != main and gnd_re.fullmatch(net) and net not in reach and main in d.nets:
             pins = d.nets[net]
-            act = [f"{p[0]}.{p[1]}({d.pin_name.get(p, '')})" for p in pins if _prefix(p[0]) in active]
+            on_net = sorted({p[0] for p in pins}, key=natkey)
+            act = [f"{p[0]}.{p[1]}" + (f"({d.shown_pin_name(p)})" if d.shown_pin_name(p) else "") for p in pins if _prefix(p[0]) in active]
             out.append(_f(d, category="DRC", rule="GROUND_ISLAND", severity="ERROR",
                           title=f"ground net {net} has no stuffed connection to {main}",
                           detail=f"{len(pins)} pins; active pins: {', '.join(act) or '-'}. "
                                  f"No stuffed 0R / net-tie / bead / fuse links it to {main}. "
                                  "Unless the IC ties it internally (check datasheet), this ground floats.",
-                          refdes=sorted({p[0] for p in pins}, key=natkey)[:8], nets=[net, main],
+                          refdes=on_net[:8], refdes_all=on_net, nets=[net, main],
                           key=f"GROUND_ISLAND|{net}"))
     return out
 
@@ -209,13 +291,18 @@ def bom_checks(d: Design, cfg: dict) -> list[Finding]:
     # company BOM vs DSN NI (2026-10-22): the BOM decides DNP, a disagreement with the schematic marking is reported
     if d.dsn_props and not d.ni_applies:
         dc = cfg.get("dnp", {}) or {}
-        prop = (dc.get("dsn_property") or ["Optional"])[0]
+        props = list(dc.get("dsn_property") or ["Optional"])
         sev = dc.get("conflict_severity", "WARN")
-        skip = set(cfg["parts"].get("always_built_prefixes", []))
         for r in sorted(d.dsn_props, key=natkey):
-            if mech.match(r) or _prefix(r) in skip or is_nettie(d, r, cfg):
+            if mech.match(r) or always_built(d, r, cfg) or is_nettie(d, r, cfg):
                 continue
-            val = str(d.dsn_props[r].get(prop, "")).strip()
+            # first configured property that carries a value (Optional on our designs, POP? on the NVIDIA reference)
+            prop, val = props[0], ""
+            for k in props:
+                v = str(d.dsn_props[r].get(k, "")).strip()
+                if v:
+                    prop, val = k, v
+                    break
             if r in d.ni and r in d.bom:
                 out.append(_f(d, category="BOMCHK", rule="BOM_NI_CONFLICT", severity=sev,
                               title=f"{r} marked {prop}={val} on the schematic but listed in the BOM ({d.bom[r].pn})",
@@ -268,6 +355,21 @@ def bom_checks(d: Design, cfg: dict) -> list[Finding]:
             if mpn and mpn.upper() not in blob:
                 sub = f" (under sub-assembly {it.parent_pn}; its alternates are not itemised)" if it.parent_pn else ""
                 sev = str((cfg.get("bomchk", {}) or {}).get("mpn_not_found_severity", "INFO")).upper()
+                # 2026-12-09 (rule fix D03 3.4): a BOM row without any maker part number cannot contradict the
+                # symbol. Same rule, same key, but the result is born as "cannot verify" (verdict reason
+                # NO_MPN_IN_BOM), not "mismatch". sample DVT: 'N-MOSFET 20V SOT723', no MPN anywhere in the row.
+                from . import passive_cmp as _pc
+                _ev = _pc.mpn_evidence(d, r, cfg)
+                if _ev["from_value"]:
+                    continue    # owner 2026-12-10: no MPN in the BOM row -> the Value IS the MPN, nothing to contradict
+                if not _ev["strong"]:
+                    out.append(_f(d, category="BOMCHK", rule="BOM_MPN_NOT_FOUND", severity=sev,
+                                  title=f"{r} symbol MPN {mpn}: BOM row has no manufacturer part number, cannot verify",
+                                  refdes=[r], detail=f"BOM main {it.pn}: {it.desc} | {it.spec}{sub}",
+                                  evidence={"verdict_reasons": [{"code": "NO_MPN_IN_BOM", "side": "B", "note":
+                                            f"{d.label} 的 BOM 這一列沒有廠商料號，無法核對符號料號 {mpn}"}]},
+                                  key=f"BOM_MPN_NOT_FOUND|{r}|{mpn}|{it.pn}"))
+                    continue
                 out.append(_f(d, category="BOMCHK", rule="BOM_MPN_NOT_FOUND", severity=sev,
                               title=f"{r} symbol MPN {mpn} not among BOM main/alternates", refdes=[r],
                               detail=f"BOM main {it.pn}: {it.desc} | {it.spec}{sub}",

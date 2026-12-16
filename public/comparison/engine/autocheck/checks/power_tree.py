@@ -8,7 +8,7 @@ FET gate -> the FET's other pins). Pin meanings come from config pin_roles only.
 Rails are grouped through tie parts (0R, fuse, bead, net-tie, mOhm shunt), so PS_48V_INPUT -F- ... is one
 rail; the group is named after its best member (voltage in the name first).
 
-2026-10-13 (OTA01 DC-SCM, owner request): everything below is local to the power tree, so netrules / capv / I2C
+2026-10-13 (sample DC-SCM, owner request): everything below is local to the power tree, so netrules / capv / I2C
 findings cannot move.
 - power_tree.prefix_aliases: power-section RefDes (PU / PL / PQ / PR / PFB / PD) count as U / L / Q / R / FB / D.
 - power_tree.strip_duplicate_pin_suffix: OrCAD's duplicate-pin suffix NAME#<own pin number> (VIN#4, VDDQ#M6) is cut
@@ -57,14 +57,7 @@ class TreeCtx:
         roles: Roles = g.roles
         self.pin_roles = {}
         for k in d.pin_net:
-            rl = roles.of(d, k)
-            name = d.pin_name.get(k, "")
-            cut = self.base_name(k)
-            if cut != name and cut:
-                rl = rl | {n for n, rx in roles.rx.items() if rx.fullmatch(cut)}
-                mpn = d.value(k[0])
-                rl |= {role for m, pp, role in roles.by_part if m.fullmatch(mpn) and pp.fullmatch(cut)}
-            self.pin_roles[k] = rl
+            self.pin_roles[k] = roles.of(d, k)          # v0.5.1 DC03: Roles.of cuts the duplicate-name suffix itself
         ic_px = set((cfg.get("netrules", {}) or {}).get("ic_prefixes", ["U"]))
         # signal nets of ICs NetGraph does not see as ICs (PU*): never merged into a rail
         power = {d.pin_net[k] for k, rl in self.pin_roles.items() if rl & {"supply", "reg_in", "reg_out", "reg_sw"}}
@@ -85,13 +78,8 @@ class TreeCtx:
                             if "supply" in rl and present(d, k[0], cfg)}
 
     def base_name(self, k) -> str:
-        """Pin name without OrCAD's duplicate-name suffix NAME#<own pin number> (VIN#4, VCC_DDR_VDDQ#M6).
-        Only the pin's own number is cut, so RESET# / OE# and any other '#' stay as they are."""
-        name = self.d.pin_name.get(k, "")
-        suf = f"#{k[1]}"
-        if self.strip_dup and len(name) > len(suf) and name.upper().endswith(suf.upper()):
-            return name[: -len(suf)]
-        return name
+        """Design.base_pin_name (the one function that cuts NAME#<own pin number>), unless the config turns it off."""
+        return self.d.base_pin_name(k) if self.strip_dup else self.d.pin_name.get(k, "")
 
     def px(self, r: str) -> str:
         p = _prefix(r)

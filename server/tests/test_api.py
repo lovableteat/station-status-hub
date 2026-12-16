@@ -163,7 +163,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-12-03" and body["engine"]["files"] == 55
+    assert body["engine"]["revision"] == "2026-12-15" and body["engine"]["files"] == 71
     assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
@@ -373,14 +373,16 @@ def test_tracker_fills_replies_into_the_workbook(client, run_result, monkeypatch
     before = load_workbook(io.BytesIO(original))
     after = load_workbook(io.BytesIO(base64.b64decode(artifact["bytes"])))
     head = [cell.value for cell in before["追蹤表"][1]]
+    assert [cell.value for cell in after["追蹤表"][1]] == [*head, "回覆來源", "批次編號"]
     for old, new in zip(before["追蹤表"].iter_rows(min_row=2), after["追蹤表"].iter_rows(min_row=2), strict=True):
         assert old[head.index("負責人")].value is None
         if old[head.index("追蹤 Key")].value == key:
             assert new[head.index("負責人")].value == "測試組" and new[head.index("處置")].value == "已確認"
+            assert [cell.value for cell in new[-2:]] == ["個別", None]
             note = new[head.index("備註")]
             assert note.value == "=1+1" and note.data_type == "s"
         else:
-            assert [cell.value for cell in new] == [cell.value for cell in old]
+            assert [cell.value for cell in new] == [cell.value for cell in old] + [None, None]
     def formulas(book):
         return {(sheet.title, cell.coordinate): cell.value for sheet in book for row in sheet for cell in row if cell.data_type == "f"}
     original_formulas = formulas(before)
@@ -543,8 +545,9 @@ def test_1203_desktop_and_api_agree_on_every_finding_row_sheet_and_diagram(clien
 def _index_header(data):
     from pypdf import PdfReader
     index = PdfReader(io.BytesIO(data)).pages[0].extract_text()
-    # The column names follow the engine's one-line explanation, which ends with 【備查】看過就好。
-    return index, index.split("【備查】看過就好。", 1)[-1].split()[:7]
+    # 0.5.1 inserts switch state and run identity before the same seven column names.
+    assert "【備查】看過就好。" in index and "TP：列入審查；Coupon：列入審查；比對識別碼" in index
+    return index, index[index.index("\n#\n"):].split()[:7]
 
 
 def test_1203_font_missing_and_wording_settings_are_explicit(client, monkeypatch):

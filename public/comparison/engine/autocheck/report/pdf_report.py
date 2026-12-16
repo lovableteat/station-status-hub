@@ -6,6 +6,7 @@ the same findings on the schematic PDF; both read the same Result.
 from __future__ import annotations
 
 import os
+import re
 from collections import Counter
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -140,22 +141,57 @@ def _ft(f, zh: bool) -> str:
     return _W.render(f)[0] if zh else f.title
 
 
+def build_fallback_pdf(res, out: Path, error: str) -> None:
+    """One-page PDF written when build_pdf failed (cli.write_outputs): says so in plain words, so nobody takes a missing or
+    stale report for a clean one. Only short fixed paragraphs: nothing here can be too large for a page."""
+    _setup_font()
+    S = _styles()
+    c = Counter((f.severity, f.status) for f in res.findings)
+    lines = [f"AutoCheck: {res.a.label} -> {res.b.label}",
+             "這份 PDF 報告沒有產生成功，這一頁只是說明，不是檢查結果。",
+             "比對本身已完成，結果請看同一個資料夾的 Excel 追蹤表、findings json 與框選線路圖。",
+             f"本次共 {len(res.findings)} 筆：新增 ERROR {c[('ERROR', 'NEW')]}、新增 WARN {c[('WARN', 'NEW')]}、"
+             f"變更 {sum(v for (s, st), v in c.items() if st == 'CHANGE')}。",
+             "請把同資料夾的 pdf_report_error.log 交給工具維護者。",
+             f"錯誤：{error[:600]}"]
+    if not _FONT["cjk"]:
+        lines = [f"AutoCheck: {res.a.label} -> {res.b.label}",
+                 "The PDF report could NOT be built. This page is a notice, not a check result.",
+                 "The compare itself finished: see the Excel tracker, findings json and annotated schematic in this folder.",
+                 f"{len(res.findings)} findings. Send pdf_report_error.log to the tool maintainer.", f"Error: {error[:600]}"]
+    story = [Paragraph(_t(lines[0]), S["h1"])] + [Paragraph(_t(x), S["b"]) for x in lines[1:]]
+    SimpleDocTemplate(str(out), pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm, topMargin=12 * mm,
+                      bottomMargin=12 * mm, title=f"AutoCheck {res.a.label} -> {res.b.label} (report failed)",
+                      author="AutoCheck").build(story)
+
+
 def build_pdf(res, out: Path) -> None:
     _setup_font()
+    del _SHORTENED[:]
     zh = _zh(res)
     S = _styles()
     W = landscape(A4)[0] - 24 * mm
     story = []
     a, b = res.a, res.b
     by_id = {f.id: f for f in res.findings}
+    # 2026-12-09 rule fix D04 4.4: results the tool could not judge (incomplete input) are kept out of the counts and
+    # the body, and listed in their own section. No such result (always, while input_gate.apply_verdict is off) =
+    # the report is unchanged.
+    unknown = [f for f in res.findings if getattr(f, "verdict", "")]
+    judged = [f for f in res.findings if not getattr(f, "verdict", "")]
 
     # ---------------------------------------------------------------- summary
     story += [Bookmark("summary", "摘要" if zh else "Summary", 0),
               Paragraph(_t(f"AutoCheck 改版檢查報告：{a.label} → {b.label}" if zh else
                            f"AutoCheck revision report: {a.label} -> {b.label}"), S["h1"]),
               Paragraph(_t(f"Generated {res.generated} | tool {res.tool_version} | rules "
-                           f"{res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}"), S["small"]),
-              Spacer(1, 4)]
+                           f"{res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}"), S["small"])]
+    _dgs = getattr(res, "downgrade", None) or {}
+    if _dgs:                    # owner 2026-12-11: which TP / Coupon state this report was written with
+        from ..downgrade import state_line
+        story.append(Paragraph(_t(state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True),
+                                             _dgs.get("run_id", ""), res.generated)), S["small"]))
+    story.append(Spacer(1, 4))
     errs = [m for lv, m in res.input_issues if lv == "ERROR"]
     warns = [m for lv, m in res.input_issues if lv != "ERROR"]
     if errs or warns:
@@ -166,20 +202,21 @@ def build_pdf(res, out: Path) -> None:
                                ("LEFTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 5),
                                ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
         story += [t, Spacer(1, 6)]
+    story += _input_quality(res, unknown, S)
     if not _FONT["cjk"]:
         story.append(Paragraph("Note: no CJK TrueType font found on this machine; non-Latin text shown as '?'.",
                                S["small"]))
 
     # what this revision introduced
-    hot = [f for f in res.findings if f.status == "NEW" and f.severity in ("ERROR", "WARN")]
+    hot = [f for f in judged if f.status == "NEW" and f.severity in ("ERROR", "WARN")]
     story.append(Paragraph(f"{_t(b.label)} 新增的錯誤 / 警告：{len(hot)} 筆" if zh else
                            f"Introduced in {_t(b.label)} (NEW, ERROR/WARN): {len(hot)}", S["h2"]))
     for f in hot:
         story.append(Paragraph(f'{_badge(f.severity, "")} {_link(f.id, f.id)} p{f.page or "?"} {_t(_ft(f, zh))}', S["b"]))
 
     # counts
-    cnt = Counter((f.category, f.severity) for f in res.findings)
-    new = Counter(f.category for f in res.findings if f.status == "NEW" and f.severity != "INFO")
+    cnt = Counter((f.category, f.severity) for f in judged)
+    new = Counter(f.category for f in judged if f.status == "NEW" and f.severity != "INFO")
     rows = [[Paragraph(f"<b>{h}</b>", S["cell"]) for h in ("Category", "ERROR", "WARN", "INFO", "NEW (ERROR+WARN)")]]
     for c, title in CATEGORIES.items():
         if any(k[0] == c for k in cnt):
@@ -235,7 +272,7 @@ def build_pdf(res, out: Path) -> None:
 
     # ---------------------------------------------------------------- findings
     for c, title in CATEGORIES.items():
-        fs = [f for f in res.findings if f.category == c]
+        fs = [f for f in judged if f.category == c]
         if not fs:
             continue
         story += [PageBreak(), Bookmark(f"cat_{c}", f"{title} ({len(fs)})", 0),
@@ -256,6 +293,19 @@ def build_pdf(res, out: Path) -> None:
                                                if det else ""), S["small"])]
                 else:
                     story += _finding_block(f, S, W, bm, res, by_id)
+
+    if unknown:
+        from ..checks.coverage import REASON_ZH
+        story += [PageBreak(), Bookmark("unknown", f"無法判定 ({len(unknown)})", 0),
+                  Paragraph(_t(f"無法判定  ({len(unknown)})"), S["h1"]),
+                  Paragraph(_t("輸入資料不完整或證據不足，工具無法判定下列結果是否成立。這些結果不計入 ERROR / WARN，"
+                               "線路圖上不畫框；括號內是原本的嚴重度。補齊輸入後重跑，工具會重新判定。"), S["b"])]
+        for f in sorted(unknown, key=lambda x: (x.rule, x.page or 999, x.title)):
+            why = "；".join(dict.fromkeys(f"{REASON_ZH.get(w.get('code'), w.get('code'))}（{w.get('side')}）"
+                                         for w in f.verdict_reasons))
+            story += [Bookmark(f.id, f"p{f.page or '?'} {_ft(f, zh)}"[:120], 1),
+                      Paragraph(f'<b>{f.id}</b> ({f.severity}) p{f.page or "?"} {_t(_ft(f, zh))}'
+                                f' <font color="#607D8B">| {_t(why)}</font>', S["small"])]
 
     # ---------------------------------------------------------------- index by page
     story += [PageBreak(), Bookmark("by_page", "依線路圖頁碼索引" if zh else "Index by schematic page", 0),
@@ -278,16 +328,17 @@ def build_pdf(res, out: Path) -> None:
     # ---------------------------------------------------------------- appendices
     story += [PageBreak(), Bookmark("app_caps", "Appendix A: capacitor voltage table", 0),
               Paragraph(_t(f"Appendix A: capacitor voltage table ({b.label})"), S["h1"]),
-              Paragraph(_t(RULE_HELP["MLCC_DERATING"] + " Non-MLCC: ratio only."), S["b"])]
+              Paragraph(_t(RULE_HELP["MLCC_DERATING"] + " Non-MLCC: ratio only. Rated \"(DSN)\" = read from a schematic property, not confirmed by a BOM."), S["b"])]
     hdr = ["RefDes", "Value", "Built", "Type", "Net 1", "V1", "Net 2", "V2", "Stress", "Rated", "Req", "Verdict", "Pg"]
     rows = [[Paragraph(f"<b>{h}</b>", S["cell"]) for h in hdr]]
     for r in res.cap_rows:
-        vc = {"FAIL": "#C62828", "PASS": "#2E7D32", "UNRESOLVED": "#E08A00"}.get(r["verdict"].split()[0], "#455A64")
+        vc = {"FAIL": "#C62828", "PASS": "#2E7D32", "UNRESOLVED": "#E08A00", "依 BOM 通過（來源有衝突）": "#E08A00", "未定（來源衝突）": "#E08A00"}
+        vc = vc.get(r["verdict"]) or vc.get(r["verdict"].split()[0], "#455A64")
         req = r.get("required")
         rows.append([Paragraph(_t(x), S["cell"]) for x in (
             r["refdes"], r["value"], "Y" if r["stuffed"] else "DNP", "MLCC" if r["mlcc"] else "other",
             r["net1"], "" if r["v1"] is None else f"{r['v1']:g}", r["net2"], "" if r["v2"] is None else f"{r['v2']:g}",
-            "" if r["stress"] is None else f"{r['stress']:g}", "" if r["rated"] is None else f"{r['rated']:g}",
+            "" if r["stress"] is None else f"{r['stress']:g}", "" if r["rated"] is None else f"{r['rated']:g}" + (" (DSN)" if r["耐壓來源"].startswith("DSN ") else ""),
             f"{req:g}" if (req and r["mlcc"]) else "")]
                     + [Paragraph(f'<font color="{vc}"><b>{_t(r["verdict"])}</b></font>', S["cell"]),
                        Paragraph(str(r["page"] or ""), S["cell"])])
@@ -317,32 +368,134 @@ def build_pdf(res, out: Path) -> None:
         canv.restoreState()
 
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    if _SHORTENED:        # after the build: the note goes to the CLI / UI, never into the report or the findings
+        res.warnings.append(f"PDF 報告：{len(_SHORTENED)} 個過長欄位只列前段（{', '.join(_SHORTENED[:5])}"
+                            f"{' ...' if len(_SHORTENED) > 5 else ''}）；完整內容在 Excel 追蹤表與 findings json。")
+
+
+def _input_quality(res, unknown: list, S) -> list:
+    """Top note on input quality (rule fix D04 4.4). Empty when both sides are clean and nothing is unknown."""
+    from ..checks.coverage import STATE_ZH, coverage_warning
+    inp = (getattr(res, "coverage", None) or {}).get("INPUT") or {}
+    lines = []
+    for side in "AB":
+        c = inp.get(side) or {}
+        if c.get("state") in ("MISSING", "SOURCE_MISMATCH", "DSN_ERROR"):
+            lines.append(coverage_warning(c)[1] or f"{c.get('label')}: {STATE_ZH.get(c.get('state'), c.get('state'))}")
+    bc = getattr(res, "bom_compare", None) or {}
+    for side in "AB":
+        s = (bc.get("sides") or {}).get(side) or {}
+        if lines and s.get("rows"):
+            lines.append(f"{s.get('label')} BOM：{s['rows']} 列，其中 {s['rows_with_mpn']} 列讀得到廠商料號。")
+    if unknown:
+        lines.append(f"無法判定 {len(unknown)} 筆：不計入下方 ERROR / WARN 統計，明細見「無法判定」一節。")
+    elif lines and (inp.get("unknown") or {}).get("total"):
+        lines.append(f"受影響的結果 {inp['unknown']['total']} 筆（分組前）仍列在下方清單內，這一版尚未分開列出，判讀時請留意。")
+    if not lines:
+        return []
+    t = Table([[Paragraph("<b>輸入品質</b><br/>" + "<br/>".join(_t(x) for x in lines), S["b"])]],
+              colWidths=[landscape(A4)[0] - 24 * mm])
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF3CD")),
+                           ("BOX", (0, 0), (-1, -1), 0.6, SEV_COLOR["WARN"]), ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                           ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+    return [t, Spacer(1, 6)]
 
 
 def _plain(s: str) -> str:
     return s if _FONT["cjk"] else s.encode("latin-1", "replace").decode("latin-1")
 
 
+# ---- long cells (2026-12-07, sample: one NET_SHORTED with 601 parts = a 1337 pt Evidence cell -> LayoutError, no outputs at all).
+# A Table row cannot break across pages (splitInRow is off), so one cell must never be taller than the frame. Display layer only:
+# the finding keeps its full text (Excel tracker / findings json); the PDF report lists the first part and says what was left out.
+CELL_MAX_PT = 240.0          # per cell; frame height is ~515 pt. Override: config report.pdf_cell_max_pt
+_FAST_CHARS, _FAST_LINES = 1200, 15   # at most ~29 lines = ~275 pt in the 7.6 pt cell style, far below the frame: not measured
+_SHORTENED: list[str] = []   # "<finding id> <field>" of every shortened cell of the current build_pdf run
+_ITEM_SPLIT = re.compile(r"(?<=[,;|、；\n])")
+
+
+def _cell_max(res) -> float:
+    try:
+        return float(((getattr(res, "cfg", None) or {}).get("report") or {}).get("pdf_cell_max_pt") or CELL_MAX_PT)
+    except (TypeError, ValueError):
+        return CELL_MAX_PT
+
+
+def _height(markup: str, style, width: float) -> float:
+    return Paragraph(markup, style).wrap(width, 1e6)[1]
+
+
+def _fit_items(items: list[str], style, width: float, max_h: float, note) -> tuple[str, int]:
+    """Longest prefix of items (ready markup) whose paragraph + note(n_left) is at most max_h -> (markup, items kept).
+    Binary search, so at most ~log2(n) wraps. Keeps at least nothing: the note alone is returned when item 1 is too tall."""
+    full = "".join(items)
+    if _height(full, style, width) <= max_h:
+        return full, len(items)
+    lo, hi = 0, len(items) - 1                       # invariant: lo fits (0 = note only), hi + 1 does not
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _height("".join(items[:mid]) + note(len(items) - mid), style, width) <= max_h:
+            lo = mid
+        else:
+            hi = mid - 1
+    return "".join(items[:lo]) + note(len(items) - lo), lo
+
+
+def _fit_text(text: str, style, width: float, max_h: float, zh: bool, where: str = "") -> str:
+    """Markup of a plain-text cell that is at most max_h tall. Short text is returned as _t(text) without measuring
+    (normal reports stay byte-identical); long text is cut at an item boundary (, ; | 、 newline), never inside a word."""
+    text = "" if text is None else str(text)
+    if len(text) <= _FAST_CHARS and text.count("\n") <= _FAST_LINES:
+        return _t(text)
+    if _height(_t(text), style, width) <= max_h:
+        return _t(text)
+    pieces = [p for p in _ITEM_SPLIT.split(text) if p]
+    if len(pieces) < 8 or max(len(p) for p in pieces) > 400:      # no usable separators: fixed-size chunks
+        pieces = [text[i:i + 80] for i in range(0, len(text), 80)]
+
+    def note(n_left: int) -> str:
+        left = sum(len(p) for p in pieces[len(pieces) - n_left:])
+        msg = (f" …（此欄過長，PDF 報告只列前段，後面約 {left} 字元未列；完整內容見 Excel 追蹤表與 findings json）" if zh else
+               f" ... (too long for the PDF report: about {left} more characters not shown; full text in the Excel tracker "
+               f"and findings json)")
+        return f'<font color="#C62828">{_t(msg)}</font>'
+
+    markup, _kept = _fit_items([_t(p) for p in pieces], style, width, max_h, note)
+    _SHORTENED.append(where)
+    return markup
+
+
 def _finding_block(f, S, W, bm, res, by_id):
     zh = _zh(res)
+    cw, mh = W - 24 * mm - 6, _cell_max(res)          # right column text width (3 pt padding each side), cell height limit
     head = Paragraph(f'{_badge(f.severity, f.status)} <b>{f.id}</b>  {_t(_ft(f, zh))}', S["h3"])
     kv = [("Rule", f"{_W.rule_name(f.rule)} ({f.rule})" if zh else f.rule), ("Page", f"{f.page or '?'}  {f.page_title}"),
           ("RefDes", ", ".join(f.refdes)), ("Nets", ", ".join(f.nets[:12]) + (" ..." if len(f.nets) > 12 else "")),
           ("Pins", ", ".join(f.pins)), ("Detail", _W.render(f)[1] if zh else f.detail)]
     if f.evidence and f.category in ("CONN", "BOM"):
         kv.append(("Evidence", "  |  ".join(f"{k}: {v}" for k, v in f.evidence.items())))
-    data = [[Paragraph(f"<b>{k}</b>", S["cell"]), Paragraph(_t(v), S["cell"])] for k, v in kv if v]
+    data = [[Paragraph(f"<b>{k}</b>", S["cell"]), Paragraph(_fit_text(v, S["cell"], cw, mh, zh, f"{f.id} {k}"), S["cell"])]
+            for k, v in kv if v]
     if f.category in ("DRC", "CONN", "NETRULE") and f.nets:
         mem = [m for m in (_net_members(res, n) for n in f.nets[:3]) if m]
         if mem:
-            data.append([Paragraph("<b>Net members</b>", S["cell"]), Paragraph("<br/>".join(_t(m) for m in mem), S["cell"])])
+            data.append([Paragraph("<b>Net members</b>", S["cell"]),
+                         Paragraph(_fit_text("\n".join(mem), S["cell"], cw, mh, zh, f"{f.id} Net members"), S["cell"])])
     if f.related:
-        links = "<br/>".join(f'{_link(i, i)} {_t(_ft(by_id[i], zh))}' for i in f.related if i in by_id)
+        rel = [f'{_link(i, i)} {_t(_ft(by_id[i], zh))}' for i in f.related if i in by_id]
+        links = "<br/>".join(rel)
+        if len(rel) > _FAST_LINES and _height(links, S["cell"], cw) > mh:        # cut between links, never inside one
+            def _more(n_left: int) -> str:
+                return f'<font color="#C62828">{_t(f"…（另有 {n_left} 筆相關項目未列）" if zh else f"... ({n_left} more related findings not shown)")}</font>'
+            links, _n = _fit_items([r + "<br/>" for r in rel], S["cell"], cw, mh, _more)
+            _SHORTENED.append(f"{f.id} Related")
         data.append([Paragraph("<b>Related</b>", S["cell"]), Paragraph(links, S["cell"])])
     if zh and f.rule in _RULES_ZH:
-        data.append([Paragraph("<b>Why / check</b>", S["cell"]), Paragraph(_t(_RULES_ZH[f.rule][3]), S["cell"])])
+        data.append([Paragraph("<b>Why / check</b>", S["cell"]),
+                     Paragraph(_fit_text(_RULES_ZH[f.rule][3], S["cell"], cw, mh, zh, f"{f.id} Why"), S["cell"])])
     elif f.rule in RULE_HELP:
-        data.append([Paragraph("<b>Why / check</b>", S["cell"]), Paragraph(_t(RULE_HELP[f.rule]), S["cell"])])
+        data.append([Paragraph("<b>Why / check</b>", S["cell"]),
+                     Paragraph(_fit_text(RULE_HELP[f.rule], S["cell"], cw, mh, zh, f"{f.id} Why"), S["cell"])])
     t = _grid(data, [24 * mm, W - 24 * mm], header=False)
     # long groups may exceed one page: only keep short blocks together
     items = [bm, head, t, Spacer(1, 3)]

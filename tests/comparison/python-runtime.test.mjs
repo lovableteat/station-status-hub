@@ -99,6 +99,20 @@ test('worker prepares the five optional-input combinations and validates classif
   assert.throws(() => prepare(['a.pdf','b.dsn','c.pdf'].map(path => ({ ...file(path), size: 44 * 1024 ** 2 }))), /限制/);
 });
 
+test('worker forwards profile, live tracker switches, structured progress and both new request kinds', () => {
+  const { prepare } = worker();
+  const fs = { mkdirTree() {}, writeFile() {} };
+  const ruleProfile = { name: '測試' };
+  const run = prepare('run', { a: [], b: [], options: { ruleProfile }, structuredProgress: true }, fs);
+  assert.equal(run.structuredProgress, true);
+  assert.deepEqual(run.options.ruleProfile, ruleProfile);
+  assert.equal(prepare('rulepool', { action: 'describe' }, fs).action, 'describe');
+  assert.equal(prepare('bom_export', { bomLookup: { schema: 3 }, rows: [] }, fs).bomLookup.schema, 3);
+  assert.throws(() => prepare('bom_export', { rows: [] }, fs), /BOM/);
+  const switches = { tp_review: false, coupon_review: true };
+  assert.deepEqual(prepare('tracker', { template: new ArrayBuffer(1), rows: [], switches }, fs).switches, switches);
+});
+
 test('Folder datasheets preserve nested paths and duplicate basenames without weakening payload limits', () => {
   const fsFiles = new Map();
   const fs = { mkdirTree() {}, writeFile(path, bytes) { fsFiles.set(path, bytes); } };
@@ -170,10 +184,10 @@ with tempfile.TemporaryDirectory() as temporary:
 
 test('Public engine manifest includes only original Python source and safe config', async () => {
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
-  assert.equal(manifest.version, '0.2.0');
-  assert.equal(manifest.origin, 'User-provided AutoCheck.7z');
-  assert.equal(manifest.revision, '2026-12-03');
-  assert.equal(manifest.files.length, 55);
+  assert.equal(manifest.version, '0.5.1');
+  assert.equal(manifest.origin, 'AutoCheck 0.5.1 portable VERSION.txt');
+  assert.equal(manifest.revision, '2026-12-15');
+  assert.equal(manifest.files.length, 71);
   assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
   for (const name of ['wording_zh.py', 'ui_results.py']) assert.ok(manifest.files.some(file => file.path === 'autocheck/' + name));
   for (const { path, sha256 } of manifest.files) {
@@ -186,8 +200,8 @@ test('Public engine manifest includes only original Python source and safe confi
   assert.match(userYaml, /devices: \[\]/);
   // The repository is public: the archive's three comment lines naming a colleague are published without the name.
   const defaults = await readFile(new URL('engine/config/default.yaml', publicRoot), 'utf8');
-  assert.equal(defaults.split("another team's TFB boards").length - 1, 2);
-  assert.equal(defaults.split('a PDB_INT board').length - 1, 1);
+  assert.equal(defaults.split("other reference boards").length - 1, 2);
+  assert.equal(defaults.split('a sample board').length - 1, 1);
 });
 
 test('Original AutoCheck runs through worker and exports actual PDF/Excel/library/datasheet results', {

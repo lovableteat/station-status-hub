@@ -1,0 +1,49 @@
+"""Independent desktop run. No website imports or browser compatibility patches."""
+import dataclasses
+import json
+import os
+from pathlib import Path
+import sys
+import uuid
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from autocheck import cli, lookup, review, review_store, wording_zh
+from autocheck.loader import classify, files_in
+from autocheck.pipeline import run
+
+out = Path("direct")
+os.environ["AUTOCHECK_REVIEW_DB"] = str(out.resolve() / "review.db")
+datasheets = Path("datasheets").resolve()
+a, b = [classify(files_in(Path(s))) for s in "ab"]
+res = run(a, b, "EVT", "DVT", datasheets_dir=datasheets)
+res.generated = sys.argv[2]
+for f in [*res.findings, *res.held]:
+    f.detail = f.detail.replace(str(datasheets), "datasheets")
+for side in (res.bom_compare or {}).get("sides", {}).values():
+    side["bom_file"] = Path(side["bom_file"]).name
+real_uuid = uuid.uuid4
+ids = [uuid.UUID(sys.argv[3])]
+
+
+def identity():
+    return ids.pop() if ids else real_uuid()
+
+
+with patch.object(uuid, "uuid4", identity), patch.object(cli, "_downgrade", wraps=cli._downgrade) as capture:
+    cli.write_outputs(res, out, publish=False)
+_, rows, held, run_id = capture.call_args.args
+
+
+def track(row):
+    data = dataclasses.asdict(row)
+    data["refdesAll"] = data.pop("refdes_all")
+    tag, title, detail = wording_zh.display(row, res.cfg)
+    return dict(data, dest=row.dest, toolSeverity=getattr(row, "tool_severity", "") or row.severity,
+                dgReason=getattr(row, "dg_reason", ""), fingerprint=review_store.fingerprint(review.row_dict(row, 0, None)),
+                wording=dict(tag=tag, title=f"【{tag}】{title}" if tag else title, detail=detail))
+
+
+expected = dict(findings=[f.to_dict() for f in res.findings], rows=list(map(track, rows)), heldRows=list(map(track, held)),
+                bomLookup=lookup.build(res, rows, held, run_id, "EVT_vs_DVT"), bom_compare=res.bom_compare)
+(out / "expected.json").write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")

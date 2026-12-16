@@ -77,6 +77,15 @@ function validateRequest(type, payload) {
     if (!Array.isArray(payload.rows) || payload.rows.length > 100000) throw new Error('追蹤列格式或數量無效');
     return payload;
   }
+  if (type === 'rulepool' || type === 'bom_export') {
+    if (type === 'bom_export' && (!payload.bomLookup || !Array.isArray(payload.rows) || payload.rows.length > 100000)) {
+      throw new Error('請提供 BOM 對照資料與追蹤列。');
+    }
+    if (type === 'rulepool' && new TextEncoder().encode(JSON.stringify(payload)).length > 2 * 1024 * 1024) {
+      throw new Error('設定組資料超過 2 MiB。');
+    }
+    return payload;
+  }
   if (type === 'library') {
     for (const key of ['yaml', 'entryYaml']) {
       if (payload[key] != null && (typeof payload[key] !== 'string' || new TextEncoder().encode(payload[key]).length > 2 * 1024 * 1024)) {
@@ -175,7 +184,7 @@ async function execute({ id, type, payload }) {
     pyodide.FS.mkdirTree(root);
     const prepared = writeInputs(pyodide, root, type, validated);
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
-    pyodide.globals.set('_autocheck_progress', message => progress(id, message));
+    pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
     const result = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
     const transfers = [];
     const artifact = ({ path, ...rest }) => {
@@ -185,7 +194,7 @@ async function execute({ id, type, payload }) {
     };
     let returned = result;
     if (type === 'run' || type === 'single') returned = { ...result, artifacts: result.artifacts.map(artifact) };
-    if (type === 'tracker') returned = artifact(result);
+    if (type === 'tracker' || type === 'bom_export') returned = artifact(result);
     self.postMessage({ id, type: 'result', result: returned }, transfers);
   } catch (error) {
     self.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) });

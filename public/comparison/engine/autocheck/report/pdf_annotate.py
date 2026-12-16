@@ -11,11 +11,12 @@ Libraries: pdfplumber (MIT) to locate text, pypdf (BSD) to write; no AGPL depend
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import pdfplumber
@@ -28,7 +29,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen import canvas
 
 from .. import wording_zh as _W
-from ..tracking import TrackRow, child_boxed
+from ..tracking import TrackRow, box_severity, child_boxed
 from .pdf_report import _FONT, _setup_font
 
 SEV_RGB = {"ERROR": (0.78, 0.09, 0.09), "WARN": (0.90, 0.50, 0.0), "INFO": (0.16, 0.42, 0.75)}
@@ -163,6 +164,25 @@ def normalize_pdf(pdf_path: Path) -> tuple[io.BytesIO, list[str]]:
 
 
 # ----------------------------------------------------------------------------------- text index
+TB_X, TB_Y = 0.5, 0.78               # title block: right half, lowest 22 % of the page
+SHEET_AGREE = 3                      # page titles that must confirm the printed sheet numbers = the netlist's numbers
+
+
+_INDEX_MEMO: dict[str, "PageIndex"] = {}        # sha256 of a normalised PDF -> its index (the last few of this process)
+
+
+def remember_index(blob: bytes, index: "PageIndex") -> None:
+    """Keeps the index annotate_pdf just built, so the dual viewer's pin placement (report/pin_place.py, 2026-12-10) does not
+    read the same pages a second time (about 30 s on a 56-page drawing). Read-only use; nothing of the annotation depends on it."""
+    while len(_INDEX_MEMO) >= 4:
+        _INDEX_MEMO.pop(next(iter(_INDEX_MEMO)))
+    _INDEX_MEMO[hashlib.sha256(blob).hexdigest()] = index
+
+
+def recall_index(blob: bytes) -> "PageIndex | None":
+    return _INDEX_MEMO.get(hashlib.sha256(blob).hexdigest())
+
+
 class PageIndex:
     """Words per PDF page with bboxes in PDF user space (origin bottom-left).
 
@@ -170,16 +190,20 @@ class PageIndex:
     punctuation) and a tight per-baseline split (handles pin numbers glued to RefDes). Overprinted bold
     text is collapsed first. Section labels (Q168A) are kept in a separate index used only as fallback."""
 
-    def __init__(self, pdf_path: Path | io.BytesIO):
+    def __init__(self, pdf_path: Path | io.BytesIO, progress=None):
         self.words: list[dict[str, list[tuple[float, float, float, float]]]] = []
         self.sections: list[dict[str, list[tuple[float, float, float, float]]]] = []
         self.text: list[str] = []
         self.size: list[tuple[float, float]] = []
         self.rotation: list[int] = []
+        self.tb_text: list[str] = []                      # text of the title block (lower right), per page
+        self.sheet: list[tuple[int, int] | None] = []     # (N, M) of the printed "Sheet N of M", per page
         if isinstance(pdf_path, io.BytesIO):
             pdf_path.seek(0)
         with pdfplumber.open(pdf_path if isinstance(pdf_path, io.BytesIO) else str(pdf_path)) as pdf:
             for p in pdf.pages:
+                if progress:                                  # v0.5.0: pages finished so far, of how many
+                    progress("read", len(self.words), len(pdf.pages))
                 h = float(p.height)
                 q = p.dedupe_chars(tolerance=DEDUPE_TOL)
                 idx: dict[str, list] = defaultdict(list)
@@ -206,8 +230,16 @@ class PageIndex:
                 self.words.append(idx)
                 self.sections.append(sect)
                 self.text.append(" ".join(w["text"] for w in words))
+                # title block = lower right of the sheet: the page's own title and its printed "Sheet N of M" (2026-12-10)
+                pw = float(p.width)
+                block = " ".join(w["text"] for w in words if float(w["x0"]) >= pw * TB_X and float(w["top"]) >= h * TB_Y)
+                self.tb_text.append(re.sub(r"\s+", " ", block))
+                m = _SHEET.search(block)
+                self.sheet.append((int(m[1]), int(m[2])) if m else None)
                 self.size.append((float(p.width), h))
                 self.rotation.append(int(p.rotation or 0))
+            if progress:
+                progress("read", len(self.words), len(self.words))
 
     def find(self, page: int, token: str) -> list[tuple[float, float, float, float]]:
         hits = self.words[page].get(token) or self.sections[page].get(token) or []
@@ -224,35 +256,102 @@ class PageIndex:
         return [i for i, t in enumerate(self.text) if key in t.upper()]
 
 
-def map_pages(index: PageIndex, sch_pages: dict[int, str], override: dict[int, int] | None = None
-              ) -> tuple[dict[int, int | None], list[str]]:
-    """schematic page number (pstxprt P_PATH) -> PDF page index (0-based). Match by page title text.
-    Fallback for unmatched pages: identity (page N -> index N-1) if in range, else None."""
+_SHEET = re.compile(r"(?i)\bsheet\s*:?\s*(\d{1,4})\s*of\s*(\d{1,4})\b")
+TOC_MIN, TOC_SHARE = 5, 0.3          # a page that names this many page titles (and this share of them) is a table of contents
+
+
+def printed_sheets(index: PageIndex) -> dict[int, int]:
+    """PDF page index (0-based) -> the sheet number PRINTED in that page's title block ("Sheet 51 of 56"), only where it can
+    be trusted on its own: read on the page, no other page prints the same number, and not above the total printed next to
+    it. The totals need not agree (reference prints "of 22" on nine pages and "of 23" on the rest; the TPM kit carries one sheet
+    of another drawing): the number is shown because it is what the RD reads on that page. It says nothing about the netlist's
+    numbering; map_pages asks for much more before it places pages by it."""
+    read = {i: s for i, s in enumerate(getattr(index, "sheet", []) or []) if s}
+    if not read:
+        return {}
+    seen = Counter(n for n, _m in read.values())
+    return {i: n for i, (n, m) in read.items() if 1 <= n <= m and seen[n] == 1}
+
+
+def map_pages(index: PageIndex, sch_pages: dict[int, str], override: dict[int, int] | None = None,
+              evidence: dict | None = None) -> tuple[dict[int, int | None], list[str]]:
+    """schematic page number (pstxprt P_PATH) -> PDF page index (0-based). evidence (filled when given): page number ->
+    'override' | 'sheet' | 'title' | 'text' | 'assumed' | 'none'; only the first three are proof.
+
+    Order of proof (owner 2026-12-10 "頁碼要正確", reviewed with GPT): strong evidence claims its page FIRST, a guess never
+    takes a page away from it.
+      1. sheet: every PDF page prints its own "Sheet N of M", 1..M complete, M = number of pages, AND the netlist numbers
+         are the same numbering: at least SHEET_AGREE page titles stand in the title block of the page that prints their
+         number and none stands in the title block of another page. Then page N = the page that prints N.
+      2. title: the page title stands in the TITLE BLOCK of exactly one free page.
+      3. text: the title stands somewhere in the text of a free page that is not a table of contents (a contents page lists
+         every title: sample DVT page 51, whose title block is worded differently, was put on the PAGE INDEX page).
+      4. assumed: page N is the N-th PDF page, when nobody has it. Never shown to the RD as a schematic page number."""
     out: dict[int, int | None] = {}
+    ev: dict[int, str] = {}
     warn: list[str] = []
     used: set[int] = set()
     n = len(index.words)
-    for num, title in sorted(sch_pages.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+    tb = [t.upper() for t in (getattr(index, "tb_text", None) or [""] * n)]
+    full = [t.upper() for t in index.text]
+    key = {num: re.sub(r"\s+", " ", t or "").strip().upper() for num, t in sch_pages.items()}
+    named = {num: k for num, k in key.items() if k}
+
+    def take(num: int, page: int | None, how: str) -> None:
+        out[num], ev[num] = page, how
+        if page is not None:
+            used.add(page)
+
+    for num in sorted(sch_pages):
         if override and num in override:
-            out[num] = override[num]
-            used.add(override[num])
-            continue
-        hits = [i for i in index.pages_with_text(title) if i not in used] if title else []
+            take(num, override[num], "override")
+    todo = [num for num in sorted(sch_pages) if num not in out]
+
+    printed = printed_sheets(index)
+    by_sheet = {s: i for i, s in printed.items()}
+    whole = len(printed) == n and set(by_sheet) == set(range(1, n + 1)) and all(s and s[1] == n for s in index.sheet)
+    if whole:
+        agree = [num for num, k in named.items() if num in by_sheet and k in tb[by_sheet[num]]]
+        against = [num for num, k in named.items()
+                   if not (num in by_sheet and k in tb[by_sheet[num]]) and any(k in tb[i] for i in range(n))]
+        if len(agree) >= max(SHEET_AGREE, len(named) // 4) and not against:
+            for num in todo:
+                page = by_sheet.get(num)
+                if page is not None and page not in used:
+                    take(num, page, "sheet")
+            todo = [num for num in todo if num not in out]
+        else:
+            warn.append(f"printed sheet numbers 1..{n} are complete, but the netlist page numbers could not be proven to be the "
+                        f"same numbering ({len(agree)} titles agree, {len(against)} disagree): pages matched by title")
+    by_len = sorted(todo, key=lambda num: (-len(key[num]), num))
+    for num in by_len:                                           # 2. title block, one free page
+        hits = [i for i in range(n) if i not in used and key[num] and key[num] in tb[i]]
         if len(hits) == 1:
-            out[num] = hits[0]
+            take(num, hits[0], "title")
+    toc = {i for i in range(n)
+           if (c := sum(1 for k in set(named.values()) if k in full[i])) >= TOC_MIN and c >= TOC_SHARE * len(set(named.values()))}
+    for num in by_len:                                           # 3. page text, contents pages are no evidence
+        if num in out:
+            continue
+        hits = [i for i in range(n) if i not in used and i not in toc and key[num] and key[num] in full[i]]
+        if len(hits) == 1:
+            take(num, hits[0], "text")
         elif len(hits) > 1:
             # prefer the identity position when ambiguous (title repeated e.g. "POWER" in other text)
             pick = num - 1 if (num - 1) in hits else hits[0]
-            out[num] = pick
-            warn.append(f"page {num} '{title}': title found on PDF pages {[h + 1 for h in hits]}, using {pick + 1}")
-        else:
-            out[num] = num - 1 if 0 <= num - 1 < n else None
-            warn.append(f"page {num} '{title}': title not found in PDF text, "
-                        + (f"assuming PDF page {num}" if out[num] is not None else "no PDF page"))
-        if out[num] is not None:
-            used.add(out[num])
+            take(num, pick, "text")
+            warn.append(f"page {num} '{sch_pages[num]}': title found on PDF pages {[h + 1 for h in hits]}, using {pick + 1}")
+    for num in todo:                                             # 4. the guess, only for a page nobody has
+        if num in out:
+            continue
+        free = 0 <= num - 1 < n and (num - 1) not in used
+        take(num, num - 1 if free else None, "assumed" if free else "none")
+        warn.append(f"page {num} '{sch_pages[num]}': title not found in PDF text, "
+                    + (f"assuming PDF page {num}" if free else "no PDF page"))
     if not sch_pages:
         warn.append("no schematic page titles (DSN missing): PDF page = schematic page number")
+    if evidence is not None:
+        evidence.update(ev)
     return out, warn
 
 
@@ -463,7 +562,7 @@ def _fit(c, s: str, font: str, size: float, width: float) -> str:
 
 
 def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_label: str,
-                 rowno: dict[str, int], side: str = "B", cfg: dict | None = None
+                 rowno: dict[str, int], side: str = "B", cfg: dict | None = None, state: str = ""
                  ) -> tuple[PdfReader, list[tuple[int, tuple, str]]]:
     """Index table. Returns reader and link slots: (index_page_no, rect, key)."""
     _setup_font()
@@ -491,6 +590,8 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
             c.setFont(font, 7.5)
             c.drawString(14, H - 44, "點一列跳到框起來的位置。紅 = 錯誤，橘 = 警告，藍 = 提示。框和 #n 是頁面內容（可列印、可搜尋），"
                                      "框上的註解有完整說明。【請修改】要改，【請確認】請 RD 判斷，【備查】看過就好。")
+            if state:           # owner 2026-12-11: which TP / Coupon state this drawing was written with
+                c.drawString(14, H - 54, state)
             for x, name, _w in cols:
                 c.drawString(x, H - 62, name)
             c.line(14, H - 65, W - 14, H - 65)
@@ -505,6 +606,8 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
         c.setFont(font, 7.5)
         c.drawString(14, H - 44, "Click a row to jump to the boxed part. Red = ERROR, orange = WARN, blue = INFO. "
                                  "Boxes are page content (print + search); comments carry the key.")
+        if state:
+            c.drawString(14, H - 54, state)
         c.setFont(font, 7.5)
         for x, name, _w in cols:
             c.drawString(x, H - 62, name)
@@ -586,10 +689,13 @@ def fit_rect(box: tuple[float, float, float, float], page: tuple[float, float],
 
 def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int, str], out_pdf: Path,
                  cfg: dict | None = None, a_label: str = "A", b_label: str = "B",
-                 page_override: dict[int, int] | None = None, side: str = "B") -> dict:
+                 page_override: dict[int, int] | None = None, side: str = "B", state: str = "",
+                 progress=None, keep: dict | None = None) -> dict:
     """side = "B" (default): schematic_pdf is B's drawing, findings are B's. side = "A" (2026-10-20, 0p9): the same
     findings boxed on A's drawing (rows already re-paged to A's page numbers by the caller); only the index header,
-    outline root and /Title differ, the B output is byte-identical to before."""
+    outline root and /Title differ, the B output is byte-identical to before.
+    progress(phase, done, total), v0.5.0: "read" = pages whose text is read, "check" = pages the self-check has read again. keep
+    (filled when given): "norm" = bytes of the normalised drawing, "index" = its PageIndex. Neither changes the output."""
     acfg = (cfg or {}).get("annotate", {}) or {}
     own = b_label if side == "B" else a_label             # label of the drawing being annotated
     box_sev = set(acfg.get("box_severities", ["ERROR", "WARN"]))
@@ -606,8 +712,12 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
     run_id = uuid.uuid4().hex[:8]                            # tags this run's comment boxes (/NM) for the self-check
     rows = [r for r in rows if r.severity in dest_sev]
     norm_buf, norm_notes = normalize_pdf(schematic_pdf)
-    index = PageIndex(norm_buf)
-    page_map, warnings = map_pages(index, sch_pages, page_override)
+    index = PageIndex(norm_buf, progress)
+    remember_index(norm_buf.getvalue(), index)
+    if keep is not None:
+        keep.update(norm=norm_buf.getvalue(), index=index)
+    page_ev: dict[int, str] = {}
+    page_map, warnings = map_pages(index, sch_pages, page_override, page_ev)
     n_words = sum(len(w) for w in index.words)
     if n_words < 5 * max(1, len(index.words)):
         warnings.append(f"PDF text layer looks empty ({n_words} words on {len(index.words)} pages): "
@@ -624,7 +734,7 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                  anchor_rules=set(acfg.get("anchor_only_rules", []) or []), side=side,
                  label_only_rules=set(acfg.get("label_only_rules", []) or []))
 
-    index_reader, links = _index_pages(rows, loc, b_label, a_label, rowno, side, cfg)
+    index_reader, links = _index_pages(rows, loc, b_label, a_label, rowno, side, cfg, state)
     zh = _zh_on(cfg)
     n_index = len(index_reader.pages)
     norm_buf.seek(0)
@@ -643,8 +753,8 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
         return {b[5] for b in info.get("boxes") or []} | {b[5] for b in info.get("net_boxes") or []}
 
     def boxed(r: TrackRow) -> bool:
-        if r.severity not in box_sev:
-            return False
+        if box_severity(r) not in box_sev or getattr(r, "verdict", ""):    # 2026-12-09 D04: "cannot judge" rows: no box
+            return False                                    # (a TP / Coupon downgraded row: boxed by its tool severity, drawn INFO)
         par = byk.get(r.parent) if r.parent else None
         # "parent boxed on the same drawing" = the parent has a box on a page where this child has one (QA 2026-10-27:
         # a left-behind pin on another page would otherwise carry no mark at all)
@@ -670,7 +780,41 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
     sev_nodes = {s: writer.add_outline_item(f"{s} {_W.SEV_SHORT[s]}" if zh else s, 0, parent=root)
                  for s in ("ERROR", "WARN", "INFO") if s in dest_sev}
     sidecar = {"page_map": {str(k): (v + 1 + n_index if v is not None else None) for k, v in page_map.items()},
-               "index_pages": n_index, "jump": jump, "run_id": run_id, "rows": {}, "warnings": warnings}
+               "index_pages": n_index, "jump": jump, "run_id": run_id, "rows": {}, "warnings": warnings,
+               # 2026-12-10: how each page was found (only override / sheet / title are proof) and the sheet number printed on
+               # each physical page (index pages counted), which is what the review page shows.
+               "page_evidence": {str(k): v for k, v in page_ev.items()},
+               "printed_sheet": {str(i + 1 + n_index): s for i, s in sorted(printed_sheets(index).items())}}
+    # One note per spot (owner 2026-12-09): the comment boxes of every row drawn on the same place lie on top of each other and the
+    # viewer shows only one of them, so each of them carries the same list of all rows there. Still one Square per row (/Subj, /NM,
+    # verify_boxes); a place with one row keeps its full text.
+    spots: dict[tuple, list[TrackRow]] = defaultdict(list)
+    if (cfg or {}).get("annotate", {}).get("merge_notes", True):
+        for r in rows:
+            if loc[r.key]["boxes"] and boxed(r):
+                x0, y0, x1, y1, _rd, pg = loc[r.key]["boxes"][0]
+                spots[(pg, round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1))].append(r)
+
+    def spot_note(r: TrackRow, box: tuple) -> str:
+        """The shared note of a place with several rows, "" when r is alone there."""
+        group = spots.get((box[5], round(box[0], 1), round(box[1], 1), round(box[2], 1), round(box[3], 1))) or []
+        if len(group) < 2:
+            return ""
+        lines = []
+        def tail(g: TrackRow) -> str:
+            kids = " ".join(f"#{rowno[k]}" for k in g.children if k in rowno)
+            return (f"（子項 {kids}）" if kids else "") + (f"（同根因 → #{rowno[g.parent]}）" if g.parent in rowno else "")
+
+        for g in sorted(group, key=lambda g: rowno[g.key]):
+            if zh:
+                tag, zt, _zd = _W.display(g, cfg)
+                first = (zt.splitlines() or [g.key])[0]
+                lines.append(f"#{rowno[g.key]} {_W.SEV_SHORT.get(g.severity, g.severity)}｜" + (f"【{tag}】" if tag else "") + first + tail(g))
+            else:
+                lines.append(f"#{rowno[g.key]} {g.severity} {g.key}: {g.title}" + tail(g))
+        head = f"這個位置共 {len(group)} 筆審查項目（細節請看審查回覆頁或追蹤表的同一個編號）" if zh else f"{len(group)} findings on this spot"
+        return head + "\n" + "\n".join(lines)
+
     for r in rows:
         info = loc[r.key]
         if info["pdf_page"] is None and not info["boxes"]:
@@ -707,7 +851,7 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                 else:
                     body = f"#{rowno[r.key]} {r.key}\n{r.severity} {r.status}\n{r.title}\n{r.detail}"
                 ann[NameObject("/Contents")] = TextStringObject(
-                    body
+                    spot_note(r, info["boxes"][0]) or body
                     + (f"\n子項 (同根因，圖上不另框): {' '.join(kids)}" if kids else "")
                     + (f"\n同根因 → #{rowno[r.parent]}" if r.parent in rowno else ""))
                 ann[NameObject("/Subj")] = TextStringObject(r.key)
@@ -760,7 +904,7 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
     located = sum(1 for v in sidecar["rows"].values() if v.get("bbox"))     # definition unchanged (baseline numbers)
     n_boxed = sum(1 for v in sidecar["rows"].values() if v.get("boxed"))
     n_child = sum(1 for r in rows if r.parent)
-    mismatch = verify_boxes(out_pdf, sidecar)
+    mismatch = verify_boxes(out_pdf, sidecar, progress=progress)
     if mismatch:
         warnings.append(f"BOX_MISMATCH on {len(mismatch)} row(s): the written comment box does not enclose the "
                         f"part text when the output is re-read: {mismatch[:5]}" + (" ..." if len(mismatch) > 5 else ""))
@@ -782,7 +926,7 @@ def _pdfstr(v) -> str:
     return str(v)
 
 
-def verify_boxes(out_pdf: Path, sidecar: dict, tol: float = 0.75) -> list[str]:
+def verify_boxes(out_pdf: Path, sidecar: dict, tol: float = 0.75, progress=None) -> list[str]:
     """Re-read the written PDF and check every Square comment really encloses the text of one of the parts it was
     placed on. Guards the coordinate pipeline (normalise -> locate -> write) against page geometry we have not met
     yet: a mismatch means the viewer will show the box somewhere else than the part. Marks, never blocks:
@@ -794,9 +938,12 @@ def verify_boxes(out_pdf: Path, sidecar: dict, tol: float = 0.75) -> list[str]:
     run_id = sidecar.get("run_id", "")
     with pdfplumber.open(str(out_pdf)) as pdf:
         words_cache: dict[int, list[tuple[str, tuple]]] = {}
+        todo = len({s["pdf_page"] for s in sidecar["rows"].values() if s.get("boxed") and s.get("pdf_page")}) if progress else 0
 
         def words(pno: int):
             if pno not in words_cache:
+                if progress:
+                    progress("check", len(words_cache), max(todo, len(words_cache) + 1))
                 p = pdf.pages[pno]
                 h = float(p.height)
                 q = p.dedupe_chars(tolerance=DEDUPE_TOL)

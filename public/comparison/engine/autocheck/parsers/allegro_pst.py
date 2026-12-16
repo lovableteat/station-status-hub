@@ -4,7 +4,7 @@
   pstxprt.dat  FILE_TYPE = EXPANDEDPARTLIST -> refdes -> primitive, schematic page (P_PATH)
   pstchip.dat  FILE_TYPE = LIBRARY_PARTS    -> primitive -> pins / VALUE / JEDEC_TYPE
 
-Format verified against PSTWRITER 17.4.0 output (CATANIA PDB EVT/DVT, 2026-10) and Packager-XL
+Format verified against PSTWRITER 17.4.0 output (reference PDB EVT/DVT, 2026-10) and Packager-XL
 (Design Entry HDL / Concept, NVIDIA Vera CPU module p5032_a01, 2026-10-21). Concept differences handled here:
   * PART_NAME line carries properties between ':' and ';' (REUSE_INSTANCE= ...), OrCAD writes ': ;'.
   * PIN_NUMBER is a per-section vector '(0,0,A3,0,0,0)': '0' = not in that section. Zeros are dropped and the
@@ -65,7 +65,9 @@ def parse_pstchip(text: str) -> dict[str, Primitive]:
 
 # ---------------------------------------------------------------- pstxprt
 _PART = re.compile(r"^PART_NAME\s*\n\s*(\S+)\s+'((?:[^']|'')*)'\s*:", re.M)   # OrCAD ': ;' / Concept ': props ;'
-_PAGE = re.compile(r"P_PATH='[^']*?:page(\d+)_", re.I)
+# OrCAD writes '(sch_1):page14_ins...'; a design whose folder / schematic name is written with '\' separators writes
+# '(sch_1):\page51_ins...' (sample, 2026-12-08: every page was None, the report said 'p?')
+_PAGE = re.compile(r"P_PATH='[^']*?:\\?page(\d+)_", re.I)
 _PPROP = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)='((?:[^']|'')*)'[,;]", re.M)   # NV_PN='032-0561-000', (G0 2026-10-22)
 
 

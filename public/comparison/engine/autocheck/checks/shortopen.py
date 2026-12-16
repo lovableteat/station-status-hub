@@ -24,7 +24,7 @@ from ..findings import Finding
 from ..model import Design, natkey
 from ..values import net_voltage_from_name, parse_res
 from .capv import _legacy_prefix_volt
-from .drc import present, tie_edges
+from .drc import on_board, present, tie_edges
 
 
 class _UF:
@@ -161,7 +161,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
         for root in sorted(roots):
             nets = {n for n in a.nets if sa[n] == root}
             ks = [k for k in a_members[root] if sb[b.pin_net[k]] == h]
-            act = [k for k in ks if px(k[0]) in active and present(b, k[0], cfg)]
+            act = [k for k in ks if px(k[0]) in active and on_board(b, k[0], cfg)]
             groups.append((root, nets, ks, act, *_kind(nets, cfg)))
         kinds = {g[4] for g in groups}
         if kinds == {"ground"}:
@@ -178,7 +178,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
         b_nets = sorted({n for n in b.nets if sb[n] == h})
         refs = sorted({k[0] for g in groups for k in g[2]}, key=natkey)   # every part on the moved side
         lines = [f"old {g[0]} ({g[4]}{'' if g[5] is None else f' {g[5]:g} V'}{' 未驗證' if g[6] else ''}): "
-                 + ", ".join(f"{_pin(k)} ({a.pin_name.get(k, '')})" for k in sorted(g[3] or g[2],
+                 + ", ".join(f"{_pin(k)}{a.pin_paren(k)}" for k in sorted(g[3] or g[2],
                                                                                      key=lambda k: natkey(_pin(k))))
                  for g in groups]
         cause = same_cause({_pin(k) for g in groups for k in g[2]} | {p for p in pins}, set(b_nets))
@@ -189,7 +189,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
         for g in groups:
             shown = sorted(g[3] or g[2], key=lambda k: natkey(_pin(k)))[:4]
             sides.append(f"舊 {min(g[1], key=lambda n: (bool(re.fullmatch(r'N\d+', n)), n))} 側 "
-                         + "、".join(f"{_pin(k)}" + (f" ({a.pin_name[k]})" if a.pin_name.get(k) else "") for k in shown))
+                         + "、".join(f"{_pin(k)}{a.pin_paren(k)}" for k in shown))
         title_zh = (f"{' 與 '.join(names)} 在新版併成同一條 net {'/'.join(new_named)}："
                     + "；".join(sides) + " 接在一起")
         out.append(Finding(
@@ -217,11 +217,11 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
     for root, ks in sorted(a_members.items()):
         for k in sorted(ks, key=lambda k: natkey(_pin(k))):
             nb = b.pin_net[k]
-            if b_size[sb[nb]] != 1 or not present(b, k[0], cfg):
+            if b_size[sb[nb]] != 1 or not on_board(b, k[0], cfg):
                 continue
             a_net = a.pin_net[k]
-            a_mates = [p for p in a_root_pins[root] if p != k and present(a, p[0], cfg)]   # DNP mates: was alone
-            if not a_mates or nc_net.search(nb) or nc_net.search(a_net) or nc_pin.match(b.pin_name.get(k, "")):
+            a_mates = [p for p in a_root_pins[root] if p != k and on_board(a, p[0], cfg)]   # DNP mates: was alone
+            if not a_mates or nc_net.search(nb) or nc_net.search(a_net) or nc_pin.match(b.base_pin_name(k)):
                 continue
             sev = "ERROR" if px(k[0]) in active else "WARN"
             mates = sorted({_pin(p) for p in a_mates}, key=natkey)
@@ -229,7 +229,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
             pg = b.page_of(k[0])
             out.append(Finding(
                 category="CONN", rule="PIN_ISOLATED", severity=sev,
-                title=(f"{_pin(k)} ({b.pin_name.get(k, '')}) lost every connection: "
+                title=(f"{_pin(k)}{b.pin_paren(k)} lost every connection: "
                        + (f"{nb} now has no other pin" if nb == a_net else f"was on {a_net}, now alone on {nb}")),
                 detail=f"old companions: {', '.join(mates[:12])}{' ...' if len(mates) > 12 else ''}"
                        + (("\nsame root cause: " + "; ".join(cause)) if cause else ""),

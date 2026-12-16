@@ -38,7 +38,7 @@ def _compound(library, page, history):
     return header + directory + struct.pack('<128I', *allocation) + library.rjust(4096, b'\xff') + page.ljust(4096, b'\0') + history.ljust(4096, b'\0')
 
 
-def revision_dsn(new=False, *, parts=True, table=True):
+def revision_dsn(new=False, *, parts=True, table=True, extra=()):
     strings = ['']
     def index(value):
         if value not in strings:
@@ -60,6 +60,8 @@ def revision_dsn(new=False, *, parts=True, table=True):
         page += obj(0x0d, 'C1', {'Optional': 'NI' if new else '', 'Value': '3u'})
         page += obj(0x0d, 'U1', {'Device': 'Unit', 'Modify_data': 'Later' if new else 'Earlier'})
         page += obj(0x0d, 'TP1' if new else 'R2', {'Component_Name': 'Sample'})
+    for ref, props in extra:
+        page += obj(0x0d, ref, props)
     library = struct.pack('<I', len(strings)) + b''.join(map(_string, strings)) if table else b''
     return bytes(_compound(library, page, _string('Review component changes')))
 

@@ -190,10 +190,15 @@ UNCLASSIFIED_ANNOTATION_FAILURE = '比對程式處理這份圖面時遇到沒有
 
 
 def apply_browser_compat():
+    global ANNOTATION_PROGRESS
     import pdfplumber.page
     import pdfplumber.utils
     from autocheck import pipeline, tracking
     from autocheck.report import pdf_annotate
+
+    # Multiple API instances reuse the installed Page/annotate_pdf wrappers. They must also reuse
+    # the same progress state, even when the bridge is evaluated in another Python namespace.
+    ANNOTATION_PROGRESS = vars(pdf_annotate).setdefault('_autocheck_progress_state', ANNOTATION_PROGRESS)
 
     if not getattr(pdfplumber.utils.dedupe_chars, '_autocheck_browser_compat', False):
         pdfplumber.utils.dedupe_chars = _compat_dedupe_chars(pdfplumber.utils.dedupe_chars)

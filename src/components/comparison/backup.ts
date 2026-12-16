@@ -129,6 +129,8 @@ export function recordedSourcePaths(session: ComparisonSession): boolean {
   return result.artifacts.some(artifact => textReport.test(artifact.name) && windowsPath.test(decoder.decode(artifact.bytes)));
 }
 
+class BackupSizeError extends Error {}
+
 function prepareArchive(session: ComparisonSession) {
   const snapshot = parseSessionSnapshot(session);
   const zip = new JSZip();
@@ -141,25 +143,37 @@ function prepareArchive(session: ComparisonSession) {
   const metadata = JSON.stringify({ ...snapshot, result: { ...snapshot.result, artifacts } });
   const metadataBytes = new TextEncoder().encode(metadata);
   const size = metadataBytes.byteLength + snapshot.result.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0);
-  if (size > 256 * MiB) throw new Error("這份結果的資料和報表合計超過備份容量 256 MiB");
+  if (size > 256 * MiB) throw new BackupSizeError("這份結果的資料和報表合計超過備份容量 256 MiB");
   zip.file("session.json", metadataBytes);
   return { zip, size };
 }
 
 export async function ensureBackupCapacity(session: ComparisonSession) {
-  const archive = prepareArchive(session);
-  // Leave room for DEFLATE overhead and ZIP headers before skipping compression.
-  if (archive.size >= 126 * MiB) await compressArchive(archive.zip);
+  await makeBackup(session, true);
 }
 
 async function compressArchive(zip: JSZip) {
   const bytes = await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE", compressionOptions: { level: 6 } });
-  if (bytes.byteLength > 128 * MiB) throw new Error("備份 ZIP 不可超過 128 MiB");
+  if (bytes.byteLength > 128 * MiB) throw new BackupSizeError("備份 ZIP 不可超過 128 MiB");
   return new Blob([bytes], { type: "application/zip" });
 }
 
+/** On overflow only, fall back to annotated PDFs. Never mutate the stored session or old archives. */
+async function makeBackup(session: ComparisonSession, checkOnly: boolean): Promise<Blob | undefined> {
+  try {
+    const archive = prepareArchive(session);
+    if (checkOnly && archive.size < 126 * MiB) return;
+    return await compressArchive(archive.zip);
+  } catch (error) {
+    if (!(error instanceof BackupSizeError)) throw error;
+    const artifacts = session.result.artifacts.filter(a => !["schematic_clean_a", "schematic_clean_b"].includes(a.key));
+    if (artifacts.length === session.result.artifacts.length) throw error;
+    return compressArchive(prepareArchive({ ...session, result: { ...session.result, artifacts } }).zip);
+  }
+}
+
 export async function exportBackup(session: ComparisonSession): Promise<Blob> {
-  return compressArchive(prepareArchive(session).zip);
+  return (await makeBackup(session, false))!;
 }
 
 export async function importBackup(file: File): Promise<ComparisonSession> {

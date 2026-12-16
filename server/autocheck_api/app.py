@@ -3,7 +3,7 @@
 Routes (all under ``/api/autocheck``):
 
 * ``GET /health`` — engine revision, limits and whether a token is required.
-* ``POST /{run|tracker|library|datasheet}`` — multipart form: a ``request`` JSON field whose file entries are
+* ``POST /{classify|run|single|tracker|library|datasheet|rulepool|bom_export}`` — multipart form: a ``request`` JSON field whose file entries are
   ``{"path": ..., "part": "f0"}`` references, plus one file part per reference. The JSON response is the bridge
   result; binary artifacts carry base64 ``bytes``.
 
@@ -12,6 +12,7 @@ Environment: ``AUTOCHECK_ENGINE_DIR`` (defaults to the repository's ``public/com
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -22,7 +23,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from . import __version__
@@ -77,6 +78,35 @@ def create_app(engine_dir: Path | str | None = None, token: str | None = None, o
         for name, value in form.multi_items():
             if isinstance(value, UploadFile):
                 parts[name] = await value.read()
+        if kind in ("run", "single") and isinstance(payload, dict) and payload.get("structuredProgress") is True:
+            # One NDJSON frame per progress event, then exactly one result or error frame.
+            async def stream():
+                loop = asyncio.get_running_loop()
+                frames = asyncio.Queue()
+
+                async def produce():
+                    def report(detail):
+                        loop.call_soon_threadsafe(frames.put_nowait, {"progress": detail})
+                    try:
+                        result = await run_in_threadpool(engine.run, kind, payload, parts, report)
+                        frames.put_nowait({"result": result})
+                    except (RequestError, ValueError) as error:
+                        frames.put_nowait({"error": str(error)})
+                    except Exception as error:
+                        log.exception("%s failed", kind)
+                        frames.put_nowait({"error": f"{type(error).__name__}: {error}"})
+
+                task = asyncio.create_task(produce())
+                try:
+                    while True:
+                        frame = await frames.get()
+                        yield json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n"
+                        if "progress" not in frame:
+                            break
+                finally:
+                    task.cancel()
+
+            return StreamingResponse(stream(), media_type="application/x-ndjson")
         started = time.monotonic()
         try:
             result = await run_in_threadpool(engine.run, kind, payload, parts)

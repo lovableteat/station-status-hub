@@ -4,7 +4,7 @@ import struct
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from autocheck import cli, findings, pipeline, rules_zh, tracking, wording_zh
+from autocheck import cli, findings, pipeline, rulepool, rules_zh, tracking, wording_zh
 from autocheck.checks import diff
 from autocheck.loader import apply_ni, load_bom
 from autocheck.model import Design, Part, Primitive, natkey
@@ -19,6 +19,7 @@ DSN_NOT_CHECKED = ['線路連接', '基本 DRC', '電容耐壓', '短路／開�
 
 # The Excel dictionary is also a list of all rules printed for a full run.
 # Keep its original list; expose the extended dictionary to the other rule lookups.
+# Load rulepool first so the desktop profile catalog stays independent of the web-only DSN rule.
 rules_zh.RULES = rules_zh.RULES.copy()
 rules_zh.RULES[DSN_RULE] = ('PART', 'part', '零件屬性變更（DSN）',
     '抓什麼：同一個位號在兩版 DSN 裡的零件屬性不一樣（例如 Part Number、PCB Footprint、Optional）。'
@@ -91,7 +92,7 @@ def _dsn_design(side, label, files, cfg):
     # typed pass so a title block with the same text cannot overwrite a part.
     def placed_props(_path, wanted):
         return {ref: part.props for ref, part in parts.items() if ref in wanted}
-    with _dsn_overrides(dsn, read_part_props=placed_props):
+    with _override(dsn, read_part_props=placed_props):
         warnings = dsn.load_dsn(design, path)
     if 'bom' in files:
         load_bom(design, files['bom'])
@@ -99,11 +100,11 @@ def _dsn_design(side, label, files, cfg):
     return design, [w if w.startswith(label) else f'{label}: {w}' for w in warnings]
 
 
-def _dsn_diff(a, b, cfg):
+def _dsn_diff(a, b, cfg, stats=None):
     # The property row describes DSN NI. Keep STUFF_CHANGED for an actual
     # BOM membership change when both BOMs exist, independently of DSN NI.
-    with _dsn_overrides(a, ni_applies=False), _dsn_overrides(b, ni_applies=False):
-        results = diff.diff_designs(a, b, cfg)
+    with _override(a, ni_applies=False), _override(b, ni_applies=False):
+        results = diff.diff_designs(a, b, cfg, stats)
     for item in results:
         if item.rule == 'PART_ADDED':
             item.detail += '沒有 Netlist，接到哪裡沒有檢查'
@@ -132,19 +133,7 @@ def _dsn_diff(a, b, cfg):
     return results
 
 
-@contextmanager
-def _dsn_overrides(module, **replacements):
-    original = {name: getattr(module, name) for name in replacements}
-    try:
-        for name, replacement in replacements.items():
-            setattr(module, name, replacement)
-        yield
-    finally:
-        for name, value in original.items():
-            setattr(module, name, value)
-
-
-def dsn_compare(a, b, labels, config):
+def dsn_compare(a, b, labels, config, **options):
     sides = dict(zip(labels, ('A', 'B')))
     def build(label, files, cfg):
         return _dsn_design(sides[label], label, files, cfg)
@@ -162,14 +151,14 @@ def dsn_compare(a, b, labels, config):
     # run() unconditionally calls the single-board and graph stages. Supply their
     # neutral return shapes without creating graphs, calculating checks or raising skip errors.
     consistency = SimpleNamespace(classify=lambda *_: {'stats': {}}, findings=empty, covered_refdes=empty)
-    with _dsn_overrides(diff, _diff_connectivity=empty), _dsn_overrides(
+    with _override(diff, _diff_connectivity=empty), _override(
         pipeline, build_design=build, load_config=config_for_parts, diff_designs=_dsn_diff,
         cap_check=lambda *_: ([], [], []), drc=empty, short_open=empty, bom_checks=empty,
         bom_consistency=consistency, NetGraph=lambda *_: None, netrules=empty, domain_rows=empty,
         power_tree=lambda *_: {}, resolve_bom_tokens=empty, input_issues=empty, page_overview=empty
     ):
-        result = pipeline.run(a, b, *labels, config)
-    result.coverage.clear()
+        result = pipeline.run(a, b, *labels, config, **options)
+    result.coverage = {k: v for k, v in result.coverage.items() if k in ("INPUT_NOTES", "DOWNGRADE", "GP_SUFFIX", "RULE_POOL", "BOM_COMPARE")}
     result.bom_check.clear()
     counts = {'a': len(result.a.parts), 'b': len(result.b.parts)}
     issue = (f'沒有 Netlist：這次只比兩版 DSN 裡的零件與零件屬性（{labels[0]} {counts["a"]} 顆、'
@@ -209,17 +198,17 @@ def dsn_report_rules(result):
                 return build_pdf(res, path)
             # The fallback face (browser, slim server image) has no superscript two: 「I²C」 would print as 「IC」.
             level, issue = res.input_issues[0]
-            with _dsn_overrides(res, input_issues=[(level, issue.replace('²', '2')), *res.input_issues[1:]]):
+            with _override(res, input_issues=[(level, issue.replace('²', '2')), *res.input_issues[1:]]):
                 return build_pdf(res, path)
         english = (f'No Netlist. Compared placed parts and properties in both DSNs '
                    f'(A: {len(res.a.parts)} parts, B: {len(res.b.parts)} parts). Not checked: connectivity, basic DRC, '
                    'capacitor voltage, shorts/opens, BOM-to-netlist consistency, Power Tree, I2C Map, control-signal PU/PD.')
-        with _dsn_overrides(res, input_issues=[('ERROR', english), *res.input_issues[1:]]):
+        with _override(res, input_issues=[('ERROR', english), *res.input_issues[1:]]):
             return build_pdf(res, path)
 
-    with _dsn_overrides(xlsx_tracker, CAT_ZH={k: v for k, v in xlsx_tracker.CAT_ZH.items() if k in categories},
+    with _override(xlsx_tracker, CAT_ZH={k: v for k, v in xlsx_tracker.CAT_ZH.items() if k in categories},
                         RULES={k: v for k, v in rules_zh.RULES.items() if k in rules}), \
-         _dsn_overrides(pdf_report, build_pdf=report, SimpleDocTemplate=PartsReport, _RULES_ZH=rules_zh.RULES), \
-         _dsn_overrides(cli, write_diagrams=lambda *args, **kwargs: {}):
+         _override(pdf_report, build_pdf=report, SimpleDocTemplate=PartsReport, _RULES_ZH=rules_zh.RULES), \
+         _override(cli, write_diagrams=lambda *args, **kwargs: {}):
         yield
 

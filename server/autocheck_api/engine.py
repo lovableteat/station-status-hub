@@ -24,7 +24,7 @@ LIMITS = {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
 LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）"
 TEXT_LIMIT = 2 * 1024 * 1024
 ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
-KINDS = ("classify", "run", "single", "tracker", "library", "datasheet")
+KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library")
 TEXT_OPTIONS = ("config", "library")
 log = logging.getLogger("autocheck_api")
@@ -136,6 +136,13 @@ def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) ->
         if not isinstance(rows, list) or len(rows) > 100000:
             raise RequestError("追蹤列格式或數量無效")
         return {**payload, "template": _write(root, "tracker", "template.xlsx", data), "root": str(root)}
+    if kind in ("rulepool", "bom_export"):
+        if kind == "bom_export" and (not isinstance(payload.get("bomLookup"), dict)
+                                     or not isinstance(payload.get("rows"), list) or len(payload["rows"]) > 100000):
+            raise RequestError("請提供 BOM 對照資料與追蹤列。")
+        if kind == "rulepool" and len(json.dumps(payload, ensure_ascii=False).encode()) > TEXT_LIMIT:
+            raise RequestError("設定組資料超過 2 MiB。")
+        return {**payload, "root": str(root)}
     if kind == "library":
         for key in ("yaml", "entryYaml"):
             value = payload.get(key)
@@ -155,13 +162,15 @@ def collect(kind: str, result: Any) -> Any:
     """Replaces artifact paths (temporary files) with base64 bytes, as the worker transfers ArrayBuffers."""
     if kind in ("run", "single"):
         result["artifacts"] = [_encoded(artifact) for artifact in result["artifacts"]]
-    elif kind == "tracker":
+    elif kind in ("tracker", "bom_export"):
         result = _encoded(result)
     return result
 
 
 class Engine:
-    """One engine per process; requests run one at a time because the bridge keeps per-run state in os.environ."""
+    """Instances share Python modules, annotation callbacks and per-run environment variables."""
+
+    _lock = threading.Lock()
 
     def __init__(self, comparison_dir: Path | str):
         self.dir = Path(comparison_dir).resolve()
@@ -169,8 +178,7 @@ class Engine:
         if not manifest.is_file():
             raise RuntimeError(f"找不到 AutoCheck 引擎：{manifest}")
         self.manifest = json.loads(manifest.read_text(encoding="utf-8"))
-        self._lock = threading.Lock()
-        self._dispatch: Callable[[str, Callable[[str], None]], str] | None = None
+        self._dispatch: Callable[[str, Callable[[str | dict], None]], str] | None = None
 
     @property
     def info(self) -> dict:
@@ -206,7 +214,7 @@ class Engine:
             self._dispatch = namespace["autocheck_dispatch"]
             log.info("AutoCheck engine %s loaded from %s", self.info["revision"], self.dir)
 
-    def run(self, kind: str, payload: Any, parts: dict[str, bytes], progress: Callable[[str], None] | None = None) -> Any:
+    def run(self, kind: str, payload: Any, parts: dict[str, bytes], progress: Callable[[str | dict], None] | None = None) -> Any:
         if kind not in KINDS:
             raise RequestError("不支援的 AutoCheck 工作")
         if self._dispatch is None:

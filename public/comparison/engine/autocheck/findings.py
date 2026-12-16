@@ -34,6 +34,10 @@ RULE_HELP = {
     "MLCC_DERATING": "Owner rule A: MLCC rating ~2 x working voltage, rounded to a common rating "
                      "(3.3V->6.3V, 5V->10V, 12V->25V, 48V->100V). Working voltage = |V(net1)-V(net2)|.",
     "NON_MLCC_RATIO": "No derating rule defined for polymer / electrolytic / tantalum yet: ratio for review.",
+    "CAP_NO_RATING": "Working voltage is known but no rated voltage was read from the BOM value text or the symbol "
+                     "value: not checked. A usage remark is never taken as the rating.",
+    "CAP_RATING_CONFLICT": "BOM, netlist VALUE and DSN properties give different rated voltages. With a BOM its value is used; "
+                           "without one the rating is undetermined and the derating is NOT checked.",
     "CAP_UNRESOLVED": "Net voltage could not be derived from the name. Fill rail_map_todo.csv and re-run.",
     "CAP_ONLY_NET": "Every pin on the net belongs to a capacitor: nothing drives or uses it. Usually a wrong rail label.",
     "NET_SHORTED": "Two nets that were separate in the old revision are now one (through 0R / bead / series R). "
@@ -48,9 +52,13 @@ RULE_HELP = {
     "PIN_SWAP_EQUIV": "2-pin non-polarized part flipped: electrically identical, listed for completeness.",
     "PIN_DISCONNECTED": "Pin lost its connection between revisions.",
     "PIN_CONNECTED": "Pin newly connected between revisions.",
+    "SYMBOL_PINS_CHANGED": "The symbol was replaced and its pin numbers changed: one whole-part verdict in place of one "
+                           "row per renumbered pin. WARN = the pin order cannot be proven from the nets, check it by hand.",
     "PART_ADDED": "New part: confirm it is in the declared change list.",
     "PART_REMOVED": "Removed part: check what its nets depend on now (e.g. a removed net-tie).",
     "PART_SYMBOL_CHANGED": "Value / footprint change: confirm against the change list and BOM.",
+    "SPEC_SOURCE_CONFLICT": "Cross-design compare: netlist VALUE / footprint / BOM text / DSN property of one part give "
+                            "different value / size / rating. Confirm which source is right.",
     "STUFF_CHANGED": "Build option changed. A block of changes on one page usually means a circuit swap.",
     "BOM_PN_CHANGED": "Main PN changed. Same description = second-source swap; otherwise review the spec.",
     "BOM_ALT_CHANGED": "Approved alternates changed.",
@@ -114,6 +122,13 @@ class Finding:
     key: str = ""                                       # stable identity used for NEW/EXISTING + waivers
     id: str = ""
     related: list[str] = field(default_factory=list)    # ids of findings sharing a RefDes
+    # 2026-12-09 (rule fix D04): "" = normal result, "UNKNOWN" = the tool cannot judge (input incomplete / no
+    # evidence). Never read by key / id / severity / status. verdict_reasons = [{code, side, note}], all kept.
+    verdict: str = ""
+    verdict_reasons: list[dict] = field(default_factory=list)
+    # 2026-12-14: a net rule that shows only the first parts of a long net (refdes is cut for reading) puts EVERY part of the net
+    # here. Any test of the form "all parts of this row are X" reads scope_refs(), never the cut list. Not part of key / id / JSON.
+    refdes_all: list[str] = field(default_factory=list)
 
     def finalize(self) -> "Finding":
         if not self.key:
@@ -123,7 +138,14 @@ class Finding:
         return self
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        d.pop("refdes_all")
+        return d
+
+
+def scope_refs(o) -> list[str]:
+    """Every RefDes a Finding / TrackRow speaks about: the full list when the shown one may be cut, else the shown one."""
+    return list(getattr(o, "refdes_all", None) or o.refdes or [])
 
 
 def sort_findings(fs: list[Finding]) -> list[Finding]:

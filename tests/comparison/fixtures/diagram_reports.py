@@ -96,6 +96,7 @@ def revision_reports(pdf_sides):
         result = bridge["_run"](payload, work, lambda _: None)
         artifacts = []
         pages = {}
+        clean_pages = {}
         for item in result["artifacts"]:
             key = item["key"]
             if key.startswith(("ptree_html", "i2c_html", "i2c_block_html", "schematic", "annotations", "power_drawio", "i2c_drawio")):
@@ -103,12 +104,19 @@ def revision_reports(pdf_sides):
                 artifacts.append(dict(key=key, name=item["name"], mime=item["mime"],
                                       base64=base64.b64encode(file.read_bytes()).decode("ascii")))
                 if key.startswith("schematic"):
-                    side = "a" if key == "schematic_a" else "b"
+                    side = "a" if key in ("schematic_a", "schematic_clean_a") else "b"
                     page, = [i for i, leaf in enumerate(PdfReader(file).pages, 1)
                              if f"PAPER_PMIC_{side.upper()}" in leaf.extract_text()]
-                    pages[side] = page
+                    if key.startswith("schematic_clean_"):
+                        clean_pages[side] = page
+                    else:
+                        pages[side] = page
         if set(pdf_sides) == {"a", "b"}:
             assert pages["a"] != pages["b"], pages
+            viewer = next(item for item in result["artifacts"] if item["key"] == "viewer")
+            sides = json.loads(Path(viewer["path"]).read_text(encoding="utf8"))["sides"]
+            for side in "ab":
+                assert clean_pages[side] + sides[side]["index_pages"] == pages[side]
         return dict(artifacts=artifacts, pages=pages, models={key: bridge["_plain"](result[key]) for key in ("powerTree", "powerTreeA", "i2cMap", "i2cMapA")}, power=bridge["_plain"](result["powerTreeA"]), i2c=bridge["_plain"](result["i2cMapA"]))
 
 

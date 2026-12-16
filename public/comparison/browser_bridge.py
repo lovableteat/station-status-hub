@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 import yaml
 
-from autocheck import pipeline, review, ui_results, wording_zh
+from autocheck import cli, downgrade, lookup, pipeline, review, review_store, rulepool, ui_results, wording_zh
 from autocheck.checks import i2c_map as i2c
 from autocheck.cli import SOURCE_FILE, no_i2c_page, note_source, write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
@@ -19,7 +19,7 @@ from autocheck.loader import classify_report, files_in
 from autocheck.i2c_lib import accept_entry, draft_from_pdf, entry_yaml, page_text, validate_entry
 from autocheck.pipeline import run, run_single
 from autocheck.report import pdf_report
-from autocheck.report.data_out import meta
+from autocheck.report.data_out import _fd, meta
 from autocheck.tracking import TrackRow, expand_rows, link_root_causes
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont, defaultUnicodeEncodings
@@ -502,19 +502,24 @@ def _rule_names(rules):
     return {rule: RULES[rule][2] for rule in sorted(set(rules)) if rule in RULES}
 
 
+def _track_data(row, cfg):
+    label, title, detail = wording_zh.display(row, cfg)
+    if label:
+        title = f'【{label}】{title}'
+    data = dataclasses.asdict(row)
+    data['refdesAll'] = data.pop('refdes_all')
+    return dict(data, dest=row.dest, toolSeverity=getattr(row, 'tool_severity', '') or row.severity,
+                dgReason=getattr(row, 'dg_reason', ''), fingerprint=review_store.fingerprint(review.row_dict(row, 0, None)),
+                wording={'tag': label, 'title': title, 'detail': detail})
+
+
 def _result_text(result, rows, artifacts, font):
     zh, _ = wording_zh.enabled(result.cfg)
     # Finding IDs are shortened hashes. Use position to retain separate displays even when two IDs coincide.
     positions = {id(finding): index for index, finding in enumerate(result.findings)}
     finding_text = [{'index': positions[id(row['_f'])], 'tag': row['標籤'], 'title': row['說明'], 'detail': row['_detail']}
                     for row in ui_results.result_rows(result.findings, result.cfg)]
-    tracking = []
-    for row in rows:
-        label, title, detail = wording_zh.display(row, result.cfg)
-        if label:
-            title = f'【{label}】{title}'
-        tracking.append(dict(dataclasses.asdict(row), dest=row.dest,
-                             wording={'tag': label, 'title': title, 'detail': detail}))
+    tracking = [_track_data(row, result.cfg) for row in rows]
     pdf = {}
     if any(artifact['mime'] == 'application/pdf' for artifact in artifacts):
         # The engine writes Chinese whenever _FONT['cjk'] is set: by its own TrueType font or by the CID fallback.
@@ -630,6 +635,10 @@ def _prepare_context(payload, root):
         reason = '位址庫不是有效的 UTF-8 文字' if isinstance(error, UnicodeError) else str(error)
         library = _library({}, root, for_comparison=True)
         library['warnings'].append(f'已略過整份使用者位址庫，改用內建規則：{reason}')
+    if 'gp_suffix' in custom and not isinstance(custom['gp_suffix'], dict):
+        raise ValueError('gp_suffix 設定必須是欄位對照')
+    if (custom.get('gp_suffix') or {}).get('enabled'):
+        raise ValueError(GP_LOCK)
     custom.setdefault('i2c', {})
     if not isinstance(custom['i2c'], dict):
         raise ValueError('i2c 設定必須是欄位對照')
@@ -708,7 +717,9 @@ def _report_context(result, root, payload, library):
     for mapping in (result.i2c_map, getattr(result, 'i2c_map_a', {})):
         if 'declared_file' in mapping:
             mapping['declared_file'] = readable(mapping['declared_file'])
-    for finding in result.findings:
+    for side in (getattr(result, 'bom_compare', None) or {}).get('sides', {}).values():
+        side['bom_file'] = PureWindowsPath(side.get('bom_file') or '').name
+    for finding in [*result.findings, *(getattr(result, 'held', None) or [])]:
         finding.detail = readable(finding.detail)
     result.warnings[:] = [readable(message) for message in result.warnings]
     return readable
@@ -766,13 +777,20 @@ def _single(payload, root, progress):
 
 
 def _run(payload, root, progress):
+    if not isinstance(progress, _Progress):
+        progress = _Progress(progress, False)
     a_label, b_label = _label(payload.get('aLabel'), 'A'), _label(payload.get('bLabel'), 'B')
     if a_label.upper() == b_label.upper():
         raise ValueError('A、B 版本名稱必須不同，英文大小寫視為相同，請為兩版使用不同名稱。')
     a, b = _classified(payload['a'], 'A'), _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
+    profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
+    opts = rulepool.options_of(profile)
+    switches = dict(rule_profile=profile, include_power=opts['include_power'], pair_test_points=opts['pair_test_points'])
     scope = None
+    if profile and rulepool.unconfirmed(load_config(config), profile, options.get('confirmations') or {}):
+        raise ValueError('這個設定組還有未確認的涵蓋缺口，請先到 Rule pool 確認。')
     if 'pstxnet' not in a or 'pstxnet' not in b:
         warnings = []
         for side, files in (('A', a), ('B', b)):
@@ -784,20 +802,16 @@ def _run(payload, root, progress):
                 for role in ('pstxnet', 'pstxprt', 'pstchip'):
                     del files[role]
         progress('讀取兩版 DSN 裡的零件與屬性')
-        result, scope = dsn_compare(a, b, (a_label, b_label), config)
+        result, scope = dsn_compare(a, b, (a_label, b_label), config, **switches)
         result.warnings.extend(warnings)
     else:
         progress('解析 A/B netlist、BOM、DSN 並執行原始檢查')
         with _validated_designs({a_label: 'A', b_label: 'B'}):
             result = run(a, b, a_label, b_label, config, option('railMap'), option('railDomain'),
-                         option('i2cDeclared'), root / 'datasheets')
+                         option('i2cDeclared'), root / 'datasheets', **switches)
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
-    rows = expand_rows(result.findings, result.cap_rows, result.b)
-    # 2026-10-27 B-full: consequence rows of a NET_SHORTED / CAP_ONLY_NET root cause point at their parent, exactly as
-    # cli.write_outputs links the rows it writes to Excel, so the website rows and the workbook agree.
-    link_root_causes(rows, result.cfg)
-    aliases, evidence = _reply_matches(rows, payload)
+    output = {}
     out = root / 'out'
     progress('產生原始 PDF、Excel、JSON、CSV、圖表與可編輯 draw.io')
     font = _pdf_font()
@@ -806,10 +820,10 @@ def _run(payload, root, progress):
     failed_schematic = None
     partial = False
     def reports(base_url):
-        if not scope:
-            return write_outputs(result, out, schematic_pdf=None, base_url=base_url, publish=False)
-        with dsn_report_rules(result):
-            return write_outputs(result, out, schematic_pdf=None, base_url=base_url, publish=False)
+        from contextlib import nullcontext
+        # Capture the very rows written to Excel. Passing a job would launch desktop subprocesses.
+        with _capture_outputs(output, progress), dsn_report_rules(result) if scope else nullcontext():
+            return write_outputs(result, out, schematic_pdf=None, base_url=base_url, publish=False, job=None)
 
     try:
         paths = reports('/__autocheck_local__')
@@ -832,6 +846,10 @@ def _run(payload, root, progress):
                 result.files['b']['pdf'] = pdf
         else:
             result.warnings.append(f'報表輸出未完整完成（{type(error).__name__}: {error}），僅提供已成功產生的檔案')
+    if 'rows' not in output:
+        raise ValueError('無法建立追蹤列。' + result.warnings[-1])
+    rows, held = output['rows'], output['held']
+    aliases, evidence = _reply_matches(rows + held, payload)
     if not scope:
         _drawio_outputs(result, out, paths)
     if scope and paths.get('json') and paths['json'].is_file():
@@ -849,7 +867,7 @@ def _run(payload, root, progress):
         schematic = None
     if schematic:
         paths['schematic'] = schematic
-        prefix = escape(f'/__autocheck_local__/{a_label}_vs_{b_label}/{schematic.name}')
+        prefix = escape(f'/__autocheck_local__/{review_store.REVIEW_DIR}/{output["runId"]}/{schematic.name}')
         # Fragment delimiters and literal percent signs belong to the filename, even in a downloaded HTML.
         relative = escape(schematic.name.replace('%', '%25').replace('#', '%23'))
         for path in (*out.glob('*.html'), *out.glob('*.drawio')):
@@ -872,7 +890,7 @@ def _run(payload, root, progress):
             _fill_workbook(workbook, payload['replies'], aliases)
         _safe_workbook(workbook)
         workbook.save(path)
-        review.store_xlsx(root / 'review.db', f'{a_label}_vs_{b_label}', path)
+        review.store_xlsx(root / 'review.db', output['runId'], path)
     expected = {'pdf': f'AutoCheck_{a_label}_vs_{b_label}.pdf', 'xlsx': f'AutoCheck_tracker_{a_label}_vs_{b_label}.xlsx',
                 'json': f'findings_{a_label}_vs_{b_label}.json', 'caps': f'cap_table_{b_label}.csv',
                 'todo': 'rail_map_todo.csv', 'domains': f'rail_domain_{b_label}.csv',
@@ -880,6 +898,9 @@ def _run(payload, root, progress):
                 'ptree_html': f'power_tree_{b_label}.html', 'i2c_csv': f'i2c_map_{b_label}.csv',
                 'i2c_html': f'i2c_map_{b_label}.html', 'i2c_block_html': f'i2c_block_{b_label}.html',
                 'power_drawio_b': f'power_tree_{b_label}.drawio', 'i2c_drawio_b': f'i2c_block_{b_label}.drawio'}
+    if paths.get('viewer'):
+        for side, info in json.loads(paths['viewer'].read_text(encoding='utf-8'))['sides'].items():
+            expected['schematic_clean_' + side] = info['pdf']
     known = {str(out / name): key for key, name in expected.items()}
     known.update({str(path): key for key, path in paths.items()})
     # The 2026-10-20+ engine writes a sidecar per annotated schematic (B and A); keys must stay unique because the
@@ -910,8 +931,9 @@ def _run(payload, root, progress):
         checks = {'scope': scope, 'engineNotes': {'ctrlPull': skipped, 'i2c': skipped}, 'i2cMissing': []}
     else:
         checks = _check_details(result, b_label, False)
-    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [f.to_dict() for f in result.findings],
-            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(f.rule for f in [*rows, *result.findings]),
+    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [_fd(f) for f in result.findings],
+            **_snapshots(result, output, profile),
+            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(f.rule for f in [*rows, *held, *result.findings]),
             'source': source, **_result_text(result, rows, artifacts, font), 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
             'powerTree': result.power_tree, 'powerTreeA': result.power_tree_a,
@@ -991,6 +1013,17 @@ def _tracker(payload, root):
     workbook = load_workbook(payload['template'], keep_links=False)
     aliases, _ = _reply_matches(rows, payload)
     _fill_workbook(workbook, payload.get('replies') or {}, aliases)
+    if payload.get('switches') is not None:
+        switches = payload['switches']
+        tp, cp = switches.get('tp_review'), switches.get('coupon_review')
+        if type(tp) is not bool or type(cp) is not bool:
+            raise ValueError('請指定測試點和 Coupon 開關。')
+        info = payload.get('engine051') or {}
+        judge = downgrade.LiveJudge(info.get('downgradeSnapshot'), tp, cp, load_config(None), rulepool.PROTECTED_RULES)
+        state = downgrade.state_line(tp, cp, info.get('runId', ''), payload.get('generated', ''))
+        error = review.relevel_sheet(workbook, _review_rows(payload['rows']), judge, state)
+        if error:
+            raise ValueError(error)
     _safe_workbook(workbook)
     day = datetime.datetime.now().strftime('%Y%m%d')
     out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}_回覆_{day}.xlsx'
@@ -1007,13 +1040,20 @@ def autocheck_dispatch(request_json, progress):
     if kind == 'classify':
         result = _classify(root)
     elif kind in ('run', 'single'):
+        progress = _Progress(progress, payload.get('structuredProgress') is True)
         if annotation_progress is not None:
             annotation_progress['report'] = progress
         try:
             result = (_run if kind == 'run' else _single)(payload, root, progress)
+            progress.percent = 100
+            progress.step(5, '比對完成')
         finally:
             if annotation_progress is not None:
                 annotation_progress['report'] = None
+    elif kind == 'rulepool':
+        result = _rulepool(payload, root)
+    elif kind == 'bom_export':
+        result = _bom_export(payload, root)
     elif kind == 'tracker':
         result = _tracker(payload, root)
     elif kind == 'library':
@@ -1032,3 +1072,193 @@ def autocheck_dispatch(request_json, progress):
     else:
         raise ValueError('不支援的 AutoCheck 工作')
     return json.dumps(_plain(result), ensure_ascii=False, allow_nan=False)
+
+
+def _snapshots(result, output, profile):
+    cov = result.coverage
+    notes = cov.get('INPUT_NOTES') or {}
+    run_id = output['runId']
+    info = {'runId': run_id, 'manifest': {s: {'files': result.manifest.get(s, {}).get('files', {})} for s in 'ab'},
+            'refdes': {'a': sorted(result.a.parts), 'b': sorted(result.b.parts)},
+            'inputNotes': {'lines': notes.get('lines', []), 'alerts': notes.get('alerts', []), 'skuAlert': notes.get('sku_alert', '')},
+            'downgradeSnapshot': output['snapshot'], 'gpSuffix': cov.get('GP_SUFFIX'),
+            'rulePool': cov.get('RULE_POOL') or rulepool.summary(result.cfg, profile),
+            'settings': profile, 'powerParts': result.cfg['compare']['power_parts']}
+    extra = {'engine051': info, 'heldRows': [_track_data(r, result.cfg) for r in output['held']]}
+    if (result.bom_compare or {}).get('parts'):
+        extra['bomLookup'] = lookup.build(result, output['rows'], output['held'], run_id, f'{result.a.label}_vs_{result.b.label}')
+    return extra
+
+
+@contextmanager
+def _override(module, **replacements):
+    original = {name: getattr(module, name) for name in replacements}
+    try:
+        for name, replacement in replacements.items():
+            setattr(module, name, replacement)
+        yield
+    finally:
+        for name, value in original.items():
+            setattr(module, name, value)
+
+
+@contextmanager
+def _capture_outputs(output, progress):
+    from autocheck.report import viewer_data, xlsx_tracker
+    original, viewer, tracker = cli._downgrade, viewer_data.write, xlsx_tracker.write_tracker
+
+    def capture(res, rows, held, run_id):
+        snapshot = original(res, rows, held, run_id)
+        output.update(rows=rows, held=held, runId=run_id, snapshot=snapshot)
+        progress.step(2, '產生 PDF 報告')
+        return snapshot
+
+    def write_viewer(*args, **kwargs):
+        progress.step(4, '整理雙圖與接腳位置')
+        return viewer(*args, **kwargs)
+
+    def write_tracker(*args, **kwargs):
+        progress.step(5, '產生 Excel 追蹤表與儲存結果')
+        return tracker(*args, **kwargs)
+
+    with _override(cli, _downgrade=capture), _override(viewer_data, write=write_viewer), \
+            _override(xlsx_tracker, write_tracker=write_tracker):
+        yield
+
+
+class _Progress:
+    def __init__(self, report, structured):
+        self.report, self.structured = report, structured
+        self.number, self.sides, self.percent = 1, {}, 0
+
+    def step(self, number, message):
+        self.number = max(number, self.number)
+        self.percent = max(self.percent, (1, 20, 30, 80, 90)[self.number - 1])
+        self(message)
+
+    def __call__(self, message):
+        if not self.structured:
+            self.report(message)
+            return
+        if message.startswith('標註 '):
+            self.number = 3
+            label = message.split()[1]
+            phase = 'read' if '讀取文字' in message else 'check'
+            nums = [int(n) for n in re.findall(r'\d+', message)]
+            page = nums[0]
+            pages = nums[1] if len(nums) > 1 else self.sides.get(label, {}).get('pages', page)
+            self.sides[label] = dict(label=label, page=page, pages=pages, phase=phase)
+            self.percent = max(self.percent, 30 + 24 * (len(self.sides) - 1) + (12 if phase == 'check' else 0)
+                               + int(12 * page / max(pages, page, 1)))
+        self.report(dict(step=self.number, percent=self.percent, sides=list(self.sides.values()), message=message))
+
+
+GP_LOCK = '電感值改變時仍可能誤降為 INFO，這一版的 -GP 符號名變更一律維持 WARN。'
+
+
+def _profile(raw, admin=False):
+    if raw is None:
+        return None
+    profile = rulepool.validate(raw)
+    if not admin and profile['options']['dev_unlock']:
+        raise ValueError('只有網站管理員可變更不可停用的規則或強制開啟設定檔開關。')
+    if not profile['options']['gp_keep_warn']:
+        raise ValueError(GP_LOCK)
+    return profile
+
+
+def _rulepool(payload, root):
+    from autocheck.report.xlsx_tracker import CAT_ZH
+    rp, action = rulepool, payload.get('action')
+    cfg = load_config(None)
+    if payload.get('config'):
+        from autocheck.config import _merge
+        _merge(cfg, _yaml_doc(payload['config']))
+    admin = payload.get('isAdmin') is True
+    if action == 'describe':
+        rules = [dict(id=r, category=cat, level=lvl, name=name, help=help_text,
+                      policy=rp.policy(r), switch=rp.switch_of(r), needs_confirm=rp.needs_confirm(r, cfg))
+                 for r, (cat, lvl, name, help_text) in rp.RULES.items()]
+        return dict(rules=rules, categories={r['category']: CAT_ZH.get(r['category'], r['category']) for r in rules},
+                    switches={s: dict(rules=rp.switch_rules(s), state=rp.switch_state(cfg, s)) for s in rp.FORCE_SWITCHES},
+                    defaults=rp.OPTIONS_DEFAULT, builtin=rp.validate(rp.all_on()), catalogVersion=rp.CATALOG_VERSION,
+                    lockedOptions={'gp_keep_warn': GP_LOCK}, powerParts=cfg['compare']['power_parts'])
+    if action == 'import':
+        raw = payload.get('profile')
+        if isinstance(raw, str):
+            raw = json.loads(raw.lstrip('\ufeff'))
+        # Desktop import_copy creates a new personal profile and strips force_on before validation.
+        p = rp.import_copy(raw, payload.get('existingNames', []))
+        return dict(profile=p, note=p.pop('_force_note', ''), content_sha=rp.content_sha(p))
+    profile = _profile(payload.get('profile'), admin)
+    if action == 'evaluate':
+        summary = rp.summary(cfg, profile, cross=payload.get('cross'))
+        return dict(effective=rp.effective(cfg, profile), summary=summary, gaps=summary['gaps'],
+                    unconfirmed=rp.unconfirmed(cfg, profile, payload.get('confirmations') or {}),
+                    needs_confirm={r: rp.needs_confirm(r, cfg) for r in rp.RULES})
+    if not profile:
+        raise ValueError('請先選擇設定組。')
+    if action == 'validate':
+        return dict(profile=profile, content_sha=rp.content_sha(profile),
+                    confirmations=rp.confirm(root / 'confirmed.json', cfg, profile) if payload.get('confirm') is True else {})
+    if action == 'export':
+        return dict(profile=rp._plain(profile), content_sha=rp.content_sha(profile))
+    if action in ('force_step', 'force_cancel'):
+        hidden, force, note = set(profile['disabled_rule_ids']), rp.force_list(profile), ''
+        if action == 'force_step':
+            r = payload.get('rule')
+            if r not in rp.RULES or type(payload.get('turnOn')) is not bool:
+                raise ValueError('請選擇規則與開關狀態。')
+            if rp.switch_locked(rp.effective(cfg, profile)[r], admin):
+                raise ValueError('只有網站管理員可操作這個開關。')
+            hidden, force, note = rp.force_step(cfg, hidden, force, r, payload['turnOn'])
+        else:
+            if not admin or payload.get('switch') not in rp.FORCE_SWITCHES:
+                raise ValueError('只有網站管理員可取消強制開啟的設定。')
+            hidden, force = rp.force_cancel(cfg, hidden, force, payload['switch'])
+        profile['options']['dev_unlock'] = bool(hidden & rp.PROTECTED_RULES or force)
+        p = rp.validate(dict(profile, disabled_rule_ids=sorted(hidden), force_on=force))
+        return dict(profile=p, note=note, content_sha=rp.content_sha(p))
+    raise ValueError('不支援這項設定組操作。')
+
+
+def _review_rows(rows):
+    data = []
+    for n, raw in enumerate(rows, 1):
+        row = TrackRow(**{key: value for key, value in raw.items() if key in TrackRow.__dataclass_fields__})
+        row.refdes_all = raw.get('refdesAll', [])
+        row.dg_reason = raw.get('dgReason', '')
+        row.tool_severity = raw.get('toolSeverity', row.severity)
+        data.append(review.row_dict(row, n, None))
+    return data
+
+
+def _bom_export(payload, root):
+    from collections import Counter
+    from autocheck.report import bom_xlsx
+    data = payload['bomLookup']
+    cfg = load_config(None)
+    info = payload.get('engine051') or {}
+    if info.get('powerParts'):
+        cfg['compare']['power_parts'] = info['powerParts']
+    profile = _profile(payload.get('ruleProfile'), payload.get('isAdmin') is True)
+    rows = _review_rows(payload['rows'])
+    snap = {'rule_pool': info.get('rulePool')}
+    hidden = {d['追蹤 Key']: rulepool.live_hidden(d, profile, cfg, snap) for d in rows}
+    view = lookup.view(data, rows, lambda d: hidden[d['追蹤 Key']])
+    per = Counter(d['規則'] for d in rows if hidden[d['追蹤 Key']] == 'rule')
+    other = Counter(hidden.values())
+    summary = rulepool.summary(cfg, profile, dict(per), data['cross_design'])
+    rev, sha = summary['profile']['revision'], summary['profile']['sha256'][:12]
+    settings = {'name': payload.get('name') or summary['profile']['name'],
+                'revision': f'第 {rev} 版（{sha}）' if profile else f'內建（{sha}）',
+                'hidden_rules': [dict(rule=x['rule'], name=x['name'], rows=x['findings']) for x in summary['hidden_rules']],
+                'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關'), ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
+                'gaps': [g['gap'] for g in summary['gaps']]}
+    name = bom_xlsx.file_name(data['sides']['A']['label'], data['sides']['B']['label'], data['generated'])
+    path = root / name
+    try:
+        path.write_bytes(bom_xlsx.make(bom_xlsx.freeze(data, view, settings)))
+    except bom_xlsx.ExportRefused as error:
+        raise ValueError(str(error)) from error
+    return _artifact(path, 'bom_xlsx')

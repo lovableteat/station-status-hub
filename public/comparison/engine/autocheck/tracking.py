@@ -57,6 +57,12 @@ class TrackRow:
     # is assigned per run. Parent / child rows keep their own key / severity / status / title / detail (regression rule).
     parent: str = ""
     children: list[str] = field(default_factory=list)
+    # 2026-12-09 (rule fix D04): copied from the Finding in every branch of expand_rows. "UNKNOWN" rows are listed
+    # apart, get no box, and are never a parent or a child.
+    verdict: str = ""
+    verdict_reasons: list[dict] = field(default_factory=list)
+    # 2026-12-14: every part of the net when the Finding's shown list may be cut (findings.scope_refs); [] = refdes is complete
+    refdes_all: list[str] = field(default_factory=list)
 
     @property
     def dest(self) -> str:
@@ -105,7 +111,8 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
     for f in findings:
         level = RULE_LEVEL.get(f.rule, "part")
         base = dict(gid=f.id, category=f.category, rule=f.rule, severity=f.severity, status=f.status,
-                    page=f.page, page_title=f.page_title, title=f.title, related=list(f.related))
+                    page=f.page, page_title=f.page_title, title=f.title, related=list(f.related),
+                    verdict=getattr(f, "verdict", ""), verdict_reasons=list(getattr(f, "verdict_reasons", None) or []))
         if level == "net":
             named = [n for n in f.nets if not _AUTO_NET.match(n)]
             pins = list(f.pins) or (_pins_from_detail(f.detail) if f.rule == "AUTO_NET_NAME" else [])
@@ -113,8 +120,9 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
             tail = ",".join(sorted(pins)) if by_pins else (named[0] if named else ",".join(sorted(f.refdes)))
             # parts to box: pins' parts first, else every member part
             refs = sorted({_rd(p) for p in pins}) or list(f.refdes)
+            full = getattr(f, "refdes_all", None) or []
             rows.append(TrackRow(key=f"{f.rule}|{tail}", refdes=refs, pins=pins, nets=list(f.nets),
-                                 detail=f.detail, evidence=dict(f.evidence or {}), **base))
+                                 refdes_all=list(dict.fromkeys([*refs, *full])) if full else [], detail=f.detail, evidence=dict(f.evidence or {}), **base))
         elif level == "pin":
             for p in f.pins or [""]:
                 nets = ([f.evidence.get("A", ""), f.evidence.get("B", "")] if f.evidence else list(f.nets))
@@ -136,7 +144,7 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
                 pins = [p for p in f.pins if _rd(p) == r]
                 nets = list(f.nets)
                 detail = _detail_for(r, f.detail) if len(refs) > 1 else f.detail
-                if f.category == "CAPV" and r in cap:
+                if f.category == "CAPV" and r in cap and f.rule != "CAP_RATING_CONFLICT":
                     c = cap[r]
                     detail = (f"{c['value']} | {c['net1']} {c['v1'] or '?'} V / {c['net2']} {c['v2'] or '?'} V | "
                               f"rated {c['rated']} V, stress {c['stress'] or '?'} V, required {c.get('required') or '?'} V"
@@ -215,14 +223,14 @@ def link_root_causes(rows: list[TrackRow], cfg: dict | None = None) -> int:
     if rc.get("enabled", True) is False:
         return 0
     parents_cfg = rc.get("parents") or DEFAULT_PARENTS
-    parents = [r for r in rows if r.rule in parents_cfg]
+    parents = [r for r in rows if r.rule in parents_cfg and not r.verdict]
     if not parents:
         return 0
     parent_rules = set(parents_cfg)
     n = 0
     for c in rows:
-        if c.rule in parent_rules:
-            continue
+        if c.rule in parent_rules or c.verdict:      # an UNKNOWN row is neither parent nor child (D04 4.4): the valid
+            continue                                 # children of an UNKNOWN parent simply stay top-level
         for p in parents:
             if c.rule in (parents_cfg.get(p.rule) or []) and _is_child_of(p, c):
                 c.parent = p.key
@@ -230,6 +238,15 @@ def link_root_causes(rows: list[TrackRow], cfg: dict | None = None) -> int:
                 n += 1
                 break
     return n
+
+
+def box_severity(row: TrackRow) -> str:
+    """The severity that decides whether a row gets a box on the drawing (annotate.box_severities). A row the TP / Coupon switch
+    took down to INFO (dg_reason set) is boxed by its TOOL severity, so it keeps its box and is drawn the INFO way (blue, thin):
+    Coupon switch design v2 3.4 point 2 / 3a (owner-approved mockups), coordinator 2026-12-12. Every other row: its own severity."""
+    if getattr(row, "dg_reason", "") and getattr(row, "tool_severity", ""):
+        return row.tool_severity
+    return row.severity
 
 
 def child_boxed(row: TrackRow, parent: TrackRow | None, parent_located: bool, cfg: dict | None = None) -> bool:
@@ -243,6 +260,6 @@ def child_boxed(row: TrackRow, parent: TrackRow | None, parent_located: bool, cf
     if row.rule in set(acfg.get("child_keep_box_rules") or []):
         return True
     box_sev = set(acfg.get("box_severities", ["ERROR", "WARN"]))
-    if parent.severity not in box_sev or not parent_located:
+    if box_severity(parent) not in box_sev or not parent_located:
         return True
     return SEV_RANK.get(row.severity, 9) < SEV_RANK.get(parent.severity, 9)

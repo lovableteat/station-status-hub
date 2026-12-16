@@ -122,7 +122,7 @@ export function createReviewQueue() {
 export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatches, now = new Date()): ComparisonSession {
   const replies = { ...current.replies };
   const history = [...current.history];
-  const rowKeys = new Set(current.result.rows.map(row => row.key));
+  const rowKeys = new Set([...current.result.rows, ...current.result.heldRows ?? []].map(row => row.key));
   const date = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
   for (const [key, patch] of Object.entries(patches)) {
     if (!rowKeys.has(key)) throw new Error("找不到要回覆的追蹤項目，請重新選取。");

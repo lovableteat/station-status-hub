@@ -72,6 +72,34 @@ def render(st, res) -> None:
     with st.container(border=True):
         st.markdown(f"**{('【' + r['標籤'] + '】') if r['標籤'] else ''}{r['說明']}**")
         st.caption(f"{r['嚴重度']}｜{r['狀態']}｜第 {f.page or '?'} 頁｜{r['規則']}")
-        st.text(r["_detail"] or "（沒有細節）")
+        if "\n項目｜舊版｜新版\n" in (r["_detail"] or ""):
+            gp_cards(st, r["_detail"])      # design D+: one bordered card per downgraded -GP part
+        else:
+            st.text(r["_detail"] or "（沒有細節）")
         with st.expander("工具原文（給工具維護者）"):
             st.text(f"ID {f.id}　規則 {f.rule}\n{f.title}\n{f.detail}")
+
+
+def _md_cell(x: str) -> str:
+    for ch in "\\|*_$~`[]<>#":
+        x = x.replace(ch, "\\" + ch)
+    return x or "-"
+
+
+def gp_cards(st, detail: str) -> None:
+    """Detail text of -GP rows (wording_zh._gp_card): text before the first card as text, then each card in a bordered
+    container with its old / new lines as a markdown table. Text is the tool's own: escaped, never interpreted."""
+    blocks = detail.split("\n\n")
+    for blk in blocks:
+        lines = blk.split("\n")
+        if len(lines) >= 3 and lines[1] == "項目｜舊版｜新版":
+            with st.container(border=True):
+                st.markdown(f"**{_md_cell(lines[0])}**")
+                tab = [ln.split("｜") for ln in lines[2:] if ln.count("｜") == 2]
+                rest = [ln for ln in lines[2:] if ln.count("｜") != 2]
+                st.markdown("| 項目 | 舊版 | 新版 |\n|---|---|---|\n"
+                            + "\n".join(f"| {_md_cell(a)} | {_md_cell(b)} | {_md_cell(c)} |" for a, b, c in tab))
+                for ln in rest:
+                    st.caption(_md_cell(ln))
+        else:
+            st.text(blk)

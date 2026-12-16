@@ -1,11 +1,11 @@
 """Parser for the ERP "Product Structure Report" BOM export.
 
-Observed format (CATANIA PDB EVT/DVT, 2026-10):
+Observed format (reference PDB EVT/DVT, 2026-10):
   * File extension .xls but content is an HTML table, charset BIG5.
   * Columns: 項次 | 主件料號 | 品名 | 規格 | 組成用量 | 插件位置 | 承認狀態 | ...
   * Tree depth encoded by '|' characters in 主件料號; '-S-' marks an alternate (second source)
     of the item directly above it; '---' marks a real item.
-  * Sub-assemblies (e.g. VGCS50VB0010) have children one level deeper and may have their own
+  * Sub-assemblies (e.g. a power module) have children one level deeper and may have their own
     alternates at sub-assembly level (whose children are not listed).
 Also accepts a real .xlsx / .csv with the same column headers.
 An Agile PLM export (real BIFF .xls / .xlsx, "Level / Find Num / Item Number / Ref Des" header) is
@@ -24,7 +24,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..model import BomItem, Design, SourceFile
-from . import bom_agile, bom_nvidia, bom_orcad, read_text, sha256_of
+from . import bom_agile, bom_nvidia, bom_orcad, bom_raw, bom_skips, read_text, sha256_of
 
 COLS = {
     "pn": ["主件料號", "料號", "Part Number", "PN"],
@@ -77,6 +77,19 @@ def _read_table(path: Path) -> pd.DataFrame:
             df.columns = row
             return df.iloc[i + 1:].reset_index(drop=True)
     raise ValueError(f"BOM header row not found in {path.name}")
+
+
+def _as_in_file(path: Path) -> list[list[str]]:
+    """bom_raw.source(): the table once more, every cell as the file has it."""
+    kw = {"header": None, "keep_default_na": False}
+    raw = path.read_bytes()
+    if b"<table" in raw[:4000].lower():
+        df = max(pd.read_html(io.StringIO(_decode_html(raw)), **kw), key=len)
+    elif path.suffix.lower() == ".csv":
+        df = pd.read_csv(path, dtype=str, encoding_errors="replace", **kw)
+    else:
+        df = pd.read_excel(path, dtype=str, **kw)
+    return df.astype(str).values.tolist()
 
 
 def _col(df: pd.DataFrame, key: str) -> str:
@@ -153,6 +166,8 @@ def sniff_bom(path: str | Path) -> str | None:
 
 def parse_bom(path: str | Path) -> tuple[list[BomItem], list[tuple[str, str]]]:
     path = Path(path)
+    if path.suffix.lower() not in (".bom", ".txt"):
+        bom_raw.source(lambda: _as_in_file(path))
     frame = _raw_frame(path)
     if frame is not None:
         rows = frame.fillna("").astype(str).values.tolist()
@@ -171,12 +186,17 @@ def parse_bom(path: str | Path) -> tuple[list[BomItem], list[tuple[str, str]]]:
             return bom_orcad.parse_rows(rows)
         raise ValueError(f"BOM header not recognised in {path.name} (ERP / Agile / NVIDIA / OrCAD)")
     cpn, cdesc, cspec, cqty, cref = cols
+    heads = [str(c) for c in df.columns]
+    bom_raw.table(heads, lambda no: ["" if pd.isna(x) else str(x) for x in df.iloc[no - 2].tolist()],
+                  {k: heads.index(c) for k, c in zip(("pn", "desc", "spec", "qty", "ref"), cols)})
     items: list[BomItem] = []
     problems: list[tuple[str, str]] = []
     stack: dict[int, BomItem] = {}  # depth -> last real item at that depth
     for i, r in df.iterrows():
         raw_pn = _s(r[cpn])
         if not raw_pn:
+            if _s(r[cref]):
+                bom_skips.note("a", f"row {int(i) + 2}: {_s(r[cref])}")     # Coupon switch v2: may hide a RefDes
             continue
         depth = raw_pn.count("|")
         is_alt = "-S-" in raw_pn
@@ -186,10 +206,12 @@ def parse_bom(path: str | Path) -> tuple[list[BomItem], list[tuple[str, str]]]:
             owner = stack.get(depth - 1)
             if owner is not None:
                 owner.alternates.append((pn, desc, spec))
+                owner.src.append((int(i) + 2, bom_raw.ALT))
             continue
         refs = [x.strip() for x in re.split(r"[,\s;]+", _s(r[cref])) if x.strip()]
         parent = stack.get(depth - 1)
-        it = BomItem(pn=pn, desc=desc, spec=spec, qty=_qty(_s(r[cqty])), refdes=refs, row=int(i) + 2)
+        it = BomItem(pn=pn, desc=desc, spec=spec, qty=_qty(_s(r[cqty])), refdes=refs, row=int(i) + 2,
+                     src=[(int(i) + 2, bom_raw.MAIN)])
         if parent is not None and not parent.refdes and depth >= 3:
             it.parent_pn = parent.pn
             it.parent_alternates = parent.alternates  # same list object, filled as parsed
@@ -211,7 +233,13 @@ def parse_bom(path: str | Path) -> tuple[list[BomItem], list[tuple[str, str]]]:
 
 
 def load_bom(design: Design, path: str | Path) -> None:
-    items, problems = parse_bom(path)
+    with bom_skips.collect() as skipped, bom_raw.collect() as raw:
+        items, problems = parse_bom(path)
+    try:
+        design.bom_raw = bom_raw.kept(raw, items)
+    except Exception:  # noqa: BLE001  (display data only: never costs a compare)
+        design.bom_raw = {}
+    design.bom_skips = bom_skips.summary(skipped)
     design.bom_format = sniff_bom(path) or ""
     design.sources.append(SourceFile(role="bom", path=str(path), sha256=sha256_of(path)))
     design.bom_items = items

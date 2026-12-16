@@ -13,7 +13,7 @@ the first token and the voltage token right after it); source 'net name (legacy 
 resting only on it is WARN, never ERROR. MLCC type: BOM description, then the DSN part property text
 (config capacitor.mlcc_dsn_properties, e.g. CIS Component_Name 'MLCC 0.1UF/16V X7R 5%'), then the primitive regex.
 CAP_UNRESOLVED: the v0.1 summary row stays (key CAP_UNRESOLVED), plus one row per unresolved net carrying its capacitors
-(locatable on the PDF), key CAP_UNRESOLVED|<net>, severity capacitor.unresolved_severity (INFO: CATANIA has 107 such nets).
+(locatable on the PDF), key CAP_UNRESOLVED|<net>, severity capacitor.unresolved_severity (INFO: reference has 107 such nets).
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import re
 
 from ..findings import Finding
 from ..model import Design, natkey
-from ..values import net_voltage_from_name, parse_cap, voltage_token
+from ..values import dsn_rated_volt, net_voltage_from_name, parse_cap, voltage_token
 from .drc import tie_edges
 
 
@@ -70,6 +70,7 @@ def resolve_voltages(d: Design, cfg: dict, rail_map: dict, legacy: bool = False)
     return volts, conflicts
 
 
+OPEN_VERDICT = "未定（來源衝突）"
 LEGACY_SRC = "net name (legacy prefix, unverified)"
 
 
@@ -92,6 +93,40 @@ def _mlcc_kind(d: Design, r: str, st: bool, cc: dict, mlcc_bom, mlcc_prim, pr) -
         if txt.strip():
             return bool(mlcc_bom.search(txt)), f"DSN {k}"
     return bool(mlcc_prim.search(pr.name)), "primitive (assumed)"
+
+
+DSN_RATING_FIELDS = ("Voltage", "Description", "Component_Name")     # config capacitor.dsn_rating_fields, [] = DSN not read
+
+
+def rating_sources(d: Design, r: str, cc: dict) -> dict:
+    """v0.5.1 DC01 / DC08: the rated voltage of one capacitor from EVERY source that gives one, and which one is used.
+    Order: BOM, netlist VALUE (both parsed as before), DSN properties. With a readable BOM rating the BOM is used, whatever
+    the others say. Without one, all readable sources must agree; if they do not, the rating is undetermined (rated None,
+    open True): never a pass, never a guess. {rated, used, conflict, open, read: [(source, text, volts or None)]}"""
+    pr = d.prim(r)
+    read = []
+    if d.stuffed(r) and d.bom and r in d.bom:
+        read.append(("BOM", d.bom[r].desc, parse_cap(d.bom[r].desc)[1]))
+    read.append(("netlist", pr.value if pr else "", parse_cap(pr.value if pr else "")[1]))
+    props = d.dsn_props.get(r) or {}
+    fields = cc.get("dsn_rating_fields")
+    for k in DSN_RATING_FIELDS if fields is None else fields:
+        t = str(props.get(k) or "").strip()
+        if t:
+            read.append((f"DSN {k}", t, dsn_rated_volt(t)))
+    ok = [(s, v) for s, _, v in read if v is not None]
+    conflict = any(abs(v - ok[0][1]) > 1e-6 for _, v in ok)
+    open_ = conflict and ok[0][0] != "BOM"
+    return {"rated": ok[0][1] if ok and not open_ else None, "used": ok[0][0] if ok and not open_ else "",
+            "conflict": conflict, "open": open_, "read": read}
+
+
+def _src_cols(s: dict) -> dict:
+    """The five table columns of one capacitor."""
+    v = lambda x: "讀不到" if x is None else f"{x:g}V"  # noqa: E731
+    return {"原始欄位": " | ".join(f"{n}: {t}" for n, t, _ in s["read"] if t), "解析值": " | ".join(f"{n}: {v(x)}" for n, _, x in s["read"]),
+            "採用值": "未定" if s["open"] else v(s["rated"]), "耐壓來源": s["used"] + ("（未經 BOM 證實）" if s["used"].startswith("DSN ") else ""),
+            "衝突狀態": "" if not s["conflict"] else "來源衝突，耐壓未定" if s["open"] else "來源衝突，採 BOM"}
 
 
 def required_rating(stress: float, cc: dict) -> float:
@@ -125,16 +160,21 @@ def cap_check(d: Design, cfg: dict, rail_map: dict) -> tuple[list[Finding], list
         if n1 == n2:
             continue  # reported by DRC TWO_PIN_SHORTED
         st = d.stuffed(r)
-        src_txt = d.bom[r].desc if (st and d.bom and r in d.bom) else pr.value
-        _, rated = parse_cap(src_txt)
-        if rated is None:
-            _, rated = parse_cap(pr.value)
+        src = rating_sources(d, r, cc)
+        rated = src["rated"]
+        if src["conflict"]:
+            seen = " / ".join(f"{n} {v:g} V" for n, _, v in src["read"] if v is not None)
+            out.append(Finding(category="CAPV", rule="CAP_RATING_CONFLICT", severity="WARN",
+                               title=f"{r} rated voltage sources disagree: {seen}",
+                               detail=("rating undetermined: voltage derating not checked" if src["open"] else
+                                       f"BOM value {rated:g} V used for the derating check"),
+                               refdes=[r], nets=[n1, n2], page=d.page_of(r), page_title=d.page_title(d.page_of(r))).finalize())
         is_mlcc, kind_src = _mlcc_kind(d, r, st, cc, mlcc_bom, mlcc_prim, pr)
         v1, v2 = volts.get(n1), volts.get(n2)
         row = {"refdes": r, "value": pr.value, "stuffed": st, "mlcc": is_mlcc, "kind_source": kind_src,
                "net1": n1, "v1": v1[0] if v1 else None, "src1": v1[1] if v1 else "",
                "net2": n2, "v2": v2[0] if v2 else None, "src2": v2[1] if v2 else "",
-               "rated": rated, "stress": None, "ratio": None, "verdict": "", "page": d.page_of(r)}
+               "rated": rated, "stress": None, "ratio": None, "verdict": "", "page": d.page_of(r), **_src_cols(src)}
         if v1 is None or v2 is None:
             for n, v in ((n1, v1), (n2, v2)):
                 if v is None:
@@ -144,6 +184,10 @@ def cap_check(d: Design, cfg: dict, rail_map: dict) -> tuple[list[Finding], list
             continue
         stress = abs(v1[0] - v2[0])
         row["stress"] = stress
+        if src["open"]:
+            row["verdict"] = OPEN_VERDICT
+            rows.append(row)
+            continue
         if rated is None:
             row["verdict"] = "NO RATING"
             out.append(Finding(category="CAPV", rule="CAP_NO_RATING", severity="WARN",
@@ -174,9 +218,9 @@ def cap_check(d: Design, cfg: dict, rail_map: dict) -> tuple[list[Finding], list
                     evidence={"rated": rated, "stress": stress, "required": need, "stuffed": st,
                               "weak": weak, "legacy": legacy, "nosrc": nosrc}).finalize())
             else:
-                row["verdict"] = "PASS"
+                row["verdict"] = "依 BOM 通過（來源有衝突）" if src["conflict"] else "PASS"
         else:
-            row["verdict"] = f"INFO {row['ratio']:.0%}"
+            row["verdict"] = f"INFO {row['ratio']:.0%}" + ("（來源衝突）" if src["conflict"] else "")
             if stress > 0:
                 out.append(Finding(
                     category="CAPV", rule="NON_MLCC_RATIO", severity="INFO",

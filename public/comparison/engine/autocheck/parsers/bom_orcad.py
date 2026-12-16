@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 
 from ..model import BomItem
+from . import bom_raw, bom_skips
 
 # header text normalised: lower case, '_' / '.' / multiple spaces -> one space
 HEAD = {
@@ -39,9 +40,29 @@ HEAD = {
     "mpn": ["manufacturer part number", "manufacturer pn", "mfr part number", "mfr pn", "mfr p/n", "mpn",
             "vendor part number", "vendor pn"],
     "mfr": ["manufacturer", "mfr", "mfr name", "manufacturer name", "vendor"],
-    "desc": ["description", "desc"],
+    "desc": ["description", "desc", "part description"],     # 'Part Description': PLM export of a reference design (sample, 2026-12-07)
     "fp": ["pcb footprint", "footprint", "package"],
+    # 2026-12-09 (rule fix D04): company CIS export 'Part Number / Quantity / Part Reference / Package_Type /
+    # Critical_Part / Component_Name / Description'. Component_Name ('MLCC 0.1UF/6.3V (0402) X7R 10%',
+    # 'LOGIC SN74LVC2G125DCUR') is the value text there and Description is a free remark ('For operating volt under
+    # 2V application', 'TI/VSSOP8'). Own keys, so a real Part / Value column always wins.
+    "cname": ["component name"],
+    "pkgtype": ["package type"],
 }
+_KIND = re.compile(r"^(?:(P?C|EC)|(P?R|RS)|(P?L))\d")
+
+
+def value_reads(refdes: str, text: str) -> bool | None:
+    """Does `text` parse as the value of the R / L / C kind the RefDes prefix names? None = not an R / L / C."""
+    from ..values import parse_cap, parse_ind, parse_res
+    m = _KIND.match(refdes or "")
+    if not m:
+        return None
+    if m.group(1):
+        return parse_cap(text)[0] is not None
+    if m.group(2):
+        return parse_res(text) is not None
+    return parse_ind(text) is not None
 _PLAIN_REF = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _RANGE = re.compile(r"^([A-Za-z]+)(\d+)-\1(\d+)$")
 
@@ -114,6 +135,7 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
     if hit is None:
         raise ValueError("OrCAD / EDA BOM header (Reference + Part / Value / Part Number) not found")
     h, c = hit
+    bom_raw.table(rows[h], lambda no: rows[no - 1], c)
 
     def cell(row, key):
         j = c.get(key)
@@ -137,18 +159,20 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         item_no, value = cell(row, "item"), cell(row, "value")
         pn_cell, mpn, mfr = cell(row, "pn"), cell(row, "mpn"), cell(row, "mfr")
         cont = last is not None and (
-            ("item" in c and not item_no and not value and not pn_cell)        # wrapped Reference list
+            ("item" in c and not item_no and not value and not pn_cell and not cell(row, "cname"))        # wrapped Reference list
             or ("item" in c and item_no and item_no == last_item_no))          # one line per instance
         if cont:
             last.refdes += [r for r in refs if r not in last.refdes]
+            last.src.append((i + 1, bom_raw.CONT))
             bad_tokens.setdefault(last.row, []).extend(bad)
             q = _qty(cell(row, "qty"))
             if q is not None and item_no and item_no == last_item_no:
                 last.qty = (last.qty or 0) + q
             continue
-        desc = value or cell(row, "desc")
+        cname = "" if value else cell(row, "cname")
+        desc = value or cname or cell(row, "desc")
         spec_parts = []
-        if value and cell(row, "desc"):
+        if (value or cname) and cell(row, "desc"):
             spec_parts.append(cell(row, "desc"))
         if mpn:
             spec_parts.append(f"{mfr}: {mpn}" if mfr else mpn)
@@ -157,10 +181,17 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         if cell(row, "fp"):
             spec_parts.append(cell(row, "fp"))
         it = BomItem(pn=pn_cell or mpn or value, desc=desc, spec=" | ".join(spec_parts),
-                     qty=_qty(cell(row, "qty")), refdes=refs, row=i + 1)
+                     qty=_qty(cell(row, "qty")), refdes=refs, row=i + 1, pkg_type=cell(row, "pkgtype"),
+                     no_mpn_col="mpn" not in c, src=[(i + 1, bom_raw.MAIN)])
+        if cname:
+            it.desc_src, it.remark = "Component_Name", cell(row, "desc")
+            it.value_ok = value_reads(refs[0], cname) if refs else None
         items.append(it)
         bad_tokens.setdefault(it.row, []).extend(bad)
         last, last_item_no = it, item_no
+    for rno, bad in bad_tokens.items():                 # Coupon switch v2 (kind b): every unreadable Reference entry
+        for t in bad:
+            bom_skips.note("b", f"row {rno}: {t}")
     problems: list[tuple[str, str]] = []
     seen: dict[str, BomItem] = {}
     for it in items:

@@ -282,7 +282,9 @@ def findings(d: Design, cfg: dict, chk: dict, covered: set[str] | None = None) -
 
 
 def covered_refdes(fs: list[Finding]) -> set[str]:
-    return {r for f in fs if f.rule in COVERED_RULES for r in f.refdes}
+    # rule fix D03 3.5 (2026-12-09): a "cannot verify" result (evidence.verdict_reasons) reports nothing about the
+    # part, so it must not silence this check for it.
+    return {r for f in fs if f.rule in COVERED_RULES and not (f.evidence or {}).get("verdict_reasons") for r in f.refdes}
 
 
 def sheet_rows(chk_by_side: list[tuple[str, dict]]) -> list[dict]:

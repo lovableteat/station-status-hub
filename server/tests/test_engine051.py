@@ -1,0 +1,215 @@
+"""Portable engine contracts, including optional comparison to a read-only desktop distribution."""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+import pytest
+
+from autocheck_api.app import create_app, DEFAULT_DIR
+
+FIXTURES = DEFAULT_DIR.parents[1] / "tests/comparison/fixtures"
+sys.path.insert(0, str(FIXTURES))
+from board_051 import build, inputs
+
+DESKTOP = Path(os.environ.get("AUTOCHECK_DESKTOP", DEFAULT_DIR / "engine"))
+REFERENCE = DESKTOP.parent / "desktop-result-EVT_vs_DVT"
+
+
+def binary(result, key):
+    return base64.b64decode(next(x["bytes"] for x in result["artifacts"] if x["key"] == key))
+
+
+@pytest.fixture(scope="module")
+def app():
+    # A second app must receive page events even if the Python wrappers are already installed.
+    create_app(token="").state.engine.load()
+    app = create_app(token="")
+    app.state.engine.load()
+    return app
+
+
+def cells(sheet):
+    return {cell.coordinate: cell.value for row in sheet for cell in row if cell.value is not None}
+
+
+@pytest.mark.parametrize("case", ["parity", "extended"] + (["reference"] if REFERENCE.is_dir() else []))
+def test_desktop_contract(app, tmp_path, case):
+    for side, label in zip("ab", ["EVT", "DVT"]):
+        if case == "reference":
+            shutil.copytree(DESKTOP.parent / "boards" / label, tmp_path / side)
+        else:
+            build(tmp_path / side, side == "b", case == "extended")
+    payload, parts = inputs(tmp_path)
+    payload["structuredProgress"] = True
+    with TestClient(app) as client:
+        response = client.post("/api/autocheck/run", data={"request": json.dumps(payload)},
+                               files={k: (k, data) for k, data in parts.items()})
+    frames = [json.loads(line) for line in response.iter_lines()]
+    assert "result" in frames[-1], str(frames[-1])[:250]
+    web = frames[-1]["result"]
+    events = [f["progress"] for f in frames[:-1]]
+    assert sorted(set(e["step"] for e in events)) == [1, 2, 3, 4, 5], events
+    assert events[-1]["percent"] == 100
+    assert len(events[-1]["sides"]) == 2
+    assert [e["percent"] for e in events] == sorted(e["percent"] for e in events)
+    info = web["engine051"]
+    assert web["rows"] and web["findings"] and not web.get("partial")
+    for side in "ab":
+        clean = binary(web, "schematic_clean_" + side)
+        descriptor = json.loads(binary(web, "viewer"))["sides"][side]
+        assert descriptor["sha256"] == hashlib.sha256(clean).hexdigest()
+        assert descriptor["bytes"] == len(clean)
+        assert info["manifest"][side]["files"]["pdf"]["sha256"] == hashlib.sha256((tmp_path / side / "board_sch.pdf").read_bytes()).hexdigest()
+    assert len(json.loads(binary(web, "viewer"))["sides"]) == 2
+    assert str(tmp_path) not in json.dumps([info, web["bomLookup"]], ensure_ascii=False).replace("\\\\", "\\")
+    if case == "extended":
+        assert "SYMBOL_PINS_CHANGED" in {r["rule"] for r in web["rows"]}
+        assert "TP101" in info["downgradeSnapshot"]["tp"]["refdes"]
+        assert "X101" in info["downgradeSnapshot"]["coupon"]["excludable"]
+        assert "金手指 GF1" in str(info["inputNotes"]) and "SKU_A" in str(info["inputNotes"])
+        assert any(p["company_pn"]["A"] != p["company_pn"]["B"] for p in web["bomLookup"]["parts"])
+    direct = subprocess.run([sys.executable, "-B", str(FIXTURES / "direct_051.py"), str(DESKTOP.resolve()),
+                             web["meta"]["generated"], info["runId"]], cwd=tmp_path, capture_output=True,
+                            text=True, encoding="utf8", timeout=120)
+    assert direct.returncode == 0, direct.stderr
+    out = tmp_path / "direct"
+    expected = json.loads((out / "expected.json").read_text(encoding="utf8"))
+    web["bom_compare"] = json.loads(binary(web, "bom_compare"))
+    for name, value in expected.items():
+        if isinstance(value, list):
+            assert len(web[name]) == len(value)
+            for i, row in enumerate(value):
+                assert web[name][i] == row, (name, i)
+        else:
+            assert web[name] == value, name
+    actual = load_workbook(io.BytesIO(binary(web, "xlsx")))
+    wanted = load_workbook(out / "AutoCheck_tracker_EVT_vs_DVT.xlsx")
+    assert actual.sheetnames == wanted.sheetnames
+    assert web["meta"]["config_hash"] in actual["版本資訊"]["B3"].value
+    assert actual["版本資訊"]["B5"].value == "AutoCheck_EVT_vs_DVT_schematic_DVT.pdf"
+    for address in ("B3", "B5"):
+        wanted["版本資訊"][address] = actual["版本資訊"][address].value
+    for sheet in actual:
+        assert cells(sheet) == cells(wanted[sheet.title]), sheet.title
+    print(case, "findings", len(web["findings"]), "rows", len(web["rows"]), "sheets", len(actual.sheetnames),
+          "cells", sum(len(cells(s)) for s in actual), "lookup bytes",
+          len(json.dumps(web["bomLookup"], ensure_ascii=False, separators=(",", ":")).encode()))
+    if case == "reference":
+        original = json.loads((REFERENCE / "findings_EVT_vs_DVT.json").read_text(encoding="utf8"))
+        for f in original["findings"]:
+            f["detail"] = f["detail"].replace("AutoCheck\\datasheets", "datasheets")
+        assert original["findings"] == web["findings"]
+        original_bom = json.loads((REFERENCE / "bom_compare_EVT_vs_DVT.json").read_text(encoding="utf8"))
+        for side in original_bom["sides"].values():
+            side["bom_file"] = side["bom_file"].replace("\\", "/").split("/")[-1]
+        assert original_bom == web["bom_compare"]
+
+
+def test_profiles_export_force_gaps_and_gp(app):
+    from autocheck import rulepool as rp
+    from autocheck.model import Design, Primitive, Part, BomItem
+    from autocheck.checks.diff import diff_designs
+    from autocheck.config import load_config
+
+    def request(action, **fields):
+        return app.state.engine.run("rulepool", dict(action=action, **fields), {})
+
+    def design(label, symbol):
+        d = Design(label)
+        d.primitives[symbol] = Primitive(symbol, {"A": ["1"], "B": ["2"]}, {"VALUE": symbol})
+        d.parts["L1"] = Part("L1", symbol)
+        d.bom = {"L1": BomItem("SAME", "", "SERIES-1001", 1, ["L1"])}
+        d.nets = {"IN": [("L1", "1")], "OUT": [("L1", "2")]}
+        d.pin_net = {("L1", "1"): "IN", ("L1", "2"): "OUT"}
+        return d
+
+    cfg = load_config()
+    a, b = design("A", "IND-1uH-GP"), design("B", "IND-10uH")
+    def grade():
+        return next(f.severity for f in diff_designs(a, b, cfg, {}) if f.rule == "PART_SYMBOL_CHANGED")
+    assert grade() == "WARN"
+    cfg["gp_suffix"] = {"enabled": True}
+    assert grade() == "INFO"
+    desc = request("describe")
+    assert {r["id"] for r in desc["rules"]} == set(rp.RULES)
+    assert desc["lockedOptions"]["gp_keep_warn"]
+    with pytest.raises(ValueError, match="電感"):
+        request("validate", profile=rp.new_profile("測試", options={"gp_keep_warn": False}), isAdmin=True)
+    p = rp.new_profile("測試", ["PINS_SWAPPED"])
+    evaluation = request("evaluate", profile=p)
+    assert evaluation["unconfirmed"] and evaluation["needs_confirm"]["PINS_SWAPPED"]
+    validated = request("validate", profile=p, confirm=True)
+    assert not request("evaluate", profile=p, confirmations=validated["confirmations"])["unconfirmed"]
+    exported = request("export", profile=p)
+    assert exported == {"profile": rp._plain(p), "content_sha": rp.content_sha(p)}
+    copy = request("import", profile=json.dumps(exported["profile"]), existingNames=[p["name"]])["profile"]
+    assert copy["name"] != p["name"] and copy["profile_id"] != p["profile_id"]
+    assert copy["disabled_rule_ids"] == p["disabled_rule_ids"]
+    with pytest.raises(ValueError, match="管理員"):
+        request("force_step", profile=p, rule="BOM_DUP_REFDES", turnOn=False)
+    admin = request("force_step", profile=p, rule="BOM_DUP_REFDES", turnOn=False, isAdmin=True)["profile"]
+    assert admin["options"]["dev_unlock"] and "BOM_DUP_REFDES" in admin["disabled_rule_ids"]
+    with pytest.raises(ValueError, match="管理員"):
+        request("validate", profile=admin)
+    config = "i2c: {enabled: false}"
+    rule = desc["switches"]["i2c.enabled"]["rules"][0]
+    with pytest.raises(ValueError, match="管理員"):
+        request("force_step", profile=p, config=config, rule=rule, turnOn=True)
+    forced = request("force_step", profile=p, rule=rule, turnOn=True, config=config, isAdmin=True)["profile"]
+    assert forced["schema_version"] == 2 and forced["force_on"] == ["i2c.enabled"]
+    imported = request("import", profile=forced)
+    assert imported["note"] and not imported["profile"].get("force_on") and not imported["profile"]["options"]["dev_unlock"]
+    cancelled = request("force_cancel", profile=forced, switch="i2c.enabled", config=config, isAdmin=True)["profile"]
+    assert "force_on" not in cancelled and cancelled["schema_version"] == 1
+
+
+@pytest.mark.parametrize("missing", ["a", "b", "bom"])
+def test_partial_inputs_and_current_switches(app, tmp_path, missing):
+    from autocheck import rulepool
+    for side in "ab":
+        build(tmp_path / side, side == "b")
+        if side == missing:
+            (tmp_path / side / "board_sch.pdf").unlink()
+        if missing == "bom":
+            (tmp_path / side / "assembly_bom.csv").unlink()
+    engine = app.state.engine
+    payload, parts = inputs(tmp_path)
+    profile = rulepool.new_profile("檢查", ["PART_ADDED"], options=dict(tp_review=False, coupon_review=False))
+    payload["options"]["ruleProfile"] = profile
+    events = []
+    result = engine.run("run", payload, parts, events.append)
+    assert all(isinstance(e, str) for e in events)
+    assert result["rows"] and result["findings"] and result["heldRows"] and not result.get("partial")
+    assert all(r["rule"] == "PART_ADDED" for r in result["heldRows"])
+    info = result["engine051"]
+    assert info["settings"] == profile
+    keys = {a["key"] for a in result["artifacts"]}
+    assert {"pdf", "xlsx", "json"} <= keys
+    if missing == "bom":
+        assert info["inputNotes"]["skuAlert"] and "viewer" in keys
+        return
+    assert ("schematic" in keys) == (missing == "a")
+    assert ("schematic_a" in keys) == (missing == "b")
+    assert "viewer" not in keys and "bom_compare" in keys
+    rows = result["rows"] + result["heldRows"]
+    assert {r["dgReason"] for r in rows} >= {"TP", "Coupon"}
+    data = dict(rows=rows, engine051=info)
+    export = engine.run("bom_export", dict(data, bomLookup=result["bomLookup"], ruleProfile=profile), {})
+    book = load_workbook(io.BytesIO(base64.b64decode(export["bytes"])))
+    assert len(book.sheetnames) == 5 and all(s.max_row > 0 for s in book)
+    tracker = engine.run("tracker", dict(data, switches=dict(tp_review=True, coupon_review=True),
+                                        template=dict(part="t")), {"t": binary(result, "xlsx")})
+    book = load_workbook(io.BytesIO(base64.b64decode(tracker["bytes"])))
+    assert "TP：列入審查" in book["版本資訊"]["B6"].value
+    lines = book["追蹤表"].values
+    names = list(next(lines))
+    actual = {line[names.index("追蹤 Key")]: line[names.index("嚴重度")] for line in lines}
+    assert all(actual[r["key"]] == r["toolSeverity"] for r in result["rows"] if r["dgReason"])

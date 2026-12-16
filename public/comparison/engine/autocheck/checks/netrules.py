@@ -27,7 +27,7 @@ from ..findings import Finding
 from ..model import Design, natkey
 from ..values import parse_cap, parse_res_loose
 from .capv import resolve_voltages
-from .drc import _prefix, is_tie, present
+from .drc import _prefix, always_built, is_tie, on_board, present
 
 _AUTO = re.compile(r"^N\d+$")
 SIGNAL_ROLES = {"open_drain", "open_drain_maybe", "strap", "reg_en", "reg_pg"}
@@ -40,15 +40,16 @@ class Roles:
         self.rx = {k: re.compile(v, re.I) for k, v in pr.items() if isinstance(v, str)}
         self.by_part = [(re.compile(x["mpn"], re.I), re.compile(x["pin"], re.I), x["role"])
                         for x in pr.get("by_part", []) or []]
+        self.strip_dup = bool((cfg.get("power_tree", {}) or {}).get("strip_duplicate_pin_suffix", True))
 
     def of(self, d: Design, key) -> set[str]:
-        name = d.pin_name.get(key, "")
-        out = {k for k, rx in self.rx.items() if rx.fullmatch(name)}
-        if self.by_part:
-            mpn = d.value(key[0])
-            for m, p, role in self.by_part:
-                if m.fullmatch(mpn) and p.fullmatch(name):
-                    out.add(role)
+        """Roles of one pin, by its name as written and without OrCAD's '#<own pin number>' (v0.5.1 DC03)."""
+        out: set[str] = set()
+        for name in {d.pin_name.get(key, ""), d.base_pin_name(key) if self.strip_dup else d.pin_name.get(key, "")}:
+            out |= {k for k, rx in self.rx.items() if rx.fullmatch(name)}
+            if self.by_part:
+                mpn = d.value(key[0])
+                out |= {role for m, p, role in self.by_part if m.fullmatch(mpn) and p.fullmatch(name)}
         return out
 
 
@@ -241,11 +242,11 @@ class NetGraph:
         output sinks, config netrules.non_listener_prefixes) do not listen."""
         drv = set(drivers)
         passive = set(self.cfg["parts"].get("symmetric_prefixes", [])) | set(
-            self.cfg["parts"].get("always_built_prefixes", [])) | set(
             (self.cfg.get("netrules", {}) or {}).get("non_listener_prefixes", ["D", "DS", "LED"]))
         nets = set(node.nets) | set(self.hop_nets(node))
         pins = [k for n in sorted(nets) for k in self.d.nets.get(n, [])]
         return [k for k in pins if k not in drv and _prefix(k[0]) not in passive
+                and not always_built(self.d, k[0], self.cfg)      # test pads (prefix list or bare pad, rule fix C)
                 and (present(self.d, k[0], self.cfg) or self.is_offboard(k[0]))]
 
     # ---- DC level: open-drain drivers released, IC inputs high-Z, caps open
@@ -305,7 +306,7 @@ class NetGraph:
         return self.node_dc(node).level
 
     def pin_txt(self, k) -> str:
-        return f"{k[0]}.{k[1]} {self.d.pin_name.get(k, '')}".strip()
+        return f"{k[0]}.{k[1]} {self.d.shown_pin_name(k)}".strip()   # 'J55.9 9' -> 'J55.9' (2026-12-04)
 
 
 @dataclass
@@ -465,8 +466,8 @@ def _key_net(g: NetGraph, node: Node, pin=None) -> str:
     named = [n for n in node.nets if not _AUTO.match(n)]
     if not named:
         return node.rep
-    skip = {"C"} | set(g.cfg["parts"].get("always_built_prefixes", []))
-    return sorted(named, key=lambda n: (-sum(1 for k in g.d.nets.get(n, []) if _prefix(k[0]) not in skip), n))[0]
+    return sorted(named, key=lambda n: (-sum(1 for k in g.d.nets.get(n, []) if _prefix(k[0]) != "C"
+                                             and not always_built(g.d, k[0], g.cfg)), n))[0]
 
 
 def _nets(node: Node, first: str) -> list[str]:
@@ -488,7 +489,7 @@ def rule_strap(g: NetGraph) -> list[Finding]:
     out = []
     for node in g.nodes:
         straps = [k for k in g.ic_pins(node, "strap")
-                  if not any(m.fullmatch(d.value(k[0])) and p.fullmatch(d.pin_name.get(k, "")) for m, p in allowed)]
+                  if not any(m.fullmatch(d.value(k[0])) and p.fullmatch(d.base_pin_name(k)) for m, p in allowed)]
         if not straps:
             continue
         pu, pdn = g.pull_ups(node), g.pull_downs(node)
@@ -696,16 +697,29 @@ def rule_pullup_domain(g: NetGraph, domains: dict[str, dict]) -> list[Finding]:
 
 
 # ------------------------------------------------------------------ C1 decoupling (checklist #14)
+def decouple_caps(d: Design, cfg: dict, net: str) -> tuple[list[str], list[str]]:
+    """(capacitors on this net the C1 rules count, PC capacitors on it they do not count). v0.5.1 DC02: a PC part (power
+    section) counts when the Rule pool option is on (netrules.decouple_pc, default on) AND its netlist VALUE reads as a
+    capacitance in farad units; PC is only a prefix, so an unreadable one is never evidence."""
+    nr = cfg.get("netrules", {}) or {}
+    px = set(nr.get("capacitor_prefixes", ["C"]))
+    refs = sorted({k[0] for k in d.nets.get(net, [])}, key=natkey)
+    caps = [r for r in refs if _prefix(r) in px]
+    pc = [r for r in refs if _prefix(r) == "PC" and r not in caps]
+    used = [r for r in pc if nr.get("decouple_pc", True) and parse_cap(d.value(r))[0] is not None]
+    return sorted(caps + used, key=natkey), [r for r in pc if r not in used]
+
+
 def rule_decouple(g: NetGraph) -> list[Finding]:
     """Every supply NET (not node: a bead-isolated AVDD needs its own cap) that feeds a built IC must carry at
-    least one built capacitor. WARN when none; INFO when caps exist but none in the 0.1 uF class
-    (config netrules.decouple_min_f / decouple_max_f). Placement is not in the netlist, so a cap anywhere on
+    least one built capacitor. WARN when none. Caps but none in the 0.1 uF class (config netrules.decouple_min_f /
+    decouple_max_f): WARN, INFO when every IC on the net is a power-section part (P + letters; owner 2026-12-15). Placement is not in the netlist, so a cap anywhere on
     the net counts: this rule catches a forgotten / DNP'd cap, not a far-away one."""
     d, cfg = g.d, g.cfg
     nr = cfg.get("netrules", {}) or {}
     lo, hi = float(nr.get("decouple_min_f", 10e-9)), float(nr.get("decouple_max_f", 1e-6))
-    cap_px = set(nr.get("capacitor_prefixes", ["C"]))
     nc = re.compile(cfg["drc"]["intentional_nc_net_regex"], re.I)
+    power = re.compile((((cfg.get("compare") or {}).get("power_parts") or {}).get("refdes_regex")) or r"^P[A-Z]{1,3}\d")
     out = []
     by_net: dict[str, list] = defaultdict(list)
     for k in _decouple_pins(g):
@@ -714,7 +728,10 @@ def rule_decouple(g: NetGraph) -> list[Finding]:
             by_net[n].append(k)
     for net in sorted(by_net, key=natkey):
         ics = sorted(by_net[net], key=lambda k: (natkey(k[0]), natkey(k[1])))
-        caps = sorted({k[0] for k in d.nets.get(net, []) if _prefix(k[0]) in cap_px}, key=natkey)
+        caps, pc_out = decouple_caps(d, cfg, net)
+        pc_txt = "" if not pc_out else (f"\nPC capacitor(s) on this net, value not readable, not counted: {len(pc_out)}"
+                                        if nr.get("decouple_pc", True) else
+                                        f"\nPC capacitor(s) on this net, not counted by the current setting: {len(pc_out)}")
         built = [c for c in caps if present(d, c, cfg)]
         dnp = [c for c in caps if c not in built]
         ic_txt = ", ".join(g.pin_txt(k) for k in ics)
@@ -724,7 +741,7 @@ def rule_decouple(g: NetGraph) -> list[Finding]:
             out.append(_f(d, rule="DECOUPLE_MISSING", severity="WARN",
                           title=f"supply net {net}: no built capacitor",
                           detail=f"IC supply pins on this net: {ic_txt}." +
-                                 (f"\nDNP capacitor(s): {', '.join(dnp)}" if dnp else "\nNo capacitor symbol at all.") +
+                                 (f"\nDNP capacitor(s): {', '.join(dnp)}" if dnp else "" if pc_out else "\nNo capacitor symbol at all.") + pc_txt +
                                  "\nChecklist #14: every power pin needs a 0.1 uF class decoupling cap.",
                           refdes=refs + dnp, nets=[net], pins=pins, key=f"DECOUPLE_MISSING|{net}"))
             continue
@@ -735,10 +752,10 @@ def rule_decouple(g: NetGraph) -> list[Finding]:
         if not any(f is not None and lo <= f <= hi for _, f in vals):
             if any(f is None for _, f in vals):
                 continue                      # a value we cannot read may be the 0.1 uF ("104"): no verdict (QA #6)
-            out.append(_f(d, rule="DECOUPLE_NO_SMALL", severity="INFO",
+            out.append(_f(d, rule="DECOUPLE_NO_SMALL", severity="INFO" if all(power.match(r) for r in refs) else "WARN",
                           title=f"supply net {net}: caps present but none in {_fmt_f(lo)}..{_fmt_f(hi)}",
                           detail=f"IC supply pins: {ic_txt}.\nbuilt caps: " +
-                                 ", ".join(f"{c} {d.value(c) or '?'}" for c, _ in vals) +
+                                 ", ".join(f"{c} {d.value(c) or '?'}" for c, _ in vals) + pc_txt +
                                  "\nBulk only; add a 0.1 uF class cap next to the pin unless the IC says otherwise.",
                           refdes=refs + built, nets=[net], pins=pins, key=f"DECOUPLE_NO_SMALL|{net}"))
     return out
@@ -800,7 +817,7 @@ def rule_pullup_double(g: NetGraph, domains: dict[str, dict] | None = None) -> l
         pu = [p for p in g.pull_ups(node) if p.ohm is None or p.ohm > smax]
         if len(pu) < 2:
             continue
-        if any(rx.fullmatch(d.pin_name.get(k, "")) for k in node.pins for rx in i2c_rx
+        if any(rx.fullmatch(d.base_pin_name(k)) for k in node.pins for rx in i2c_rx
                if _prefix(k[0]) in g.ic_px):
             continue
         if not g.ic_pins(node) and not g.offboard(node):
@@ -870,7 +887,7 @@ def fet_groups(d: Design, pin_roles: dict, q: str) -> list[dict]:
         return []
     if len(gates) == 1:
         return [{"gate": gates[0], "sources": srcs, "drains": drns}]
-    sfx = lambda k: re.sub(r"\D", "", d.pin_name.get(k, ""))  # noqa: E731
+    sfx = lambda k: re.sub(r"\D", "", d.base_pin_name(k))  # noqa: E731
     if not all(sfx(k) for k in gates):
         return []
     out = []
@@ -932,7 +949,7 @@ def _gate_members(g: NetGraph, node: Node, self_q: str) -> list[str]:
     out = []
     for k in node.pins:
         r = k[0]
-        if r == self_q or not present(d, r, cfg=g.cfg):
+        if r == self_q or not on_board(d, r, cfg=g.cfg):
             continue
         px = _prefix(r)
         rl = g.pin_roles.get(k, ())
@@ -1085,7 +1102,7 @@ def _ctrl_pull(g: NetGraph, prior: list[Finding]):
 
     def built(r: str) -> bool:
         if r not in _built:
-            _built[r] = present(d, r, cfg)
+            _built[r] = on_board(d, r, cfg)
         return _built[r]
 
     def pk(k):

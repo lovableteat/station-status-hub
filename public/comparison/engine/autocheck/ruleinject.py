@@ -21,6 +21,7 @@ import random
 import re
 
 from .checks.drc import _prefix, present
+from .checks.netrules import decouple_caps
 from .checks.netrules import NetGraph, Node, domain_rows, guess_domain, netrules
 from .model import BomItem, Design, Primitive, natkey
 
@@ -68,13 +69,12 @@ def candidates(d: Design, cfg: dict, rail_map: dict | None = None) -> list[dict]
     out = []
     # C1: unstuff every built cap on a supply net that feeds a built IC
     nr = cfg.get("netrules", {}) or {}
-    cap_px = set(nr.get("capacitor_prefixes", ["C"]))
     nc = re.compile(cfg["drc"]["intentional_nc_net_regex"], re.I)
     sup_nets = sorted({d.pin_net[k] for k, rl in g.pin_roles.items()
                        if "supply" in rl and _prefix(k[0]) in g.ic_px and present(d, k[0], cfg)
                        and not g.gnd_re.fullmatch(d.pin_net[k]) and not nc.search(d.pin_net[k])}, key=natkey)
     for n in sup_nets:
-        caps = sorted({k[0] for k in d.nets.get(n, []) if _prefix(k[0]) in cap_px and present(d, k[0], cfg)}, key=natkey)
+        caps = [c for c in decouple_caps(d, cfg, n)[0] if present(d, c, cfg)]
         if caps:
             out.append({"kind": "DECOUPLE", "node": Node(nets=[n]), "parts": caps,
                         "do": lambda d, cs=caps: [_unstuff(d, c) for c in cs]})
@@ -118,7 +118,7 @@ def candidates(d: Design, cfg: dict, rail_map: dict | None = None) -> list[dict]
         smax = float((cfg.get("netrules", {}) or {}).get("series_max_ohm", 100))
         pu_dnp0 = [p for p in g.pull_ups(node, built=False) if p.ohm and p.ohm > smax]
         if (len(pu) == 1 and pu[0].ohm and pu[0].ohm > smax and pu_dnp0 and g.ic_pins(node)
-                and not any(rx.fullmatch(d.pin_name.get(k, "")) for k in node.pins for rx in i2c_rx)):
+                and not any(rx.fullmatch(d.base_pin_name(k)) for k in node.pins for rx in i2c_rx)):
             out.append({"kind": "PULLUP_DOUBLE", "node": node, "parts": [pu_dnp0[0].r],
                         "do": lambda d, r=pu_dnp0[0].r: _stuff(d, r)})
         pu_dnp, pd_dnp = g.pull_ups(node, built=False), g.pull_downs(node, built=False)

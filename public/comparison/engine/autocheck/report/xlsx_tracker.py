@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .. import wording_zh
+from . import xlsx_safe          # also makes every cell write drop the characters Excel refuses (read its docstring)
 from ..rules_zh import DISPOSITIONS, LEVEL_ZH, RULES
 from ..tracking import TrackRow
 
@@ -84,6 +85,11 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     kv(4, "標註 PDF 檔名", pdf_name or "(本次未產生標註 PDF)")
     kv(5, "PDF base URL (可改)", base_url, INPUT_FILL)
     ws.cell(5, 2).comment = Comment("追蹤表 PDF 欄的連結 = 這格 + #nameddest=目的地。搬到網站後只改這格。", "AutoCheck")
+    _dgs = getattr(res, "downgrade", None) or {}
+    if _dgs:                    # owner 2026-12-11: every output file says which TP / Coupon state it was written with
+        from ..downgrade import state_line
+        kv(6, "審核開關", state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True), _dgs.get("run_id", ""),
+                                 res.generated))
     r = 7
     for d in (meta_a, meta_b):
         for s in d.sources:
@@ -121,13 +127,22 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     rowno = {r.key: i for i, r in enumerate(rows, 1)}
     _wz = wording_zh.enabled(res.cfg)
     wt.cell(1, COL["父項"]).comment = Comment("同根因的根源列 #n；空白 = 最上層。子項不在 PDF 上另外框 (嚴重度高於父項者除外)。", "AutoCheck")
-    for i, row in enumerate(rows, 2):
-        n = i - 1
+    # 2026-12-09 rule fix D04 4.4: rows the tool could not judge go to their own sheet (same 項次, same key) and are
+    # left out of this sheet, so every 統計 formula excludes them. No such row = this sheet is unchanged.
+    unknown = [(n, r) for n, r in enumerate(rows, 1) if getattr(r, "verdict", "")]
+    i = 1
+    for n, row in enumerate(rows, 1):
+        if getattr(row, "verdict", ""):
+            continue
+        i += 1
         pn = rowno.get(row.parent) if getattr(row, "parent", "") else None
         # display wording only (owner 2026-12-03): row.title / row.detail stay untouched, see wording_zh.py
         zt, zd = wording_zh.render(row, tag=_wz[1]) if _wz[0] else (row.title, row.detail)
         title = (PARENT_PREFIX.format(n=pn) + zt) if pn else zt
-        vals = [n, row.key, row.gid, row.category, row.rule, row.severity, row.status, f"#{pn}" if pn else "",
+        if getattr(row, "dg_reason", ""):        # owner 2026-12-11 TP / Coupon switch off: 〔TP 開關關閉，原 WARN〕 in front
+            from ..downgrade import prefix as _dg_prefix
+            title = _dg_prefix(row.dg_reason, getattr(row, "tool_severity", "")) + title
+        vals = [n, xlsx_safe.key_text(row.key), row.gid, row.category, row.rule, row.severity, row.status, f"#{pn}" if pn else "",
                 row.page, row.page_title, ", ".join(row.refdes), ", ".join(row.pins), ", ".join(row.nets), title,
                 zd, ", ".join(row.related), None, pdf_pages.get(row.key), "", "", "", "", "", row.dest]
         assert len(vals) == len(HEADERS)
@@ -145,7 +160,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
             pc = wt.cell(i, COL["PDF 頁"])
             pc.fill = PatternFill("solid", fgColor="FFC7CE")
             pc.comment = Comment("框位置自檢未通過：標註 PDF 上的框可能沒落在零件旁，請以頁碼人工找零件。", "AutoCheck")
-    last = len(rows) + 1
+    last = len(rows) - len(unknown) + 1
     dv = DataValidation(type="list", formula1='"' + ",".join(DISPOSITIONS) + '"', allow_blank=True)
     wt.add_data_validation(dv)
     dv.add(f"{get_column_letter(COL['處置'])}2:{get_column_letter(COL['處置'])}{max(last, 2000)}")
@@ -161,13 +176,20 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     wsum.column_dimensions["A"].width = 22
     for col in "BCDEFG":
         wsum.column_dimensions[col].width = 14
-    wsum.cell(1, 1, "發現數 (追蹤表列數，群組已展開)").font = Font(name=FONT, bold=True, size=12)
-    _hdr(wsum, 2, ["類別", "ERROR", "WARN", "INFO", "小計", "NEW (ERROR+WARN)"])
+    _inp = (getattr(res, "coverage", {}) or {}).get("INPUT_NOTES") or {}
+    top = 0
+    if _inp.get("sku_alert"):             # backup QA 2026-12-15: first row, every number below depends on it
+        top = 2
+        c = wsum.cell(1, 1, _inp["sku_alert"]); c.font = Font(name=FONT, bold=True, size=10, color="C00000")
+        c.alignment = Alignment(wrap_text=True, vertical="top"); c.fill = INPUT_FILL
+        wsum.merge_cells(start_row=1, start_column=1, end_row=1, end_column=7); wsum.row_dimensions[1].height = 45
+    wsum.cell(top + 1, 1, "發現數 (追蹤表列數，群組已展開)").font = Font(name=FONT, bold=True, size=12)
+    _hdr(wsum, top + 2, ["類別", "ERROR", "WARN", "INFO", "小計", "NEW (ERROR+WARN)"])
     lo, hi = 2, max(last, 2)
     def rng(h: str) -> str:
         return f"追蹤表!${_letter(h)}${lo}:${_letter(h)}${hi}"
     T, S, ST, P, PA = rng("類別"), rng("嚴重度"), rng("狀態"), rng("處置"), rng("父項")
-    r = 3
+    r = top + 3
     for cat, zh in CAT_ZH.items():
         wsum.cell(r, 1, f"{cat} {zh}")
         for j, sev in enumerate(("ERROR", "WARN", "INFO"), 2):
@@ -180,7 +202,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     wsum.cell(r, 1, "合計").font = Font(name=FONT, bold=True, size=9); wsum.cell(r, 1).border = BORDER
     for j in range(2, 7):
         col = get_column_letter(j)
-        c = wsum.cell(r, j, f"=SUM({col}3:{col}{r - 1})"); c.font = Font(name=FONT, bold=True, size=9); c.border = BORDER
+        c = wsum.cell(r, j, f"=SUM({col}{top + 3}:{col}{r - 1})"); c.font = Font(name=FONT, bold=True, size=9); c.border = BORDER
     r += 2
     wsum.cell(r, 1, "處置進度 (不含子項：父項欄非空白的列，同根因只算根源那一列)").font = Font(name=FONT, bold=True, size=12); r += 1
     _hdr(wsum, r, ["處置", "列數", "其中 ERROR", "其中 WARN"]); r += 1
@@ -196,6 +218,17 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     wsum.cell(r, 1, "總列數").font = BODY; wsum.cell(r, 2, f"=COUNTA(追蹤表!$A${lo}:$A${hi})").font = BODY
     r += 1
     wsum.cell(r, 1, "其中子項列數").font = BODY; wsum.cell(r, 2, f'=COUNTIF({PA},"#*")').font = BODY
+    r = _input_block(wb, wsum, r, res, unknown, replies or {}, _wz)
+    _notes = _inp.get("lines") or []
+    if _notes:                            # v0.5.1 DC07
+        r += 2
+        wsum.cell(r, 1, "輸入辨識摘要 (比對當下)").font = Font(name=FONT, bold=True, size=12); r += 1
+        for _ln in _notes:
+            wsum.cell(r, 1, _ln).font = Font(name=FONT, size=9, bold=True, color="C00000") if _ln in (_inp.get("alerts") or []) else BODY
+            wsum.cell(r, 1).alignment = Alignment(wrap_text=True, vertical="top")
+            wsum.merge_cells(start_row=r, start_column=1, end_row=r, end_column=7)
+            wsum.row_dimensions[r].height = 15 * (1 + len(_ln) // 45)
+            r += 1
     cov = (getattr(res, "coverage", {}) or {}).get("DECOUPLE")
     if cov:   # C1 coverage (QA 2026-10-20): what the rule looked at, so 0 finding is not mistaken for 100 % checked
         r += 2
@@ -418,9 +451,71 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
             wq.cell(i, 4).fill = INPUT_FILL
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(out)
+    xlsx_safe.save(wb, out)
     return out
 
+
+def _input_block(wb, wsum, r: int, res, unknown: list, replies: dict, wz) -> int:
+    """統計: input quality + "cannot judge" counts; sheet 無法判定 with one line per row (rule fix D04 4.4).
+    Writes nothing when both sides are clean and there is no such row."""
+    from ..checks.coverage import REASON_ZH, STATE_ZH
+    inp = (getattr(res, "coverage", None) or {}).get("INPUT") or {}
+    bad = [s for s in "AB" if (inp.get(s) or {}).get("state") in ("MISSING", "SOURCE_MISMATCH", "DSN_ERROR")]
+    if not bad and not unknown:
+        return r
+    r += 2
+    wsum.cell(r, 1, "輸入品質 (零件以「顆」計，結果以「筆」計，兩者不相加)").font = Font(name=FONT, bold=True, size=12); r += 1
+    _hdr(wsum, r, ["版本", "狀態", "DSN 零件 (顆)", "netlist 零件 (顆)", "不在 netlist (顆)", "不在 DSN (顆)"]); r += 1
+    for s in "AB":
+        c = inp.get(s) or {}
+        for j, v in enumerate([c.get("label", s), STATE_ZH.get(c.get("state"), c.get("state", "")), c.get("n_dsn"),
+                               c.get("n_netlist"), len(c.get("missing") or []), len(c.get("extra") or [])], 1):
+            wsum.cell(r, j, v).font = BODY; wsum.cell(r, j).border = BORDER
+        r += 1
+    for s in bad:
+        lst = (inp[s].get("missing") or []) + (inp[s].get("extra") or [])
+        wsum.cell(r, 1, f"{inp[s].get('label')} 缺少 / 多出的零件").font = BODY
+        for k in range(0, len(lst), 20):
+            wsum.cell(r, 2, ", ".join(lst[k:k + 20])).font = BODY
+            wsum.merge_cells(start_row=r, start_column=2, end_row=r, end_column=7)
+            r += 1
+    if not unknown:
+        tot = (inp.get("unknown") or {}).get("total")
+        if tot:
+            wsum.cell(r, 1, "受影響的結果 (筆，分組前)").font = BODY; wsum.cell(r, 2, tot).font = BODY
+            wsum.cell(r, 3, "這一版尚未分開列出，仍在追蹤表內").font = BODY
+            r += 1
+        return r
+    r += 1
+    wsum.cell(r, 1, "無法判定 (列數，不計入上方各表)").font = Font(name=FONT, bold=True, size=12); r += 1
+    wsum.cell(r, 1, "總列數").font = BODY; wsum.cell(r, 2, len(unknown)).font = BODY; r += 1
+    _hdr(wsum, r, ["原因", "列數", "說明"]); r += 1
+    cnt: dict[str, int] = {}
+    for _, row in unknown:
+        for code in {w.get("code") for w in row.verdict_reasons}:
+            cnt[code] = cnt.get(code, 0) + 1
+    for code, k in sorted(cnt.items()):
+        wsum.cell(r, 1, REASON_ZH.get(code, code)).font = BODY; wsum.cell(r, 2, k).font = BODY
+        wsum.cell(r, 3, "一列可有多個原因，小計不可相加").font = BODY
+        r += 1
+    wu = wb.create_sheet("無法判定")
+    _hdr(wu, 1, ["項次", "追蹤 Key", "規則", "原嚴重度", "狀態", "頁", "RefDes", "Pin", "Net", "說明", "細節", "原因", "側別",
+                 "舊回覆：處置", "舊回覆：備註"], [6, 40, 22, 9, 9, 5, 18, 18, 24, 60, 70, 34, 8, 14, 30])
+    wu.cell(1, 14).comment = Comment("判定改變之前寫的回覆，只供參考，不計入已處理。", "AutoCheck")
+    for i, (n, row) in enumerate(unknown, 2):
+        zt, zd = wording_zh.render(row, tag=wz[1]) if wz[0] else (row.title, row.detail)
+        why = "；".join(dict.fromkeys(REASON_ZH.get(w.get("code"), w.get("code")) + (f"：{w['note']}" if w.get("note") else "")
+                                     for w in row.verdict_reasons))
+        old = replies.get(row.key) or {}
+        vals = [n, xlsx_safe.key_text(row.key), row.rule, row.severity, row.status, row.page, ", ".join(row.refdes), ", ".join(row.pins),
+                ", ".join(row.nets), zt, zd, why, " / ".join(sorted({str(w.get("side")) for w in row.verdict_reasons})),
+                old.get("處置", ""), old.get("備註", "")]
+        for j, v in enumerate(vals, 1):
+            c = wu.cell(i, j, v); c.font = BODY; c.border = BORDER
+            c.alignment = Alignment(wrap_text=j in (10, 11, 12), vertical="top")
+    wu.freeze_panes = "C2"
+    wu.auto_filter.ref = f"A1:O{max(len(unknown) + 1, 2)}"
+    return r
 
 def _g0_line(st: dict | None, has_bom: bool) -> str:
     """One 版本資訊 line of G0 statistics ("" when the side has no BOM)."""
@@ -547,7 +642,8 @@ def ctrl_pull_sheet(wb, label: str, rows: list[dict], st: dict, cfg: dict | None
         data = [x for x in data if x.get("grade") in grades]
     for x in data:
         for j, (k, _, _) in enumerate(CTRL_COLS, 1):
-            c = ws.cell(r, j, x.get(k)); c.font = BODY; c.border = BORDER
+            v = x.get(k)
+            c = ws.cell(r, j, xlsx_safe.key_text(v) if k == "finding" and v else v); c.font = BODY; c.border = BORDER
             c.alignment = Alignment(vertical="top", wrap_text=k in CTRL_WRAP)
         if x.get("severity") in SEV_FILL:
             ws.cell(r, 3).fill = SEV_FILL[x["severity"]]
@@ -576,5 +672,5 @@ def write_ctrl_pull(rows: list[dict], st: dict, label: str, out: Path, cfg: dict
     ws.cell(4, 1, f"{ws.cell(4, 1).value}　(單板模式，產生 {generated}，AutoCheck {tool_version})")
     ctrl_pull_sheet(wb, label, rows, st, cfg, title=f"WARN 清單 ({label})", grades=("N1",))
     out.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(out)
+    xlsx_safe.save(wb, out)
     return out

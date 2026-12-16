@@ -1,12 +1,12 @@
 """Parser for an Agile PLM BOM export (.xls BIFF8, also .xlsx with the same layout).
 
-Observed format (OTA01 DC-SCM, agile_20260408_071631666.xls, 2026-10):
+Observed format (sample DC-SCM, agile_20260408_071631666.xls, 2026-10):
   * One sheet. Header blocks first ("Title Block", "Page Two", "Page Three"), then a "BOM" block whose
     header row holds: Level | ... | Find Num | Main / Sub | Item Number | Item Description | Item Rev |
     Qty | Ref Des | ... | Mfr. Name | Mfr. Part Number | ...
   * Item rows carry a numeric Level. Main / Sub = M is the item, S is an approved substitute of the M row
     with the same Find Num (S rows have no Ref Des).
-    S may also come BEFORE its M row (OTA01 row 394/395, the PCB): substitutes are attached after the scan.
+    S may also come BEFORE its M row (sample row 394/395, the PCB): substitutes are attached after the scan.
   * The first manufacturer sits on the item row itself (Mfr. Name / Mfr. Part Number columns); further
     manufacturers follow on rows with an empty Level that fill only those two columns.
   * Ref Des is comma separated. A socketed programmed part is written "FOR J2" (the flash that sits in
@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 
 from ..model import BomItem
+from . import bom_raw, bom_skips
 
 HEAD = {
     "level": ["Level"],
@@ -89,6 +90,7 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
     if hit is None:
         raise ValueError("Agile BOM header (Level / Find Num / Item Number / Ref Des) not found")
     h, c = hit
+    bom_raw.table(rows[h], lambda no: rows[no - 1], c)
 
     def cell(row, key):
         j = c.get(key)
@@ -101,11 +103,13 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
     last_main: BomItem | None = None          # last M item (owner of following S rows)
     subs: list[dict] = []                     # S rows, attached to their M item after the scan
     target = None                              # where the next manufacturer row goes: BomItem or S-row dict
-    def add_mfr(row, tgt):
+    def add_mfr(row, tgt, no=0):               # no = row number when this is a manufacturer row of its own
         mfr, mpn = cell(row, "mfr"), cell(row, "mpn")
         if not (mfr or mpn) or tgt is None:
             return
         tag = f"{mfr}: {mpn}" if mfr and mpn else (mpn or mfr)
+        if no:
+            (tgt.src if isinstance(tgt, BomItem) else tgt["src"]).append((no, bom_raw.MAKER))
         if isinstance(tgt, BomItem):
             tgt.spec = f"{tgt.spec}; {tag}" if tgt.spec else tag
         else:
@@ -115,25 +119,40 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
         row = rows[i]
         lvl_s = cell(row, "level")
         if not lvl_s:
-            add_mfr(row, target)
+            # Codex round 7: a manufacturer row is never read as a part, so a RefDes on it that its item did not list is lost
+            # (one the item row already lists is only repeated there: not a skip)
+            have = set(target.refdes) if isinstance(target, BomItem) else set(
+                getattr((target or {}).get("owner"), "refdes", None) or ())
+            if [r for r in split_refdes(cell(row, "ref"))[0] if r not in have]:
+                bom_skips.note("a", f"row {i + 1}: {cell(row, 'ref')} (Level blank)")
+            add_mfr(row, target, i + 1)
             continue
         if not re.fullmatch(r"\d+", lvl_s):
+            for j in range(i, len(rows)):           # Coupon switch v2 (kind c): a RefDes on the stop row itself (Codex round 7 P2-d)
+                if split_refdes(cell(rows[j], "ref"))[0]:
+                    bom_skips.note("c", f"row {j + 1}: {cell(rows[j], 'ref')}")
             break                                   # next block of the export
         lvl = int(lvl_s)
         pn, desc = cell(row, "pn"), cell(row, "desc")
         if not pn:
+            if cell(row, "ref"):
+                bom_skips.note("a", f"row {i + 1}: {cell(row, 'ref')}")
             continue
         ms = cell(row, "ms").upper()
         find = cell(row, "find")
         if ms == "S":
             owner = last_main if last_main is not None and find_of[id(last_main)] == (lvl, find) else None
-            target = {"pn": pn, "desc": desc, "spec": "", "level": lvl, "find": find, "row": i + 1, "owner": owner}
+            target = {"pn": pn, "desc": desc, "spec": "", "level": lvl, "find": find, "row": i + 1, "owner": owner,
+                      "src": [(i + 1, bom_raw.ALT)]}
             subs.append(target)
             add_mfr(row, target)
             continue
         refs, raw = split_refdes(cell(row, "ref"))
+        for t in raw:
+            if not bom_skips.SOCKET_RX.match(t):
+                bom_skips.note("b", f"row {i + 1}: {t}")
         it = BomItem(pn=pn, desc=desc, spec="", qty=_qty(cell(row, "qty")), refdes=refs, row=i + 1,
-                     ref_tokens=raw)
+                     ref_tokens=raw, src=[(i + 1, bom_raw.MAIN)])
         parent = stack.get(lvl - 1)
         if parent is not None and not parent.refdes and not parent.ref_tokens:
             it.parent_pn = parent.pn
@@ -156,6 +175,7 @@ def parse_rows(rows: list[list[str]]) -> tuple[list[BomItem], list[tuple[str, st
                              f"substitute {sb['pn']} (Find Num {sb['find']}) matches no single main item (row {sb['row']})"))
             continue
         owner.alternates.append((sb["pn"], sb["desc"], sb["spec"]))
+        owner.src += sb["src"]
     # integrity (same rules as the ERP parser; a raw token such as "FOR J2" counts as one placement)
     seen: dict[str, BomItem] = {}
     for it in items:

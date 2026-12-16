@@ -1,3 +1,58 @@
+import type { PowerParts, ReviewSwitches, RuleProfile, RunOptions } from "./rulePool.ts";
+import type { BomLookup } from "./bomLookup.ts";
+
+export interface ProgressDetail {
+  step: 1 | 2 | 3 | 4 | 5;
+  percent: number;
+  sides: { label: string; page: number; pages: number; phase: "read" | "check" }[];
+  message: string;
+}
+export interface InputEntry { name: string; size: number; sha256: string }
+export type InputManifest = Record<"a" | "b", { files: Record<string, InputEntry> }>;
+export interface DowngradeSnapshot {
+  downgrade_version?: number;
+  switches?: ReviewSwitches;
+  tp?: { schema: number; regex: string; refdes: string[] };
+  coupon?: { schema: number; excludable: string[]; a: string[]; b: string[]; [field: string]: unknown };
+}
+export interface RulePoolSummary {
+  profile: { id: string; name: string; revision: number; sha256: string };
+  total: number; enabled: number; hidden: number; yaml_off: number; catalog_version: string;
+  gaps: { id: string; scope: string; gap: string; rules: string[]; hash: string }[];
+  hidden_rules: { rule: string; name: string; findings: number }[];
+  yaml_off_rules: { rule: string; name: string; by: string }[];
+  force_on?: {
+    effective: { switch: string; rules: string[]; produced: number; reviewed: number; hidden_rules: string[] }[];
+    not_effective: { switch: string; why: string; value: unknown }[];
+    effective_config_sha: string;
+  };
+  findings_before?: number; findings_hidden?: number;
+}
+export interface Engine051 {
+  /** Desktop run id, shared with the viewer and the BOM snapshot. */
+  runId: string;
+  /** Selected inputs by side and role. No temporary directories. */
+  manifest: InputManifest;
+  /** Entire design populations, including components without findings. */
+  refdes: Record<"a" | "b", string[]>;
+  inputNotes: { lines: string[]; alerts: string[]; skuAlert: string };
+  downgradeSnapshot: DowngradeSnapshot;
+  gpSuffix: Record<string, unknown> | null;
+  rulePool: RulePoolSummary;
+  /** null represents the built-in comparison without a personal profile. */
+  settings: RuleProfile | null;
+  powerParts: PowerParts;
+}
+export interface BomExportRequest extends RunOptions {
+  bomLookup: BomLookup;
+  /** Visible rows followed by heldRows, in original order. */
+  rows: TrackRow[];
+  engine051?: Engine051;
+  name?: string;
+}
+export interface TrackerOptions { switches?: ReviewSwitches; engine051?: Engine051; generated?: string }
+/** At the root of run/single requests. Existing string-only callbacks still receive the message. */
+export interface RunProgressOptions { structuredProgress?: boolean }
 export type InputRole = "pstxnet" | "pstxprt" | "pstchip" | "bom" | "dsn" | "pdf" | "i2c_declared";
 
 export interface InputFile { path: string; bytes: ArrayBuffer }
@@ -14,6 +69,15 @@ export interface RevisionInventory {
 }
 
 export interface TrackRow {
+  /** Severity before the TP or Coupon switch, and the reason for any change. */
+  toolSeverity?: string;
+  dgReason?: "" | "TP" | "Coupon";
+  /** Complete component list for rules with truncated display evidence. */
+  refdesAll?: string[];
+  /** review_store.fingerprint of the original engineering statement. */
+  fingerprint?: string;
+  verdict?: string;
+  verdict_reasons?: Record<string, unknown>[];
   key: string;
   gid: string;
   category: string;
@@ -75,6 +139,12 @@ export interface MissingAddressPart {
 }
 
 export interface ComparisonResult {
+  /** Run-specific inputs, settings and summaries introduced by 0.5.1. */
+  engine051?: Engine051;
+  /** Rows hidden at compare time, available to the live Rule pool filter. */
+  heldRows?: TrackRow[];
+  /** Path-free lookup.build snapshot for both BOM pages, absent on old results. */
+  bomLookup?: BomLookup;
   /** Display text in desktop order. Raw findings and tracking keys stay authoritative. */
   findingWording?: FindingWording[];
   wordingMode?: "zh" | "raw";
@@ -98,6 +168,7 @@ export interface ComparisonResult {
   bomCheck?: Record<string, unknown>;
   meta: {
     tool_version: string;
+    input_gate?: { apply_verdict: boolean };
     rules_version?: string;
     config_hash?: string;
     generated: string;

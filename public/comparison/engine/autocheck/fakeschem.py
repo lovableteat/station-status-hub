@@ -22,7 +22,7 @@ def make_fake_schematic(out: Path, pages: dict[int, str], parts_by_page: dict[in
     """pages: page number -> title. parts_by_page: page number -> [(refdes, value)].
     page_order: PDF order of page numbers (default ascending). Returns truth: refdes -> (pdf_index, x, y, w, h)
     with (x, y) the text baseline origin in PDF user space.
-    Real OrCAD print quirks (seen on CATANIA DVT, Microsoft Print to PDF):
+    Real OrCAD print quirks (seen on reference DVT, Microsoft Print to PDF):
       bold_title  title drawn 3x with a sub-point offset (OrCAD bold) -> 'TTTiiitttllleee' in the text layer
       glue_pins   pin number printed right after the RefDes: alternately 0.18 x size gap on the same
                   baseline, and touching but 0.4 pt lower (both glued into one pdfplumber word)

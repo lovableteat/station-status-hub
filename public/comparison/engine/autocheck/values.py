@@ -16,10 +16,65 @@ def parse_cap(text: str) -> tuple[float | None, float | None]:
     if m:
         return float(m.group(1)) * _MULT[m.group(2).upper()], float(m.group(3))
     c = _CAP.search(t)
-    v = _VOLT.search(t)
     farad = float(c.group(1)) * _MULT[c.group(2).upper()] if c else None
-    volt = float(v.group(1)) if v else None
-    return farad, volt
+    return farad, rated_volt(t)
+
+
+# 2026-12-09 (rule fix spec D05 5.1): a voltage in a text is a RATING only in a confirmed form. A usage remark
+# ('For operating volt under 2V application', sample C3702) is not one; two voltages whose meaning cannot be told
+# apart give None (never the first, never the largest).
+_USE_BEFORE = re.compile(r"\b(?:for|under|below|up\s+to|operating|operation|application|supply|input|output|bias)\b[^,;|/]{0,24}$", re.I)
+_USE_AFTER = re.compile(r"^\s*(?:rail|application|operating|operation|supply|input|output|bias|domain)\b", re.I)
+_RATED_NEAR = re.compile(r"\b(?:rated|rating)\b", re.I)
+
+
+def rated_volt(text: str, pat=None) -> float | None:
+    """Rated voltage of a part description, or None. '0.1UF/16V' and '100nF 16V X7R' -> 16; '100nF for 2V application'
+    -> None; '100nF 2V rail 16V rated' -> 16; '100nF 2V 16V' -> None."""
+    t = text or ""
+    m = _CAPV.search(t)
+    if m:
+        return float(m.group(3))
+    plain, rated = set(), set()
+    for v in (pat or _VOLT).finditer(t):
+        val = float(v.group(1))
+        before, after = t[max(0, v.start() - 40):v.start()], t[v.end():v.end() + 24]
+        if _RATED_NEAR.search(t[max(0, v.start() - 12):v.start()]) or _RATED_NEAR.search(after[:12]):
+            rated.add(val)
+        elif _USE_BEFORE.search(before) or _USE_AFTER.search(after):
+            continue
+        else:
+            plain.add(val)
+    if len(rated) == 1:
+        return next(iter(rated))
+    if not rated and len(plain) == 1:
+        return next(iter(plain))
+    return None
+
+
+# v0.5.1 DC01 / DC08: rated voltage in a DSN property. A field that is only a voltage (Voltage = '25V', '6V3', '2KV'), or a
+# voltage right next to the capacitance ('22uF/25V', '0.1uF 50V', '22U 6.3V', company three-digit code '226P/25V'). Nothing
+# else in the text counts, and a text with a usage word is not read at all. A part number is never decoded.
+_V_TXT = r"(?P<v>\d+(?:\.\d+)?)\s*(?P<k>K?)V(?:DC)?(?![\dA-Z])|(?P<a>\d+)V(?P<b>\d)(?![\dA-Z])"
+_V_ONLY = re.compile(_V_TXT, re.I)
+_CAP_V = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+)?\s*[PNUµ]F?|\d{3}[PJKMZ]?)\s*[/ ]\s*(?:" + _V_TXT + ")", re.I)
+_V_USAGE = re.compile(r"以下|工作|\bT?max\b|\brated\s+for\b|\b(?:under|below|up\s+to|operating|application)\b", re.I)
+
+
+def _v_of(m) -> float:
+    return float(f"{m['a']}.{m['b']}") if m["a"] else float(m["v"]) * (1000.0 if m["k"] else 1.0)
+
+
+def dsn_rated_volt(text: str) -> float | None:
+    """Rated voltage of one DSN property text, or None (not readable, a usage remark, or two different voltages)."""
+    t = (text or "").strip()
+    m = _V_ONLY.fullmatch(t)
+    if m:
+        return _v_of(m)
+    if _V_USAGE.search(t):
+        return None
+    found = {_v_of(x) for x in _CAP_V.finditer(t)}
+    return found.pop() if len(found) == 1 else None
 
 
 _RES = re.compile(r"([\d.]+)\s*(m|K|M|G)?\s*(?:ohm|Ω|R\b)", re.I)
