@@ -5,10 +5,17 @@ import { createRequire, stripTypeScriptTypes } from "node:module";
 import { readFileSync } from "node:fs";
 import { reviewSession, shortKey, longKey } from "./fixtures/controlReview.mjs";
 
+// The release gate sets AUDIT_QA_DIR without installing a browser there. reviewBoard.test.mjs covers the version check itself.
+function browserTools() {
+  try { return process.env.AUDIT_QA_DIR ? createRequire(path.resolve(process.env.AUDIT_QA_DIR, "package.json"))("playwright") : null; }
+  catch (error) { if (error.code === "MODULE_NOT_FOUND") return null; throw error; }
+}
+const tools = browserTools();
+
 test("two Chrome tabs use one atomic version check for single and checked writes, including continuation decisions", {
-  skip: !process.env.AUDIT_QA_DIR, timeout: 90000,
+  skip: !tools && "Set AUDIT_QA_DIR to a folder with playwright", timeout: 90000,
 }, async () => {
-  const { chromium } = createRequire(path.resolve(process.env.AUDIT_QA_DIR, "package.json"))("playwright");
+  const { chromium } = tools;
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const context = await browser.newContext();
