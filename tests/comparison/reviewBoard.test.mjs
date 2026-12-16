@@ -64,7 +64,13 @@ test("identical inputs carry only matching fingerprints, archive changed stateme
   const legacy = old();
   const pending = prepareReview(next, legacy);
   assert.ok(pending.reviewState.pending);
-  assert.equal(resolveReview(pending, pending, legacy, legacy).replies[shortKey], undefined);
+  // This old result has no fingerprints, so its own text decides: the same statement keeps its reply, another one does not.
+  assert.equal(resolveReview(pending, pending, legacy, legacy).replies[shortKey].note, "舊回覆");
+  const other = structuredClone(legacy);
+  other.result.rows.find(row => row.key === shortKey).title += " (old text)";
+  const resolved = resolveReview(pending, pending, other, other);
+  assert.equal(resolved.replies[shortKey], undefined);
+  assert.equal(resolved.reviewState.changed[shortKey].note, "舊回覆");
 });
 
 test("two tabs changing one key conflict, an explicit retry is versioned, unrelated keys merge and a stale batch writes nothing", () => {
@@ -122,4 +128,34 @@ test("viewer links only unique drawing numbers and never guesses a pin from a ca
     assert.equal(spots[0].rows.length, 2);
     assert.equal(spots[0].page, st === "pin" ? 2 : 1);
   }
+});
+
+test("a result from before 0.5.1 continues by its recorded files and keeps every reply whose statement is unchanged", () => {
+  const hash = c => c.repeat(64);
+  const legacy = old();
+  for (const side of ["a", "b"]) legacy.result.meta[side].sources = [{ role: "dsn", path: "X:/old/same.dsn", sha256: hash("a") }];
+  assert.equal(legacy.result.engine051, undefined);
+  assert.ok(legacy.result.rows.every(r => !r.fingerprint));
+
+  const same = prepareReview(run("after", "a"), legacy);
+  assert.equal(same.reviewState.pending, false, "the same design files continue without a question");
+  assert.deepEqual(same.replies, legacy.replies);
+  assert.deepEqual(same.history, legacy.history);
+
+  // One statement says something else now: that reply is kept to read, and the item waits for a new one.
+  const reworded = run("after", "a");
+  reworded.result.rows.find(r => r.key === shortKey).detail += " changed";
+  const partly = prepareReview(reworded, legacy);
+  assert.equal(partly.replies[shortKey], undefined);
+  assert.deepEqual(partly.reviewState.changed[shortKey], legacy.replies[shortKey]);
+  assert.deepEqual(partly.replies[longKey], legacy.replies[longKey]);
+
+  // Another file, or a file the old run did not have, is a decision for the user.
+  assert.equal(prepareReview(run("after", "b"), legacy).reviewState.pending, true);
+  const extra = run("after", "a");
+  extra.result.engine051.manifest.b = { files: { ...extra.result.engine051.manifest.b.files, bom: { name: "bom.csv", size: 1, sha256: hash("c") } } };
+  assert.equal(prepareReview(extra, legacy).reviewState.pending, true);
+  const unknown = structuredClone(legacy);
+  unknown.result.meta.a.sources = [];
+  assert.equal(prepareReview(run("after", "a"), unknown).reviewState.pending, true, "no recorded file is never the same input");
 });

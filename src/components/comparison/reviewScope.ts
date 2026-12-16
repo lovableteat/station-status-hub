@@ -28,13 +28,39 @@ export function classifyReplies(replies: Identity[], current: Identity[]) {
   return { carry: carry.length, changed: changed.length, gone: gone.length,
     carry_keys: carry.sort(), changed_keys: [...new Set(changed)].sort(), gone_keys: [...new Set(gone)].sort() };
 }
+
+// Results from before 0.5.1 carry neither a fingerprint nor an input manifest. They do keep the tool's own text of every row
+// and the SHA-256 of the design files, so the same two questions can be answered from what they recorded.
+const groupTitles: Record<string, RegExp> = {
+  STUFF_CHANGED: /^p\S* [^]*: \d+ (?=part\(s\) )/, PART_SYMBOL_CHANGED: /^p\S* [^]*: \d+ (?=symbol\/value )/,
+  MLCC_DERATING: /^\d+ x (?=[\d.]+ V MLCC )/, NON_MLCC_RATIO: /^\d+ x (?=non-MLCC )/,
+};
+/** The fields of review_store.fingerprint, compared one by one. */
+function sameStatement(a: TrackRow, b: TrackRow) {
+  const fields = (r: TrackRow) => [r.rule, r.key, r.dgReason && r.toolSeverity ? r.toolSeverity : r.severity, r.status,
+    r.refdes.join(", "), r.pins.join(", "), r.nets.join(", "), groupTitles[r.rule] ? r.title.replace(groupTitles[r.rule], "") : r.title, r.detail];
+  return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
+}
+const recordedRoles = ["pstxnet", "pstxprt", "pstchip", "bom", "dsn"];
+function sameRecordedSources(old: ComparisonResult, manifest?: InputManifest) {
+  return !!manifest && (["a", "b"] as const).every(side => {
+    const before = new Map(old.meta[side].sources.map(f => [String(f.role), f.sha256]));
+    const now = manifest[side].files;
+    return recordedRoles.some(role => before.has(role))
+      && recordedRoles.every(role => before.has(role) ? !!before.get(role) && before.get(role) === now[role]?.sha256 : !now[role]);
+  });
+}
 export function reviewScope(previous: ComparisonSession, next: ComparisonResult) {
   const old = previous.result, a = old.engine051, b = next.engine051;
   const sameName = old.meta.a.label === next.meta.a.label && old.meta.b.label === next.meta.b.label;
-  const by = new Map(allRows(old).map(row => [row.key, row.fingerprint]));
+  const incoming = new Map(allRows(next).map(row => [row.key, row]));
+  const by = new Map(allRows(old).map(row => {
+    const same = !row.fingerprint && incoming.get(row.key);
+    return [row.key, same && sameStatement(row, same) ? same.fingerprint : row.fingerprint];
+  }));
   const replies = Object.entries(previous.replies).filter(([, r]) => r.disp || r.owner || r.target_rev || r.note)
     .map(([key]) => ({ key, fingerprint: by.get(key) }));
-  return { sameName, sameInput: sameName && sameInput(a?.manifest, b?.manifest),
+  return { sameName, sameInput: sameName && (a ? sameInput(a.manifest, b?.manifest) : sameRecordedSources(old, b?.manifest)),
     overlapA: jaccard(a?.refdes.a, b?.refdes.a), overlapB: jaccard(a?.refdes.b, b?.refdes.b),
     ...classifyReplies(replies, allRows(next)) };
 }

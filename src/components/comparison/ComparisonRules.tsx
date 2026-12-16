@@ -84,7 +84,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     <p>{error || failure}</p><div className="ac-row">{retry}{back}
       {state && canEdit && (state.activeId || state.draft) && <Button variant="outline" disabled={working || busy}
         onClick={() => void act(() => commit({ draft: null, activeId: null }))}>放棄草稿並改用內建設定</Button>}</div>{notice}</div>;
-  if (!state || !catalog || !report) return <p role="status">{busy ? "比對完成後即可調整規則。" : "正在讀取規則與設定組…"}</p>;
+  if (!state || !catalog || !report) return <p role="status">{busy ? "比對完成後即可調整規則。" : "正在載入引擎與規則，重新整理後第一次約需 10 到 20 秒…"}</p>;
   const base = state.profiles.find(p => p.profile_id === profile?.profile_id) ?? catalog.builtin;
   const shown = profile ?? catalog.builtin;
   const opts = { ...defaultOptions, ...shown.options };

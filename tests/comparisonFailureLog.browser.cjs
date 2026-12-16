@@ -23,6 +23,10 @@ async function ready(page){await page.waitForSelector('[data-comparison-workspac
 async function fail(page,root,name){
   await page.locator('input[aria-label="選取 A 版資料夾"]').setInputFiles(path.join(root,'A'));
   await page.locator('input[aria-label="選取 B 版資料夾"]').setInputFiles(path.join(root,'B'));
+  // Automatic selection leaves out a BOM it cannot read. The user picks it by hand, and the compare then says why it stops.
+  const bom=page.getByRole('combobox',{name:/^A 版.*BOM.*來源$/});
+  await page.waitForFunction(()=>{const run=document.querySelector('[data-testid="comparison-run"]');return run&&!run.disabled;},null,{timeout:180000});
+  if(!/QA_BOARD/.test(await bom.innerText())){await bom.click();await page.getByRole('option',{name:/QA_BOARD_20261019\.BOM/}).click();}
   await page.fill('#comparison-project',name);
   await page.locator('[data-testid="comparison-run"], .comparison-run-actions > button').first().click({timeout:180000}); // the first file choice waits for the engine download
   await notice(page).waitFor({timeout:600000});

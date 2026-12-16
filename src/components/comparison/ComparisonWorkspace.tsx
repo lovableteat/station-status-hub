@@ -576,7 +576,18 @@ export default function ComparisonWorkspace() {
     checkedReview(current, session!, patches, base ?? reviewVersions(session!, Object.keys(patches))));
   const decideReview = (from?: ComparisonSession) => mutateCurrent((current, source) =>
     resolveReview(current, session!, from, source), from?.id);
-  const rememberReview = async (key: string) => { await mutateCurrent(current => current.lastReviewKey === key || !allRows(current.result).some(row => row.key === key) ? current : { ...current, lastReviewKey: key }); };
+  // Every write stores the whole result again, so the place is written once the user stays on an item.
+  const rememberTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(rememberTimer.current), []);
+  const rememberReview = (key: string) => new Promise<void>((resolve, reject) => {
+    const id = sessionRef.current?.id;
+    clearTimeout(rememberTimer.current);
+    rememberTimer.current = setTimeout(() => {
+      if (sessionRef.current?.id !== id) resolve();
+      else storeReviewPlace(key).then(resolve, reject);
+    }, 600);
+  });
+  const storeReviewPlace = async (key: string) => { await mutateCurrent(current => current.lastReviewKey === key || !allRows(current.result).some(row => row.key === key) ? current : { ...current, lastReviewKey: key }); };
   const snapshotForDownload = async (selected: ComparisonSession) => {
     const generation = epoch.current;
     await mutations.settled();

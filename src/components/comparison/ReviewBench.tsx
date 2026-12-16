@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Save, List, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -14,6 +14,9 @@ import { EMPTY_REPLY, describePdfAnnotation, savedCellsMessage, type PdfLocation
 import { plan, prune, summary, toggleGroup } from "./refdesGroups";
 import { ReviewConflict, reviewVersions, type SaveReview, type ReviewBase } from "./reviewBoard";
 import type { ComparisonSession, TrackRow } from "./types";
+const ReviewOptions = memo(function ReviewOptions({ rows, numbers, names }: { rows: TrackRow[]; numbers: Map<string, number>; names: ComparisonSession["result"]["ruleNames"] }) {
+  return <>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, names)}</option>)}</>;
+});
 export function ReviewBench({ notices, original, session, rows, onReviewKey, resumeKey, selectedKey, onSelect, locationsA, locationsB, urls, canEdit, busy, onSave, onRemember, all, numbers, chips, pick, compact, onBom, controls, overview }: {
   notices: ReactNode; original: ComparisonSession["result"]; all: TrackRow[]; numbers: Map<string, number>; compact: boolean; chips: ReactNode; pick: (key: string) => void; onBom: (ref: string) => void;
   /** Phone only: the filter bar that belongs to the list in the sheet, and one line saying what is filtered. */
@@ -135,7 +138,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
       <div className="comparison-review-stepper">
         <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
         <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
-        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}>{rows.map(item => <option key={item.key} value={item.key}>#{numbers.get(item.key)} · {item.severity} · {item.refdes.join(", ") || "—"} · {ruleName(item.rule, session.result.ruleNames)}</option>)}</select>
+        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}><ReviewOptions rows={rows} numbers={numbers} names={session.result.ruleNames} /></select>
         <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
         <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
       </div>

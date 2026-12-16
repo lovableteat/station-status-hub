@@ -90,6 +90,14 @@ interface ResultsProps {
   previousRun?: boolean;
 }
 
+/** Moving to another item builds the list again, mostly with the same rows. The old array then spares a long list its rendering. */
+function useSameRows(rows: TrackRow[]) {
+  const [kept, setKept] = useState(rows);
+  if (kept === rows || (kept.length === rows.length && kept.every((row, i) => row === rows[i]))) return kept;
+  setKept(rows);
+  return rows;
+}
+
 export function ComparisonResults({ session, liveReview, sessions, onDecide, onRerun, filters, update, clear, onReviewGroup, onReviewKey, canEdit, pdfUrl, pdfUrlA, busy, review = false, reviewMode: controlledMode, changeReviewMode, previousRun, onSaveReplies, onRemember }: ResultsProps) {
   const compact = useIsCompactLayout();
   const { ruleNames, rows: tracking } = session.result;
@@ -125,7 +133,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters, reviewMode) : [], [review, tracking, session.replies, filters, reviewMode]);
   useEffect(() => { if (filters.key) setReviewKey(filters.key); }, [filters.key]);
   const wanted = reviewKey;
-  const rows = useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]);
+  const rows = useSameRows(useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]));
   const matchKeys = useMemo(() => new Set(matches.map(row => row.key)), [matches]);
   const visible = useMemo(() => review ? rows : filterFindings(findings, filters, ruleNames), [review, rows, findings, filters, ruleNames]);
   useEffect(() => { setPage(0); setFindingIndex(undefined); }, [filters, session.result.meta.generated]);

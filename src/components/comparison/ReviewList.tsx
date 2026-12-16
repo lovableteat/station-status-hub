@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
@@ -32,6 +32,33 @@ export function ReviewJump({ all, pick, done }: { all: TrackRow[]; pick: (key: s
   </form>;
 }
 
+const HEAD = 32, OVERSCAN = 12, WINDOW_FROM = 200;
+/** A long list draws only the rows near the visible part. Every row is one line, so one measured height places them all. */
+function useRowWindow(count: number, table: RefObject<HTMLDivElement>) {
+  const [view, setView] = useState({ start: 0, size: 60, height: 35 });
+  const windowed = count > WINDOW_FROM;
+  const measure = useCallback(() => {
+    const box = table.current;
+    if (!box || !windowed) return;
+    const height = box.querySelector<HTMLElement>("tr[data-kind]")?.offsetHeight || 35;
+    const size = Math.ceil(box.clientHeight / height) + 2 * OVERSCAN;
+    // Steps of six rows, so scrolling a little does not render at all.
+    const start = Math.max(0, Math.floor((Math.floor((box.scrollTop - HEAD) / height) - OVERSCAN) / 6) * 6);
+    setView(v => v.start === start && v.size === size && v.height === height ? v : { start, size, height });
+  }, [table, windowed]);
+  useEffect(() => {
+    const box = table.current;
+    if (!box || !windowed) return;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [measure, table, windowed, count]);
+  if (!windowed) return { from: 0, to: count, height: view.height, windowed, measure };
+  const from = Math.min(view.start, Math.max(0, count - view.size));
+  return { from, to: Math.min(count, from + view.size), height: view.height, windowed, measure };
+}
+
 export function ReviewList({ session, rows, numbers, checked, toggle, current, pick, busy }: {
   session: ComparisonSession; rows: TrackRow[]; numbers: Map<string, number>; checked: Set<string>; toggle: (keys: string[]) => void;
   current: string; pick: (key: string) => void; busy: boolean;
@@ -46,16 +73,21 @@ export function ReviewList({ session, rows, numbers, checked, toggle, current, p
   useEffect(() => {
     if (rd) setExpanded(prev => new Set(prev).add(rd));
   }, [rd, current]);
+  const entries = useMemo(() => layout(groupRows, grouped, expanded), [groupRows, grouped, expanded]);
+  const { from, to, height, windowed, measure } = useRowWindow(entries.length, table);
+  const at = useMemo(() => entries.findIndex(([id, kind]) => id === current && kind !== "group"), [entries, current]);
   useEffect(() => {
     const el = selected.current, scroller = table.current;
-    if (!el || !scroller) return;
-    const y = el.offsetTop - scroller.scrollTop;
-    if (y < 36 || y + el.offsetHeight > scroller.clientHeight) scroller.scrollTop = el.offsetTop - scroller.clientHeight / 2;
-  }, [current, expanded, rows]);
-  const entries = layout(groupRows, grouped, expanded);
-  return <div className="rv-table" ref={table}>
-    <table><thead><tr><th><span className="sr-only">勾選</span></th><th>#</th><th>嚴重度</th><th>RefDes</th><th>說明</th><th>處置</th></tr></thead>
-      <tbody>{entries.map(([id, kind]) => {
+    if (!scroller || at < 0) return;
+    const row = windowed ? { top: HEAD + at * height, height } : el && { top: el.offsetTop, height: el.offsetHeight };
+    if (!row) return;
+    const y = row.top - scroller.scrollTop;
+    if (y < 36 || y + row.height > scroller.clientHeight) scroller.scrollTop = row.top - scroller.clientHeight / 2;
+  }, [at, entries, height, windowed]);
+  const gap = (count: number) => windowed && count > 0 && <tr aria-hidden="true"><td colSpan={6} style={{ height: count * height, padding: 0, border: 0 }} /></tr>;
+  return <div className="rv-table" ref={table} onScroll={windowed ? measure : undefined}>
+    <table aria-rowcount={windowed ? entries.length + 1 : undefined}><thead><tr><th><span className="sr-only">勾選</span></th><th>#</th><th>嚴重度</th><th>RefDes</th><th>說明</th><th>處置</th></tr></thead>
+      <tbody>{gap(from)}{entries.slice(from, to).map(([id, kind]) => {
         const group = kind === "group", label = group ? rdOf(id) : "";
         const keys = group ? grouped[label] : [id];
         const kids = keys.map(key => byKey.get(key)!);
@@ -79,7 +111,7 @@ export function ReviewList({ session, rows, numbers, checked, toggle, current, p
           <td title={refs}>{kind === "child" && "└ "}{refs}</td><td title={title}>{title}</td>
           <td>{group ? "" : session.replies[id]?.disp || (session.reviewState?.changed[id] ? "已變更" : "未填")}</td>
         </tr>;
-      })}
+      })}{gap(entries.length - to)}
       {!entries.length && <tr><td colSpan={6}>目前篩選條件沒有符合的比對結果</td></tr>}</tbody>
     </table>
   </div>;
