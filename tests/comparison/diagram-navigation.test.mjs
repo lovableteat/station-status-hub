@@ -75,6 +75,8 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
     "./useRuleProfile": { useComparisonRules: () => ({ name: "全部開啟", switches: { tp_review: true, coupon_review: true }, options: { ruleProfile: null } }) },
     "./useComparisonHistory": { useComparisonHistory: () => ({ async remember() {} }) },
+    "./useLiveReview": { useLiveReview: () => undefined },
+    "./reviewScope": { allRows: result => [...result.rows, ...result.heldRows ?? []] },
     "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, openLibraryImport() { filters.tab = "library"; updates.push(["libraryPanel", "import"]); }, clear() {}, selectRun() {} }) },
     "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
       requests.push({ type, payload });

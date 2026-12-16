@@ -106,7 +106,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   function require(condition: unknown, detail: string): asserts condition {
     if (!condition) throw new Error(`工作階段資料無效：${detail}`);
   }
-  require(record(value) && keys(value, ["version", "projectName", "id", "result", "replies", "history", "savedAt"], ["libraryYaml", "lastReviewKey"]), "缺少欄位或含有未知欄位");
+  require(record(value) && keys(value, ["version", "projectName", "id", "result", "replies", "history", "savedAt"], ["libraryYaml", "lastReviewKey", "reviewState"]), "缺少欄位或含有未知欄位");
   require(value.lastReviewKey === undefined || text(value.lastReviewKey, false, 1024), "上次審查位置");
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
@@ -207,6 +207,17 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key), "回覆 Key");
     require(record(reply) && keys(reply, [...REPLY_FIELDS]) && REPLY_FIELDS.every(field => text(reply[field])), "回覆欄位");
   }
+  if (value.reviewState !== undefined) {
+    const state = value.reviewState;
+    require(record(state) && keys(state, ["baseName", "pending", "changed"]) && text(state.baseName, true, 163)
+      && typeof state.pending === "boolean" && record(state.changed) && Object.keys(state.changed).length <= MAX_ROWS, "審查接續狀態");
+    require(!state.pending || (!Object.keys(value.replies).length && !Object.keys(state.changed).length
+      && Array.isArray(value.history) && !value.history.length), "待確認的審查不能含有回覆");
+    for (const [key, reply] of Object.entries(state.changed)) {
+      require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key)
+        && record(reply) && keys(reply, [...REPLY_FIELDS]) && REPLY_FIELDS.every(field => text(reply[field])), "變更前的回覆");
+    }
+  }
   require(Array.isArray(value.history) && value.history.length <= MAX_ROWS, "修改紀錄清單");
   for (const change of value.history) {
     require(record(change) && keys(change, ["key", "field", "old", "value", "at"]), "修改紀錄結構");
@@ -280,7 +291,7 @@ function storedSession(value: unknown, accountId: string): ComparisonSession {
 }
 
 // The read and patch share one IndexedDB transaction, including when another tab edits the same run.
-export async function saveSession(accountId: string, session: ComparisonSession, edit?: (latest: ComparisonSession) => ComparisonSession): Promise<ComparisonSession> {
+export async function saveSession(accountId: string, session: ComparisonSession, edit?: (latest: ComparisonSession, source?: ComparisonSession) => ComparisonSession, sourceId?: string): Promise<ComparisonSession> {
   account(accountId);
   const validated = parseSessionSnapshot(session);
   const initial = edit ? validated : structuredClone(validated);
@@ -293,11 +304,13 @@ export async function saveSession(accountId: string, session: ComparisonSession,
       transaction.oncomplete = () => resolve(saved);
       transaction.onerror = transaction.onabort = () => reject(new Error(transaction.error?.message || "儲存空間不足或瀏覽器拒絕寫入"));
       if (!edit) { store.put({ accountId, ...initial }); return; }
+      // Read the continuation source and destination in the same write transaction.
+      const source = sourceId ? store.get([accountId, sourceId]) : undefined;
       const read = store.get([accountId, initial.id]);
       read.onsuccess = () => {
         try {
           const latest = read.result ? storedSession(read.result, accountId) : initial;
-          saved = edit(latest);
+          saved = edit(latest, source?.result ? storedSession(source.result, accountId) : undefined);
           if (saved !== latest || !read.result) {
             const value = { accountId, ...parseSessionSnapshot(saved) };
             if (saved.id === initial.id) store.put(value);

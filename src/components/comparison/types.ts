@@ -205,4 +205,5 @@ export interface ComparisonSession {
   savedAt: string;
   libraryYaml?: string;
   lastReviewKey?: string;
+  reviewState?: import("./reviewBoard.ts").ReviewState;
 }
