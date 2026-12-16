@@ -1,6 +1,10 @@
 import type { Confirmations, RuleProfile } from "./rulePool.ts";
 
 export interface ComparisonRecord {
+  projectName?: string;
+  selectedA?: Record<string, string>;
+  selectedB?: Record<string, string>;
+  extraInputs?: boolean;
   id: string;
   aLabel: string;
   bLabel: string;
@@ -84,4 +88,26 @@ export function deleteComparisonRecord(accountId: string, id: string) {
 }
 export function clearComparisonRecords(accountId: string) {
   return transaction(accountId, state => { state.records = []; });
+}
+
+/** Commit an editor action and its active selection together. A stale tab must not replace another draft. */
+export function applyProfileEdit(accountId: string, expected: ProfileState, edit: {
+  draft: RuleProfile | null; activeId: string | null; save?: RuleProfile; confirmations?: Confirmations;
+}) {
+  return transaction(accountId, state => {
+    if (state.activeId !== expected.activeId || JSON.stringify(state.draft) !== JSON.stringify(expected.draft)
+        || JSON.stringify(state.profiles) !== JSON.stringify(expected.profiles))
+      throw new Error("另一個分頁已修改設定組，請重新讀取後再試。");
+    const profile = edit.save;
+    if (profile) {
+      if (state.profiles.some(p => p.name === profile.name && p.profile_id !== profile.profile_id))
+        throw new Error("已有同名設定組，請換一個名稱。");
+      state.profiles = [...state.profiles.filter(p => p.profile_id !== profile.profile_id), profile];
+      Object.assign(state.confirmations, edit.confirmations);
+    }
+    if (edit.activeId !== null && !state.profiles.some(p => p.profile_id === edit.activeId))
+      throw new Error("找不到這個設定組，請重新選擇。");
+    state.activeId = edit.activeId;
+    state.draft = edit.draft;
+  });
 }

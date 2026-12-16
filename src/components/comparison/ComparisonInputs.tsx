@@ -10,7 +10,9 @@ import type { EngineMode } from "./engineSettings";
 import type { InputRole } from "./types";
 import { isFileDrag, readDroppedFiles } from "@/lib/droppedFiles";
 
-export type RevisionInput = RevisionSelection;
+import { directoryFiles, pickDirectory } from "./comparisonFolders";
+
+export type RevisionInput = RevisionSelection & { handle?: FileSystemDirectoryHandle };
 
 export function ComparisonInputs({ side, step, label, onLabel, value, onChange, disabled, runtime, engineMode, canClassify, declaredOverride, single = false }: { side: "A" | "B"; step?: number; label: string; onLabel: (value: string) => void; value: RevisionInput; onChange: Dispatch<SetStateAction<RevisionInput>>; disabled: boolean; runtime: EngineRuntime; engineMode: EngineMode; canClassify: boolean; declaredOverride?: File; single?: boolean }) {
   const folder = useRef<HTMLInputElement>(null);
@@ -73,11 +75,24 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
   const changeFiles = (next: RevisionInput) => onChange(latest => latest.files === sourceFiles
     ? { ...next, classifying: engineMode === "browser" && next.files.length > 0 } : latest);
   // A folder is one whole version, so it replaces what was there. A folder with nothing usable is refused instead of wiping the panel.
-  const loadFolder = (list: File[]) => {
+  const loadFolder = (list: File[], handle?: FileSystemDirectoryHandle) => {
     if (!list.length) return;
     if (inspectRevision(list).ignored === list.length) { setProblem(`這個資料夾的 ${list.length} 份檔案裡沒有可用的工程檔，請確認選的是${board}資料夾。`); return; }
     setProblem("");
-    changeFiles({ files: list, selected: {} });
+    changeFiles({ files: list, selected: {}, handle });
+  };
+  const chooseFolder = async () => {
+    const generation = runtime.generation;
+    try {
+      const picker = pickDirectory();
+      if (!picker) { folder.current?.click(); return; }
+      const handle = await picker;
+      const list = await directoryFiles(handle);
+      if (generation === runtime.generation) loadFolder(list, handle);
+    } catch (e) {
+      if (generation === runtime.generation && (e as Error).name !== "AbortError")
+        setProblem("無法讀取資料夾。請重新選取、拖入資料夾或逐檔加入。");
+    }
   };
   // Loose files are added to the version, so sources kept in different folders can be picked one after another.
   const addFiles = (list: File[]) => {
@@ -127,7 +142,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
       <h2 title={step ? "步驟 " + step : undefined}>{single ? "單板資料" : side === "A" ? "舊版" : "新版"}</h2>
       {!inventory.error && <p className="comparison-required-summary" data-ready={readyCount === required.length} role="status">{readyCount === required.length ? <Check /> : <AlertCircle />}<span>{dsnSide ? "只用 DSN 比" : <>{single || readyCount === required.length ? "必要檔案" : "Netlist"} <strong>{readyCount}／{required.length}</strong></>}</span><span>{dsnSide ? "只比零件與屬性" : readyCount === required.length ? "已選齊" : `還需 ${required.length - readyCount} 份${single ? "" : "，或只放 DSN"}`}</span></p>}
       <div className="comparison-revision-name"><Label htmlFor={labelId}><PenLine />版本名稱（可改）</Label><Input id={labelId} aria-label={single ? "單板版本名稱" : `${side} 版名稱`} title={single ? "版本名稱會寫進報表。留空時使用選入的資料夾名稱，逐檔加入時使用 BOARD。" : "版本名稱會寫進報表檔名與比對紀錄，例如 EVT、DVT。"} value={label} onChange={event => onLabel(event.target.value)} placeholder={single ? singleBoardFolder(value.files) : side} maxLength={80} disabled={disabled} className="comparison-revision-label" /></div>
-      <div className="comparison-file-actions"><Button variant="outline" className="comparison-folder-action" disabled={disabled} onClick={() => folder.current?.click()}><FolderOpen />選擇資料夾</Button><Button variant="ghost" disabled={disabled} title="一次加入一份或多份檔案，原本選好的會保留" onClick={() => files.current?.click()}><FilePlus2 />加入檔案</Button>{value.files.length > 0 && <Button variant="ghost" disabled={disabled} aria-label={`清除 ${side} 版已選的檔案`} onClick={() => { setProblem(""); onChange({ files: [], selected: {} }); }}><X />清除</Button>}</div>
+      <div className="comparison-file-actions"><Button variant="outline" className="comparison-folder-action" disabled={disabled} onClick={() => void chooseFolder()}><FolderOpen />選擇資料夾</Button><Button variant="ghost" disabled={disabled} title="一次加入一份或多份檔案，原本選好的會保留" onClick={() => files.current?.click()}><FilePlus2 />加入檔案</Button>{value.files.length > 0 && <Button variant="ghost" disabled={disabled} aria-label={`清除 ${side} 版已選的檔案`} onClick={() => { setProblem(""); onChange({ files: [], selected: {} }); }}><X />清除</Button>}</div>
     </div>
     {(engineMode === "server" || value.classificationError) && value.files.length > 0 && <Button type="button" variant="outline" size="sm" className="min-h-11" disabled={disabled || value.classifying} title={engineMode === "server" ? "把這一邊的候選檔送到設定的伺服器選檔。開始檢查也會自動選檔，保留手動指定的來源。" : "重新依桌面版規則選出每個角色的來源。"} onClick={() => void classify()}>依桌面版規則自動選檔</Button>}
     {classStatus && <p className="comparison-input-footnote" role="status" title={classStatus}>{classStatus}</p>}

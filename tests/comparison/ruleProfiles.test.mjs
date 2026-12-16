@@ -1,0 +1,133 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import harness from "../support/renderHarness.cjs";
+import { changeCount, currentRules, newConfirmations, ruleImpact, switchesChanged } from "../../src/components/comparison/ruleProfileModel.ts";
+
+const { React, create, act, loader, browser } = harness;
+const profile = { profile_id: "a", revision: 1, name: "主板", type: "personal", disabled_rule_ids: [] };
+const state = { profiles: [profile], activeId: "a", confirmations: {}, draft: null, records: [] };
+const draft = { ...profile, options: { tp_review: false }, disabled_rule_ids: ["PART_ADDED"] };
+const text = node => typeof node === "string" ? node : node.children.map(text).join("");
+
+test("the current account sees its matching draft, with stale and privileged profiles blocked", () => {
+  assert.equal(currentRules({ ...state, activeId: null }, false).profile, null);
+  assert.equal(currentRules({ ...state, draft }, false).profile, draft);
+  assert.throws(() => currentRules({ ...state, draft: { ...draft, revision: 2 } }, false), /草稿/);
+  assert.throws(() => currentRules({ ...state, activeId: "missing" }, true), /找不到/);
+  const admin = { ...draft, options: { dev_unlock: true }, force_on: ["bomchk.findings"] };
+  assert.throws(() => currentRules({ ...state, draft: admin }, false), /管理員/);
+  assert.equal(currentRules({ ...state, draft: admin }, true).profile, admin);
+  assert.equal(changeCount(profile, admin), 2);
+  assert.equal(changeCount(profile, draft), 2);
+  assert.equal(switchesChanged(profile, draft), true);
+  assert.equal(switchesChanged(profile, admin), false);
+  assert.equal(switchesChanged(null, { ...profile, options: { coupon_review: false } }), true);
+});
+
+test("a newly hidden rule requiring confirmation outside coverage is listed separately", () => {
+  const evaluation = { needs_confirm: { A: ["可能出錯"], B: ["缺口"], C: ["已關閉"] }, gaps: [{ rules: ["B"] }] };
+  assert.deepEqual(newConfirmations({ disabled_rule_ids: ["C"] }, { disabled_rule_ids: ["A", "B", "C", "D"] }, evaluation), ["A"]);
+});
+
+test("live preview counts findings separately from visible, held and downgraded tracking rows", () => {
+  const row = (rule, ref) => ({ rule, refdes: [ref], severity: "WARN" });
+  const result = { findings: [{ rule: "PART_ADDED" }], rows: [row("PART_ADDED", "R1"), row("PART_ADDED", "R2")],
+    heldRows: [row("PIN_MOVED", "TP1"), row("PIN_MOVED", "PU1")] };
+  const preview = ruleImpact(result, draft);
+  assert.equal(preview.counts.get("PART_ADDED"), 1);
+  assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, TP: 1, Coupon: 0 });
+  assert.equal(preview.visible, 1);
+  assert.equal(preview.total, 4);
+  assert.equal(ruleImpact(result, null).visible, 4);
+  assert.equal(ruleImpact(result, profile).visible, 3);
+  assert.equal(ruleImpact(result, { ...profile, options: { include_power: true, power_net_review: true } }).visible, 4);
+});
+
+test("hook rechecks coverage, blocks a bad read, then drops the old account immediately", async () => {
+  let account = "A", selected = { ...state, draft }, latest, view;
+  const window = browser();
+  const { useComparisonRules } = loader({ window, mocks: {
+    "@/components/auth/UserContext": { useUser: () => ({ user: { userId: account } }) },
+    "@/hooks/usePermissions": { usePermissions: () => ({ isAdmin: false }) },
+    "./profileStore": { readProfiles: async id => {
+      if (id === "broken") throw Error("blocked");
+      return id === "A" ? selected : { ...state, activeId: null };
+    } },
+  } })("src/components/comparison/useRuleProfile.ts");
+  const runtime = { async request(kind, input) {
+    assert.equal(kind, "rulepool");
+    assert.equal(input.isAdmin, false);
+    return { unconfirmed: input.profile.disabled_rule_ids.length ? [{}] : [] };
+  } };
+  function Reader() { latest = useComparisonRules(runtime, undefined, true); return null; }
+  try {
+    await act(async () => { view = create(React.createElement(Reader)); });
+    assert.match(latest.blocker, /涵蓋缺口/);
+    assert.equal(latest.options.ruleProfile, draft);
+    selected = state;
+    await act(async () => latest.reload());
+    assert.equal(latest.blocker, "");
+    assert.equal(latest.dirty, false);
+    account = "broken";
+    await act(async () => { view.update(React.createElement(Reader)); });
+    assert.match(latest.blocker, /讀不到/);
+    assert.equal(latest.profile, null);
+    account = "B";
+    await act(async () => { view.update(React.createElement(Reader)); });
+    assert.equal(latest.blocker, "");
+    assert.equal(latest.profile, null);
+  } finally { await act(async () => view?.unmount()); }
+});
+
+test("GP detail preserves introduction, two tables, unsafe-looking literal text and notes", async () => {
+  const { GpComparison } = loader()("src/components/comparison/GpComparison.tsx");
+  const block = "R1\n項目｜舊版｜新版\n符號｜<舊>｜新\n備註";
+  let view;
+  try {
+    await act(async () => { view = create(React.createElement(GpComparison, { detail: "說明\n\n" + block + "\n\n" + block })); });
+    assert.equal(view.root.findAllByType("table").length, 2);
+    assert.match(text(view.root), /說明R1項目舊版新版符號<舊>新備註/);
+  } finally { await act(async () => view?.unmount()); }
+});
+
+test("only unchanged files from the selected folder qualify for an automatic rerun", async () => {
+  const { sameInputs, reopenDirectory } = loader()("src/components/comparison/comparisonFolders.ts");
+  const file = new File(["abc"], "pstchip.dat");
+  const dir = { name: "A", requestPermission: async () => "granted",
+    async *values() { yield { kind: "file", name: file.name, getFile: async () => file }; } };
+  const source = await reopenDirectory(dir, { pstchip: "A/pstchip.dat" });
+  const manifest = { files: { pstchip: { name: file.name, size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } } };
+  assert.equal(await sameInputs(source, manifest), true);
+  manifest.files.pstchip.sha256 = "changed";
+  assert.equal(await sameInputs(source, manifest), false);
+  assert.equal(await sameInputs(source, undefined), false);
+  await assert.rejects(reopenDirectory({ ...dir, requestPermission: async () => "denied" }), /權限/);
+});
+
+test("rule list locks protected and configuration-off rows, keeps rule filters scoped and reversible", async () => {
+  const window = browser();
+  const { RuleList } = loader({ window })("src/components/comparison/RuleList.tsx");
+  const rules = ["A", "B", "C"].map(id => ({ id, name: "規則" + id, help: "說明", category: id === "A" ? "x" : "y" }));
+  const effective = { A: { policy: "protected", setting: "enabled" }, B: { setting: "yaml_off" }, C: { setting: "enabled" } };
+  const props = { catalog: { categories: { x: "甲", y: "乙" }, rules },
+    evaluation: { effective, gaps: [], needs_confirm: {}, summary: { enabled: 2 } }, profile, newly: [], disabled: false };
+  let view;
+  try {
+    await act(async () => { view = create(React.createElement(RuleList, { ...props, isAdmin: false })); });
+    const switches = () => view.root.findAll(n => n.type === "stub" && /^規則[A-C]$/.test(n.props["aria-label"]));
+    assert.deepEqual(switches().map(n => !!n.props.disabled), [true, true, false]);
+    await act(async () => view.update(React.createElement(RuleList, { ...props, isAdmin: true })));
+    assert.deepEqual(switches().map(n => !!n.props.disabled), [false, false, false]);
+    await act(async () => view.root.find(n => n.type === "stub" && text(n).startsWith("甲")).props.onClick());
+    assert.equal(switches().length, 1);
+    await act(async () => view.root.find(n => n.type === "stub" && n.props.type === "search").props.onChange({ target: { value: "C" } }));
+    assert.match(text(view.root), /規則名稱與代號上次比對目前篩選條件沒有符合的規則/);
+    assert.equal(window.location.searchParams.get("ruleSearch"), "C");
+    assert.equal(window.location.searchParams.get("ruleCategory"), "x");
+    await act(async () => view.root.find(n => n.type === "stub" && text(n) === "全部清除").props.onClick());
+    assert.equal(window.location.searchParams.get("project"), "A");
+    assert.equal(window.location.searchParams.has("ruleCategory"), false);
+    assert.equal(window.location.searchParams.has("ruleSearch"), false);
+    assert.equal(switches().length, 3);
+  } finally { await act(async () => view?.unmount()); }
+});

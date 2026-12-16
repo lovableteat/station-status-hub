@@ -1,0 +1,215 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Download, Plus, Upload } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { downloadLocal } from "./downloads";
+import { applyProfileEdit, type ProfileState } from "./profileStore";
+import { defaultOptions, type ProfileResult, type RuleDescription, type RuleEvaluation, type RuleOptions, type RuleProfile } from "./rulePool";
+import { builtinName, changeCount, newConfirmations, ruleImpact, switchesChanged } from "./ruleProfileModel";
+import { notifyRuleProfile, type useComparisonRules } from "./useRuleProfile";
+import { RuleList } from "./RuleList";
+import type { ComparisonSession } from "./types";
+import "./comparisonRules.css";
+
+type Rules = ReturnType<typeof useComparisonRules>;
+const options: [keyof RuleOptions, string, string?][] = [
+  ["include_power", "Power 料（P 開頭零件）", "總開關"],
+  ["power_part_review", "零件與 BOM 變更"],
+  ["power_net_review", "接線與電壓檢查"],
+  ["tp_review", "測試點（TP）", "關閉後，僅涉及測試點的結果降為 INFO"],
+  ["coupon_review", "Coupon（阻抗測試結構）", "關閉後降為 INFO，與 COUPON_NETLIST 自動填入無關"],
+  ["gp_keep_warn", "-GP 符號名變更維持 WARN"],
+  ["pc_decouple", "PC 電容算去耦電容", "重新比對後生效"],
+  ["protected_power_scope", "不可停用的規則套用到自訂 Power 範圍", "進階 · 重新比對後生效"],
+];
+const reason = (e: unknown) => e instanceof Error ? e.message : "請重新讀取後再試。";
+
+export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }: {
+  rules: Rules; session?: ComparisonSession; canEdit: boolean; busy: boolean; rerun: () => void; setup: () => void;
+}) {
+  const { request, accountId, state, saved, profile, dirty, error, isAdmin, reload } = rules;
+  const [catalog, setCatalog] = useState<RuleDescription>();
+  const descriptionCache = useRef<{ request: typeof request; value: RuleDescription }>();
+  const [report, setReport] = useState<{ state: ProfileState; data: RuleEvaluation }>();
+  const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+  const [working, setWorking] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  const [dialog, setDialog] = useState<"new" | "copy" | "switch" | null>(null);
+  const [destination, setDestination] = useState<RuleProfile | null>(null);
+  const [name, setName] = useState("");
+  const [activate, setActivate] = useState(true);
+  const [formError, setFormError] = useState("");
+  const file = useRef<HTMLInputElement>(null);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const result = session?.result;
+  const impact = useMemo(() => result && ruleImpact(result, profile), [result, profile]);
+  useEffect(() => {
+    if (!state || error || busy) return;
+    let ignore = false;
+    setFailure("");
+    setAgreed(false);
+    const cached = descriptionCache.current;
+    void Promise.all([cached?.request === request ? cached.value : request<RuleDescription>({ action: "describe" }),
+      request<RuleEvaluation>({ action: "evaluate", profile, confirmations: state.confirmations })])
+      .then(([description, data]) => {
+        if (ignore) return;
+        if (!description.rules?.length || !data.effective) throw new Error("請確認使用 0.5.1 版引擎。");
+        descriptionCache.current = { request, value: description };
+        setCatalog(description);
+        setReport({ state, data });
+      }).catch(e => { if (!ignore) setFailure("讀不到規則或設定組。" + reason(e)); });
+    return () => { ignore = true; };
+  }, [request, state, profile, error, busy]);
+
+  const act = async (work: () => Promise<void>) => {
+    if (working || busy) return;
+    setWorking(true); setNotice(""); setFormError("");
+    try { await work(); } catch (e) { (dialog ? setFormError : setNotice)(reason(e)); }
+    finally { setWorking(false); }
+  };
+  const commit = async (edit: Parameters<typeof applyProfileEdit>[2], message = "", repeat = false) => {
+    if (!mounted.current) return;
+    await applyProfileEdit(accountId, state, edit);
+    notifyRuleProfile(accountId);
+    setDialog(null); setNotice(message);
+    if (repeat && mounted.current) rerun();
+  };
+  const retry = <Button variant="outline" disabled={busy} onClick={() => void reload()}>重新讀取</Button>;
+  const back = <Button variant="ghost" disabled={busy} onClick={setup}>前往選用設定</Button>;
+  if (error || failure) return <div className="comparison-section rp-error" role="alert">
+    <p>{error || failure}</p><div className="ac-row">{retry}{back}
+      {state && canEdit && (state.activeId || state.draft) && <Button variant="outline" disabled={working || busy}
+        onClick={() => void act(() => commit({ draft: null, activeId: null }))}>放棄草稿並改用內建設定</Button>}</div>{notice}</div>;
+  if (!state || !catalog || !report) return <p role="status">{busy ? "比對完成後即可調整規則。" : "正在讀取規則與設定組…"}</p>;
+  const base = state.profiles.find(p => p.profile_id === profile?.profile_id) ?? catalog.builtin;
+  const shown = profile ?? catalog.builtin;
+  const opts = { ...defaultOptions, ...shown.options };
+  const disabled = working || busy || !canEdit || report.state !== state;
+  const evaluation = report.data;
+  const { summary, unconfirmed } = evaluation;
+  const newly = newConfirmations(base, shown, evaluation);
+  const changes = changeCount(base, shown);
+  const confirm = !!(unconfirmed.length || newly.length);
+  const repeat = !!session && switchesChanged(saved, shown);
+  const newName = (mode: "copy" | "new") => {
+    setName(""); setFormError(""); setDialog(mode); setActivate(true);
+  };
+  const update = (next: ProfileResult) => commit({
+    activeId: state.activeId, draft: changeCount(base, next.profile) ? next.profile : null,
+  }, next.note);
+  const select = (next: RuleProfile | null) => {
+    setDestination(next); setDialog("switch"); setFormError("");
+  };
+  const save = async (copy: boolean, empty = false) => {
+    const title = name.trim();
+    if (copy && (!title || [builtinName, catalog.builtin.name, ...state.profiles.map(p => p.name)].includes(title)))
+      throw new Error("請填寫尚未使用的設定組名稱。");
+    const now = new Date().toISOString().slice(0, 19);
+    const next: RuleProfile = copy ? { ...(empty ? catalog.builtin : shown), name: title, type: "personal",
+      description: "", profile_id: "p-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12), revision: 1,
+      catalog_version: catalog.catalogVersion, created_at: now, updated_at: now }
+      : { ...shown, revision: shown.revision + 1, updated_at: now };
+    const validated = await request<ProfileResult>({ action: "validate", profile: next, confirm: true });
+    const use = !copy || activate;
+    await commit({ save: validated.profile, activeId: use ? next.profile_id : state.activeId,
+      draft: empty && !use ? state.draft : null, confirmations: validated.confirmations },
+    "已儲存「" + next.name + "」" + (use ? "，下一次比對會用這組。" : "，使用中的設定組不變。"),
+    use && !!session && switchesChanged(saved, next));
+  };
+  const importFile = async (input: File) => {
+    if (input.size > 2 * 1024 * 1024) throw new Error("設定組超過 2 MiB，請選擇其他 JSON 檔案。");
+    const imported = await request<ProfileResult>({ action: "import", profile: await input.text(),
+      existingNames: [catalog.builtin.name, builtinName, ...state.profiles.map(p => p.name)] });
+    const extra = imported.profile._unknown ?? [];
+    await commit({ save: imported.profile, activeId: state.activeId, draft: state.draft },
+      "已匯入「" + imported.profile.name + "」，請從設定組選取。比對選項已恢復預設值，涵蓋缺口需重新確認。"
+      + (imported.note ? "原檔的強制開啟未帶入。" : "") + (extra.length ? "已略過未知規則 " + extra.join("、") : ""));
+  };
+  const exportFile = async () => {
+    const output = await request<ProfileResult>({ action: "export", profile: shown });
+    downloadLocal(JSON.stringify(output.profile, null, 2), "AutoCheck_rule_profile_" + shown.profile_id + ".json", "application/json");
+    setNotice("已匯出「" + rules.name + "」" + (dirty ? "，含畫面上的修改。" : "。"));
+  };
+  const next = dialog === "switch" ? destination : dialog === "new" ? catalog.builtin : shown;
+  const willRun = !!session && (dialog === "switch" || activate) && switchesChanged(saved, next);
+  const confirmCopy = dialog === "copy" && !!(evaluation.gaps.length || newly.length);
+  return <section className="rp" aria-label="規則設定">
+    <div className="ac-row rp-top">
+      <label>設定組 <select aria-label="設定組" disabled={disabled} value={shown.type === "builtin" ? "" : shown.profile_id}
+        onChange={e => select(state.profiles.find(p => p.profile_id === e.target.value) ?? null)}>
+        <option value="">{builtinName}</option>
+        {state.profiles.map(p => <option key={p.profile_id} value={p.profile_id} disabled={!isAdmin && p.options?.dev_unlock}>{p.name}</option>)}
+      </select></label>
+      {dirty && <strong className="rp-confirm">未儲存</strong>}
+      <Button variant="outline" disabled={disabled} onClick={() => newName("new")}><Plus />新增</Button>
+      <Button variant="outline" disabled={disabled} onClick={() => file.current?.click()}><Upload />匯入</Button>
+      <input type="file" hidden ref={file} accept=".json,application/json" aria-label="匯入設定組 JSON"
+        onChange={e => { const input = e.target.files?.[0]; e.target.value = ""; if (input) void act(() => importFile(input)); }} />
+      <Button variant="outline" disabled={working || busy || report.state !== state} onClick={() => void act(exportFile)}><Download />匯出</Button>
+      <div className="rp-totals"><span>規則 {summary.total}</span><strong>列入審查 {summary.enabled}</strong><span>這組隱藏 {summary.hidden}</span>
+        <span>設定檔已關閉 {Object.values(evaluation.effective).filter(e => e.setting === "yaml_off").length}</span></div>
+    </div>
+    {notice && <p role="status" className="rp-warning">{notice}</p>}
+    <div className="rp-grid">
+      <div className="rp-options comparison-section">
+        <h3>比對選項</h3><p className="ac-muted">開啟就列入審查，跟著設定組一起儲存</p>
+        {options.map(([key, label, hint]) => {
+          const child = key.startsWith("power_");
+          const locked = catalog.lockedOptions[key];
+          return <label key={key} className={child ? "rp-child" : ""}>
+            <Switch checked={key === "protected_power_scope" ? opts[key] !== "custom" : !!opts[key]}
+              aria-label={label} disabled={disabled || !!locked || (child && !opts.include_power)}
+              onCheckedChange={on => void act(async () => update(await request<ProfileResult>({ action: "validate",
+                profile: { ...shown, options: { ...opts, [key]: key === "protected_power_scope" ? on ? "default" : "custom" : on } } })))} />
+            <span>{label}{(locked || hint) && <small>{locked || hint}</small>}</span>
+          </label>;
+        })}
+        <div className="rp-impact" aria-live="polite">
+          <h3>對審查清單的影響</h3>
+          {impact ? <><strong>顯示 {impact.visible}／{impact.total} 筆</strong>
+            <p>規則隱藏 {impact.reasons.rule} · Power 料 {impact.reasons.power} · 設定檔關閉 {impact.reasons.yaml_off}</p>
+            <p>降為 INFO 測試點 {impact.reasons.TP} · Coupon {impact.reasons.Coupon}</p></> : <p>完成雙板比對後可查看影響筆數。</p>}
+          <p>關閉規則只隱藏結果，檢查照常執行。測試點與 Coupon 也會更新含回覆 Excel。PDF 與原始報表須重新比對。</p>
+          <p>{isAdmin ? "管理員可調整不可停用的規則與強制開啟設定。" : "不可停用的規則與設定檔已關閉的開關僅限管理員調整。"}</p>
+          {back}
+        </div>
+      </div>
+      <RuleList catalog={catalog} evaluation={evaluation} profile={shown} counts={impact?.counts} newly={newly}
+        disabled={disabled} isAdmin={isAdmin}
+        flip={(rule, turnOn) => void act(async () => update(await request<ProfileResult>({ action: "force_step", profile: shown, rule, turnOn })))}
+        cancel={key => void act(async () => update(await request<ProfileResult>({ action: "force_cancel", profile: shown, switch: key })))} />
+    </div>
+    <footer className="ac-row comparison-section">
+      <strong>{dirty ? "改了 " + changes + " 項" : "下一次比對使用「" + rules.name + "」"}</strong>
+      {confirm && <label><input type="checkbox" checked={agreed} disabled={disabled} onChange={e => setAgreed(e.target.checked)} />我了解這些範圍不會列入審查，報告會寫出來</label>}
+      {dirty && !confirm && <span className="ac-muted">草稿已套用到審查與下次比對</span>}
+      <div className="ac-row">
+        <Button variant="outline" disabled={disabled || !dirty} onClick={() => void act(() => commit({ activeId: state.activeId, draft: null }, "已放棄修改。"))}>放棄修改</Button>
+        <Button variant={shown.type === "builtin" ? "default" : "outline"} disabled={disabled || (confirm && !agreed)} onClick={() => newName("copy")}>另存新設定組</Button>
+        {shown.type !== "builtin" && <Button disabled={disabled || (!dirty && !confirm) || (confirm && !agreed)}
+          onClick={() => void act(() => save(false))}>{repeat ? "儲存並重新比對" : "儲存"}</Button>}
+      </div>
+    </footer>
+    <Dialog open={!!dialog} onOpenChange={open => { if (!open && !working) setDialog(null); }}>
+      <DialogContent className="rp-dialog">
+        <DialogHeader><DialogTitle>{dialog === "switch" ? "切換設定組" : dialog === "new" ? "新增設定組" : "另存新設定組"}</DialogTitle>
+          <DialogDescription>{dialog === "switch" ? "下一次比對改用「" + (destination?.name ?? builtinName) + "」。"
+            : dialog === "new" ? "從內建的開關設定開始。" : "儲存目前畫面上的開關與規則。"}</DialogDescription></DialogHeader>
+        {dialog !== "switch" && <><label>名稱（1 到 60 個字）<Input maxLength={60} value={name} onChange={e => setName(e.target.value)} /></label>
+          <label><input type="checkbox" checked={activate} onChange={e => setActivate(e.target.checked)} />下一次比對使用這組</label></>}
+        {dirty && (dialog === "switch" || (dialog === "new" && activate)) && <p className="rp-confirm">切換會放棄目前未儲存的修改。</p>}
+        {confirmCopy && !confirm && <label><input type="checkbox" checked={agreed} onChange={e => setAgreed(e.target.checked)} />我了解畫面列出的涵蓋缺口，這些範圍不會列入審查。</label>}
+        {willRun && <p className="rp-confirm">測試點或 Coupon 已變更，將重新比對「{session.projectName}」。若原檔不在此頁，需允許讀取或重選檔案。</p>}
+        {formError && <p role="alert">{formError}</p>}
+        <div className="ac-row"><Button variant="outline" disabled={working} onClick={() => setDialog(null)}>取消</Button>
+          <Button disabled={disabled || (confirmCopy && !agreed)} onClick={() => void act(() => dialog === "switch"
+            ? commit({ activeId: destination?.profile_id ?? null, draft: null }, "已切換設定組。", willRun)
+            : save(true, dialog === "new"))}>{dialog === "switch" ? "確定切換" : dialog === "new" ? "建立" : "另存"}{willRun && "並重新比對"}</Button></div>
+      </DialogContent>
+    </Dialog>
+  </section>;
+}

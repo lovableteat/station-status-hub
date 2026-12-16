@@ -13,6 +13,7 @@ import type { ComparisonSession, TrackRow } from "./types";
 import { ComparisonBatchReview, ComparisonSideBySide, ToolOriginal } from "./ComparisonReviewTools";
 import { ruleName as displayRuleName } from "./ruleNames";
 import { checkTimeLabel, DISPOSITIONS, readPdfLocations, resumableKey, rootCauseView, type ReplyPatches } from "./reviewTools";
+import { GpComparison } from "./GpComparison";
 import { FINDING_TAG_GUIDE, findingFilterEmptyText } from "./runPresentation";
 
 const categoryLabels: Record<string, string> = Object.assign(Object.create(null), { PART: "元件", BOM: "BOM 差異", CONN: "連線差異", DRC: "DRC", CAPV: "電容耐壓", BOMCHK: "BOM 檢查", NETRULE: "線路規則", NAMING: "命名規則", I2C: "I²C" });
@@ -238,7 +239,7 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
     {selectedFinding && <section key={selectedFinding.index} ref={findingDetail} tabIndex={-1} className="comparison-finding-detail" aria-label="檢查結果細節">
       <h3>{selectedFinding.wording?.tag && `【${selectedFinding.wording.tag}】`}{(selectedFinding.wording ?? selectedFinding).title}</h3>
       <div className="comparison-finding-meta">{badges(selectedFinding)}<span>第 {selectedFinding.page ?? "?"} 頁 · {ruleName(selectedFinding.rule)}</span></div>
-      <p className="comparison-tool-detail">{(selectedFinding.wording ?? selectedFinding).detail || "（沒有細節）"}</p>
+      <GpComparison detail={(selectedFinding.wording ?? selectedFinding).detail || "（沒有細節）"} />
       <ToolOriginal row={selectedFinding} findingId={selectedFinding.id} />
       <Button variant="outline" size="sm" title={reviewTitle(selectedFinding.id)} onClick={() => onReviewGroup(selectedFinding.id)}>審查</Button>
     </section>}

@@ -72,6 +72,8 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },
     "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
+    "./useRuleProfile": { useComparisonRules: () => ({ name: "全部開啟", switches: { tp_review: true, coupon_review: true }, options: { ruleProfile: null } }) },
+    "./useComparisonHistory": { useComparisonHistory: () => ({ async remember() {} }) },
     "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, openLibraryImport() { filters.tab = "library"; updates.push(["libraryPanel", "import"]); }, clear() {}, selectRun() {} }) },
     "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
       requests.push({ type, payload });
@@ -248,6 +250,8 @@ test("graph-initiated single runs finish on the overview and can revisit their o
     assert.equal(field().props.file, csv);
     run().props.onClick(); await h.settle();
     assert.equal(h.requests[1].type, "run");
+    assert.equal(h.requests[1].payload.structuredProgress, true);
+    assert.equal(h.requests[1].payload.options.ruleProfile, null);
     assert.equal(h.requests[1].payload.options.railDomain.path, csv.name);
     assert.equal(new TextDecoder().decode(h.requests[1].payload.options.railDomain.bytes), await csv.text());
     h.dispose();

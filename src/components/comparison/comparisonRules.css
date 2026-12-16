@@ -1,0 +1,143 @@
+.ac-page > .rp {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.rp-top, .rp footer { flex: none; }
+.rp-top label, .rp-history, .rp-history label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rp-top select, .rp-history select {
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  padding: 4px 8px;
+  min-height: 32px;
+  width: min(240px, 55vw);
+  text-overflow: ellipsis;
+  appearance: auto;
+}
+.rp-history select { width: min(330px, 30vw); }
+.rp-history { margin-left: auto; }
+.rp-history svg, .rp-count { color: hsl(var(--info)); }
+.rp-totals { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-left: auto; }
+.rp-totals > *, .rp-rule small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: hsl(var(--muted) / .55);
+}
+.rp-totals strong { color: hsl(var(--primary)); background: hsl(var(--primary) / .12); }
+.rp-grid { display: grid; grid-template-columns: clamp(238px, 21vw, 300px) 196px minmax(0,1fr); gap: 10px; flex: 1; min-height: 0; }
+.rp-grid > div { overflow: auto; padding: 12px; scrollbar-gutter: stable; }
+.rp-grid .rp-categories { padding: 10px; scrollbar-gutter: auto; }
+.rp-grid .rp-results { padding: 0 14px 10px; }
+.rp-options label { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; }
+.rp-options label + label, .rp-rule, .rp-impact { border-top: 1px solid hsl(var(--border) / .7); }
+.rp-options label.rp-child { padding-left: 22px; }
+.rp-options small, .rp-options p, .rp-rule code, .rp-rule p, .rp-category-list span, .rp-heading {
+  display: block;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
+.rp-options small { margin-top: 2px; }
+.rp-options label:has(:disabled) { cursor: default; }
+.rp-options .rp-child:has(:disabled) { color: hsl(var(--muted-foreground)); }
+.rp [role=switch] { position: relative; width: 36px; height: 20px; min-height: 20px; }
+.rp [role=switch] span { width: 16px; height: 16px; }
+.rp [role=switch][data-state=checked] span { transform: translateX(16px); }
+.rp-impact { display: grid; gap: 5px; padding-top: 12px; }
+.rp-impact strong { color: hsl(var(--primary)); }
+.rp-category-list { margin-top: 8px; display: grid; gap: 3px; }
+.rp-category-list button { justify-content: space-between; }
+.rp-category-list span { font-variant-numeric: tabular-nums; }
+.rp-warning, .rp-error { background: hsl(var(--warning) / .08); border: 1px solid hsl(var(--warning) / .55); border-radius: 8px; padding: 8px 12px; }
+.rp-warning strong, .rp-confirm { color: hsl(var(--warning)); }
+.rp-warning { max-height: 24vh; overflow: auto; }
+.rp-results .rp-warning { margin-top: 10px; }
+.rp-rule summary::before { content: "▸"; color: hsl(var(--muted-foreground)); }
+.rp-rule details[open] summary::before { content: "▾"; }
+.rp-results h3 { padding: 12px 0 6px; }
+.rp-list-top { position: sticky; top: 0; background: hsl(var(--card)); z-index: 1; padding: 6px 0; border-bottom: 1px solid hsl(var(--border)); }
+.rp-chips { padding-bottom: 5px; }
+.ac-shell .rp-chips button.app-button { height: auto; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.rp-rule, .rp-heading { display: grid; align-items: center; gap: 8px; grid-template-columns: 50px minmax(0,1fr) 56px; }
+.rp-rule { padding: 5px 0; }
+.rp-rule > :last-child, .rp-heading > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.rp-rule > button { justify-self: center; }
+.rp-rule summary { min-height: 34px; display: flex; align-items: center; gap: 3px 8px; flex-wrap: wrap; padding: 4px 0; }
+.rp-rule summary:hover span, .rp-rule details[open] summary span { color: hsl(var(--primary)); }
+.rp-rule code { display: inline; }
+.rp-rule p { white-space: pre-line; padding: 4px 0 8px; line-height: 1.7; }
+.rp-rule small { font-size: 11px; }
+.rp-rule small svg { width: 12px; height: 12px; }
+.rp-rule .rp-protected { color: hsl(var(--destructive)); background: hsl(var(--destructive) / .1); }
+.rp-rule .rp-confirm { background: hsl(var(--warning) / .1); }
+.rp-empty { padding: 32px 0; text-align: center; color: hsl(var(--muted-foreground)); }
+.rp footer { border-color: hsl(var(--primary) / .7); padding: 9px 14px; }
+.rp footer > .ac-row, .rp-dialog .ac-row { margin-left: auto; }
+.rp footer label, .rp-dialog label:has([type=checkbox]) { display: flex; align-items: center; gap: 6px; }
+.rp input[type=checkbox], .rp-dialog input[type=checkbox] { accent-color: hsl(var(--primary)); width: 17px; height: 17px; flex: none; }
+.rp-dialog { max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; }
+.rp-records { overflow-y: auto; max-height: 48dvh; }
+.rp-records .ac-row { border-bottom: 1px solid hsl(var(--border)); padding: 6px 0; }
+.rp-records span { flex: 1; }
+.rp-gp { border: 1px solid hsl(var(--border)); border-radius: 10px; padding: 10px; margin: 8px 0; }
+.rp-gp table { width: 100%; table-layout: fixed; text-align: left; overflow-wrap: anywhere; }
+.rp-gp caption { text-align: left; font-weight: 650; margin-bottom: 5px; }
+.rp-gp th, .rp-gp td { border-top: 1px solid hsl(var(--border)); padding: 6px; vertical-align: top; }
+.rp-gp thead th { color: hsl(var(--primary)); }
+.ac-running progress { min-width: 0; }
+.ac-running .rp-side { margin: 6px 0 0 24px; }
+.ac-shell .ac-settings > button.app-button { white-space: normal; height: auto; overflow-wrap: anywhere; text-align: left; color: hsl(var(--primary)); }
+.ac-settings { gap: 2px 6px; }
+@media (max-width: 1150px) {
+  .rp-grid { grid-template-columns: 232px 175px minmax(0,1fr); gap: 7px; }
+  .rp-grid .rp-categories { padding: 7px; }
+  .rp-totals { margin-left: 0; }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .rp [role=switch] { background: transparent !important; border: 0; height: 44px; min-width: 44px; align-items: center; }
+  .rp [role=switch]::before { content: ""; position: absolute; inset: 10px 0; background: hsl(var(--input)); border-radius: 99px; }
+  .rp [role=switch][data-state=checked]::before { background: hsl(var(--primary)); }
+  .rp [role=switch] span { transform: translateX(3px); height: 18px; width: 18px; }
+  .rp [role=switch][data-state=checked] span { transform: translateX(23px); }
+  .rp footer label, .rp-dialog label:has([type=checkbox]), .rp-dialog button, .rp-dialog input:not([type=checkbox]) { min-height: 44px; }
+}
+@media (max-width: 1023px) {
+  .ac-page > .rp { min-height: auto; }
+  .rp-grid { display: flex; flex-direction: column; min-height: auto; }
+  .rp-grid > div { overflow: visible; scrollbar-gutter: auto; }
+  .rp-options label { padding-block: 4px; }
+  .rp-category-list { display: flex; overflow-x: auto; }
+  .rp-category-list button { flex: none; }
+  .rp-top label { width: 100%; }
+  .rp-top select { width: 0; flex: 1; }
+  .rp footer { position: sticky; bottom: 0; z-index: 2; gap: 2px 8px; font-size: 12px; padding: 6px; }
+  .rp footer > .ac-row { gap: 4px; margin: 0; width: 100%; }
+  .rp footer .app-button { padding: 4px 6px; font-size: 12px; flex: 1; }
+  .rp-rule, .rp-heading { gap: 5px; }
+  .rp-grid .rp-results { padding-inline: 8px; }
+  .rp-rule code { font-size: 11px; }
+  .rp-history { width: 100%; gap: 5px; }
+  .rp-history select { flex: 1; width: 0; min-width: 0; }
+  .ac-page:has(.rp) { scroll-padding-bottom: 130px; }
+  .ac-shell .comparison-run-actions { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .ac-shell .ac-settings { max-width: 100%; }
+  .ac-shell .comparison-run-actions > button.app-button { padding-inline: 6px; white-space: normal; }
+  .ac-shell .ac-settings > button.app-button { padding: 2px 0; font-size: 12px; }
+}
+@media (max-width: 1023px) and (max-height: 580px) {
+  .rp footer { position: static; }
+}
+
+.ac-running progress { appearance: none; height: 10px; border: none; border-radius: 8px; overflow: hidden; background: hsl(var(--muted)); }
+.ac-running progress::-webkit-progress-bar { background: hsl(var(--muted)); }
+.ac-running progress::-webkit-progress-value { background: hsl(var(--primary)); }
+.ac-running progress::-moz-progress-bar { background: hsl(var(--primary)); }
+.ac-running progress:indeterminate { appearance: auto; }
