@@ -140,6 +140,7 @@ function prepareArchive(session: ComparisonSession) {
     zip.file(path, artifact.bytes, { createFolders: false });
     return { key: artifact.key, name: artifact.name, mime: artifact.mime, path };
   });
+  // The optional review decision and archived replies travel with the session, including PDF-free backups.
   const metadata = JSON.stringify({ ...snapshot, result: { ...snapshot.result, artifacts } });
   const metadataBytes = new TextEncoder().encode(metadata);
   const size = metadataBytes.byteLength + snapshot.result.artifacts.reduce((sum, item) => sum + item.bytes.byteLength, 0);

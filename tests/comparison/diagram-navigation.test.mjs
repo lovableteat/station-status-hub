@@ -72,6 +72,8 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },
     "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
+    "./useLiveReview": { useLiveReview: () => undefined },
+    "./reviewScope": { allRows: result => [...result.rows, ...result.heldRows ?? []] },
     "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, openLibraryImport() { filters.tab = "library"; updates.push(["libraryPanel", "import"]); }, clear() {}, selectRun() {} }) },
     "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
       requests.push({ type, payload });

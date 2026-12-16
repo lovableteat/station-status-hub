@@ -44,7 +44,10 @@ import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from ".
 import "./comparison.css";
 import "./comparisonLegend.css";
 import { legacyDiagramPages } from "./diagramViews";
-import { applyReplyPatches, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
+import { boardCandidate, checkedReview, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
+import { useLiveReview } from "./useLiveReview";
+import { allRows } from "./reviewScope";
+import { previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
 
 const ComparisonCoupon = recoverableLazy(() => import("./coupon/CouponWorkspace"));
 const ComparisonDiagramEditor = recoverableLazy(() => import("./ComparisonDiagramWorkspace"));
@@ -333,6 +336,11 @@ export default function ComparisonWorkspace() {
     const selectedId = sessionRef.current?.id;
     const saved = await saveSession(token.accountId, next, importing ? undefined : latest => {
       scope.assertCurrent(token);
+      if (next.result.engine051 && next.result.mode !== "single") {
+        const prior = latest === next ? previous : latest;
+        const prepared = prepareReview(next, prior, sessions.some(item => boardCandidate(item, next)));
+        return prepared.reviewState?.pending ? prepared : preserveCompleteResult(prepared, prior);
+      }
       return preserveCompleteResult({ ...next, replies: relinkReplies(latest.replies, next.result.replyAliases), history: latest.history, lastReviewKey: latest.lastReviewKey }, latest === next ? previous : latest);
     });
     scope.assertCurrent(token);
@@ -475,7 +483,7 @@ export default function ComparisonWorkspace() {
       checkSource();
       const pickedSource = { a: selectedNetlistFolder(aFiles, useDsn), b: selectedNetlistFolder(bFiles, useDsn) };
       const previous = changedRunSources(old?.result.source, pickedSource).length ? undefined : old;
-      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(mode === "compare" ? previousReplyContext(previous) : {}) }, showProgress);
+      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options }, showProgress);
       checkSource();
       await mutations.settled();
       checkSource();
@@ -518,35 +526,47 @@ export default function ComparisonWorkspace() {
       }
       catch (error) {
         scope.assertCurrent(token);
-        const available = preserveCompleteResult(next, old);
+        const available = next.result.engine051 ? prepareReview(next, old, sessions.some(item => boardCandidate(item, next))) : preserveCompleteResult(next, old);
         setCurrent(available); selectRun(available.id); setEditing(false); setDuration(undefined); update("tab", "compare"); setLibraryEntries(result.library); setReportRuns(count => count + 1);
         throw new Error(`結果已產生，但本機儲存失敗；請立即匯出備份。${error instanceof Error ? error.message : String(error)}`);
       }
     }, mode === "single" ? "單板檢查" : "比對");
     if (currentEpoch === epoch.current) setStarted(null);
   };
-  const mutateCurrent = async (change: (current: ComparisonSession) => ComparisonSession) => {
+  const mutateCurrent = async (change: (current: ComparisonSession, source?: ComparisonSession) => ComparisonSession, sourceId?: string) => {
     const token = scope.capture();
     if (!session) throw new Error("找不到目前比對");
     return mutations.write(async () => {
       scope.assertCurrent(token);
       let cells = 0;
-      const stored = await saveSession(token.accountId, session, latest => {
+      let conflict: ReviewConflict | undefined;
+      const stored = await saveSession(token.accountId, session, (latest, source) => {
         scope.assertCurrent(token);
-        const next = change(latest);
+        if (reviewRun(latest) !== reviewRun(session)) throw new Error("比對已更新，請先複製草稿再重新整理。");
+        let next: ComparisonSession;
+        try { next = change(latest, source); }
+        catch (error) {
+          if (!(error instanceof ReviewConflict)) throw error;
+          conflict = error;
+          return latest;
+        }
         cells = next.history.length - latest.history.length;
         return next;
-      });
+      }, sourceId);
       scope.assertCurrent(token);
       // Keep the mounted PDF and its last visible page when only review data changed.
       const next = stored.result.meta.generated === session.result.meta.generated ? { ...stored, result: session.result } : stored;
       if (sessionRef.current?.id === next.id) setCurrent(next);
       rememberSession(next);
+      if (conflict) throw conflict;
       return cells;
     });
   };
-  const saveReplies = (patches: ReplyPatches) => mutateCurrent(current => applyReplyPatches(current, patches));
-  const rememberReview = async (key: string) => { await mutateCurrent(current => current.lastReviewKey === key || !current.result.rows.some(row => row.key === key) ? current : { ...current, lastReviewKey: key }); };
+  const saveReplies = (patches: ReplyPatches, base?: ReviewBase) => mutateCurrent(current =>
+    checkedReview(current, session!, patches, base ?? reviewVersions(session!, Object.keys(patches))));
+  const decideReview = (from?: ComparisonSession) => mutateCurrent((current, source) =>
+    resolveReview(current, session!, from, source), from?.id);
+  const rememberReview = async (key: string) => { await mutateCurrent(current => current.lastReviewKey === key || !allRows(current.result).some(row => row.key === key) ? current : { ...current, lastReviewKey: key }); };
   const snapshotForDownload = async (selected: ComparisonSession) => {
     const generation = epoch.current;
     await mutations.settled();
@@ -556,7 +576,8 @@ export default function ComparisonWorkspace() {
     catch (error) { readError = error; }
     if (generation !== epoch.current || sessionRef.current?.id !== selected.id) throw new Error("已切換比對，請重新選擇要下載的結果。");
     const current = sessionRef.current;
-    const snapshot = stored ? { ...current, replies: stored.replies, history: stored.history, lastReviewKey: stored.lastReviewKey } : current;
+    if (stored && reviewRun(stored) !== reviewRun(current)) throw new Error("比對已更新，請重新整理再匯出。");
+    const snapshot = stored ? { ...stored, result: current.result } : current;
     return { snapshot, readError };
   };
   const tracker = async (current: ComparisonSession) => {
@@ -631,19 +652,24 @@ export default function ComparisonWorkspace() {
     setLibraryYaml(outcome.saved === true ? yaml : outcome.currentYaml);
     return outcome;
   };
-  const counts = useMemo(() => session ? { errors: session.result.rows.filter(row => row.severity === "ERROR").length, warnings: session.result.rows.filter(row => row.severity === "WARN").length, answered: session.result.rows.filter(row => session.replies[row.key]?.disp).length, newErrors: session.result.findings.filter(row => row.severity === "ERROR" && row.status === "NEW").length, newWarnings: session.result.findings.filter(row => row.severity === "WARN" && row.status === "NEW").length, changes: session.result.findings.filter(row => row.status === "CHANGE").length, unresolved: session.result.capRows.filter(row => row.verdict === "UNRESOLVED").length,
+  const currentSession = session;
+  const liveReview = useLiveReview(accountId, filters.tab === "review" ? session : null);
+  const counts = useMemo(() => {
+    const session = liveReview?.session ?? currentSession;
+    return session ? { errors: session.result.rows.filter(row => row.severity === "ERROR").length, warnings: session.result.rows.filter(row => row.severity === "WARN").length, answered: session.result.rows.filter(row => session.replies[row.key]?.disp).length, newErrors: session.result.findings.filter(row => row.severity === "ERROR" && row.status === "NEW").length, newWarnings: session.result.findings.filter(row => row.severity === "WARN" && row.status === "NEW").length, changes: session.result.findings.filter(row => row.status === "CHANGE").length, unresolved: session.result.capRows.filter(row => row.verdict === "UNRESOLVED").length,
     // Review progress as the desktop 審查回覆 page counts it: ERROR + WARN rows, consequence rows of a root cause left out.
     needReply: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent).length,
     needReplyFilled: session.result.rows.filter(row => (row.severity === "ERROR" || row.severity === "WARN") && !row.parent && session.replies[row.key]?.disp).length,
     childRows: session.result.rows.filter(row => row.parent).length,
-    fixes: session.result.rows.filter(row => session.replies[row.key]?.disp === "修改").length } : null, [session]);
+    fixes: session.result.rows.filter(row => session.replies[row.key]?.disp === "修改").length } : null;
+  }, [currentSession, liveReview]);
   const propertyBreakdown = useMemo(() => session?.result.scope?.kind === "dsn" ? dsnPropertyBreakdown(session.result.rows) : [], [session?.result]);
   const sourcePdfB = session && (session.result.hasSchematicPdfB ?? session.result.ctrlPull?.hasPdf);
   const schematic = session?.result.artifacts.find(artifact => artifact.key === "schematic");
   const chartPdfKey = chartSide === "a" && session?.result.mode !== "single" ? "schematic_a" : "schematic";
   const chartSchematic = session?.result.artifacts.find(artifact => artifact.key === chartPdfKey);
   const unmatchedReplies = useMemo(() => {
-    const keys = new Set(session?.result.rows.map(row => row.key));
+    const keys = new Set(session ? allRows(session.result).map(row => row.key) : []);
     return Object.keys(session?.replies ?? {}).filter(key => !keys.has(key));
   }, [session]);
   const chartResult = session?.result;
@@ -835,7 +861,7 @@ export default function ComparisonWorkspace() {
         {!!unmatchedReplies.length && filters.tab === "review" && <details className="ac-unmatched"><summary>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</summary><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></details>}
         <div className={overview ? "ac-output" : "contents"}>
         {overview && !singleMessages && !!listedIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {listedIssues.length} 項提醒</summary>{listedIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
-        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={session} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
+        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={liveReview?.session ?? session} liveReview={liveReview} sessions={sessions} onDecide={decideReview} onRerun={() => { setMode("compare"); setup(); }} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle()} onCheckSide={side => startSingle(side)} onRerun={() => { setMode("compare"); setup(); }} />}
         {(filters.tab === "power" || filters.tab === "i2c") && (session.result.scope?.kind === "dsn" ? <p className="comparison-help">這次沒有 Netlist，{filters.tab === "power" ? "Power Tree" : "I²C Map"} 沒有檢查。</p> : <ComparisonCharts sourceTools={chartSource} key={filters.tab} kind={filters.tab} sourceLabel={diagramSourceLabel(session.result)}
           artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)}

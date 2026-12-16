@@ -11,7 +11,8 @@ async function mount(compact, search = '', data = findingSession()) {
   const load = loader({ window, globals: { TextDecoder }, mocks: {
     ...hooks, '@/components/layout/mobile': mobile,
     '@/components/ui/table': { Table: 'table', TableBody: 'tbody', TableCell: 'td', TableHead: 'th', TableHeader: 'thead', TableRow: 'tr' },
-    './ComparisonReviewTools': { ComparisonBatchReview: child, ComparisonSideBySide: () => null, ToolOriginal: () => null },
+    './ComparisonReviewTools': { ComparisonBatchReview: child, ToolOriginal: () => null },
+    './ReviewBench': { ReviewBench: ({ chips }) => chips },
   } });
   const { ComparisonResults } = load('src/components/comparison/ComparisonResults.tsx');
   const { useComparisonFilters } = load('src/components/comparison/useComparisonFilters.ts');
