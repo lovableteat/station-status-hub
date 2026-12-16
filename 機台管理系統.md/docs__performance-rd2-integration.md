@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/performance-rd2-integration.md`；程式參考基準：`805269a44b944b319ee80bacee3063240ad34bdb`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/performance-rd2-integration.md`；程式參考基準：`f5012378e1fa2bf5f05526a97655c47bd9de4b9d`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # RD2 績效、組織與評分標準
 
