@@ -7,6 +7,9 @@ import { readDiagramViews, type DiagramViews } from "./diagramViews";
 import { fitDiagramWidth, MAX_ZOOM, MIN_ZOOM, readDiagramZoom, saveDiagramZoom, stepZoom, type DiagramKind } from "./diagramZoom";
 
 interface ChartProps {
+  sourceTools?: React.ReactNode;
+  switcher?: React.ReactNode;
+  hidden?: boolean;
   artifact?: Artifact;
   drawioArtifact?: Artifact;
   pdfUrl?: string;
@@ -27,7 +30,7 @@ function originalSize(svg: SVGSVGElement) {
   return { width: pixels("width") || viewBox?.width || 300, height: pixels("height") || viewBox?.height || 150 };
 }
 
-function DiagramPanel({ kind, views, artifact, drawioArtifact, pdfUrl, pageLimit, bomBanner, sourceLabel, canEdit, onEdit }: ChartProps & { kind: DiagramKind; views: DiagramViews }) {
+function DiagramPanel({ kind, views, sourceTools, switcher, hidden, artifact, drawioArtifact, pdfUrl, pageLimit, bomBanner, sourceLabel, canEdit, onEdit }: ChartProps & { kind: DiagramKind; views: DiagramViews }) {
   const [expanded, setExpanded] = useState<Artifact>();
   const internal = Boolean(views.expanded && expanded === artifact);
   const rendered = internal ? views.expanded : views.compact;
@@ -88,7 +91,9 @@ function DiagramPanel({ kind, views, artifact, drawioArtifact, pdfUrl, pageLimit
   };
   const heading = headings[kind];
   const notes = [...new Set([...views.notes, ...(kind === "power" && bomBanner ? [bomBanner] : [])])];
-  return <section className="comparison-section comparison-diagram" aria-label={heading}>
+  return <section hidden={hidden} className="comparison-section comparison-diagram" aria-label={heading}>
+    <details className="ac-legend">
+      <summary>圖例與讀圖說明<ChevronDown /></summary>
     <div className="comparison-section-heading"><div>
       <h2>{heading}</h2>
       {views.title && <p className="comparison-diagram-subtitle">{views.title}</p>}
@@ -96,12 +101,13 @@ function DiagramPanel({ kind, views, artifact, drawioArtifact, pdfUrl, pageLimit
       {kind === "power" && <p>這張圖依照接腳與電阻網路推導電源上下游。A／B 比對的 B 版圖也在 Excel 追蹤表的「Power tree 圖」分頁。重新執行檢查就能看到新圖。</p>}
       {kind === "i2c" && !views.noI2c && <p>I²C 檢查目前是測試狀態，規則全部 INFO。A／B 比對的 B 版資料也在 Excel 追蹤表的「I2C map」分頁，內含逐列對照。</p>}
     </div></div>
-    {(views.instructions.length > 0 || views.legend.length > 0) && <details open className="comparison-optional comparison-report-hints">
-      <summary title="展開或收合這張圖的圖例與讀圖說明。">圖例與讀圖說明<ChevronDown /></summary>
+    {(views.instructions.length > 0 || views.legend.length > 0) && <div className="comparison-report-hints">
       {views.instructions.map((line, i) => <p key={i}>{line}</p>)}
       {views.legend.length > 0 && <ul className="comparison-help">{views.legend.map((line, i) => <li key={i}>{views.samples[i] && <i aria-hidden="true" className={`comparison-legend-sample ${views.samples[i]}`} />}{line}</li>)}</ul>}
-    </details>}
+    </div>}
     {notes.map(note => <p key={note} className="comparison-notice">{note}</p>)}
+    </details>
+    <div className="ac-chart-row">{sourceTools}{switcher}
     {artifact && <div className="comparison-diagram-tools" role="group" aria-label={`${heading} 圖表工具`}>
       {rendered && <>
         <Button variant="outline" size="icon" title="將這張圖縮小為目前的 1／1.25 倍。" aria-label="縮小圖表" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(value => stepZoom(value, false))}><ZoomOut /></Button>
@@ -118,12 +124,13 @@ function DiagramPanel({ kind, views, artifact, drawioArtifact, pdfUrl, pageLimit
         {pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title="在新分頁開啟這一版的標註線路圖。"><ExternalLink />開啟標註線路圖</a></Button>}
       </>}
     </div>}
+    </div>
     {rendered ? <>
       <div ref={scroll} className="comparison-diagram-scroll" onClick={event => { if (activateNode(event.target as Element)) event.preventDefault(); }}
         onKeyDown={event => { if ((event.key === "Enter" || event.key === " ") && activateNode(event.target as Element)) event.preventDefault(); }}>
         <div ref={diagram} className="comparison-svg" dangerouslySetInnerHTML={{ __html: rendered }} />
       </div>
-      <p className="comparison-help">圖表可以水平捲動。在圖面按住 Ctrl 並滾動滾輪即可縮放。有頁碼連結的節點可以開啟對應的線路圖。</p>
+      <p className="sr-only">圖表可以水平捲動。在圖面按住 Ctrl 並滾動滾輪即可縮放。有頁碼連結的節點可以開啟對應的線路圖。</p>
     </> : <div className="comparison-chart-empty">{views.noI2c
       ? views.noI2c.map((line, index) => <p key={index}>{line}</p>)
       : <p>{artifact ? "這份結果沒有可顯示的方框圖，可以下載原始 HTML 查看內容。" : kind === "power" ? "這次沒有產生 Power Tree。請查看解析與輸出提示。" : "這次沒有 I²C 詳細圖。請查看解析提示，並確認 SDA／SCL 接腳名稱與規則設定。"}</p>}</div>}
@@ -159,11 +166,17 @@ export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, schemati
   const blockViews = useMemo(() => kind === "i2c" && blockArtifact && !views.noI2c
     ? readDiagramViews(blockArtifact, schematicName, "i2c-block", legacyPages, pageLimit) : undefined,
   [kind, blockArtifact, views.noI2c, schematicName, legacyPages, pageLimit]);
+  const [simple, setSimple] = useState(false);
+  const showBlock = !!blockViews && (simple || !artifact);
+  const switcher = kind === "i2c" && <div className="ac-chart-switch">
+    <Button variant="outline" aria-pressed={!showBlock} disabled={!artifact && !!blockViews} onClick={() => setSimple(false)}>詳細圖</Button>
+    <Button variant="outline" aria-pressed={showBlock} disabled={!blockViews} onClick={() => setSimple(true)}>陽春版</Button>
+  </div>;
   return <>
-    <DiagramPanel key={kind} kind={kind} views={views} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
-    {kind === "i2c" && (blockViews ? <DiagramPanel kind="i2c-block" views={blockViews} {...props} sourceLabel={undefined} pageLimit={pageLimit} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
-      : props.artifact && <section className="comparison-section" aria-label={headings["i2c-block"]}>
-        <div className="comparison-section-heading"><h2>{headings["i2c-block"]}</h2></div>
+    <DiagramPanel hidden={showBlock} switcher={switcher} key={kind} kind={kind} views={views} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />
+    {kind === "i2c" && (blockViews ? <DiagramPanel hidden={!showBlock} switcher={switcher} kind="i2c-block" views={blockViews} {...props} pageLimit={pageLimit} artifact={blockArtifact} drawioArtifact={drawioArtifact} />
+      : props.artifact && <section className="ac-block-unavailable" aria-label={headings["i2c-block"]}>
+
         <p className="comparison-help">{views.noI2c ? "這次沒有 I2C map，所以也沒有陽春版。" : "這份結果沒有可開啟的陽春版。"}</p>
       </section>)}
   </>;

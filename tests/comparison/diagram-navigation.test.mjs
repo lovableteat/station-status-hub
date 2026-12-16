@@ -72,7 +72,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },
     "@/hooks/useWorkspaceMutationScope": { useWorkspaceMutationScope: () => ({ capture: () => ({ accountId: currentAccount }), assertCurrent() {} }) },
-    "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, clear() {}, selectRun() {} }) },
+    "./useComparisonFilters": { useComparisonFilters: () => ({ filters, update(key, value) { updates.push([key, value]); filters[key] = value; }, openLibraryImport() { filters.tab = "library"; updates.push(["libraryPanel", "import"]); }, clear() {}, selectRun() {} }) },
     "./runtime": { createRuntime: () => ({ generation: 0, cancel() {}, async request(type, payload) {
       requests.push({ type, payload });
       return { ...session().result, mode: type === "single" ? "single" : "compare", meta: { a: { label: payload.aLabel }, b: { label: payload.bLabel } },
@@ -115,8 +115,9 @@ test("the diagram tab opens a lazily loaded editor without requiring a compariso
   assert.equal(editor.props.initialSource, undefined);
   assert.ok(children(harness.tree).some(node => node.type === "Suspense"));
   assert.doesNotMatch(text(harness.tree), /先建立一份比對/);
-  const header = children(harness.tree).find(node => node.type === "MaintenancePageHeader");
-  const feedback = children(header.props.actions).find(node => node.type === "ComparisonFeedback");
+  const header = children(harness.tree).find(node => node.type === "ComparisonShell");
+  const feedback = header.props.feedback;
+  assert.equal(feedback.type, "ComparisonFeedback");
   assert.equal(feedback.props.tab, "compare");
   assert.match(feedback.props.projectName, /圖表編輯器/);
   harness.dispose();
@@ -199,7 +200,7 @@ test("chart toolbar sends its own chart kind and disables editing when not autho
   assert.deepEqual(edits, ["power", "i2c"]);
 });
 
-test("graph-initiated single runs return to their own page, open that board's control rows and preserve compare-only files", async () => {
+test("graph-initiated single runs finish on the overview and can revisit their own page, open that board's control rows and preserve compare-only files", async () => {
   const board = paths => ({ classification: { selected: Object.fromEntries(["pstchip", "pstxnet", "pstxprt"].map(role => [role, (paths ? paths + "/Netlist/" : "") + role + ".dat"])), reasons: {}, bomParents: [] }, selected: {}, files: ["pstchip.dat", "pstxnet.dat", "pstxprt.dat"].map(name => {
     const file = new File(["paper"], name);
     if (paths) Object.defineProperty(file, "webkitRelativePath", { value: paths + "/Netlist/" + name });
@@ -214,7 +215,8 @@ test("graph-initiated single runs return to their own page, open that board's co
     const csv = new File(["rail,domain\nPAPER,TEST"], "paper-domain.csv");
     field().props.onChange(csv);
     input("A").props.onChange(board("FolderA")); input("B").props.onChange(board("FolderB")); h.render();
-    btn(page).props.onClick(); h.render();
+    const navigate = tab => { children(h.tree).find(node => node.type === "ComparisonShell").props.navigate(tab); h.render(); };
+    navigate(origin);
     btn("只畫單板圖").props.onClick(); h.render();
     assert.deepEqual(h.updates.at(-1), ["tab", "compare"]);
     assert.equal(field(), undefined);
@@ -231,12 +233,17 @@ test("graph-initiated single runs return to their own page, open that board's co
     assert.equal(payload.bLabel, folder || "BOARD");
     assert.equal("railDomain" in payload.options, false);
     assert.equal(h.saved[0][1].projectName, folder || "BOARD");
+    assert.deepEqual(h.updates.at(-1), ["tab", "compare"]);
+    assert.match(text(h.tree), /完成總覽/);
+    btn(page).props.onClick(); h.render();
     assert.deepEqual(h.updates.at(-1), ["tab", origin]);
-    btn("控制訊號 PU／PD · 待確認 2 筆").props.onClick(); h.render();
+    const source = h.chart().props.sourceTools;
+    children(source).find(node => node.type === "Button" && text(node) === "控制訊號 PU／PD · 待確認 2 筆").props.onClick(); h.render();
     const control = children(h.tree).find(n => n.type === "ComparisonControlSignals");
     assert.equal(control.props.session, h.saved[0][1]);
     assert.deepEqual(h.updates.at(-1), ["tab", "control"]);
-    btn("比對檢查").props.onClick(); h.render();
+    navigate("compare");
+    btn("更換來源檔，重新比對").props.onClick(); h.render();
     btn("A／B 版本比對").props.onClick(); h.render();
     assert.equal(field().props.file, csv);
     run().props.onClick(); await h.settle();
@@ -261,14 +268,15 @@ test("the input and library share files across navigation, reset on account chan
     const sheets = ["ZZ9002.pdf", "ZZ9000.pdf", "tmp9999.PDF"].map(name => ({ name, webkitRelativePath: "folder/" + name }));
     view("DatasheetFiles").props.onChange(sheets); h.render();
     click("前往位址庫");
+    assert.deepEqual(h.updates.at(-1), ["libraryPanel", "import"]);
     let library = view("ComparisonLibrary").props;
     assert.equal(library.selection.files, sheets);
     assert.equal(library.selection.activePath, "folder/tmp9999.PDF");
-    const guide = children(view("MaintenancePageHeader").props.actions).find(n => n.type === "ComparisonGuide");
+    const guide = children(view("ComparisonShell").props.tools).find(n => n.type === "ComparisonGuide");
     assert.equal(guide.props.processing, library.processing);
     assert.match(library.processing, mode === "server" ? /所選的 PDF 會送到設定的伺服器 engine\.test:8042 處理/ : /只在這台電腦的瀏覽器處理/);
     library.onFiles(sheets.slice(1)); h.render();
-    click("審查追蹤"); click("比對檢查"); assert.deepEqual(view("DatasheetFiles").props.value, sheets.slice(1));
+    view("ComparisonShell").props.navigate("review"); h.render(); view("ComparisonShell").props.navigate("compare"); h.render(); assert.deepEqual(view("DatasheetFiles").props.value, sheets.slice(1));
     click("前往位址庫"); h.setAccount(accountB); h.render(); await h.settle();
     library = view("ComparisonLibrary").props;
     assert.equal(library.selection.files.length, 0);

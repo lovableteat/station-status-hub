@@ -111,12 +111,17 @@ test("power diagrams toggle the expanded SVG and internal-net links expand and l
   }
 });
 
-test("I2C keeps the detail above the block, scopes downloads and editing, and handles every missing-artifact combination", () => {
+test("I2C switches between detail and block, scopes downloads and editing, and handles every missing-artifact combination", () => {
   const detail = artifact("detail.html", "detailed-svg"), block = artifact("block.html", "simple-svg");
   const h = chartHarness({ kind: "i2c", artifact: detail, blockArtifact: block, drawioArtifact: artifact("simple.drawio", "") });
   const regions = () => [...h.el.querySelectorAll("section")];
   const ids = () => [...h.el.querySelectorAll("svg")].map(node => node.getAttribute("data-view"));
   assert.deepEqual(ids(), ["detailed-svg", "simple-svg"]);
+  assert.deepEqual(regions().map(panel => panel.hidden), [false, true]);
+  h.click(h.button("陽春版", regions()[0]));
+  assert.deepEqual(regions().map(panel => panel.hidden), [true, false]);
+  h.click(h.button("詳細圖", regions()[1]));
+  assert.deepEqual(regions().map(panel => panel.hidden), [false, true]);
   assert.deepEqual(regions().map(r => r.getAttribute("aria-label")), ["I²C Map", "I²C map 陽春版"]);
   for (const region of regions()) h.click(h.button("下載 HTML", region));
   assert.equal(h.button("編輯此圖", regions()[0]), undefined);
@@ -368,7 +373,7 @@ test("only sanitized SVG and plain guide text reach the DOM", () => {
     '<div id="v-c"><svg width="400" height="200" onload="PAPER_HANDLER"><g onclick="PAPER_HANDLER"><text>紙板電壓</text>' +
     '<script>PAPER_SCRIPT</script><foreignObject><button>未授權控制項</button></foreignObject></g></svg></div>';
   const h = chartHarness({ artifact: fromHtml("paper.html", html), pdfUrl: undefined });
-  assert.deepEqual([...h.el.querySelectorAll("details p, details li")].map(n => n.textContent), ["讀取紙板", "標記"]);
+  assert.deepEqual([...h.el.querySelectorAll(".comparison-report-hints p, .comparison-report-hints li")].map(n => n.textContent), ["讀取紙板", "標記"]);
   assert.equal(h.el.querySelector(".comparison-notice").textContent, "紙板條件");
   assert.equal(h.el.querySelectorAll("details p *, details li *, .comparison-notice *, script, iframe, foreignObject, [onclick], [onload], [onmouseover]").length, 0);
   assert.equal(h.el.querySelector("svg text").textContent, "紙板電壓");
@@ -383,6 +388,8 @@ test("real engine reports retain every legend and paragraph in its own panel, wi
     const verify = (panel, html, declared) => {
       const source = new window.DOMParser().parseFromString(html, "text/html");
       const guide = panel.querySelector("details"), drawing = panel.querySelector(".comparison-diagram-scroll"), tools = panel.querySelector('[role="group"]');
+      assert.equal(guide.open, false);
+      guide.querySelector("summary").click();
       assert.equal(guide.open, true);
       assert.equal(guide.querySelector("summary").textContent, "圖例與讀圖說明");
       assert.equal(panel.querySelector("h2").textContent, panel.getAttribute("aria-label"));

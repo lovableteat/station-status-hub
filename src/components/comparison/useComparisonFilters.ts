@@ -18,6 +18,12 @@ export function useComparisonFilters() {
     writeComparisonFilter(url, key, value);
     commit(url, key === "tab");
   };
+  const openLibraryImport = () => {
+    const url = new URL(window.location.href);
+    writeComparisonFilter(url, "tab", "library");
+    url.searchParams.set("libraryPanel", "import");
+    commit(url, true);
+  };
   const changeReviewMode = (mode: ReviewMode) => {
     const url = new URL(window.location.href);
     if (mode === "side") url.searchParams.delete("compareReviewMode");
@@ -49,5 +55,5 @@ export function useComparisonFilters() {
     commit(url);
   }, [commit]);
   const runId = new URLSearchParams(window.location.search).get("compareRun");
-  return { filters, update, clear, openReview, selectRun, runId, reviewMode: readReviewMode(new URLSearchParams(window.location.search)), changeReviewMode };
+  return { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode: readReviewMode(new URLSearchParams(window.location.search)), changeReviewMode };
 }

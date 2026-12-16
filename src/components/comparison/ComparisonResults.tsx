@@ -170,13 +170,14 @@ export function ComparisonResults({ session, filters, update, clear, onReviewGro
   const childrenLabel = (row: TrackRow) => row.children?.length ? `含 ${row.children.length} 筆子項 ${row.children.map(key => `#${numbers.get(key) ?? "?"}`).join(" ")}` : "";
 
   return <section className="comparison-results" aria-label={review ? "審查追蹤" : "檢查結果"}>
-    <div className="comparison-section-heading"><div><h2>{review ? "審查追蹤" : "檢查結果"}</h2><p>{session.projectName} · {session.result.meta.a.label} → {session.result.meta.b.label} · {session.result.meta.generated}</p>
-      {review && previousRun && <p className="comparison-notice">這是 {checkTimeLabel(session.result.meta.generated)} 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果，請重新比對。重新比對會保留已填的處置與回覆。</p>}</div>
+    <div className="comparison-section-heading">
+      {!review && <h2>檢查結果</h2>}
+      {review && previousRun && <details className="ac-previous"><summary>歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果，請重新比對。重新比對會保留已填的處置與回覆。</p></details>}
       <Badge variant="secondary">{visible.length} / {source.length} 筆</Badge>
       {compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" title={`以${title}顯示結果。`} variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}
     </div>
     {review && !session.result.artifacts.some(file => file.key === "schematic") && <p className="comparison-notice" role="status">這次比對沒有 B 版標註線路圖。仍可查看可用的 A 圖及填寫回覆。</p>}
-    {!review && <p className="comparison-finding-guide">{FINDING_TAG_GUIDE}</p>}
+    {!review && <details className="comparison-finding-guide"><summary>標籤說明</summary>{FINDING_TAG_GUIDE}</details>}
     {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽"], ["batch", "批次填寫"], ["list", "結果清單"]] as const).map(([key, title]) => <Button key={key} title={`切換至${title}。`} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}<label title="將沒有獨立框選的子項收在父項底下。"><input type="checkbox" checked={fold} onChange={event => setFoldByMode({ ...foldByMode, [foldKey]: event.target.checked })} />摺疊同根因子項</label></div>}
     <div className="comparison-filterbar">
       <label className="comparison-search"><Search /><Input value={filters.query} title="輸入位號、Net、規則或說明以搜尋結果。" onChange={event => update("query", event.target.value)} placeholder="搜尋 RefDes、Net、規則或說明" aria-label="搜尋比對結果" /></label>

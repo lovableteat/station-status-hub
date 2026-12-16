@@ -1,0 +1,35 @@
+.comparison-diagram-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; font-size: 12px; }
+.comparison-diagram-tools > span { min-width: 40px; text-align: center; color: hsl(var(--muted-foreground)); }
+.comparison-diagram-scroll { min-height: 240px; overflow-x: auto; padding: 4px; border: 1px solid hsl(var(--border)); border-radius: 12px; background: #fff; }
+.comparison-svg { width: max-content; }
+.comparison-svg .box:hover rect, .comparison-svg rect[stroke]:hover { stroke-width: 2.5px; }
+.comparison-svg g[data-key][data-diagram-located] rect { stroke-width: 3px; stroke: hsl(var(--primary)); }
+@media (prefers-reduced-motion: no-preference) {
+  .comparison-svg .box rect { transition: stroke-width 120ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .comparison-svg rect { transition: none !important; }
+}
+.comparison-svg > svg { display: block; max-width: none; }
+.comparison-svg :is([data-pdf-page], [data-diagram-internal]) { cursor: pointer; }
+.comparison-diagram .comparison-report-hints ul { list-style: disc; padding-inline-start: 1.5em; }
+.comparison-diagram :is(.comparison-report-hints, .comparison-notice) { overflow-wrap: anywhere; }
+.ac-shell .comparison-diagram { position: relative; flex: 1; min-height: 320px; padding: 0; border: none; background: none; display: flex; flex-direction: column; gap: 8px; }
+.ac-chart-row, .ac-chart-switch, .comparison-chart-source, .comparison-chart-source > div { display: flex; align-items: center; gap: 5px; }
+.ac-chart-row { overflow-x: auto; white-space: nowrap; margin-right: 76px; flex: none; scrollbar-width: thin; }
+.ac-chart-row > *, .ac-chart-row button { flex: none; }
+.ac-chart-row .comparison-diagram-tools { margin: 0; gap: 5px; flex-wrap: nowrap; }
+.comparison-chart-source :is(button, select), .comparison-chart-source strong { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.comparison-chart-source select { border: 1px solid hsl(var(--border)); border-radius: 8px; padding: 5px; background: hsl(var(--card)); }
+.ac-shell .comparison-diagram-scroll { flex: 1; min-height: 0; overflow: auto; }
+.ac-legend { position: absolute; top: 0; right: 0; z-index: 2; border-radius: 8px; background: hsl(var(--card)); border: 1px solid hsl(var(--border)); }
+.ac-legend > summary { display: flex; gap: 4px; align-items: center; min-height: 30px; padding-inline: 8px; }
+.ac-legend > summary svg { width: 16px; }
+.ac-legend:not([open]) summary { font-size: 0; gap: 2px; }
+.ac-legend:not([open]) summary::before { content: "圖例"; font-size: 13px; }
+.ac-legend[open] { padding: 8px; width: min(500px,100%); max-height: 90%; overflow: auto; }
+.ac-legend[open] .comparison-notice { margin-top: 8px; }
+.ac-block-unavailable { font-size: 12px; }
+@media (max-width: 1023px) {
+  .ac-chart-switch { order: -1; }
+}

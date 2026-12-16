@@ -1,0 +1,72 @@
+.app-shell:has(.comparison-workspace) { height: 100dvh; overflow: hidden; }
+.comparison-workspace { min-width: 0; min-height: 0; flex: 1; display: flex; color: hsl(var(--foreground)); font-size: 13px; line-height: 1.5; }
+.ac-shell { --ac-rail: 196px; display: grid; grid-template-columns: var(--ac-rail) minmax(0,1fr); width: 100%; min-height: 0; }
+.ac-shell[data-slim=true] { --ac-rail: 66px; }
+.ac-shell > aside { display: flex; flex-direction: column; padding: 8px; border-right: 1px solid hsl(var(--border)); background: hsl(var(--card) / .32); overflow-y: auto; }
+.ac-navigation > div { display: grid; gap: 2px; }
+.ac-navigation h3, .comparison-workspace .ac-navigation h3 { font-size: 11px; font-weight: 500; color: hsl(var(--muted-foreground)); padding: 8px 8px 3px; }
+.ac-navigation button { width: 100%; justify-content: flex-start; padding: 5px 9px; font-size: 13px; gap: 8px; border-radius: 8px; }
+.ac-navigation button small { display: none; }
+.ac-navigation button em { margin-left: auto; font-size: 11px; font-style: normal; padding: 1px 6px; border-radius: 8px; background: hsl(var(--secondary)); color: hsl(var(--muted-foreground)); }
+.ac-navigation button[aria-current], .ac-shell button[aria-pressed=true]:not(.comparison-pdf-link), .ac-run-list button[aria-pressed=true] { color: hsl(var(--primary)); background: hsl(var(--primary) / .12); border-color: hsl(var(--primary) / .5); }
+.ac-shell .ac-collapse { margin-top: auto; color: hsl(var(--muted-foreground)); }
+.ac-work { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.ac-bar { flex: none; border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--card) / .5); padding: 7px 14px; }
+.ac-context, .ac-mobile-nav, .ac-counts, .ac-row, .ac-library-tabs { display: flex; align-items: center; gap: 8px; }
+.ac-row, .ac-library-tabs { flex-wrap: wrap; }
+.ac-context { white-space: nowrap; }
+.ac-context > button { flex: none; max-width: 170px; overflow: hidden; }
+.ac-context > .ac-picker { min-width: 0; flex: 1 1 310px; max-width: 360px; }
+.ac-picker span { overflow: hidden; text-overflow: ellipsis; }
+.ac-spacer { flex: 1; }
+.ac-muted, .ac-counts { color: hsl(var(--muted-foreground)); }
+.ac-counts { font-size: 12px; font-variant-numeric: tabular-nums; }
+.ac-counts strong, .ac-counts span:first-child { color: hsl(var(--foreground)); border-radius: 6px; padding: 2px 6px; border: 1px solid hsl(var(--border)); }
+.ac-counts strong, .ac-warning, .ac-shell .ac-summary-trigger[data-warning=true] { color: hsl(var(--warning)); background: hsl(var(--warning) / .1); border-color: hsl(var(--warning) / .6); }
+.ac-page { flex: 1; min-height: 0; padding: 10px 14px; overflow: auto; display: flex; flex-direction: column; gap: 8px; scroll-padding-block: 8px; }
+.ac-page > * { flex-shrink: 0; min-width: 0; }
+.ac-menu, .ac-sheet { overflow: auto; max-height: 90dvh; overflow-wrap: anywhere; }
+.ac-menu { display: grid; gap: 8px; font-size: 13px; }
+.ac-menu .ac-warning { padding: 8px; border-radius: 8px; }
+.ac-sheet { max-height: 100dvh; width: min(92vw, 370px); gap: 8px; padding: 20px 14px; }
+.ac-run-list { max-height: 52dvh; overflow: auto; }
+.ac-run-list button, .ac-exports button { width: 100%; height: auto; min-height: 40px; white-space: normal; justify-content: start; text-align: left; }
+.ac-run-list small { flex: none; color: hsl(var(--muted-foreground)); }
+.ac-exports { max-height: min(75dvh, var(--radix-popover-content-available-height)); }
+.ac-shell summary { cursor: pointer; }
+.ac-shell :focus-visible, .ac-sheet :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
+@media (min-width: 1024px) and (pointer: fine) {
+  .ac-shell :is(button.app-button, [role=combobox], input:not([type=checkbox],[type=file]), a.app-button):not(.comparison-diagram-editor *) { min-height: 32px; height: 32px; padding-inline: 9px; font-size: 13px; gap: 6px; border-radius: 8px; }
+  .ac-shell .comparison-filter-chips button.app-button { height: auto; padding-block: 3px; }
+  .ac-shell .ac-bar button.app-button[data-size=icon] { width: 34px; }
+  .ac-shell .comparison-search input { min-height: 32px; }
+}
+@media (min-width: 1024px) and (max-width: 1365px) {
+  .ac-shell { --ac-rail: 66px; }
+  .ac-shell .ac-collapse { display: none; }
+  .ac-context { gap: 5px; }
+}
+@media (min-width: 1366px) {
+  .ac-shell[data-slim=true] > aside { padding: 6px 4px; }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  :is(.ac-shell, .ac-sheet, .ac-menu) :is(button:not(.comparison-pdf-link,[role=checkbox]), summary, select, a.app-button, [role=combobox]) { min-height: 44px !important; }
+}
+@media (max-width: 1023px) {
+  .ac-shell { grid-template-columns: minmax(0,1fr); }
+  .ac-bar { padding: 6px 10px; }
+  .ac-mobile-nav { margin-bottom: 5px; gap: 5px; }
+  .ac-mobile-nav > button:first-child { flex: 1; justify-content: space-between; min-width: 0; padding: 6px 9px; font-size: 13px; white-space: normal; }
+  .ac-mobile-nav > button:not(:first-child) { width: 44px; padding: 0; flex: none; gap: 0; font-size: 0; }
+  .ac-mobile-nav > button[aria-label="匯出"] > svg:last-child, .ac-context .ac-counts span { display: none; }
+  .ac-page { padding: 8px 10px; }
+  .ac-context > .ac-picker { max-width: none; }
+  .ac-context { font-size: 12px; }
+}
+.ac-shell > aside { container-type: inline-size; }
+@container (max-width: 80px) {
+  .comparison-workspace .ac-shell .ac-navigation h3 { height: 1px; padding: 0; margin: 5px 6px; background: hsl(var(--border)); overflow: hidden; color: transparent; }
+  .ac-shell .ac-navigation button.app-button { flex-direction: column; justify-content: center; gap: 1px; height: 42px; padding: 3px 0; }
+  .ac-navigation button span, .ac-navigation button em { display: none; }
+  .ac-navigation button small { display: block; font-size: 11px; line-height: 1.3; }
+}

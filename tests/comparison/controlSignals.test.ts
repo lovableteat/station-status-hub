@@ -154,21 +154,22 @@ test("saved results keep the control-signal data and rule names; malformed ones 
 test("the workspace wires the page: tab, single-board wording, review jump, feedback tab contract, engine revision", async () => {
   const read = (name: string) => readFile(new URL(`../../src/components/comparison/${name}`, import.meta.url), "utf8");
   const workspace = await read("ComparisonWorkspace.tsx");
-  assert.match(workspace, /control: "控制訊號"/);
+  assert.match(await read("comparisonNav.ts"), /control: \["控制訊號"/);
   assert.match(workspace, /filters\.tab === "control" && <ComparisonControlSignals/);
   assert.match(workspace, />單板檢查<\/Button>/);
   assert.match(workspace, /"開始單板檢查"/);
-  assert.match(workspace, /update\("tab", singleReturnTab\.current\)/);
+  assert.match(workspace, /setChartSide\("b"\);\s*setEditing\(false\);[^\n]+\s*update\("tab", "compare"\)/);
   // 意見收集 and the failure log keep the five tabs the cloud functions accept.
-  assert.match(workspace, /feedbackTabNames: Partial<Record<keyof typeof tabLabels, string>> = \{ diagram: "圖表編輯器", control: "控制訊號 PU／PD" \}/);
-  assert.match(workspace, /filters\.tab === "diagram" \|\| filters\.tab === "control" \? "compare" : filters\.tab/);
+  assert.match(workspace, /diagram: "圖表編輯器", control: "控制訊號 PU／PD"/);
+  assert.match(workspace, /const feedbackTab = feedbackPage \? "compare" : filters.tab/);
+  assert.match(workspace, /tab: feedbackTab, projectName/);
   assert.match(workspace, /const reviewControlRow = \(key: string\) => \{ if \(session\) openReview\("key", key, session\.id\); \}/);
   const page = await read("ComparisonControlSignals.tsx");
-  assert.match(page, /<details open className="comparison-control-extra comparison-control-limits">/, "known limits are shown without a click");
+  assert.match(page, /<details className="comparison-control-extra comparison-control-limits">/, "known limits have a disclosure below the detail");
   assert.match(page, /className="comparison-filterbar"/);
   assert.match(page, /aria-label={`清除\$\{chip\.field\}條件`}/);
   assert.match(page, />全部清除<\/Button>/);
-  assert.match(page, /colSpan=\{columns\.length/, "an empty list keeps its header row");
+  assert.match(page, /colSpan=\{showStatus \? 4 : 3\}/, "an empty list keeps its header row");
   assert.match(await read("runtime.ts"), /autocheck\.worker\.js\?revision=2026-12-15/);
   const results = await read("ComparisonResults.tsx");
   assert.match(results, /displayRuleName\(code, ruleNames\)/);

@@ -118,23 +118,25 @@ test("the report list is open by default, so the Excel tracker is found without 
 test("the comparison header loads just the version manifest and the datasheet shortcut opens the address library", async () => {
   const workspace = await read("src/components/comparison/ComparisonWorkspace.tsx");
   const version = await read("src/components/comparison/ComparisonEngineVersion.tsx");
-  assert.match(workspace, /comparison-page-header[\s\S]*?<ComparisonEngineVersion \/>/);
+  assert.match(workspace, /<ComparisonShell[\s\S]*?<ComparisonEngineVersion \/>/);
   assert.match(version, /comparison\/engine\/manifest\.json/);
   assert.match(version, /引擎 \$\{[^}]*version\} · \$\{[^}]*revision\}/);
   assert.doesNotMatch(version, /new Worker|createRuntime|loadPackage/);
   for (const entry of ["src/App.tsx", "src/pages/Index.tsx"]) assert.doesNotMatch(await read(entry), /engine\/manifest\.json|ComparisonEngineVersion/);
-  assert.match(workspace, /IC Datasheet 規格書 PDF（選用）[\s\S]{0,220}title="[^"]+" onClick=\{\(\) => update\("tab", "library"\)\}>前往位址庫/);
+  assert.match(workspace, /IC Datasheet 規格書 PDF（選用）[\s\S]{0,220}title="[^"]+" onClick=\{openLibraryImport\}>前往位址庫/);
+  const filters = await read("src/components/comparison/useComparisonFilters.ts");
+  assert.match(filters, /const openLibraryImport[\s\S]*?writeComparisonFilter\(url, "tab", "library"\)[\s\S]*?set\("libraryPanel", "import"\)/);
 });
 
 test("a comparison without a B annotation explains missing input separately from report failure", async () => {
   const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
   const message = "B 資料夾沒有線路圖 PDF，這次沒有產生框選標註檔。把 OrCAD 匯出的 PDF 放進 B 資料夾再跑即可。";
   assert.ok(source.includes(message));
-  assert.match(source, /filters\.tab === "compare" && session\.result\.mode !== "single" && !schematic/);
+  assert.match(source, /overview && session\.result\.mode !== "single" && !schematic/);
   assert.match(source, /hasSchematicPdfB \?\? session\.result\.ctrlPull\?\.hasPdf/);
 });
 
-test("the optional tools are open by default too, below the run button", async () => {
+test("the optional settings open by default above the sticky execution row", async () => {
   // 2026-11-19, the same request: a folded 選用工具 is not found either. It stays optional and can be folded by hand.
   const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
   const ast = ts.createSourceFile("Workspace.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -148,7 +150,7 @@ test("the optional tools are open by default too, below the run button", async (
   assert.ok(opening, "the optional tools are one section");
   const open = opening.attributes.properties.find(attribute => attribute.name?.getText(ast) === "open");
   assert.ok(open && (!open.initializer || open.initializer.expression?.getText(ast) === "true"), "open without a click, not tied to a condition");
-  assert.ok(source.indexOf('className="comparison-run-actions"') < source.indexOf('className="comparison-optional"'), "the run button is not pushed down by them");
+  assert.ok(source.indexOf("{runActions}") > source.indexOf('className="comparison-optional"'), "sticky controls follow optional settings");
   // The notes about skipped checks and reports that failed sit under the report list; the manual tells people to read them.
   assert.ok(source.includes('<details open className="comparison-report-hints"><summary title='), "解析與輸出提示 is open by default as well");
 });
@@ -187,14 +189,14 @@ test("a failed job is explained and recorded; a prompt for missing input and a s
 
 test("restored results start with sources collapsed while new comparisons keep inputs open", async () => {
   const source = await read("src/components/comparison/ComparisonWorkspace.tsx");
-  assert.match(source, /className="comparison-source-settings" open=\{!session\}/);
-  assert.match(source, /展開來源檔案，重新比對/);
-  assert.ok(source.indexOf('className="comparison-run-actions"') < source.indexOf('className="comparison-optional"'));
-  const controls = source.slice(source.indexOf('className="comparison-setup-controls"'), source.indexOf('className="comparison-revision-grid"'));
+  assert.match(source, /const inSetup = filters\.tab === "compare" && \(!session \|\| editing\) && started === null/);
+  assert.match(source, /onClick=\{setup\}><FolderOpen \/>更換來源檔，重新比對/);
+  assert.match(source, /onClick=\{\(\) => setEditing\(false\)\}>返回完成總覽/);
+  const controls = source.slice(source.indexOf("const runActions ="), source.indexOf("return <div ref={workspace}"));
   assert.match(controls, /className="comparison-project-name"/);
   assert.match(controls, /placeholder=\{names\.suggested\}/);
-  assert.match(controls, /\{!compact && runActions\}/, "desktop run controls stay on the 比對名稱 row");
-  assert.ok(source.indexOf('{compact && runActions}') > source.indexOf('className="comparison-revision-grid"'), "mobile run controls follow both revision inputs");
+  assert.equal(source.match(/\{runActions\}/g).length, 1, "both layouts share the same run row");
+  assert.ok(source.indexOf("{runActions}") > source.indexOf('className="comparison-revision-grid"'));
   assert.match(controls, /比對名稱（選填）/);
   assert.doesNotMatch(controls, /必填|aria-required="true"/);
   const inputs = await readFile(new URL("../../src/components/comparison/ComparisonInputs.tsx", import.meta.url), "utf8");
@@ -224,15 +226,13 @@ test("input integrity opens for WARN and ERROR, with a native summary to fold it
 
 test("the input page reads as a checklist: one tool row, numbered steps and a picker on every file slot", async () => {
   const [workspace, inputs, files, css, guide] = await Promise.all([read("src/components/comparison/ComparisonWorkspace.tsx"), read("src/components/comparison/ComparisonInputs.tsx"), read("src/components/comparison/files.ts"), read("src/components/comparison/comparison.css"), read("src/components/comparison/ComparisonGuide.tsx")]);
-  // Title, tabs and tools share one bar on desktop; the engine badge moved in with the other tools.
-  const topbar = workspace.slice(workspace.indexOf('className="comparison-topbar"'), workspace.indexOf("{compact && <MobileToolsSheet"));
-  assert.match(topbar, /className="comparison-page-header"[\s\S]*className="comparison-workspace-nav"/);
-  assert.match(topbar, /<EngineSettingsControl settings=\{engine\} canRecordFailures=\{canRecordFailures\} onChange=\{changeEngine\} disabled=\{busy\}[^>]*\/>/);
-  assert.match(css, /@media \(min-width: 1024px\) \{\s*\.comparison-topbar \{ display: flex;/);
-  assert.match(css, /\.comparison-topbar > \.comparison-page-header, \.comparison-topbar > \.comparison-page-header > header \{ display: contents; \}/);
-  // The mode switch no longer takes its own row above the name field.
-  const setup = workspace.slice(workspace.indexOf('className="comparison-setup-heading"'), workspace.indexOf('className="comparison-revision-grid"'));
-  assert.match(setup, /className="comparison-mode-switch"[\s\S]*className="comparison-setup-controls"/);
+  const shell = await read("src/components/comparison/ComparisonShell.tsx");
+  assert.match(workspace, /<ComparisonShell tab=\{filters.tab\}/);
+  assert.match(shell, /<nav aria-label="比對系統頁面"/);
+  assert.match(shell, /<SheetContent side="left"/);
+  assert.match(workspace, /<EngineSettingsControl settings=\{engine\} canRecordFailures=\{canRecordFailures\} onChange=\{changeEngine\} disabled=\{busy\}[^>]*\/>/);
+  assert.match(css, /@import "\.\/comparisonShell.css"/);
+  assert.match(workspace, /className="comparison-setup-heading"[\s\S]*className="comparison-mode-switch"/);
   assert.match(workspace, /<ol className="comparison-steps" aria-label="比對步驟">/);
   assert.match(workspace, /data-testid="comparison-run"/);
   assert.match(workspace, /nextStep === "run" \? "資料已齊" : "下一步"/);
@@ -248,13 +248,11 @@ test("the input page reads as a checklist: one tool row, numbered steps and a pi
   assert.match(files, /export function addRevisionFiles/);
   assert.doesNotMatch(files, /每個版本最多選取 1000 個檔案/, "unrelated files in a folder no longer block the run");
   assert.doesNotMatch(guide, /用不到的檔案也算在上限裡|要一次選齊/);
-  // A desktop flex-basis must not leak into the stacked phone layout, where it would become a height.
-  const flow = css.slice(css.indexOf("One-row tools and a step-by-step input flow"));
-  const desktop = flow.slice(flow.indexOf("@media (min-width: 1024px) {"), flow.indexOf("/* Narrower desktops"));
-  for (const rule of [".comparison-setup-controls { flex: 1 1 760px;", ".comparison-setup-controls .comparison-project-name { flex: 0 1 400px;", ".comparison-run-status { flex: 1 1 150px; }"]) {
-    assert.ok(desktop.includes(rule), rule);
-    assert.equal(flow.split(rule).length, 2, `${rule} must only exist inside the desktop block`);
-  }
+  const flow = await read("src/components/comparison/comparisonSetup.css");
+  assert.match(flow, /\.comparison-run-actions \{ display: flex;[^}]*position: sticky; bottom: 0/);
+  assert.match(flow, /@media \(max-width: 1023px\)[\s\S]*\.comparison-run-actions \{ display: grid;/);
+  assert.match(flow, /@media \(max-height: 580px\)[\s\S]*\.comparison-run-actions \{ position: static;/);
+  assert.match(inputs, /"狀態", "檔案", "檔名", "修改時間／大小", "選檔依據", "操作"/);
 });
 
 test("desktop parity register accounts for every numbered finding and the four unnumbered platform exceptions", async () => {

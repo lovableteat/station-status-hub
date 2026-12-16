@@ -49,6 +49,13 @@ interface ComparisonLibraryProps {
   missingSource?: string;
 }
 
+function readPanel(hasFiles: boolean, hasResult: boolean) {
+    const params = new URLSearchParams(window.location.search);
+    const page = params.get("libraryPanel");
+    if (page === "missing" || page === "import" || page === "current") return page;
+    return params.has("librarySearch") || params.has("librarySigned") ? "current" : hasFiles ? "import" : hasResult ? "missing" : "current";
+}
+
 export function ComparisonLibrary({
   runtime, yaml, entries, onEntries, onSave, canEdit, signedBy, busy, runJob,
   selection, setSelection, onFiles, processing, missing, missingSource = "",
@@ -75,6 +82,13 @@ export function ComparisonLibrary({
   const initialLoadStarted = useRef(false);
   const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get("librarySearch") ?? "");
   const [verification, setVerification] = useState(() => { const value = new URLSearchParams(window.location.search).get("librarySigned"); return value === "signed" || value === "unsigned" ? value : "all"; });
+  const [panel, setPanel] = useState<string>(() => readPanel(!!pdfs.length, !!missing));
+  const switchPanel = (value: string) => {
+    setPanel(value);
+    const url = new URL(window.location.href);
+    url.searchParams.set("libraryPanel", value);
+    replaceWorkspaceHistory(url);
+  };
   const upload = useRef<HTMLInputElement>(null);
   const updateActive = (update: Partial<DraftWork>) => {
     setConfirmed(false);
@@ -122,7 +136,7 @@ export function ComparisonLibrary({
     !who.trim() && "請填寫簽核人。",
     !confirmed && active?.state !== "signed" && "請先勾選已對照 PDF 核對。",
   ].filter(Boolean).join("");
-  useEffect(() => { const restore = () => { const params = new URLSearchParams(window.location.search); setQuery(params.get("librarySearch") ?? ""); const value = params.get("librarySigned"); setVerification(value === "signed" || value === "unsigned" ? value : "all"); }; window.addEventListener("popstate", restore); return () => window.removeEventListener("popstate", restore); }, []);
+  useEffect(() => { const restore = () => { setPanel(readPanel(!!pdfs.length, !!missing)); const params = new URLSearchParams(window.location.search); setQuery(params.get("librarySearch") ?? ""); const value = params.get("librarySigned"); setVerification(value === "signed" || value === "unsigned" ? value : "all"); }; window.addEventListener("popstate", restore); return () => window.removeEventListener("popstate", restore); }, [pdfs.length, missing]);
   useEffect(() => { const url = new URL(window.location.href); if (query) url.searchParams.set("librarySearch", query); else url.searchParams.delete("librarySearch"); if (verification !== "all") url.searchParams.set("librarySigned", verification); else url.searchParams.delete("librarySigned"); if (url.href !== window.location.href) replaceWorkspaceHistory(url); }, [query, verification]);
   const validate = async (sign = false) => {
     if (!canEdit || busy || (sign && signReasons)) return;
@@ -235,12 +249,17 @@ export function ComparisonLibrary({
   };
   const filtered = entries.filter(entry => (!query.trim() || Object.values(entry).map(text).join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) && (verification === "all" || (verification === "signed" ? Boolean(entry.verified) : !entry.verified)));
   return <div className="comparison-library">
-    {missing && <section className="comparison-section comparison-library-missing" aria-label="缺位址表的料">
-      <div className="comparison-section-heading"><div><h2><FileUp />目前這份結果缺位址表的料</h2>{missingSource && <p>來源：{missingSource}。{missing.rows.length > 0 && "請在下方匯入這些料的 Datasheet，核對並簽核位址規則後，再執行檢查。"}</p>}</div>{missing.count !== null && <Badge variant="secondary">{missing.count} 顆</Badge>}</div>
+    <div role="group" aria-label="位址庫分頁" className="ac-library-tabs">
+      {Object.entries({ missing: "缺位址表的料", import: "匯入規格書與簽核", current: "目前的庫" }).map(([id, label]) =>
+        <Button variant="outline" key={id} aria-pressed={panel === id} onClick={() => switchPanel(id)}>{label}</Button>)}
+    </div>
+    {!missing && panel === "missing" && <p className="comparison-help">請先選擇一份有 I²C 檢查資料的比對結果。</p>}
+    {missing && <section hidden={panel !== "missing"} className="comparison-section comparison-library-missing" aria-label="缺位址表的料">
+      <div className="comparison-section-heading"><div><h2><FileUp />目前這份結果缺位址表的料</h2>{missingSource && <p>來源：{missingSource}。{missing.rows.length > 0 && "請到「匯入規格書與簽核」匯入這些料的 Datasheet，核對並簽核位址規則後，再執行檢查。"}</p>}</div>{missing.count !== null && <Badge variant="secondary">{missing.count} 顆</Badge>}</div>
       {(missing.rows.length > 0 || missing.missingBusOrder) && missing.message && <p className="comparison-help">{missing.message}</p>}
       <Table className="comparison-library-table comparison-library-missing-table"><TableHeader><TableRow><TableHead>Bus</TableHead><TableHead>RefDes</TableHead><TableHead>Symbol</TableHead><TableHead>BOM</TableHead><TableHead>Strap 狀態</TableHead><TableHead>原因</TableHead></TableRow></TableHeader><TableBody>{missing.rows.map(part => <TableRow key={JSON.stringify([part.bus, part.refdes])}><TableCell>{part.bus || "—"}</TableCell><TableCell><strong>{part.refdes}</strong></TableCell><TableCell>{part.symbol || "—"}</TableCell><TableCell>{part.bom || "—"}</TableCell><TableCell>{part.states || "—"}</TableCell><TableCell>{part.note}</TableCell></TableRow>)}{!missing.rows.length && <TableRow><TableCell colSpan={6} className="comparison-empty-result">{missing.missingBusOrder ? "這份結果沒有可列出的缺料紀錄。" : missing.message}</TableCell></TableRow>}</TableBody></Table>
     </section>}
-    <details open className="comparison-section comparison-library-candidates"><summary title="展開規格書選取、候選規則與簽核工具。">整批匯入 Datasheet，建立位址規則</summary>
+    <details hidden={panel !== "import"} open className="comparison-section comparison-library-candidates"><summary title="展開規格書選取、候選規則與簽核工具。">整批匯入 Datasheet，建立位址規則</summary>
       <p className="comparison-help">這裡與「比對檢查」共用同一批規格書。{processing} 按「批次產生候選規則」後，可逐份核對並簽核。</p>
       <DatasheetFiles value={pdfs} onChange={selectFiles} disabled={!canEdit || busy || batchPending.current} maxTotalBytes={DATASHEET_FILE_LIMIT * DATASHEET_COUNT_LIMIT} inputPrefix="comparison-library-datasheets" />
       <div className="comparison-actions"><Button title="逐份辨識尚未完成的規格書，建立待核對的候選規則。" disabled={!pdfs.some(file => work[filePath(file)]?.state !== "signed" && work[filePath(file)]?.state !== "ready") || !canEdit || busy || batchPending.current} onClick={() => void makeDrafts(pdfs.filter(file => work[filePath(file)]?.state !== "signed" && work[filePath(file)]?.state !== "ready"))}><FileUp />批次產生候選規則</Button><p className="comparison-help">單份辨識失敗可以重試。切換 AutoCheck 分頁會保留草稿，重新整理網頁後會清除草稿。</p></div>
@@ -271,7 +290,7 @@ export function ComparisonLibrary({
       </>}
       {typeof message === "object" && <div className="comparison-good" role="status"><p>{message.receipt}</p>{message.keptDraft && <p>編輯器有尚未儲存的修改，這次簽核沒有套用它。</p>}</div>}
     </details>
-    <section className="comparison-section comparison-library-main"><div className="comparison-section-heading"><div><h2><BookOpen />I²C 位址庫</h2><p>比對時先查已簽核的使用者規則，再查內建規則，最後查待核對的使用者規則。</p></div><Button variant="ghost" title="重新讀取目前的內建與使用者位址庫。" onClick={() => void load()} disabled={busy || loadState === "loading"}><RefreshCw />重新整理</Button></div><div className="comparison-filterbar"><label className="comparison-search"><Search /><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋名稱、料號或出處" aria-label="搜尋位址庫" /></label><Select value={verification} onValueChange={setVerification}><SelectTrigger aria-label="位址規則驗證狀態"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">全部驗證狀態</SelectItem><SelectItem value="signed">已驗證</SelectItem><SelectItem value="unsigned">待核對</SelectItem></SelectContent></Select></div>{(query || verification !== "all") && <div className="comparison-filter-chips">{query && <Button variant="outline" size="sm" onClick={() => setQuery("")} aria-label="清除位址庫搜尋條件">搜尋：{query}<X /></Button>}{verification !== "all" && <Button variant="outline" size="sm" onClick={() => setVerification("all")} aria-label="清除位址庫驗證條件">狀態：{verification === "signed" ? "已驗證" : "待核對"}<X /></Button>}<Button variant="ghost" size="sm" onClick={() => { setQuery(""); setVerification("all"); }}>全部清除</Button></div>}<Table className="comparison-library-table" aria-busy={loadState === "loading"}>
+    <section hidden={panel !== "current"} className="comparison-section comparison-library-main"><div className="comparison-section-heading"><div><h2><BookOpen />I²C 位址庫</h2><p>比對時先查已簽核的使用者規則，再查內建規則，最後查待核對的使用者規則。</p></div><Button variant="ghost" title="重新讀取目前的內建與使用者位址庫。" onClick={() => void load()} disabled={busy || loadState === "loading"}><RefreshCw />重新整理</Button></div><div className="comparison-filterbar"><label className="comparison-search"><Search /><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋名稱、料號或出處" aria-label="搜尋位址庫" /></label><Select value={verification} onValueChange={setVerification}><SelectTrigger aria-label="位址規則驗證狀態"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">全部驗證狀態</SelectItem><SelectItem value="signed">已驗證</SelectItem><SelectItem value="unsigned">待核對</SelectItem></SelectContent></Select></div>{(query || verification !== "all") && <div className="comparison-filter-chips">{query && <Button variant="outline" size="sm" onClick={() => setQuery("")} aria-label="清除位址庫搜尋條件">搜尋：{query}<X /></Button>}{verification !== "all" && <Button variant="outline" size="sm" onClick={() => setVerification("all")} aria-label="清除位址庫驗證條件">狀態：{verification === "signed" ? "已驗證" : "待核對"}<X /></Button>}<Button variant="ghost" size="sm" onClick={() => { setQuery(""); setVerification("all"); }}>全部清除</Button></div>}<Table className="comparison-library-table" aria-busy={loadState === "loading"}>
       <TableHeader><TableRow>{["來源", "名稱", "料號規則", "位址", "已驗證", "簽核", "出處"].map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader>
       <TableBody>{loadState === "error" && <TableRow><TableCell colSpan={7}><div className="comparison-library-load-error" role="alert"><p>{loadError}</p><Button variant="outline" title="再試一次，重新讀取位址庫。" disabled={busy} onClick={() => load()}>重新載入</Button></div></TableCell></TableRow>}
         {filtered.map((entry, index) => <TableRow key={`${text(entry.name)}-${index}`}>
@@ -280,6 +299,6 @@ export function ComparisonLibrary({
           <TableCell><Badge className={entry.verified ? "comparison-verification is-signed" : "comparison-verification"}>{entry.verified ? "已驗證" : "待核對"}</Badge></TableCell>
           <TableCell>{[entry.signed_by, entry.signed_date].filter(Boolean).map(text).join(" ")}</TableCell><TableCell>{text(entry.src ?? entry.source)}</TableCell>
         </TableRow>)}{!filtered.length && loadState !== "error" && <TableRow><TableCell colSpan={7} className="comparison-empty-result">{loadState === "loading" ? <div role="status"><span className="comparison-progress-indicator" /><strong>正在載入位址庫…</strong><p>首次使用需下載執行套件，載入後即可搜尋與核對</p></div> : query || verification !== "all" ? "目前篩選條件沒有符合的位址規則" : <div><strong>位址庫目前沒有規則</strong><p>可展開下方工具，匯入 YAML 或核對 Datasheet 後新增</p></div>}</TableCell></TableRow>}</TableBody></Table><div className="comparison-library-footer" role="status">{loadState === "loading" ? "正在讀取內建與使用者位址規則" : `顯示 ${filtered.length} / ${entries.length} 筆位址規則`}</div></section>
-    <details className="comparison-section"><summary>使用者位址庫 YAML／匯入匯出</summary><p className="comparison-help">可載入原 AutoCheck 的 i2c_devices_user.yaml；內建庫不會被覆寫。</p><Textarea aria-label="使用者位址庫 YAML" className="comparison-yaml" value={editor} onChange={event => setEditor(event.target.value)} disabled={!canEdit || busy} maxLength={2_000_000} /><input ref={upload} type="file" accept=".yaml,.yml" className="sr-only" onChange={event => { const file = event.target.files?.[0]; if (file) void runJob(async () => { if (file.size > 2 * 1024 * 1024) throw new Error("位址庫不可超過 2 MiB"); setEditor(await file.text()); }); event.target.value = ""; }} /><div className="comparison-actions"><Button variant="outline" disabled={!canEdit || busy} onClick={() => upload.current?.click()}>匯入 YAML</Button><Button variant="outline" onClick={() => downloadLocal(yaml || "devices: []\n", "i2c_devices_user.yaml", "text/yaml")}><Download />匯出 YAML</Button><Button disabled={!canEdit || busy} onClick={() => void validate()}>驗證並儲存</Button></div></details>{!!issues.length && <div className="comparison-notice" role="status">{issues.map((issue, index) => <p key={index}>{issue}</p>)}</div>}{typeof message === "string" && message && <p className="comparison-good" role="status">{message}</p>}
+    <details hidden={panel !== "current"} className="comparison-section"><summary>使用者位址庫 YAML／匯入匯出</summary><p className="comparison-help">可載入原 AutoCheck 的 i2c_devices_user.yaml；內建庫不會被覆寫。</p><Textarea aria-label="使用者位址庫 YAML" className="comparison-yaml" value={editor} onChange={event => setEditor(event.target.value)} disabled={!canEdit || busy} maxLength={2_000_000} /><input ref={upload} type="file" accept=".yaml,.yml" className="sr-only" onChange={event => { const file = event.target.files?.[0]; if (file) void runJob(async () => { if (file.size > 2 * 1024 * 1024) throw new Error("位址庫不可超過 2 MiB"); setEditor(await file.text()); }); event.target.value = ""; }} /><div className="comparison-actions"><Button variant="outline" disabled={!canEdit || busy} onClick={() => upload.current?.click()}>匯入 YAML</Button><Button variant="outline" onClick={() => downloadLocal(yaml || "devices: []\n", "i2c_devices_user.yaml", "text/yaml")}><Download />匯出 YAML</Button><Button disabled={!canEdit || busy} onClick={() => void validate()}>驗證並儲存</Button></div></details>{!!issues.length && <div className="comparison-notice" role="status">{issues.map((issue, index) => <p key={index}>{issue}</p>)}</div>}{typeof message === "string" && message && <p className="comparison-good" role="status">{message}</p>}
   </div>;
 }
