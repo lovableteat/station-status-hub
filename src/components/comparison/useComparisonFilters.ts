@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { pushWorkspaceHistory, replaceWorkspaceHistory } from "@/lib/workspaceHistory";
+import { clearBomLocation } from "./bomPage";
 import { clearComparisonFilters, filterKeys, readReviewMode, type ReviewMode, readComparisonFilters, runToken, writeComparisonFilter, type ComparisonFilters } from "./filters";
 
 export function useComparisonFilters() {
@@ -48,12 +49,15 @@ export function useComparisonFilters() {
   };
   const selectRun = useCallback((id: string) => {
     const url = new URL(window.location.href);
+    clearBomLocation(url.searchParams);
+    url.searchParams.delete("noBomPrefix");
     if (id) url.searchParams.set("compareRun", runToken(id));
     else url.searchParams.delete("compareRun");
     url.searchParams.delete(filterKeys.group);
     url.searchParams.delete(filterKeys.key);
     commit(url);
   }, [commit]);
-  const runId = new URLSearchParams(window.location.search).get("compareRun");
-  return { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode: readReviewMode(new URLSearchParams(window.location.search)), changeReviewMode };
+  const params = new URLSearchParams(window.location.search);
+  const runId = params.get("compareRun") || (filters.tab === "bom" || filters.tab === "nobom" ? params.get("bomRun") : null);
+  return { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode: readReviewMode(params), changeReviewMode, commit };
 }

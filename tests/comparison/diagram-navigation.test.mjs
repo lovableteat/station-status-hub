@@ -68,6 +68,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
   const requests = [];
   const saved = [];
   const harness = component("ComparisonWorkspace.tsx", "default", {
+    "./useBomWorkspace": { useBomWorkspace: () => ({}) },
     "@/components/auth/UserContext": { useUser: () => ({ user: { userId: currentAccount, displayName: "QA" } }) },
     "@/hooks/use-mobile": { useIsCompactLayout: () => false },
     "@/hooks/usePermissions": { usePermissions: () => ({ canEditModule: () => editable }) },

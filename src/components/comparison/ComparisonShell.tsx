@@ -22,6 +22,7 @@ type Props = {
   feedback: ReactNode; tools: ReactNode; children: ReactNode;
   profileName?: string; profileDirty?: boolean;
   bomCount?: number; noBomCount?: number; onBomExport?: () => void;
+  bomLink?: ReactNode;
 };
 
 function RunPicker({ session, sessions, title, choose, busy }: Pick<Props, "session" | "sessions" | "title" | "choose" | "busy">) {
@@ -124,6 +125,7 @@ export function ComparisonShell(props: Props) {
         </div>}
         <div className="ac-context">
           <RunPicker {...props} />
+          {props.bomLink}
           {running !== undefined ? <Button variant="outline" onClick={() => navigate("compare")}><LoaderCircle className="animate-spin" />比對中 {typeof running === "object" && running.percent + "%"}</Button> : progress}
           {!compact && <>{summary}{profileButton}<div className="ac-spacer" />{props.feedback}{exports}{moreButton}{newButton}</>}
         </div>
