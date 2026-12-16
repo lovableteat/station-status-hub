@@ -6,6 +6,8 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { useWorkspaceMutationScope } from "@/hooks/useWorkspaceMutationScope";
 import { ComparisonShell, ComparisonEmptyPage } from "./ComparisonShell";
+import { ComparisonBom, BomReviewLink } from "./ComparisonBom";
+import { useBomWorkspace } from "./useBomWorkspace";
 import { ComparisonRun } from "./ComparisonRun";
 import type { RunProgress } from "./runPresentation";
 import { Button } from "@/components/ui/button";
@@ -126,12 +128,12 @@ export default function ComparisonWorkspace() {
   const [started, setStarted] = useState<number | null>(null);
   const [duration, setDuration] = useState<number>();
   const { user, sessionMode } = useUser();
-  const { canEditModule, canViewModule } = usePermissions();
+  const { canEditModule, canViewModule, isAdmin } = usePermissions();
   const canEdit = canEditModule("ai-chat");
   const accountId = user?.userId ?? "";
   const scope = useWorkspaceMutationScope(accountId || null, canEdit);
   const canRecordFailures = sessionMode === "authenticated" && Boolean(accountId) && canViewModule("ai-chat");
-  const { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode, changeReviewMode } = useComparisonFilters();
+  const { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode, changeReviewMode, commit } = useComparisonFilters();
   const requestedTab = useRef(filters.tab);
   requestedTab.current = filters.tab;
   const requestedRun = useRef(runId);
@@ -212,7 +214,7 @@ export default function ComparisonWorkspace() {
     void Promise.all([listSessions(accountId), readLibrary(accountId)]).then(([stored, yaml]) => {
       if (epoch.current !== currentEpoch) return;
       setSessions(stored); setLibraryYaml(yaml || "devices: []\n");
-      const linked = requestedRun.current ? stored.find(item => runToken(item.id) === requestedRun.current) : undefined;
+      const linked = requestedRun.current ? stored.find(item => runToken(item.id) === requestedRun.current || item.result.bomLookup?.run_id === requestedRun.current) : undefined;
       const initial = linked ?? (!requestedRun.current ? preferredSession(stored, requestedTab.current)
         : latestChartTabs.includes(requestedTab.current) ? stored[0] : undefined);
       if (requestedRun.current && !initial) setError("這個瀏覽器找不到連結中的比對。請選擇已儲存的結果，或匯入原備份。");
@@ -596,8 +598,8 @@ export default function ComparisonWorkspace() {
       const preferred = preferredSession([sessionRef.current, ...sessions], filters.tab);
       if (preferred && preferred.id !== sessionRef.current.id) showSession(preferred);
     }
-    if (!restoring && runId && (!sessionRef.current || runId !== runToken(sessionRef.current.id))) {
-      const requested = sessions.find(item => runToken(item.id) === runId);
+    if (!restoring && runId && runId !== sessionRef.current?.result.bomLookup?.run_id && (!sessionRef.current || runId !== runToken(sessionRef.current.id))) {
+      const requested = sessions.find(item => runToken(item.id) === runId || item.result.bomLookup?.run_id === runId);
       if (requested) showSession(requested);
       else if (latestChartTabs.includes(filters.tab) && sessions.length) {
         const latest = sessions[0];
@@ -662,6 +664,14 @@ export default function ComparisonWorkspace() {
     }, "下載 Excel 追蹤表");
   };
   const editorSession = restoredAccountId === accountId ? session : null;
+  const { model: bom, error: bomError } = useBomWorkspace(accountId, editorSession?.result, filters.tab, isAdmin);
+  const bomReview = useMemo(() => {
+    if (!bom || filters.tab !== "review" || !filters.key || !session.result.heldRows?.some(row => row.key === filters.key)) return session;
+    // A rule can make a previously held item visible again. Keep the original item numbers for this exact jump.
+    return { ...session, result: { ...session.result, rows: bom.payload.rows, heldRows: [] } };
+  }, [bom, filters.tab, filters.key, session]);
+  const exportBom = bom ? () => void runJob(() => runtimeRef.current.request<Artifact>("bom_export", bom.payload, showProgress), "下載 BOM 對照 Excel")
+    .then(file => { if (file) downloadLocal(file.bytes, file.name, file.mime); }) : undefined;
   const editorSource = diagramSource?.accountId === accountId && diagramSource.sessionId === editorSession?.id ? diagramSource : undefined;
   const editorInitialSource = useMemo(() => editorSource ? { kind: editorSource.kind, revision: editorSource.revision } : undefined, [editorSource]);
   const consumeDiagramSource = useCallback(() => setDiagramSource(current => current === editorSource ? null : current), [editorSource]);
@@ -747,6 +757,8 @@ export default function ComparisonWorkspace() {
     </DialogContent></Dialog>
     <ComparisonShell tab={filters.tab} navigate={navigate} compact={compact} canEdit={canEdit} busy={busy}
       session={session} sessions={sessions} title={sessionTitle} choose={chooseSession} counts={counts}
+      bomCount={bom?.review.odd.size} noBomCount={bom?.counts.all} onBomExport={exportBom}
+      bomLink={bom && filters.tab === "review" && <BomReviewLink session={session} model={bom} filters={filters} commit={commit} />}
       running={started !== null ? progress : undefined} profileName={optional.config?.name}
       onNew={newComparison} onImport={() => importInput.current?.click()} onExport={() => void exportSession()}
       backupNote={sourcePathsRecorded ? SOURCE_PATH_REMINDER : undefined} onDownload={downloadArtifact}
@@ -779,7 +791,10 @@ export default function ComparisonWorkspace() {
         <details open className="comparison-optional"><summary title="這裡的 IC Datasheet 與進階設定都是選用的，不放也能比對；點標題可以收合或再展開">選用設定<ChevronDown /></summary><div className="comparison-optional-grid">{applicableOptions.map(option => <OptionalFileField key={option.key} id={`comparison-option-${option.key}`} label={option.label} accept={option.accept} file={optional[option.key]} disabled={!canEdit || busy} onChange={file => setOptional(current => ({ ...current, [option.key]: file }))} />)}<details className="comparison-datasheets-run"><summary>IC Datasheet · {datasheets.length} 份</summary><div className="flex items-center gap-2"><Label>IC Datasheet 規格書 PDF（選用）</Label><Button type="button" variant="ghost" size="sm" title="前往位址庫，核對或補上 IC Datasheet 的位址規則。" onClick={openLibraryImport}>前往位址庫</Button></div><p className="comparison-help">{datasheetProcessing} 這批規格書與「位址庫」共用。</p><DatasheetFiles value={datasheets} onChange={setDatasheets} disabled={!canEdit || busy} inputPrefix="comparison-run-datasheets" /></details></div><p>已保存的使用者位址庫會自動套用；可在「位址庫」核對與管理。</p></details>
         {runActions}
       </section>}
-      {(filters.tab === "rules" || filters.tab === "bom" || filters.tab === "nobom") && <ComparisonEmptyPage tab={filters.tab} session={session} onSetup={() => { focusOptions.current = filters.tab === "rules"; if (!focusOptions.current) setMode("compare"); setup(); }} />}
+      {filters.tab === "rules" && <ComparisonEmptyPage tab={filters.tab} session={session} onSetup={() => { focusOptions.current = true; setup(); }} />}
+      {(filters.tab === "bom" || filters.tab === "nobom") && <ComparisonBom key={filters.tab} tab={filters.tab} model={bom} error={bomError}
+        session={session} config={optional.config} compact={compact} busy={busy} commit={commit} onReview={reviewControlRow} onExport={exportBom}
+        onSetup={() => { setMode("compare"); setup(); }} urls={urls} />}
       {(filters.tab === "power" || filters.tab === "i2c") && (!session || session.result.scope) && chartSource}
       {session && <>
         {overview && counts && <div className="ac-overview">
@@ -835,7 +850,7 @@ export default function ComparisonWorkspace() {
         {!!unmatchedReplies.length && filters.tab === "review" && <details className="ac-unmatched"><summary>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</summary><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></details>}
         <div className={overview ? "ac-output" : "contents"}>
         {overview && !singleMessages && !!listedIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {listedIssues.length} 項提醒</summary>{listedIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
-        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={session} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
+        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={bomReview} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle()} onCheckSide={side => startSingle(side)} onRerun={() => { setMode("compare"); setup(); }} />}
         {(filters.tab === "power" || filters.tab === "i2c") && (session.result.scope?.kind === "dsn" ? <p className="comparison-help">這次沒有 Netlist，{filters.tab === "power" ? "Power Tree" : "I²C Map"} 沒有檢查。</p> : <ComparisonCharts sourceTools={chartSource} key={filters.tab} kind={filters.tab} sourceLabel={diagramSourceLabel(session.result)}
           artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)}

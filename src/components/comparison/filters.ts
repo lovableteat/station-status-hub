@@ -52,7 +52,7 @@ export function readComparisonFilters(search: string): ComparisonFilters {
     return readComparisonFilters(scoped.toString());
   }
   const requested = params.get("comparisonTab") as ComparisonTab;
-  let tab = comparisonTabs.includes(requested) ? requested : "compare";
+  let tab = comparisonTabs.includes(requested) ? requested : !requested && params.has("bomRun") ? "bom" : "compare";
   const oldStatus = params.get(filterKeys.status);
   const legacyFill = isFillState(oldStatus);
   // Reply-only links from the former combined list still open their actual tracking rows.
@@ -105,6 +105,9 @@ export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: s
     params.delete(legacyRevision);
   }
   if (key === "tab") {
+    if (value !== "bom" && value !== "review") {
+      for (const field of ["bomRun", "bomSide", "bomRef"]) params.delete(field);
+    }
     if (value === "review" && params.has(filterKeys.query) && !params.has(reviewSearch)) params.set(reviewSearch, "");
     if (value === "compare") {
       params.delete("comparisonTab");
