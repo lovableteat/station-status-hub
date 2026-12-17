@@ -214,8 +214,8 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const side = review && reviewMode === "side";
   const chips = !!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>;
   const context = <div className="rv-context">
-    <span>顯示 {visible.length}／{all.length} 筆</span>
-    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆</span>}
+    <span className="whitespace-nowrap">顯示 {visible.length}／{all.length} 筆</span>
+    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}</span>}
     {previousRun && <details className="ac-previous"><summary>歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
   </div>;
   const notices = review && <>

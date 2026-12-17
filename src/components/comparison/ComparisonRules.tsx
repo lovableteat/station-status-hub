@@ -27,9 +27,7 @@ const options: [keyof RuleOptions, string, string?][] = [
 /** What the unsaved changes do to the open comparison, so a switch never looks as if nothing happened. */
 function effectText(before: ReturnType<typeof ruleImpact>, impact: ReturnType<typeof ruleImpact>, waiting: string) {
   const lowered = impact.reasons.TP + impact.reasons.Coupon;
-  // The untouched built-in set lists the wiring of Power parts and every other set follows the Power switch (as on the desktop).
-  const power = impact.reasons.power - before.reasons.power;
-  return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆` + (power > 0 ? `（收起的有 ${power} 筆是 Power 料）` : ""), lowered > 0 && `${lowered} 筆降為 INFO`,
+  return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆`, lowered > 0 && `${lowered} 筆降為 INFO`,
     waiting && `「${waiting}」重新比對後才會反映`].filter(Boolean).join("，") || "審查清單筆數不變";
 }
 const reason = (e: unknown) => e instanceof Error ? e.message : "請重新讀取後再試。";

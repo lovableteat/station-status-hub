@@ -167,6 +167,8 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
             cfg["gp_suffix"] = dict(cfg.get("gp_suffix") or {}, enabled=True)
         if not _o["pc_decouple"]:      # owner 2026-12-15 DC02 (default on, also without a profile)
             cfg["netrules"] = dict(cfg.get("netrules") or {}, decouple_pc=False)
+    elif include_power is not None:       # 2026-12-17: the built-in set (no profile). The app passes its Power switch, which is off:
+        _pw_net_drop = not include_power  # no row of a Power part is listed, as the switch says. The CLI passes None = as before.
     if include_power is not None:  # UI checkbox / CLI --include-power (overrides config compare.power_parts.include)
         cfg["compare"] = dict(cfg.get("compare") or {})
         cfg["compare"]["power_parts"] = dict(cfg["compare"].get("power_parts") or {}, include=bool(include_power))
@@ -360,7 +362,7 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     findings, pw_note = drop_power_parts(findings, cfg, shipped)   # owner 2026-12-07: power parts out of the compare by default
     if pw_note:
         extra_warn.append(pw_note)
-    if rule_profile is not None and locals().get("_pw_net_drop"):   # owner 2026-12-10 「關閉POWER 就都關閉」
+    if locals().get("_pw_net_drop"):   # owner 2026-12-10 「關閉POWER 就都關閉」
         _n0 = len(findings)
         findings = drop_power_nets(findings, cfg)
         if _n0 != len(findings):

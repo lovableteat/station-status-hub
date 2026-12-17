@@ -217,6 +217,33 @@ def test_a_known_value_change_is_never_lowered(app, cross, ref, old, new, change
         assert [severity for severity, _ in rows[1]] in (["INFO"], [])
 
 
+def test_the_built_in_set_lists_no_power_part(app, tmp_path):
+    """2026-12-17: its Power switch is off, yet wiring and voltage rows of Power parts were listed."""
+    from autocheck import rulepool
+    for side in "ab":
+        build(tmp_path / side, side == "b", extended=False)
+    for name, text in [("chip", "primitive 'PWR_IC';\npin\n  'A':\n    PIN_NUMBER='(1)';\n  'B':\n    PIN_NUMBER='(2)';\nend_pin;\nbody\nVALUE='PWR_IC';\nend_body;\nend_primitive;\n"),
+                       ("xprt", "PART_NAME\nPU901 'PWR_IC':;\nP_PATH=':page1_POWER';\n"),
+                       ("xnet", "NET_NAME\n'PWR_X'\nNODE_NAME PU901 1\n\n 'A':;\nNET_NAME\n'PWR_Y'\nNODE_NAME PU901 2\n\n 'B':;\n")]:
+        with (tmp_path / "b" / ("pst" + name + ".dat")).open("a") as stream:
+            stream.write(text)
+    payload, parts = inputs(tmp_path)
+
+    def power(rows):
+        return {r["rule"] for r in rows if r["refdes"] and all(x.startswith("PU") for x in r["refdes"])}
+
+    built_in = app.state.engine.run("run", payload, parts)
+    assert not power(built_in["rows"])
+    assert {"PART_ADDED", "SINGLE_PIN_NET"} <= power(built_in["heldRows"])
+    payload["options"]["ruleProfile"] = rulepool.new_profile("測試", options={"include_power": True})
+    listed = app.state.engine.run("run", payload, parts)
+    assert power(listed["rows"]) == power(built_in["heldRows"]) and not power(listed["heldRows"])
+    cfg = {"compare": {"power_parts": built_in["engine051"]["powerParts"]}}
+    for row in built_in["heldRows"]:
+        stored = {"規則": row["rule"], "RefDes": ", ".join(row["refdes"]), "判定位置號": row["refdesAll"]}
+        assert rulepool.live_hidden(stored, None, cfg) == "power", "the review page agrees with the run"
+
+
 @pytest.mark.parametrize("missing", ["a", "b", "bom"])
 def test_partial_inputs_and_current_switches(app, tmp_path, missing):
     from autocheck import rulepool

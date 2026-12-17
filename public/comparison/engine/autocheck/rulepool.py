@@ -852,7 +852,7 @@ def live_hidden(d: dict, profile: dict | None, cfg: dict, snap: dict | None = No
         if all(prx.match(r) for r in refs):
             part = rule in (set(pc.get("rules") or []) | {"SPEC_SOURCE_CONFLICT"})
             if not o["include_power"]:
-                return "power" if (part or profile is not None) else ""
+                return "power"          # 2026-12-17: also for the built-in set, whose Power switch is off
             if part and not o["power_part_review"]:
                 return "power"
             if not part and not o["power_net_review"]:

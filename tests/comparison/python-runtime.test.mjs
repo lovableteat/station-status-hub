@@ -186,7 +186,7 @@ test('Public engine manifest includes only original Python source and safe confi
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
   assert.equal(manifest.version, '0.5.1');
   assert.equal(manifest.origin, 'AutoCheck 0.5.1 portable VERSION.txt');
-  assert.equal(manifest.revision, '2026-12-17');
+  assert.equal(manifest.revision, '2026-12-17.2');
   assert.equal(manifest.files.length, 71);
   assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
   for (const name of ['wording_zh.py', 'ui_results.py']) assert.ok(manifest.files.some(file => file.path === 'autocheck/' + name));

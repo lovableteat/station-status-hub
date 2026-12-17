@@ -1,6 +1,6 @@
 {
  "origin": "AutoCheck 0.5.1 portable VERSION.txt",
- "sourceSha256": "3402e9c947793eb7aebf63017bfedbe3f55514c225ecbd222f6da5fce8299971",
+ "sourceSha256": "079146ecd4e4433dd58290b35c3e20333dbd6a619284ea101014f0f8f0236855",
  "files": [
   {
    "path": "autocheck/__init__.py",
@@ -156,7 +156,7 @@
   },
   {
    "path": "autocheck/pipeline.py",
-   "sha256": "dd5e1cd81dbba8b6aa2ad908e10ba9cbe9dcf66beaf0044e2548e003a8688d7d"
+   "sha256": "0597ed04349347549f8f4d0336181dd7a0f56e29af3a027748f3be224b12d78c"
   },
   {
    "path": "autocheck/refdes_group.py",
@@ -244,7 +244,7 @@
   },
   {
    "path": "autocheck/rulepool.py",
-   "sha256": "0f874e69bdd129fd0a0f7ba9724a2ed8e03172dc7c9df42bc438bbf320ac55f9"
+   "sha256": "248faac20bf60055ae131026794d8fd6650ce3a591074b49648566c332e9c382"
   },
   {
    "path": "autocheck/rules_zh.py",
@@ -288,5 +288,5 @@
   }
  ],
  "version": "0.5.1",
- "revision": "2026-12-17"
+ "revision": "2026-12-17.2"
 }

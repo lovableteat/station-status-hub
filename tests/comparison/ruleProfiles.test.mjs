@@ -39,7 +39,8 @@ test("live preview counts findings separately from visible, held and downgraded 
   assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, TP: 1, Coupon: 0 });
   assert.equal(preview.visible, 1);
   assert.equal(preview.total, 4);
-  assert.equal(ruleImpact(result, null).visible, 4);
+  assert.equal(ruleImpact(result, null).visible, 3, "the built-in set has the Power switch off as well");
+  assert.deepEqual(projectReview({ ...result, heldRows: [...result.heldRows, { ...row("NET_SHORTED", "PU2"), severity: "ERROR" }] }, null).power, { rows: 2, errors: 1 });
   assert.equal(ruleImpact(result, profile).visible, 3);
   assert.equal(ruleImpact(result, { ...profile, options: { include_power: true, power_net_review: true } }).visible, 4);
 });
@@ -161,6 +162,10 @@ test("the review list, its counts and the Rule pool impact agree, and replies of
   const points = at({ ...profile, options: { include_power: true, power_net_review: true, tp_review: false, coupon_review: false } });
   assert.deepEqual([points.total, points.needReply], [4, 3], "a test point becomes INFO and no longer waits for a reply");
   assert.equal(at(null).needReplyFilled, 2, "switching the rule on again brings the stored reply back");
+  assert.equal(projectReview(result, null).changed, false);
+  const earlier = { ...result, rows: [...result.rows, row("p", "g5", "PIN_MOVED", "PU1", "WARN")] };
+  assert.deepEqual([projectReview(earlier, null).result.rows.length, projectReview(earlier, null).changed], [4, true],
+    "a run stored with Power wiring in its list follows the switch at once and says that its reports do not");
   assert.equal(JSON.stringify({ result, replies }), before, "a switch never edits the stored result or replies");
 
   // Results from before 0.5.1 carry no rule snapshot. Their rows still follow the switches, as on the desktop.

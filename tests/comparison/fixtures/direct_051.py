@@ -16,7 +16,7 @@ out = Path("direct")
 os.environ["AUTOCHECK_REVIEW_DB"] = str(out.resolve() / "review.db")
 datasheets = Path("datasheets").resolve()
 a, b = [classify(files_in(Path(s))) for s in "ab"]
-res = run(a, b, "EVT", "DVT", datasheets_dir=datasheets)
+res = run(a, b, "EVT", "DVT", datasheets_dir=datasheets, include_power=False)      # as app.py passes the built-in set
 res.generated = sys.argv[2]
 for f in [*res.findings, *res.held]:
     f.detail = f.detail.replace(str(datasheets), "datasheets")

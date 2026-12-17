@@ -80,7 +80,7 @@ export function refsOf(row: LiveRow) {
 }
 export type HiddenReason = "" | "rule" | "yaml_off" | "power";
 
-/** null is the desktop built-in selection. An explicitly saved profile also controls power nets. */
+/** null is the desktop built-in selection: every rule on, Power parts off (no row of theirs is listed). */
 export function liveHidden(row: LiveRow, profile: RuleProfile | null, info?: Pick<Engine051, "rulePool" | "powerParts">): HiddenReason {
   const opts = { ...defaultOptions, ...profile?.options };
   const rule = row.rule;
@@ -96,7 +96,7 @@ export function liveHidden(row: LiveRow, profile: RuleProfile | null, info?: Pic
   catch { return ""; }
   if (!refs.every(rd => regex.test(rd))) return "";
   const part = rule === "SPEC_SOURCE_CONFLICT" || (info?.powerParts?.rules ?? partRules).includes(rule);
-  if (!opts.include_power) return part || profile ? "power" : "";
+  if (!opts.include_power) return "power";
   return (part ? opts.power_part_review : opts.power_net_review) ? "" : "power";
 }
 
