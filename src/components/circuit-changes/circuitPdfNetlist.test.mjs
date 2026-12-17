@@ -1221,3 +1221,25 @@ test("chips one under another with the part number printed under each: every num
   const pins = ref => plain(netlist.pins.filter(pin => pin.ref === ref).map(pin => pin.pin).sort());
   assert.deepEqual([pins("U31"), pins("U32")], [["1", "2", "3"], ["5", "6", "7"]]);
 });
+
+test("a sheet of capacitors on one line takes the line's name from its heading; on another supply in the redraw it is a finding", () => {
+  const k = service();
+  const bank = (ink, heading, name) => {
+    const s = sheet(ink), tops = [];
+    for (let index = 0; index < 10; index++) {
+      const c = s.part(`C${index + 1}`, 120 + index * 60, 200, { left: ["1"], right: ["2"] });
+      s.wire(c["1"], [c["1"][0], 160]); s.wire(c["2"], [c["2"][0], 260]); tops.push(c["1"][0]);
+      s.name("GND", c["2"][0], 264);
+    }
+    s.wire([tops[0] - 20, 160], [tops[9] + 20, 160]); tops.forEach(x => s.dot(x, 160));
+    if (name) s.name(name, tops[4] + 20, 160);
+    if (heading) s.label(heading, 160, 60, ink.text, 40);
+    return s.page;
+  };
+  const base = k.readCircuitPageNetlist(bank(REFERENCE, "C1_VDDP", null), 5), work = k.readCircuitPageNetlist(bank(REFERENCE, null, "VDDQ_A"), 5);
+  const line = (netlist, pin) => plain(netlist.names.find(entry => entry.net === netlist.pins.find(item => item.ref === "C1" && item.pin === pin).net)?.names);
+  assert.deepEqual(line(base, "1"), ["C1_VDDP"]); assert.deepEqual(line(base, "2"), ["GND"]);
+  assert.deepEqual(plain(k.compareCircuitNetlists([base], [work]).pairs.map(pair => [pair.base, pair.work, pair.pins])), [[["C1_VDDP"], ["VDDQ_A"], 10]]);
+  // A heading over a drawing whose lines have names names none of them.
+  assert.deepEqual(line(k.readCircuitPageNetlist(bank(REFERENCE, "C1_VDDP", "AUX_RAIL"), 5), "1"), ["AUX_RAIL"]);
+});

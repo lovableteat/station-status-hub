@@ -1909,6 +1909,20 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     const root = nets.find(item.key), set = named.get(root) ?? new Set<string>();
     if (![...set].some(name => /GND/.test(name))) { set.add("GND"); named.set(root, set); }
   }
+  // A sheet of decoupling capacitors says its one line in the heading (57 capacitors between C1_VDDP, in letters nine times
+  // the size of the rest, and ground, on the reference CPU module): no name stands at the line, and the same 57 on another
+  // supply in the redraw said nothing (2026-12-17). Only where one unnamed line holds nearly all that is not ground, eight
+  // pins or more, and one heading is shaped like a line name.
+  {
+    const joins = new Map<string, number>();
+    for (const item of structure.pins) if (item.shape && symbols.get(item.shape)?.ref) { const root = nets.find(item.key); if (![...(named.get(root) ?? [])].some(name => /GND/.test(name))) joins.set(root, (joins.get(root) ?? 0) + 1); }
+    const [first] = [...joins].sort((a, b) => b[1] - a[1]), all = [...joins.values()].reduce((sum, n) => sum + n, 0);
+    if (first && first[1] >= 8 && first[1] >= all * 0.8 && !named.get(first[0])?.size) {
+      const letters = page.texts.map(text => text.size).sort((a, b) => a - b), usual = letters[Math.floor(letters.length / 2)] ?? 0;
+      const headings = new Set(page.texts.filter(text => text.size >= usual * 3 && !text.rotated && circuitNameKey(text.str.trim())?.type === "net").flatMap(text => lineNameOf(text, roles) ?? (/^[A-Z0-9]+(?:_[A-Z0-9]+)+$/.test(text.str.trim()) ? text.str.trim() : [])));
+      if (headings.size === 1) named.set(first[0], headings);
+    }
+  }
   const names = [...named].map(([root, set]) => ({ net: idOf(root), names: [...set].sort() }));
   const roundPower = readRoundPower(page, structure, roles), crossed = readCrossedParts(page, structure), offPage = readOffPage(page, structure, roles), facts = readPartFacts(page, structure, crossed);
   const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];

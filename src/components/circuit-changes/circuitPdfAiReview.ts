@@ -316,7 +316,7 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * 31 (the same day): the ports of a sheet block name no line, two off-page names on lines a few points apart keep their own
  * line's end, and a sheet pasted as a picture is known by the picture and not by its few words, title block and all.
  * 32 (the same day): chips one under another each have the number over them, and a part drawn level with the title block of
- * another sheet is found there.
+ * another sheet is found there; a sheet of capacitors on one line takes the line's name from its heading.
  */
 export const CIRCUIT_LOCAL_METHOD = 32;
 /**
