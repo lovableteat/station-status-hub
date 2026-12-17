@@ -188,7 +188,8 @@ function swappedLabels(before: CircuitDiffText[], after: CircuitDiffText[], shif
  * value or a not-fitted mark in it is kept out (CPU0 is no such number): there the words together are what says whose value it is.
  */
 function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]): [CircuitDiffText[], CircuitDiffText[]] {
-  const wordsOf = (item: CircuitDiffText) => item.str.split(" ").filter(Boolean);
+  const known = new Map<CircuitDiffText, string[]>();
+  const wordsOf = (item: CircuitDiffText) => { let words = known.get(item); if (!words) { words = item.str.split(" ").filter(Boolean); known.set(item, words); } return words; };
   const plain = (item: CircuitDiffText) => {
     if (item.referenceRuns) return false;
     const words = wordsOf(item);
@@ -201,14 +202,16 @@ function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]): [C
   for (const [at, side] of sides.entries()) for (const item of side) for (const word of wordsOf(item)) over.set(word, (over.get(word) ?? 0) + (at ? -1 : 1));
   for (;;) {
     // A piece with a word too many on its side stays a difference, the one that fits worst first.
-    let worst: { at: number; item: CircuitDiffText; share: number } | null = null;
-    for (const [at, side] of sides.entries()) for (const item of side) {
-      const words = wordsOf(item), share = words.filter(word => (over.get(word) ?? 0) * (at ? -1 : 1) > 0).length / words.length;
-      if (share > 0 && (!worst || share > worst.share)) worst = { at, item, share };
-    }
+    // (All that fit equally badly go in one round, each looked at again before it goes: the densest sheets leave 2,000.)
+    const shareOf = (at: number, item: CircuitDiffText) => { const words = wordsOf(item); let many = 0; for (const word of words) if ((over.get(word) ?? 0) * (at ? -1 : 1) > 0) many++; return many / words.length; };
+    let worst = 0;
+    for (const [at, side] of sides.entries()) for (const item of side) worst = Math.max(worst, shareOf(at, item));
     if (!worst) break;
-    sides[worst.at].delete(worst.item);
-    for (const word of wordsOf(worst.item)) over.set(word, (over.get(word) ?? 0) - (worst.at ? -1 : 1));
+    for (const [at, side] of sides.entries()) for (const item of side) {
+      if (shareOf(at, item) < worst) continue;
+      side.delete(item);
+      for (const word of wordsOf(item)) over.set(word, (over.get(word) ?? 0) - (at ? -1 : 1));
+    }
   }
   for (const [at, list] of [removed, added].entries()) { const same = sides[at]; if (same.size) list.splice(0, list.length, ...list.filter(item => !same.has(item))); }
   return [[...sides[0]], [...sides[1]]];
@@ -263,7 +266,8 @@ export function diffCircuitPageTexts(beforeItems: readonly CircuitDiffText[], af
   // A longer or shorter name keeps the end it is anchored at, so the nearest of start, middle and end decides.
   const anchors = (item: CircuitDiffText, shifted: boolean) => { const dx = shifted ? shift.dx : 0, dy = shifted ? shift.dy : 0; return [[item.x + dx, item.y + dy], [item.x + item.width / 2 + dx, item.y + item.height / 2 + dy], [item.x + item.width + dx, item.y + item.height + dy]]; };
   const pairs: Array<{ r: number; a: number; d: number }> = [];
-  for (let r = 0; r < removed.length; r++) { const from = anchors(removed[r], true); for (let n = 0; n < added.length; n++) { const to = anchors(added[n], false); const d = Math.min(...from.map((point, index) => Math.hypot(to[index][0] - point[0], to[index][1] - point[1]))); if (d <= PAIR) pairs.push({ r, a: n, d }); } }
+  const landed = added.map(item => anchors(item, false));
+  for (let r = 0; r < removed.length; r++) { const from = anchors(removed[r], true); for (let n = 0; n < added.length; n++) { const to = landed[n]; if (to[0][1] - from[2][1] > PAIR || from[0][1] - to[2][1] > PAIR) continue; const d = Math.min(...from.map((point, index) => Math.hypot(to[index][0] - point[0], to[index][1] - point[1]))); if (d <= PAIR) pairs.push({ r, a: n, d }); } }
   pairs.sort((left, right) => left.d - right.d);
   const usedRemoved = new Set<number>(), usedAdded = new Set<number>();
   for (const pair of pairs) {
