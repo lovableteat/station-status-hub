@@ -2370,8 +2370,11 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
     if (change.type !== "refdes" && view?.explained(change.side, change.token)) { if (change.item) renamedWords.push(change.side === "base" ? { base: change.item } : { work: change.item }); continue; }
     if (roles.noLine(change)) { others.push(change); continue; }
     if (roles.settled(change)) { aside.push(change); continue; }
-    const otherPages = (change.side === "base" ? cross?.work : cross?.base)?.get(change.token)?.filter(page => page !== (change.side === "base" ? diff.pages?.work : diff.pages?.base)) ?? [];
-    if (change.type === "refdes" && otherPages.length && cross?.board?.same.has(change.token)) { elsewhere.push({ ...change, pages: otherPages }); continue; }
+    // (The sheets a part's pins were read on count too: a part drawn low on its sheet, level with the title block, is not
+    // among that sheet's words; six parts of two exchanged sheets were 只在基準版讀到, 2026-12-17.)
+    const far = change.side === "base" ? "work" as const : "base" as const, drawnOn = change.type === "refdes" ? cross?.board?.parts[far].get(circuitNameKey(change.token)?.key ?? change.token) ?? [] : [];
+    const otherPages = [...new Set([...(cross?.[far]?.get(change.token) ?? []), ...drawnOn])].filter(page => page !== diff.pages?.[far]).sort((left, right) => left - right);
+    if (change.type === "refdes" && otherPages.length && cross?.board?.same.has(circuitNameKey(change.token)?.key ?? change.token)) { elsewhere.push({ ...change, pages: otherPages }); continue; }
     const box = textBox(change.item), place = change.item ? describeCircuitDiffPlace(change.item) : "這一頁";
     const category: CircuitDiffCategory = change.type === "refdes" ? "label-name" : "net-name";
     if (otherPages.length) {

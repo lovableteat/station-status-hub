@@ -1195,3 +1195,29 @@ test("a sheet pasted as a picture is known by the picture, its title block notwi
   assert.equal(local.circuitSparseSide(diff), null);
   assert.equal(local.circuitSparseSide({ ...diff, pictures: { base: false, work: true } }), "work");
 });
+
+test("a part the other drawing draws on another sheet, level with that sheet's title block, is no missing part", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const box = { x: 0.4, y: 0.4, width: 0.02, height: 0.01 }, item = { str: "R65", x: 0.4, y: 0.4, width: 0.03, height: 0.01 };
+  const diff = { textComparable: true, graphicsComparable: false, sizeChanged: false, textChanges: [], regions: [], redrawn: "layout", pages: { base: 7, work: 7 }, contents: { base: ["R65"], work: [] },
+    contentChanges: [{ side: "base", token: "R65", type: "refdes", count: 1, item }] };
+  const board = same => ({ agreed: new Set(), same: new Set(same ? ["R65"] : []), differences: new Map(), polar: { straight: [], exchanged: [] }, parts: { base: new Map([["R65", [7]]]), work: new Map([["R65", [8]]]) } });
+  // Its number is in no list of words of sheet 8 (it stood in the title block's zone); its pins were read there.
+  const said = extra => plain(local.summarizeCircuitLocalDiff(diff, null, 40, { base: new Map([["R65", [7]]]), work: new Map(), ...extra }).findings.map(finding => finding.title));
+  assert.ok(said({}).includes("本頁只在基準版讀到的零件編號：R65"));
+  assert.ok(said({ board: board(true) }).some(title => title.startsWith("不算錯：1 顆零件兩版畫在不同頁")), said({ board: board(true) }).join(" | "));
+  assert.ok(said({ board: board(false) }).some(title => /^這一頁只有基準版有 R65，比對版第 8 頁才有同名標示/.test(title)));
+});
+
+test("chips one under another with the part number printed under each: every number names the chip under it", () => {
+  const k = service();
+  const netlist = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES, { extra: s => {
+    // Four chips apart from everything show where this sheet prints its numbers; U31 and U32 stand close.
+    ["U21", "U22", "U23", "U24"].forEach((ref, index) => s.part(ref, 60 + index * 120, 480, { left: ["1", "2", "3"] }));
+    s.part("U31", 600, 250, { left: ["1", "2", "3"] });
+    s.label("115-200", 618, 304.5); // the part number of U31, right under it
+    s.part("U32", 600, 318.5, { left: ["5", "6", "7"] });
+  } }), 5);
+  const pins = ref => plain(netlist.pins.filter(pin => pin.ref === ref).map(pin => pin.pin).sort());
+  assert.deepEqual([pins("U31"), pins("U32")], [["1", "2", "3"], ["5", "6", "7"]]);
+});

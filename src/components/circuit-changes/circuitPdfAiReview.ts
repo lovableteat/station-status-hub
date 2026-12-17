@@ -315,8 +315,10 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * exchanged are said as that; and a resistor or capacitor without pins 1 and 2 is one (rule S2).
  * 31 (the same day): the ports of a sheet block name no line, two off-page names on lines a few points apart keep their own
  * line's end, and a sheet pasted as a picture is known by the picture and not by its few words, title block and all.
+ * 32 (the same day): chips one under another each have the number over them, and a part drawn level with the title block of
+ * another sheet is found there.
  */
-export const CIRCUIT_LOCAL_METHOD = 31;
+export const CIRCUIT_LOCAL_METHOD = 32;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.

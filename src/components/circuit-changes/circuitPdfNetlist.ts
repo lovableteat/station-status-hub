@@ -1261,6 +1261,10 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
     if (n >= 3 && n >= total * 0.6) usual.set(kind, side);
     // Five clear labels on one side of their parts and hardly any on the other.
     if ((side === "left" || side === "right") && n >= 5 && n >= 4 * (sides.get(side === "left" ? "right" : "left") ?? 0)) strict.add(kind);
+    // Chips drawn one under another with the part number printed under each: the words under the upper chip touch the lower
+    // one's number, which then stood 0 pt under the upper chip and 1 pt over its own (three sensors on each of two sheets of
+    // the reference CPU module, 2026-12-17). Where the sheet's clear numbers stand over their chips, so do these.
+    if (kind === "many" && (side === "above" || side === "below") && n >= 3 && n >= 4 * (sides.get(side === "above" ? "below" : "above") ?? 0)) strict.add(kind);
   }
   // A row with clear labels of its own goes by their side; the sheet's habit only where a row has none (ChatGPT review
   // 2026-12-02: one label on the pin-number side in a dense row, three the other way in other rows).
