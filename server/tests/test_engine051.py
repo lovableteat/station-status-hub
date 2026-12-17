@@ -137,12 +137,14 @@ def test_profiles_export_force_gaps_and_gp(app):
         return next(f.severity for f in diff_designs(a, b, cfg, {}) if f.rule == "PART_SYMBOL_CHANGED")
     assert grade() == "WARN"
     cfg["gp_suffix"] = {"enabled": True}
+    assert grade() == "WARN"        # a changed value is never lowered, a pure rename is
+    b = design("B", "IND-1000nH")
     assert grade() == "INFO"
     desc = request("describe")
     assert {r["id"] for r in desc["rules"]} == set(rp.RULES)
-    assert desc["lockedOptions"]["gp_keep_warn"]
-    with pytest.raises(ValueError, match="電感"):
-        request("validate", profile=rp.new_profile("測試", options={"gp_keep_warn": False}), isAdmin=True)
+    assert desc["lockedOptions"] == {}
+    kept = request("validate", profile=rp.new_profile("測試", options={"gp_keep_warn": False}))["profile"]
+    assert kept["options"]["gp_keep_warn"] is False
     p = rp.new_profile("測試", ["PINS_SWAPPED"])
     evaluation = request("evaluate", profile=p)
     assert evaluation["unconfirmed"] and evaluation["needs_confirm"]["PINS_SWAPPED"]
@@ -169,6 +171,50 @@ def test_profiles_export_force_gaps_and_gp(app):
     assert imported["note"] and not imported["profile"].get("force_on") and not imported["profile"]["options"]["dev_unlock"]
     cancelled = request("force_cancel", profile=forced, switch="i2c.enabled", config=config, isAdmin=True)["profile"]
     assert "force_on" not in cancelled and cancelled["schema_version"] == 1
+
+
+@pytest.mark.parametrize("cross", ["off", "on"])
+@pytest.mark.parametrize("ref, old, new, changed", [
+    ("L1", ("IND-1D5UH-34-GP", ""), ("IND-2D2UH-10-GP", ""), True),
+    ("PL1", ("COIL-D47UH-3-GP", ""), ("COIL-1UH", ""), True),
+    ("L1", ("IND-A-GP", "CHIP IND 1uH 20% 0603"), ("IND-B", "CHIP IND 10uH 20% 0603"), True),
+    ("FB1", ("BEAD-A-GP", "BEAD 120OHM 0402"), ("BEAD-B", "BEAD 600OHM 0402"), True),
+    ("R1", ("10KR2F-2-GP", ""), ("100KR2F", ""), True),
+    ("R1", ("4K7R2J-2-GP", ""), ("10KOhm", ""), True),
+    ("R1", ("4.7K 0402", ""), ("10K 0402", ""), True),
+    ("C1", ("SCD1U16V2KX-3-GP", ""), ("SC1U16V2KX-3-GP", ""), True),
+    ("C1", ("SC-A-GP", "MLCC 0.1UF/25V(0402)X7R"), ("SC-B", "MLCC 0.1UF/10V(0402)X7R"), True),
+    ("L1", ("IND-1uH-GP", ""), ("IND-1uH", ""), False),
+    ("R1", ("10KR2F-2-GP", ""), ("10KR2F", ""), False),
+    ("R1", ("2R2J-2-GP", ""), ("2.2OHM", ""), False),
+    ("U1", ("NCT75MNR2G-GP", ""), ("NCT75MNR2G", ""), False),
+])
+def test_a_known_value_change_is_never_lowered(app, cross, ref, old, new, changed):
+    """2026-12-17: a changed inductor, bead, resistor or capacitor was listed as INFO."""
+    from autocheck.model import Design, Primitive, Part, BomItem
+    from autocheck.checks.diff import diff_designs
+    from autocheck.config import load_config
+
+    def design(label, symbol, desc):
+        d = Design(label)
+        d.primitives[symbol] = Primitive(symbol, {"A": ["1"], "B": ["2"]}, {"VALUE": symbol})
+        d.parts[ref] = Part(ref, symbol)
+        d.bom = {ref: BomItem("SAME", desc, "SERIES-1001", 1, [ref])}
+        d.nets = {"IN": [(ref, "1")], "OUT": [(ref, "2")]}
+        d.pin_net = {(ref, "1"): "IN", (ref, "2"): "OUT"}
+        return d
+
+    cfg = load_config()
+    cfg["cross_design"] = dict(cfg["cross_design"], mode=cross)
+    rows = []
+    for lowering in (False, True):
+        cfg["gp_suffix"] = {"enabled": lowering}
+        found = diff_designs(design("A", *old), design("B", *new), cfg, {})
+        rows.append([(f.severity, f.detail) for f in found if f.rule == "PART_SYMBOL_CHANGED"])
+    if changed:
+        assert rows[0][0][0] == "WARN" and rows[0] == rows[1]       # same text too, so a stored reply still fits
+    else:
+        assert [severity for severity, _ in rows[1]] in (["INFO"], [])
 
 
 @pytest.mark.parametrize("missing", ["a", "b", "bom"])

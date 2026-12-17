@@ -163,7 +163,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-12-15" and body["engine"]["files"] == 71
+    assert body["engine"]["revision"] == "2026-12-17" and body["engine"]["files"] == 71
     assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200

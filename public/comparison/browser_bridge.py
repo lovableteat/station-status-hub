@@ -637,8 +637,6 @@ def _prepare_context(payload, root):
         library['warnings'].append(f'已略過整份使用者位址庫，改用內建規則：{reason}')
     if 'gp_suffix' in custom and not isinstance(custom['gp_suffix'], dict):
         raise ValueError('gp_suffix 設定必須是欄位對照')
-    if (custom.get('gp_suffix') or {}).get('enabled'):
-        raise ValueError(GP_LOCK)
     custom.setdefault('i2c', {})
     if not isinstance(custom['i2c'], dict):
         raise ValueError('i2c 設定必須是欄位對照')
@@ -1153,17 +1151,12 @@ class _Progress:
         self.report(dict(step=self.number, percent=self.percent, sides=list(self.sides.values()), message=message))
 
 
-GP_LOCK = '電感值改變時仍可能誤降為 INFO，這一版的 -GP 符號名變更一律維持 WARN。'
-
-
 def _profile(raw, admin=False):
     if raw is None:
         return None
     profile = rulepool.validate(raw)
     if not admin and profile['options']['dev_unlock']:
         raise ValueError('只有網站管理員可變更不可停用的規則或強制開啟設定檔開關。')
-    if not profile['options']['gp_keep_warn']:
-        raise ValueError(GP_LOCK)
     return profile
 
 
@@ -1182,7 +1175,7 @@ def _rulepool(payload, root):
         return dict(rules=rules, categories={r['category']: CAT_ZH.get(r['category'], r['category']) for r in rules},
                     switches={s: dict(rules=rp.switch_rules(s), state=rp.switch_state(cfg, s)) for s in rp.FORCE_SWITCHES},
                     defaults=rp.OPTIONS_DEFAULT, builtin=rp.validate(rp.all_on()), catalogVersion=rp.CATALOG_VERSION,
-                    lockedOptions={'gp_keep_warn': GP_LOCK}, powerParts=cfg['compare']['power_parts'])
+                    lockedOptions={}, powerParts=cfg['compare']['power_parts'])
     if action == 'import':
         raw = payload.get('profile')
         if isinstance(raw, str):

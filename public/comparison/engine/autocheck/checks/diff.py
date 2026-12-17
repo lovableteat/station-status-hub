@@ -224,7 +224,10 @@ def diff_designs(a: Design, b: Design, cfg: dict, stats: dict | None = None) -> 
                 if voa and vob and vob < voa:
                     bits.append(f"rated voltage DOWN {voa:g}V -> {vob:g}V")
                     sym_differ = True
-            elif r[:1] == "R" and close(parse_res(va), parse_res(vb)) and ja == jb:
+            elif (r[:1] == "R" and close(parse_res(va), parse_res(vb)) and ja == jb
+                  and not gp_suffix.known_difference(a, b, r, cfg, va, vb)):
+                # 2026-12-17: two names without a readable ohm value also land here ('10KR2F-2-GP' -> '100KR2F'); they are
+                # cosmetic only while nothing that can be read says the values differ
                 sev, kind = "INFO", "cosmetic"
             elif gp_on and not cross and passive_cmp.kind_of(r, cfg) == "ind":
                 # v0.5.0: one part number system, nothing compares the specs: two symbol texts that both give a value
@@ -239,6 +242,8 @@ def diff_designs(a: Design, b: Design, cfg: dict, stats: dict | None = None) -> 
             if gp_on and sev == "WARN" and (gp_suffix.matches(va, cfg) or gp_suffix.matches(vb, cfg)):
                 # owner 2026-12-11 (design D+): -GP library rename, WARN only when the tool judged a change
                 # (2026-12-14, GPT review M01 / M02: read from the compare results, never from the detail wording)
+                # (2026-12-17: an inductor, bead, resistor or capacitor whose values are known to differ keeps WARN in every mode)
+                sym_differ = sym_differ or gp_suffix.known_difference(a, b, r, cfg, va, vb)
                 vc = gp_suffix.value_state(r, passive=bool(passive_cmp.kind_of(r, cfg) or _GP_PASSIVE.match(r)), cross=cross,
                                            verdict=gp_cmp[0], what=gp_cmp[1], va=va, vb=vb, sym_differ=sym_differ, ind_same=gp_ind_same)
                 g = gp_suffix.grade(a, b, r, cfg, vc, gp_conflict)

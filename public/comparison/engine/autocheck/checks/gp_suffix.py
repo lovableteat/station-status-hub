@@ -4,7 +4,8 @@ Two revisions on different part libraries: the old symbol names mostly end in -G
 part fired PART_SYMBOL_CHANGED WARN. With D+ on (Rule pool switch "-GP 符號名變更（疑似換零件庫）：維持 WARN" OFF), a
 -GP change keeps WARN only when the tool judged a change; everything else drops to INFO in two grades:
   WARN   MPN verdict differ (both BOMs complete, no common maker part number) | suspect (BOM of one side vs symbol of the
-         other, none meets) | value / size / rating judged different (passive compare)
+         other, none meets) | value / size / rating judged different (passive compare) | a passive whose symbol names or
+         BOM texts give two different values (known_difference, 2026-12-17)
   INFO A main maker part number in both BOM spec fields identical (T1) + same pin-number multiset + no source conflict
          + not a passive (a passive with confirmed same value and size is never reported, so a listed one is not confirmed)
   INFO B everything else, with every reason that holds (codes below)
@@ -18,7 +19,7 @@ import re
 from collections import Counter
 
 from . import passive_cmp
-from ..values import close, parse_cap, parse_ind, parse_res
+from ..values import close, parse_cap, parse_ind, parse_res, parse_res_loose
 
 DEFAULT = {"enabled": False, "regex": r"(?:-\d{1,3})?-GP(?:-[A-Z0-9]{1,4})*$"}
 
@@ -99,6 +100,73 @@ def pins_state(a, b, r: str) -> tuple[str, int, int]:
     else:
         st = "腳數不同"
     return st, len(pa), len(pb)
+
+
+# 2026-12-17: what a library symbol name itself says. Read ONLY to see that two revisions give DIFFERENT values, so that a
+# real change is never lowered; a name is never a reason to call two parts the same. 'D' is the decimal point of the
+# -GP names: IND-1D5UH-34-GP, 49D9R2F-GP, SCD1U16V2KX-5-GP.
+_NUM = r"(\d+(?:\.\d+)?|\d*D\d+)"
+_NAME_IND = re.compile(r"(?:^|[-_\s])" + _NUM.replace("D", "[DR]") + r"([NUµM])H(?![A-Z])", re.I)
+_NAME_RES = re.compile(r"^(?:R(?:ES)?[-_])?(?:(\d+)([KM])(\d+)|" + _NUM + r"([KM]?))R(?![A-Z])(\d?)", re.I)
+_NAME_CAP = re.compile(r"^(?:SC|ST|SE|TC|EC|CAP[-_])" + _NUM + r"([PNUµ])F?(?:[-_]?" + _NUM + r"V)?", re.I)
+_SCALE = {"P": 1e-12, "N": 1e-9, "U": 1e-6, "µ": 1e-6, "Μ": 1e-6}
+
+
+def _num(t: str) -> float:
+    return float(re.sub("[DR]", ".", "0" + t.upper()))
+
+
+def name_values(kind: str, text: str) -> tuple[list[float], float | None]:
+    """(possible values, rated voltage) the symbol text of a passive gives; ([], None) when it gives none. More than one value
+    = the name can be read in two ways ('33R2J': 33 ohm in size 2, or 33.2 ohm)."""
+    t = (text or "").strip()
+    if kind == "ind":
+        v = parse_ind(t)
+        if v is None and (m := _NAME_IND.search(t)):
+            v = _num(m.group(1)) * (1e-3 if m.group(2).upper() == "M" else _SCALE[m.group(2).upper()])
+        return ([] if v is None else [v]), None
+    if kind == "res":
+        m = _NAME_RES.match(t)
+        if not m:
+            v = parse_res_loose(t)
+            return ([] if v is None else [v]), None
+        k = {"": 1.0, "K": 1e3, "M": 1e6}
+        if m.group(1):
+            return [float(f"{m.group(1)}.{m.group(3)}") * k[m.group(2).upper()]], None
+        v = _num(m.group(4)) * k[m.group(5).upper()]
+        two = m.group(6) and not m.group(5) and m.group(4).isdigit()
+        return [v] + ([float(f"{m.group(4)}.{m.group(6)}")] if two else []), None
+    if kind == "cap":
+        if m := _NAME_CAP.match(t):
+            return [_num(m.group(1)) * _SCALE[m.group(2).upper()]], _num(m.group(3)) if m.group(3) else None
+        v, volt = parse_cap(t)
+        return ([] if v is None else [v]), volt
+    return [], None
+
+
+def known_difference(a, b, r: str, cfg: dict, va: str, vb: str) -> bool:
+    """A passive whose two revisions are KNOWN to differ: the value + size compare of the cross-design mode says so (it also
+    reads the BOM and DSN texts; here it is asked on a normal revision compare too), or the symbol names give two
+    different values or a lower capacitor rating. Anything not readable is not a difference."""
+    kind = passive_cmp.kind_of(r, cfg)
+    if not kind:
+        return False
+    v, _what, sa, sb = passive_cmp.compare(a, b, r, cfg)
+    if v == "differ":
+        return True
+    side = []
+    for d, s, text in ((a, sa, va), (b, sb, vb)):
+        # a symbol name that does not speak for the part any more ('change to', a chip size code) is no evidence
+        vals, volt = ([], None) if "netlist" in passive_cmp.no_witness(d, r, kind)[1] else name_values(kind, text)
+        read = [x for u, x in passive_cmp._cands(s, "value") if x is not None and u in ("F", "H") + (("ohm",) if kind == "res" else ())]
+        side.append((vals, read, volt or s.get("volt")))
+    (na, ra, vola), (nb, rb, volb) = side
+    if vola and volb and volb < vola and not (sa.get("conflict") or sb.get("conflict")):
+        return True
+    for x, y in ((na, nb), (ra or na, rb or nb)):
+        if x and y and not any(close(p, q) for p in x for q in y):
+            return True
+    return False
 
 
 def _symbols_differ(va: str, vb: str) -> bool:

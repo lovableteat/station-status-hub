@@ -1,6 +1,6 @@
 {
  "origin": "AutoCheck 0.5.1 portable VERSION.txt",
- "sourceSha256": "2dd982462b840e7c9b127f5cb8ef06dc8ca7fc2fed81c577ceec5fb8d85129ab",
+ "sourceSha256": "3402e9c947793eb7aebf63017bfedbe3f55514c225ecbd222f6da5fce8299971",
  "files": [
   {
    "path": "autocheck/__init__.py",
@@ -36,7 +36,7 @@
   },
   {
    "path": "autocheck/checks/diff.py",
-   "sha256": "5ef7bd910daf9c26c0f927ebcded7955686717983b88ef507da9633dea3d072e"
+   "sha256": "5dec175b87fc3bf4adf1a7af81529a4ea1c42261c1c1e8cd25f40793ce7f8aad"
   },
   {
    "path": "autocheck/checks/drc.py",
@@ -44,7 +44,7 @@
   },
   {
    "path": "autocheck/checks/gp_suffix.py",
-   "sha256": "6ce52351dc6dd4ae1fb0a4d3cace87285aeca1cefc80496173dbe62a390ca48f"
+   "sha256": "4ae5d1435bad1e81d72811f953eb910f4eb5531dc1ec8ff5d5a14d4e3bcf8fb9"
   },
   {
    "path": "autocheck/checks/i2c_map.py",
@@ -288,5 +288,5 @@
   }
  ],
  "version": "0.5.1",
- "revision": "2026-12-15"
+ "revision": "2026-12-17"
 }

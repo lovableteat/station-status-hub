@@ -632,7 +632,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         }, { report, result });
         await page.goto(origin + "/?workspace=comparison");
         await tools(page);
-        await page.getByText("引擎 0.5.1 · 2026-12-15", { exact: true }).waitFor();
+        await page.getByText("引擎 0.5.1 · 2026-12-17", { exact: true }).waitFor();
         await closeTools(page);
         assert.equal(manifests, 1);
         assert.equal(await page.evaluate(() => window.jobs.length), 0);
