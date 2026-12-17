@@ -7,6 +7,8 @@
  * Pure functions: the page reading and drawing is in circuitPdfLocalDiffReader.ts.
  */
 import type { CircuitCropRect } from "./circuitPdf";
+import { PART_TAIL, plainCircuitNames } from "./circuitPdfPartNames";
+import { compareCircuitBoards, type CircuitBoard } from "./circuitPdfBoard";
 import { circuitBusPartners, circuitEitherWay, circuitLinePairKey, circuitPairPartners, circuitPairReadable, circuitPinsNotJudged, circuitReadingProblems, compareCircuitLineNames, findCircuitDuplicateParts, isCircuitPlaceholderRef, type CircuitDuplicatePart, type CircuitLineNames, type CircuitNoConnectDifference, type CircuitPageNetlist, type CircuitPinComparison, type CircuitPinDifference, type CircuitPinRead, type CircuitSheetLinkNote } from "./circuitPdfNetlist";
 
 export type CircuitDiffCategory = "connectivity" | "net-name" | "label-name";
@@ -178,6 +180,38 @@ function swappedLabels(before: CircuitDiffText[], after: CircuitDiffText[], shif
 }
 
 /**
+ * The same words cut into other pieces: 「CPU0 12V」「INPUT SENSE」 in one PDF and four texts of one word in the next (two
+ * exports of the user's own drawing at two paper sizes: 8,695 lines for reference and 142 to look at, 2026-12-17). Pieces
+ * of both drawings that together hold the very same words, as often, are no difference. A piece with a number of a part, a
+ * value or a not-fitted mark in it is kept out (CPU0 is no such number): there the words together are what says whose value it is.
+ */
+function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]) {
+  const wordsOf = (item: CircuitDiffText) => item.str.split(" ").filter(Boolean);
+  const plain = (item: CircuitDiffText) => {
+    if (item.referenceRuns) return false;
+    const words = wordsOf(item);
+    return words.length > 3 || words.every(word => (circuitTokenType(word.replace(/[,.:;]$/, "")) !== "refdes" || /^[A-Z]{3,}\d$/.test(word)) && !isValueKey(circuitLabelKey(word)));
+  };
+  const sides = [removed, added].map(list => new Set(list.filter(plain)));
+  if (!sides[0].size || !sides[1].size || ![...sides[0], ...sides[1]].some(item => item.str.includes(" "))) return;
+  // `over`: how many more of a word the first drawing's pieces hold than the second's.
+  const over = new Map<string, number>();
+  for (const [at, side] of sides.entries()) for (const item of side) for (const word of wordsOf(item)) over.set(word, (over.get(word) ?? 0) + (at ? -1 : 1));
+  for (;;) {
+    // A piece with a word too many on its side stays a difference, the one that fits worst first.
+    let worst: { at: number; item: CircuitDiffText; share: number } | null = null;
+    for (const [at, side] of sides.entries()) for (const item of side) {
+      const words = wordsOf(item), share = words.filter(word => (over.get(word) ?? 0) * (at ? -1 : 1) > 0).length / words.length;
+      if (share > 0 && (!worst || share > worst.share)) worst = { at, item, share };
+    }
+    if (!worst) break;
+    sides[worst.at].delete(worst.item);
+    for (const word of wordsOf(worst.item)) over.set(word, (over.get(word) ?? 0) - (worst.at ? -1 : 1));
+  }
+  for (const [at, list] of [removed, added].entries()) { const same = sides[at]; if (same.size) list.splice(0, list.length, ...list.filter(item => !same.has(item))); }
+}
+
+/**
  * Matches the strings of two pages: the same string at the same place is unchanged; the rest is changed, removed, added or
  * moved. `unchanged` / `totals` say how much of the page stayed in place (low on a redrawn sheet).
  */
@@ -218,6 +252,7 @@ export function diffCircuitPageTexts(beforeItems: readonly CircuitDiffText[], af
     olds.forEach((item, index) => { if (!usedOld.has(index)) removed.push(item); });
     news.forEach((item, index) => { if (!usedNew.has(index)) added.push(item); });
   }
+  dropSameWords(removed, added);
   // A string removed and another added at the same spot is one text that was rewritten (a net renamed, a value changed).
   // A longer or shorter name keeps the end it is anchored at, so the nearest of start, middle and end decides.
   const anchors = (item: CircuitDiffText, shifted: boolean) => { const dx = shifted ? shift.dx : 0, dy = shifted ? shift.dy : 0; return [[item.x + dx, item.y + dy], [item.x + item.width / 2 + dx, item.y + item.height / 2 + dy], [item.x + item.width + dx, item.y + item.height + dy]]; };
@@ -255,7 +290,14 @@ export function isCircuitLayoutRedrawn(result: { unchanged: number; totals: { be
   return fewer >= REDRAW_MIN_STRINGS && result.unchanged / fewer < REDRAW_LAYOUT_SHARE;
 }
 
-const REFDES = /^[A-Z]{1,4}\d{1,5}[A-Z]?$/;
+/**
+ * A Ref Des: letters and a number, a section letter behind it (U5A), or the tail of a circuit drawn several times over
+ * (R24_A1B1, marked while the sheet is read: circuitPdfPartNames). A chip of fifty sections numbers them instead of
+ * lettering them (G1-26 is section 26 of G1, on the user's CPU module, 2026-12-17).
+ */
+const REFDES = new RegExp(`^[A-Z]{1,4}\\d{1,5}[A-Z]?(?:${PART_TAIL}[A-Z0-9]+)*$|^[A-Z]{1,2}\\d{1,4}-\\d{1,3}$`);
+/** The section of a part drawn in pieces: U4401B, U51A_B3, G1-26. */
+const SECTION = new RegExp(`^([A-Z]{1,4}\\d{1,5})(?:[A-Z]|-\\d{1,3})((?:${PART_TAIL}[A-Z0-9]+)*)$`);
 const NET = /_|^[+-]?\d+(?:\.\d+)?V\d*$|^P\d+V\d*|^V(?:CC|DD|SS|IN|OUT)|^GND|^\+/;
 /**
  * Letters that look like a Ref Des with a number but are pin names, buses or standards (GPIO0–GPIO15 on an IC, VDD1,
@@ -263,7 +305,7 @@ const NET = /_|^[+-]?\d+(?:\.\d+)?V\d*$|^P\d+V\d*|^V(?:CC|DD|SS|IN|OUT)|^GND|^\+
  */
 const NOT_REFDES = new Set(["PAD", "GPIO", "GPI", "GPO", "ADC", "DAC", "AIN", "AOUT", "PWM", "PIO", "MIO", "IO", "PIN", "TXD", "RXD", "SDA", "SCL", "CLK", "DQ", "DQS", "VDD", "VCC", "VSS", "VIO", "AVDD", "DVDD", "GND", "NC", "LANE", "PORT", "GEN", "DDR", "USB", "PCIE", "SATA", "HDMI", "SPI", "SMB", "BANK", "EP", "LX", "I",
   // Package names printed under a part (QFN32 under U8 on the reference CPU module sheet, 2026-12-01).
-  "QFN", "DFN", "SON", "WSON", "VSON", "UQFN", "VQFN", "WQFN", "XQFN", "SOT", "SOP", "SOIC", "SSOP", "TSSOP", "MSOP", "TSOP", "QFP", "LQFP", "TQFP", "BGA", "FBGA", "LGA", "WLCSP", "CSP", "DIP", "PLCC", "SOD", "DPAK"]);
+  "QFN", "DFN", "SON", "WSON", "VSON", "UQFN", "VQFN", "WQFN", "XQFN", "SOT", "SOP", "SOIC", "SSOP", "TSSOP", "MSOP", "TSOP", "QFP", "LQFP", "TQFP", "BGA", "FBGA", "LGA", "WLCSP", "CSP", "DIP", "PLCC", "SOD", "DPAK", "SC", "WDFN", "UDFN", "TDFN", "XDFN", "VDFN", "USON", "LFPAK", "TPC", "MSEL", "ADDR", "IMON", "PHASE"]);
 /** Capacitor dielectrics printed beside the value (X7R, X5R, X6S, C0G, NP0): never a Ref Des (X7R read as X7, 2026-12-01). */
 const DIELECTRIC = /^(X[5-8][A-Z]|Y5V|Z5U|C0G|NP0)$/;
 /** Package sizes printed beside a resistor's or capacitor's value (0402, 0603). */
@@ -323,7 +365,7 @@ export function circuitNameKey(word: string): { key: string; type: CircuitConten
   if (!type) return null;
   if (type === "other") return { key: circuitLabelKey(bare).toUpperCase(), type };
   const key = bare.toUpperCase();
-  return { key: type === "refdes" ? key.replace(/^([A-Z]{1,4}\d{1,5})[A-Z]$/, "$1") : key, type };
+  return { key: type === "refdes" ? key.replace(SECTION, "$1$2") : key, type };
 }
 
 /** An internal part-number line printed under a part (032-0793-000, 078.10622.M039): compared only when both drawings print them. */
@@ -352,14 +394,23 @@ export function circuitLabelKey(word: string): string {
   // value, a change of such a resistor was a changed word for reference only; 2026-12-03)
   match = /^(\d+(?:\.\d+)?)([kKmM]?)(?:ohm|OHM|Ohm|Ω)(?:[_/]?(?:\+\/-)?\d+(?:\.\d+)?%)?$/.exec(text);
   if (match) return `R:${precise(Number(match[1]) * ({ k: 1e3, K: 1e3, M: 1e6, m: 1e-3 }[match[2]] ?? 1))}`;
+  // A resistance without its unit, as the reference CPU module and many others print it (10k, 4.7K, 1M, 4K7, 2R2, 0R): read
+  // as no value, 10k changed to 100k was a changed word for reference only (2026-12-17).
+  match = /^(\d+(?:\.\d+)?)([kKM])$/.exec(text) ?? /^(\d+(?:\.\d+)?)(R)$/.exec(text);
+  if (match) return `R:${precise(Number(match[1]) * ({ k: 1e3, K: 1e3, M: 1e6 }[match[2]] ?? 1))}`;
+  match = /^(\d+)([kKMR])(\d{1,2})$/.exec(text);
+  if (match) return `R:${precise(Number(`${match[1]}.${match[3]}`) * ({ k: 1e3, K: 1e3, M: 1e6 }[match[2]] ?? 1))}`;
   // A capacitor by its capacitance alone: its voltage rating, like its package and dielectric, is not compared (owner
   // 2026-12-02: 「你要檢查的是他的location以及他的電阻電容值以及他是N I或者是正常的就這樣就好」).
   // (SC1KP50V2KX is 1 K pF, a 1000 pF capacitor: read as no value it was listed against the redraw's 1000PF/50V on the
   // E1.S sheets, 2026-12-02.)
   match = /^SC(D?\d+(?:D\d+)?)(K?)([UPN])(\d+(?:D\d+)?)V\d[A-Z]{1,2}(?:-|$)/.exec(text);
   if (match) return `C:${precise(decimal(match[1]) * (match[2] ? 1e3 : 1) * FARAD[match[3]])}`;
-  match = /^(\d+(?:\.\d+)?)([uUpPnNµ])F(?:\/\d+(?:\.\d+)?V)?$/.exec(text);
+  // (with its rating, dielectric or size behind it: 10UF/6.3V/X5R; and without the F: 0.1u)
+  match = /^(\d+(?:\.\d+)?)([uUpPnNµ])(?:F(?:\/[^/\s]+)*|)$/.exec(text);
   if (match) return `C:${precise(Number(match[1]) * FARAD[match[2] === "µ" ? "µ" : match[2].toUpperCase()])}`;
+  match = /^(\d+(?:\.\d+)?)([nNuUµmM])H(?:\/[^/\s]+)*$/.exec(text);
+  if (match) return `L:${precise(Number(match[1]) * ({ N: 1, U: 1e3, "µ": 1e3, M: 1e6 }[match[2] === "µ" ? "µ" : match[2].toUpperCase()] ?? 1))}`;
   // (the reference CPU module writes NO STUFF beside a crossed-out part, 2026-12-01)
   if (/^(NOPOP|NI|DNP|DNI|NO[ _-]?STUFF)$/i.test(text)) return "DNP";
   match = /(?:^|-)(\d+(?:\.\d+)?)MHZ(?:-|$)/i.exec(text);
@@ -384,10 +435,12 @@ export function describeCircuitValue(key: string): string {
   if (match) { const value = Number(match[1]); return value >= 1e6 ? `${number(value / 1e6)}MΩ` : value >= 1e3 ? `${number(value / 1e3)}KΩ` : value < 1 && value > 0 ? `${number(value * 1e3)}mΩ` : `${number(value)}Ω`; }
   match = /^C:([^/]+)(?:\/(.+))?$/.exec(key);
   if (match) { const value = Number(match[1]); return `${value >= 1e5 ? `${number(value / 1e6)}µF` : value >= 1e3 ? `${number(value / 1e3)}nF` : `${number(value)}pF`}${match[2] ? `/${match[2]}` : ""}`; }
+  match = /^L:(.+)$/.exec(key);
+  if (match) { const value = Number(match[1]); return value >= 1e6 ? `${number(value / 1e6)}mH` : value >= 1e3 ? `${number(value / 1e3)}µH` : `${number(value)}nH`; }
   match = /^F:(.+)$/.exec(key);
   return match ? match[1] : key;
 }
-const isValueKey = (key: string) => /^(R:|C:|F:)|^DNP$/.test(key);
+const isValueKey = (key: string) => /^(R:|C:|F:|L:)|^DNP$/.test(key);
 
 const NOT_FITTED_TAIL = /^(.+?)(NOPOP|DNP|DNI|NI)$/i;
 const readsAsValue = (word: string) => /^(R:|C:|F:)/.test(circuitLabelKey(word));
@@ -468,9 +521,13 @@ export interface CircuitValueChange {
    * both), so it is most likely the same part. Listed for reference with both marks shown, never a finding of its own.
    */
   unsure?: boolean;
+  /** The value changed on a part neither drawing fits: to know, nothing on the board changes. */
+  unfitted?: boolean;
+  /** Written in a note (C5 22nF -> 2.8mS), not at a part: neither reading has a part of that number. */
+  note?: boolean;
 }
 /** Which Ref Des a value can belong to: a resistance to a resistor, a capacitance to a capacitor, a frequency to a crystal. */
-const VALUE_PART: Record<string, RegExp> = { R: /^(P?R|RN|RA|RP|RT|PR)\d/, C: /^(P?C|EC|CE|PC)\d/, F: /^(X|Y|OSC)\d/, D: /^[A-Z]{1,4}\d/ };
+const VALUE_PART: Record<string, RegExp> = { R: /^(P?R|RN|RA|RP|RS|RT|PR)\d/, C: /^(P?C|EC|CE|PC)\d/, L: /^(P?L|FB)\d/, F: /^(X|Y|OSC)\d/, D: /^[A-Z]{1,4}\d/ };
 /** How near (page fractions, box to box) a value label must be to the Ref Des it belongs to: labels sit right beside their part. */
 const VALUE_REACH = 0.015;
 /** How much being out of line with a Ref Des counts against a label, next to the gap between them. */
@@ -736,7 +793,8 @@ function readPartLabels(items: readonly CircuitDiffText[]) {
  */
 export function matchCircuitPartValues(beforeItems: readonly CircuitDiffText[], afterItems: readonly CircuitDiffText[],
   crossed?: { base: ReadonlyMap<string, CircuitCropRect>; work: ReadonlyMap<string, CircuitCropRect> },
-  symbols?: { base: ReadonlyArray<{ ref: string; box: CircuitCropRect }>; work: ReadonlyArray<{ ref: string; box: CircuitCropRect }> }): { changes: CircuitValueChange[]; leftovers: CircuitValueLeftovers; parts: CircuitValueParts } {
+  symbols?: { base: ReadonlyArray<{ ref: string; box: CircuitCropRect }>; work: ReadonlyArray<{ ref: string; box: CircuitCropRect }> },
+  facts?: { base: PartFacts; work: PartFacts }): { changes: CircuitValueChange[]; leftovers: CircuitValueLeftovers; parts: CircuitValueParts } {
   const sheets = [readPartLabels(beforeItems), readPartLabels(afterItems)], changes: CircuitValueChange[] = [];
   const valueMatch = matchLabelSides(sheets[0].valueSide, sheets[1].valueSide);
   const markSides = [sheets[0].markSide(valueMatch.base.owner), sheets[1].markSide(valueMatch.work.owner)], markMatch = matchLabelSides(markSides[0], markSides[1]);
@@ -810,7 +868,80 @@ export function matchCircuitPartValues(beforeItems: readonly CircuitDiffText[], 
   const open = (side: "base" | "work", own: typeof base) => [...own.values.filter((_, index) => !settled[side].value.has(index)), ...own.marks.filter((_, index) => !settled[side].mark.has(index))].map(label => ({ key: label.key, item: label.item }));
   changes.sort((left, right) => left.refdes.localeCompare(right.refdes, undefined, { numeric: true }));
   const values = (own: typeof base) => Object.fromEntries([...own.value.map].filter(([refdes]) => refdes).map(([refdes, held]) => [refdes, held.key]));
-  return { changes, leftovers: { base: open("base", base), work: open("work", work) }, parts: { base: values(base), work: values(work) } };
+  const told = { changes, leftovers: { base: open("base", base), work: open("work", work) }, parts: { base: values(base), work: values(work) } };
+  return facts ? settleByFacts(told, facts) : told;
+}
+type PartFacts = NonNullable<CircuitPageNetlist["facts"]>;
+/**
+ * The marks of one drawing can be read as standing at the very parts the other marks: in rows of resistors 3.9 pt apart
+ * each NI touches two of them, and read one row off they were a part fitted here and one fitted there (2026-12-17). Asked
+ * only when as many parts are marked on both sides; every mark must be one that could as well be the other part's.
+ */
+function marksAgree(facts: { base: PartFacts; work: PartFacts }, read: (ref: string) => boolean): boolean {
+  const marked = (side: "base" | "work") => Object.keys(facts[side]).filter(ref => read(ref) && facts[side][ref].notFitted);
+  const base = marked("base"), work = marked("work");
+  if (!base.length || base.length !== work.length || base.every(ref => facts.work[ref].notFitted)) return false;
+  const fits = (own: "base" | "work", mine: readonly string[], wanted: readonly string[]) => {
+    const taker = new Map<string, string>();
+    const place = (ref: string, seen: Set<string>): boolean => {
+      const mark = facts[own][ref].notFitted!;
+      return wanted.some(target => {
+        if (seen.has(target) || (target !== ref && !mark.near?.includes(target))) return false;
+        seen.add(target);
+        const holder = taker.get(target);
+        if (holder !== undefined && !place(holder, seen)) return false;
+        taker.set(target, ref);
+        return true;
+      });
+    };
+    return mine.every(ref => place(ref, new Set()));
+  };
+  return fits("work", work, base) || fits("base", base, work);
+}
+/**
+ * What the reading found at each part (CircuitPageNetlist.facts) goes before what the words alone suggest: a part read in
+ * both drawings has the value and the fitted mark printed at it. The words decide only for parts one reading has not.
+ */
+function settleByFacts(told: { changes: CircuitValueChange[]; leftovers: CircuitValueLeftovers; parts: CircuitValueParts }, facts: { base: PartFacts; work: PartFacts }) {
+  const read = (ref: string) => facts.base[ref] !== undefined && facts.work[ref] !== undefined;
+  const item = (fact: { text: string; box: CircuitCropRect }): CircuitDiffText => ({ str: fact.text, ...fact.box });
+  // (Two parts a mark lies between are named together: 「R1 或 R2」.)
+  // A number written short in a note (R16 NO STUFF, where the sheet's parts are R16_A1B3) is no part of its own.
+  const whole = new Set(Object.keys(facts.base).concat(Object.keys(facts.work)).filter(ref => ref.includes(PART_TAIL)).map(ref => ref.slice(0, ref.indexOf(PART_TAIL))));
+  const changes = told.changes.filter(change => {
+    const refs = change.refdes.split(" 或 ");
+    if (refs.some(ref => whole.has(ref) && !facts.base[ref] && !facts.work[ref])) return false;
+    // Nor is one named in a sentence of the other drawing (「combine together because of U14 & U16」), with no such part there.
+    const there = change.fitted === "base" ? change.workItem : change.baseItem;
+    if (change.fitted && there && collapse(there.str).split(" ").length >= 4 && refs.some(ref => !facts[change.fitted === "base" ? "work" : "base"][ref])) return false;
+    if (!refs.every(read)) return true;
+    // The value of a part the reading found no value at, in one drawing or both, is still what the words say.
+    return !change.fitted && !change.unsure && refs.some(ref => !facts.base[ref].value || !facts.work[ref].value);
+  }).map(change => !change.fitted && !facts.base[change.refdes] && !facts.work[change.refdes] ? { ...change, note: true } : change);
+  const alike = marksAgree(facts, read);
+  for (const ref of Object.keys(facts.base)) {
+    if (!read(ref)) continue;
+    const mine = facts.base[ref], theirs = facts.work[ref];
+    if (!alike && Boolean(mine.notFitted) !== Boolean(theirs.notFitted)) {
+      const side = mine.notFitted ? "base" as const : "work" as const, mark = (mine.notFitted ?? theirs.notFitted)!, other = side === "base" ? theirs : mine;
+      const there = other.value ? item(other.value) : undefined;
+      changes.push({ refdes: ref, before: side === "base" ? ["DNP"] : [], after: side === "work" ? ["DNP"] : [], fitted: side, ...(mark.text === "X" ? { crossed: side } : {}),
+        ...(side === "base" ? { baseItem: item(mark), ...(there ? { workItem: there } : {}) } : { workItem: item(mark), ...(there ? { baseItem: there } : {}) }) });
+    }
+    if (mine.value && theirs.value && mine.value.key !== theirs.value.key)
+      changes.push({ refdes: ref, before: [mine.value.key], after: [theirs.value.key], baseItem: item(mine.value), workItem: item(theirs.value), ...(mine.notFitted && theirs.notFitted ? { unfitted: true } : {}) });
+  }
+  changes.sort((left, right) => left.refdes.localeCompare(right.refdes, undefined, { numeric: true }));
+  // Labels a part has are explained; where nearly every resistor and capacitor has its value, those left over are printed in
+  // notes and tables, not at parts.
+  const leftovers = (side: "base" | "work") => {
+    const valued = Object.entries(facts[side]).filter(([ref]) => /^P?[RC]\d/.test(ref)), known = valued.filter(([, fact]) => fact.value).length;
+    if (valued.length >= 4 && known >= valued.length * 0.95) return [];
+    const boxes = Object.values(facts[side]).flatMap(fact => [fact.value?.box, fact.notFitted?.box]).filter((box): box is CircuitCropRect => Boolean(box));
+    return told.leftovers[side].filter(({ item: label }) => !boxes.some(box => Math.abs(box.x + box.width / 2 - label.x - label.width / 2) < 0.002 && Math.abs(box.y + box.height / 2 - label.y - label.height / 2) < 0.002));
+  };
+  const values = (side: "base" | "work") => ({ ...told.parts[side], ...Object.fromEntries(Object.entries(facts[side]).flatMap(([ref, fact]) => fact.value ? [[ref, fact.value.key]] : [])) });
+  return { changes, leftovers: { base: leftovers("base"), work: leftovers("work") }, parts: { base: values("base"), work: values("work") } };
 }
 /** The part-by-part changes alone (see matchCircuitPartValues). */
 export const diffCircuitPartValues = (beforeItems: readonly CircuitDiffText[], afterItems: readonly CircuitDiffText[]): CircuitValueChange[] => matchCircuitPartValues(beforeItems, afterItems).changes;
@@ -923,7 +1054,7 @@ function valueCountFindings(diff: CircuitLocalPageDiff, listed: (item: CircuitDi
  * were red for nothing else (2026-12-04: 「為什麼一大堆都被莫名其妙框起來點進去根本都沒有問題」). Such marks are one line a
  * page, for reference. A test point's value and its pins are compared like any other part's.
  */
-const TEST_POINT = /^TP\d+[A-Z]?$/i;
+const TEST_POINT = new RegExp(`^(TP|VS|NT)\\d+[A-Z]?(?:${PART_TAIL}[A-Z0-9]+)*$`, "i");
 const testPointMark = (change: CircuitValueChange) => Boolean(change.fitted) && !change.unsure && TEST_POINT.test(change.refdes);
 /** The not-fitted marks only one drawing puts on test points: one line a page, for reference, never counted. */
 function testPointMarkFinding(changes: readonly CircuitValueChange[]): (CircuitLocalFinding & { rank: number }) | null {
@@ -946,8 +1077,8 @@ function valueFindings(changes: readonly CircuitValueChange[]): Array<CircuitLoc
   // How a side marks the part not fitted: a word beside it, or a cross drawn over it (2026-12-01).
   const marked = (change: CircuitValueChange, side: "base" | "work") => change.crossed === side ? `${change.refdes} 上面打了叉（不上件）` : `${change.refdes} 旁邊標了不上件`;
   const how = (change: CircuitValueChange) => change.crossed ? "在零件上打叉（不上件）" : "標不上件（NOPOP／NI）";
-  return changes.filter(change => !change.unsure && !testPointMark(change)).map(change => ({ rank: 0, category: "label-name" as const, priority: "high" as const, certainty: "suspected" as const,
-    title: clip(change.fitted ? `${change.refdes} 的上件狀態不一樣：${change.fitted === "base" ? `基準版${how(change)}，比對版沒有標` : `比對版${how(change)}，基準版沒有標`}` : `${change.refdes} 的數值不一樣：${words(change.before)} → ${words(change.after)}`, 280),
+  return changes.filter(change => !change.unsure && !testPointMark(change)).map(change => ({ rank: change.unfitted || change.note ? 3 : 0, category: "label-name" as const, priority: change.unfitted || change.note ? "medium" as const : "high" as const, certainty: change.unfitted || change.note ? "unclear" as const : "suspected" as const,
+    title: clip(change.note ? `備註裡寫的 ${change.refdes} 數值不一樣：${words(change.before)} → ${words(change.after)}` : change.unfitted ? `${change.refdes} 的數值不一樣（兩版都不上件）：${words(change.before)} → ${words(change.after)}` : change.fitted ? `${change.refdes} 的上件狀態不一樣：${change.fitted === "base" ? `基準版${how(change)}，比對版沒有標` : `比對版${how(change)}，基準版沒有標`}` : `${change.refdes} 的數值不一樣：${words(change.before)} → ${words(change.after)}`, 280),
     location: change.workItem ? describeCircuitDiffPlace(change.workItem) : change.baseItem ? describeCircuitDiffPlace(change.baseItem) : "這一頁",
     officialEvidence: change.fitted ? (change.fitted === "base" ? marked(change, "base") : `${change.refdes} 沒有不上件的標示（沒有 NOPOP／NI，也沒有打叉）`) : `${change.refdes}：${words(change.before)}（${change.baseItem?.str ?? ""}）`,
     workingEvidence: change.fitted ? (change.fitted === "work" ? marked(change, "work") : `${change.refdes} 沒有不上件的標示（沒有 NOPOP／NI，也沒有打叉）`) : `${change.refdes}：${words(change.after)}（${change.workItem?.str ?? ""}）`,
@@ -1128,6 +1259,10 @@ export interface CircuitContentIndex {
    * two parts of one number on different sheets are found only here.
    */
   duplicates?: { base: CircuitDuplicatePart[]; work: CircuitDuplicatePart[] };
+  /** Every sheet read with its pins joined into one board per drawing, and the two compared (compareCircuitBoards). */
+  board?: CircuitBoard | null;
+  /** Share of each drawing's two-pin resistors and capacitors printed without pin numbers, over the batch (missingPinNumberFindings). */
+  unnumbered?: { base: number | null; work: number | null };
 }
 /** The other PDF than `side` had pages not read with words: a name only `side` has may be on one of them. */
 const unreadAcross = (cross: CircuitContentIndex | null | undefined, side: "base" | "work") => {
@@ -1290,12 +1425,19 @@ export function indexCircuitPageContents(diffs: readonly CircuitLocalPageDiff[])
   const base = new Map<string, number[]>(), work = new Map<string, number[]>();
   for (const diff of diffs) {
     if (!diff.pages) continue;
-    for (const token of diff.contents?.base ?? diff.indexNames?.base ?? []) base.set(token, [...(base.get(token) ?? []), diff.pages.base]);
-    for (const token of diff.contents?.work ?? diff.indexNames?.work ?? []) work.set(token, [...(work.get(token) ?? []), diff.pages.work]);
+    // (A ball number or a pin's name shaped like a Ref Des names no part, so it is on no sheet either.)
+    const pinWords = { base: new Set(diff.netlists?.base.pinWords ?? []), work: new Set(diff.netlists?.work.pinWords ?? []) };
+    for (const token of diff.contents?.base ?? diff.indexNames?.base ?? []) if (!pinWords.base.has(token)) base.set(token, [...(base.get(token) ?? []), diff.pages.base]);
+    for (const token of diff.contents?.work ?? diff.indexNames?.work ?? []) if (!pinWords.work.has(token)) work.set(token, [...(work.get(token) ?? []), diff.pages.work]);
   }
   const sheets = (side: "base" | "work") => diffs.map(diff => circuitSideNetlist(diff, side)).filter((netlist): netlist is CircuitPageNetlist => Boolean(netlist));
   const duplicates = { base: findCircuitDuplicateParts(sheets("base")), work: findCircuitDuplicateParts(sheets("work")) };
-  return { base, work, ...(duplicates.base.length || duplicates.work.length ? { duplicates } : {}) };
+  const board = compareCircuitBoards(sheets("base"), sheets("work"));
+  const share = (side: "base" | "work") => {
+    const all = sheets(side).flatMap(sheet => passivePins(sheet)), without = all.filter(([, pins]) => pins.some(pin => pin.guessed)).length;
+    return all.length >= 20 ? without / all.length : null;
+  };
+  return { base, work, ...(duplicates.base.length || duplicates.work.length ? { duplicates } : {}), ...(board ? { board } : {}), unnumbered: { base: share("base"), work: share("work") } };
 }
 /** One drawing's reading of a page (compared, or read alone), when it was read well enough to tell its parts apart. */
 const circuitSideNetlist = (diff: CircuitLocalPageDiff, side: "base" | "work") => {
@@ -1558,9 +1700,13 @@ function onAnotherSheet(side: "base" | "work", token: string, pages: readonly nu
  * else (a finding). A line name only one side has is not listed by itself when the pins explain it.
  */
 function pinView(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null) {
-  const pins = diff.pins;
   // A page read too poorly is compared by its words as before, and flagged (readingFinding).
-  if (!pins || !circuitPairReadable(diff.netlists)) return null;
+  if (!diff.pins || !circuitPairReadable(diff.netlists)) return null;
+  // What the whole board says goes before what one pair of sheets says (compareCircuitBoards): a pin joined the same over
+  // all sheets is no difference here, and one drawn on a sheet this one is not paired with is compared here.
+  const board = cross?.board, onPage = diff.pins.differences;
+  const pins = !board ? diff.pins : { ...diff.pins, differences: [...onPage.filter(entry => !board.agreed.has(`${entry.ref}.${entry.pin}`)),
+    ...(board.differences.get(diff.pages?.work ?? -1) ?? []).filter(entry => entry.base.page !== diff.pages?.base && !onPage.some(other => other.ref === entry.ref && other.pin === entry.pin))] };
   const names = cross?.names ?? compareCircuitLineNames([diff]);
   // Each pair of names on this page: proven not the same line (conflict), unprovable either way (doubt), or a rename.
   const all = pins.pairs.map(pair => { const key = circuitLinePairKey(pair); return { pair, conflict: names.conflicts[key] ?? null, doubt: names.unverified?.[key] ?? null }; });
@@ -1578,7 +1724,7 @@ function pinView(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null)
     return true;
   };
   return {
-    pins, here, doubts, renames,
+    pins, here, doubts, renames, polar: board?.polar ?? diff.pins.polar,
     /** Every line name each drawing prints on the pages read (for saying when a new name is another line's in the other drawing). */
     vocabulary: { base: new Set(names.vocabulary?.base ?? []), work: new Set(names.vocabulary?.work ?? []) },
     /** The token names a line the pins pair with a differently named line: a rename, or a wrong name with its own finding. */
@@ -1622,7 +1768,7 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
   for (const entry of view.pins.differences) {
     const root = rootOf(entry) ?? (redrawn.has(entry.ref) && guessedPart(entry.ref) ? entry.ref : undefined);
     // A resistor or capacitor whose own two pins are the only thing in question is not a finding by itself (see below).
-    if (root && !(root === entry.ref && circuitPinsNotJudged(entry.ref, [entry]))) around.set(root, [...(around.get(root) ?? []), entry]);
+    if (root && !entry.exchanged && !(root === entry.ref && circuitPinsNotJudged(entry.ref, [entry]))) around.set(root, [...(around.get(root) ?? []), entry]);
     else byPart.set(entry.ref, [...(byPart.get(entry.ref) ?? []), entry]);
   }
   const shown = (pins: Set<string> | undefined) => [...(pins ?? [])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("、");
@@ -1799,13 +1945,14 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
   }
   // Where each differing pin of a part is joined in one drawing, in words.
   const sayPins = (entries: readonly CircuitPinDifference[], side: "base" | "work") => {
+    const sheet = entries[0][side].page, elsewhere = diff.pages && sheet !== diff.pages[side] && entries.every(entry => entry[side].page === sheet) ? `（畫在第 ${sheet} 頁）` : "";
     const guessed = entries.some(entry => entry.guessed);
     // Each drawing's own pin number: a part numbered the other way round is pin 1 in one and pin 2 in the other (ChatGPT review 2026-12-02).
     const pinName = (entry: CircuitPinDifference) => guessed ? "一端" : `第 ${side === "work" ? entry.work.pin ?? entry.pin : entry.pin} 腳`;
     return entries.map(entry => {
       const part = entry[side], named = part.names.length ? `，線名 ${part.names.join("、")}` : "";
       return `${pinName(entry)}${part.with.length ? `和 ${pinList(part.with)} 接在一起${named}` : part.names.length ? `只接到線名 ${part.names.join("、")}，沒有接到兩版都有的零件` : "沒有接到別的零件"}`;
-    }).join("；");
+    }).join("；") + elsewhere;
   };
   // Resistors and capacitors are checked by Ref Des, value and fitted-or-not (V1); where their pins 1 and 2 go is not a
   // finding (owner 2026-12-04: 「電阻電容的一二腳不用看，不然你給我報一大堆錯」: 17 items on their E1.S board, each one a page's
@@ -1818,13 +1965,30 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     const box = (side: "base" | "work") => { const bounds = boundsOf(quiet[0][1].map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
     const officialBox = box("base"), workingBox = box("work");
     quietFindings.push({ category: "connectivity", priority: "low", certainty: "unclear",
-      title: clip(`${CIRCUIT_FOR_REFERENCE}${quiet.length} 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：${quiet.slice(0, 8).map(([ref]) => ref).join("、")}${quiet.length > 8 ? " 等" : ""}`, 280),
+      title: clip(`${CIRCUIT_FOR_REFERENCE}${quiet.length} 顆電阻、電容的腳接的地方和基準版不一樣（有線沒讀出來，不能確定）：${quiet.slice(0, 8).map(([ref]) => ref).join("、")}${quiet.length > 8 ? " 等" : ""}`, 280),
       location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
       officialEvidence: clip(`基準版：${said("base")}。`, 1900), workingEvidence: clip(`比對版：${said("work")}。`, 1900),
-      suggestion: "電阻、電容只比位號、數值和上件狀態，第 1、2 腳接到哪裡不列為問題（2026-12-04 起）。這一行只是把讀到的不同留著備查；需要時打開兩版看這幾顆。",
+      suggestion: "電阻、電容哪一端叫第 1 腳不列為問題（2026-12-04 起）；有一端確定接到別條線時會另外列成一項。這一行是其中一版沒讀出線名或另一端、沒辦法確定的，留著備查；需要時打開兩版看這幾顆。",
       officialBox, workingBox });
   }
-  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...lineFindings, ...quietFindings, ...[...byPart].map(([ref, entries]) => {
+  // Diodes and LEDs with pins 1 and 2 on each other's lines. Where the drawing numbers most of them that way it is its
+  // library's habit (cathode 1 in one, anode 1 in the other): to be settled once against the footprint, not part by part.
+  const exchanged = [...byPart].filter(([, entries]) => entries.every(entry => entry.exchanged)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  const habit = (view.polar?.exchanged.length ?? 0) >= 3 && view.polar!.exchanged.length > view.polar!.straight.length * 2;
+  const exchangedFindings = exchanged.map(([ref, entries]): CircuitLocalFinding => {
+    byPart.delete(ref);
+    const box = (side: "base" | "work") => { const bounds = boundsOf(entries.map(entry => entry[side].box)); return bounds && pad(bounds, 0.004); };
+    const officialBox = box("base"), workingBox = box("work");
+    return { category: "connectivity", priority: habit ? "medium" : "high", certainty: habit ? "unclear" : "suspected",
+      title: `${ref} 的第 1、2 腳和基準版相反${habit ? "（比對版的二極體大多這樣編號）" : ""}`,
+      location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
+      officialEvidence: clip(`基準版：${sayPins(entries, "base")}`, 1900), workingEvidence: clip(`比對版：${sayPins(entries, "work")}`, 1900),
+      suggestion: habit
+        ? `${ref} 接到的兩條線和基準版一樣，只是第 1、2 腳互換。比對版有 ${view.polar!.exchanged.length} 顆二極體／LED 都這樣，應該是零件庫的編號習慣不同（一邊陰極是 1，一邊陽極是 1）。請核對一次：零件庫的第 1 腳是陰極還是陽極、和 footprint 是否一致；確認過一顆，其他同型號的就不用再看。`
+        : `${ref} 有方向性，第 1、2 腳互換等於裝反。請看三角形的方向和陰極那一端接到哪條線，再核對零件庫的腳位和 footprint。`,
+      officialBox, workingBox };
+  });
+  return [...redrawnFindings, ...renumberedFindings, ...lonelyFindings, ...lineFindings, ...quietFindings, ...exchangedFindings, ...[...byPart].map(([ref, entries]) => {
     // No pin of the part where the other drawing has it: most likely another part carries this number there.
     const every = !(view.pins.agreeing[ref] > 0) && entries.length > 1, guessed = entries.some(entry => entry.guessed);
     const describe = (side: "base" | "work") => sayPins(entries, side);
@@ -1833,11 +1997,16 @@ function pinDifferenceFindings(view: PinView, diff: CircuitLocalPageDiff): Circu
     const box = (side: "base" | "work") => { const boxes = entries.map(entry => entry[side].box), bounds = boundsOf(boxes), near = bounds && (bounds.width > PIN_BOX_MAX || bounds.height > PIN_BOX_MAX) ? boundsOf(boxes.slice(0, 1)) : bounds; return near && pad(near, 0.004); };
     const officialBox = box("base"), workingBox = box("work");
     const which = guessed ? (entries.length > 1 ? "兩端" : "有一端") : pinPhrase(entries.map(entry => entry.pin));
+    // A resistor or capacitor with an end on another line, both lines known (its ends have no order: no pin number in the
+    // title). Other words than before 2026-12-04, whose reports are read as for reference (RETIRED).
+    const wired = /^P?[RC]\d/.test(ref) && entries.some(entry => entry.moved) && entries.every(entry => entry.guessed || entry.pin === "1" || entry.pin === "2");
+    const called = (side: "base" | "work") => entries.map(entry => entry[side].names.join("、") || "沒有線名的線").join("／");
+    const lines = wired && entries.some(entry => entry.base.names.length || entry.work.names.length) ? `基準版 ${called("base")}，比對版 ${called("work")}` : "";
     return { category: "connectivity" as const, priority: "high" as const, certainty: "suspected" as const,
-      title: clip(every ? `${ref} 兩版接到的地方都不一樣（可能是零件編號換了）` : `${ref} ${which}接的地方不一樣`, 280),
+      title: clip(wired ? `${ref} ${entries.length > 1 ? "兩端" : "有一端"}接到別條線${lines ? `：${lines}` : ""}` : every ? `${ref} 兩版接到的地方都不一樣（可能是零件編號換了）` : `${ref} ${which}接的地方不一樣`, 280),
       location: describeCircuitDiffPlace((workingBox ?? officialBox)!),
       officialEvidence: clip(`基準版：${describe("base")}`, 1900), workingEvidence: clip(`比對版：${describe("work")}`, 1900),
-      suggestion: every
+      suggestion: wired ? `電阻、電容哪一端叫第 1 腳沒有關係，兩端各接到哪條線要一樣。${ref} ${entries.length > 1 ? "的兩端" : "有一端"}在兩版接到的不是同一條線（例如上拉畫成下拉、電源接到別組電壓）。請放大兩邊的框核對。` : every
         ? `${ref} 的每一支腳在兩版接到的地方都不同：比對版的 ${ref} 可能是另一顆零件（編號換了），或整顆接錯。請放大兩邊的框核對零件編號和接線。`
         : "線名可以和基準版不一樣，但同一顆零件的同一支腳，應該接到同樣的零件腳位。請放大兩邊的框，看這支腳接到哪裡。",
       officialBox, workingBox };
@@ -2123,6 +2292,35 @@ function keepCircuitFindingCategories<T extends CircuitLocalFinding>(findings: r
   return kept;
 }
 
+/**
+ * What the reading of a page says its words are (2026-12-17). A word shaped like a Ref Des is a part only when the reader
+ * found it on one, or printed for one it could not find: ball A47, the 「R121 FOR EXT R/R」 of a note and the package SC70 are
+ * none. A word shaped like a line name is one only on a line: the reference CPU module prints ratings (16V), packages
+ * (SMD_12X10), net classes and part numbers by the hundred, 7,667 "names only one drawing has" on that board. And a name
+ * that is on a line says nothing the pins of that line have not said: they were compared one by one over the whole board.
+ */
+function wordRoles(diff: CircuitLocalPageDiff, view: PinView | null, cross?: CircuitContentIndex | null) {
+  const read = (side: "base" | "work") => {
+    const netlist = circuitSideNetlist(diff, side);
+    if (!netlist?.drawn?.length && !netlist?.pins.length) return null;
+    return { parts: new Set([...(netlist.drawn ?? []).map(part => part.ref), ...netlist.pins.flatMap(pin => [pin.ref, pin.own ?? pin.ref]), ...(netlist.looseRefs ?? [])]),
+      lines: new Set([...netlist.names.flatMap(entry => entry.names), ...(netlist.offPage ?? []).map(entry => entry.name), ...(netlist.roundPower ?? []).map(entry => entry.name)]) };
+  };
+  const sides = { base: read("base"), work: read("work") };
+  const keyOf = (token: string) => circuitNameKey(token)?.key ?? token;
+  // A block diagram, a table, a page of notes: neither drawing has a part with pins there.
+  const empty = (side: "base" | "work") => { const netlist = diff.netlists?.[side]; return Boolean(netlist) && !circuitReadingProblems(netlist!).length && netlist!.pins.length < 4; };
+  const diagram = !view && !diff.readFailed && empty("base") && empty("work") || Boolean(view && diff.netlists && diff.netlists.base.pins.length < 4 && diff.netlists.work.pins.length < 4 && cross?.board);
+  return {
+    diagram,
+    noPart: (change: CircuitContentChange) => change.type === "refdes" && !sides[change.side] && empty(change.side) && !NO_PIN_PART.test(change.token) || change.type === "refdes" && Boolean(sides[change.side]) && !sides[change.side]!.parts.has(keyOf(change.token)) && (!NO_PIN_PART.test(change.token) || Boolean(diff.netlists?.[change.side].pinWords?.includes(change.token))),
+    noLine: (change: CircuitContentChange) => change.type === "net" && Boolean(sides[change.side]) && !sides[change.side]!.lines.has(change.token),
+    settled: (change: CircuitContentChange) => diagram ? Boolean(cross?.board) : change.type !== "refdes" && Boolean(view && cross?.board),
+  };
+}
+/** Things with a number and no pins: mounting holes, fiducials, labels, screws. */
+const NO_PIN_PART = /^(H|MH|HOLE|FID|FD|MK|LOGO|LB|LBL|PCB|PPID|SPR|STD|NUT|SCREW|BRKT|HS|MEC)\d/;
+
 function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const counts = { changed: 0, removed: 0, added: 0, moved: 0, graphic: 0 };
   let hidden = 0;
@@ -2137,6 +2335,8 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
     counts[change.kind]++;
     findings.push({ ...labelPlacementFinding(change), rank: 1, own: true });
   }
+  // Words that only look like a part or a line (wordRoles), names the pins have settled, and parts drawn on another sheet.
+  const roles = wordRoles(diff, view, cross), aside: CircuitContentChange[] = [], elsewhere: Array<CircuitContentChange & { pages: number[] }> = [];
   for (const change of diff.contentChanges ?? []) {
     if (change.value) continue;
     // A part drawn inside the title block's zone is a part: its number is on the pins the reading found there. A pull-up
@@ -2147,11 +2347,15 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
     // Printed inside a part (its pin names): the part's own, compared by its pins.
     const part = holding(change.side, change.item);
     if (part) { const words = partWords.get(part) ?? { base: [], work: [] }; words[change.side].push(change.token); partWords.set(part, words); continue; }
+    if (roles.noPart(change)) { others.push(change); continue; }
     if (change.alias) { aliases.push(change); continue; }
     if (change.type === "other" && !(view && change.item && view.explained(change.side, change.token))) { others.push(change); continue; }
     // A line name only this side has, for a line the other side names differently (same pins): listed by the renamed line.
     if (change.type !== "refdes" && view?.explained(change.side, change.token)) { if (change.item) renamedWords.push(change.side === "base" ? { base: change.item } : { work: change.item }); continue; }
+    if (roles.noLine(change)) { others.push(change); continue; }
+    if (roles.settled(change)) { aside.push(change); continue; }
     const otherPages = (change.side === "base" ? cross?.work : cross?.base)?.get(change.token)?.filter(page => page !== (change.side === "base" ? diff.pages?.work : diff.pages?.base)) ?? [];
+    if (change.type === "refdes" && otherPages.length && cross?.board?.same.has(change.token)) { elsewhere.push({ ...change, pages: otherPages }); continue; }
     const box = textBox(change.item), place = change.item ? describeCircuitDiffPlace(change.item) : "這一頁";
     const category: CircuitDiffCategory = change.type === "refdes" ? "label-name" : "net-name";
     if (otherPages.length) {
@@ -2180,6 +2384,16 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
       workingEvidence: clip(others.filter(change => change.side === "work").map(change => change.token).join("、") || "—", 1900),
       suggestion: `重畫的時候常會改寫數值、腳位名稱或備註，例如：${sample}。需要時再一個一個看。`, officialBox: null, workingBox: null });
   }
+  const listed2 = (list: readonly CircuitContentChange[], side: "base" | "work") => clip(list.filter(change => change.side === side).map(change => change.token).join("、") || "—", 1900);
+  if (aside.length) findings.push({ rank: 7, own: false, category: "net-name", priority: "low", certainty: "unclear", location: "整頁",
+    title: clip(`${CIRCUIT_FOR_REFERENCE}${roles.diagram ? `這一頁是方塊圖、表格或說明，沒有零件的腳可以比；只有一版寫的名稱` : "只有一版寫的線名"} ${aside.length} 個（${aside.slice(0, 6).map(change => change.token).join("、")}${aside.length > 6 ? "…" : ""}）`, 280),
+    officialEvidence: listed2(aside, "base"), workingEvidence: listed2(aside, "work"),
+    suggestion: roles.diagram ? "這一頁兩版都沒有可以逐腳比對的零件，列出來讓你對照文字；電路接得對不對，看有零件的那幾頁。" : "線名可以和另一版不同，也可以只有一版寫。這些線上的零件腳位已經逐支比過，接到別的地方的腳會另外列出來，所以這裡不用判定。", officialBox: null, workingBox: null });
+  if (elsewhere.length) findings.push({ rank: 7, own: false, category: "label-name", priority: "low", certainty: "unclear", location: "整頁",
+    title: clip(`${CIRCUIT_NOT_AN_ERROR}${elsewhere.length} 顆零件兩版畫在不同頁，接線整塊板比過都一樣（${elsewhere.slice(0, 6).map(change => change.token).join("、")}${elsewhere.length > 6 ? "…" : ""}）`, 280),
+    officialEvidence: clip(elsewhere.map(change => `${change.token}：${change.side === "base" ? "這一頁" : `第 ${change.pages.join("、")} 頁`}`).join("；"), 1900),
+    workingEvidence: clip(elsewhere.map(change => `${change.token}：${change.side === "work" ? "這一頁" : `第 ${change.pages.join("、")} 頁`}`).join("；"), 1900),
+    suggestion: "零件畫在哪一頁不影響電路。這幾顆的每一支腳在整塊板上接到的地方兩版都相同。", officialBox: null, workingBox: null });
   // Values part by part first (R3410: 2.21KΩ → 100KΩ); what no part explains stays as a count per kind of value.
   for (const finding of valueFindings(diff.valueChanges ?? [])) { counts.changed++; findings.push({ ...finding, own: true }); }
   const pads = testPointMarkFinding(diff.valueChanges ?? []);
@@ -2218,7 +2432,10 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
  * summarised by content (summarizeRedrawn); `cross` tells which sheets of each PDF hold every Ref Des and net name. The
  * words of every page are compared by content, never by where they sit (contentOnlyText).
  */
-export function summarizeCircuitLocalDiff(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
+export const summarizeCircuitLocalDiff = (read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary =>
+  // Part numbers with a tail are written as the sheet prints them (circuitPdfPartNames).
+  plainCircuitNames(summarizeNamedPage(read, common, limit, cross));
+function summarizeNamedPage(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const summary = summarizeLocalPage(read, common, limit, cross);
   // Untouched where no part is called by the other drawing's number (nearly every page).
   if (!(read.netlists?.work.pins ?? []).some(pin => pin.own)) return summary;
@@ -2241,9 +2458,9 @@ function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonCh
   // finding (the company's symbol being the black triangle); on 2026-12-04 the owner: 「電源符號我們這邊也有人用圓形，你幫我
   // 把它改成這樣子也算對」. Triangle or round, both are right, and nothing is listed. The reader still tells the two apart
   // (roundPower in the page's reading), since a symbol's name is read from it either way.
-  const reading = readingFinding(diff);
-  const standard = [...duplicatePartFindings(diff, cross), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
-  const linked = [...sheetLinkFindings(diff, cross), ...reading.filter(isCircuitReferenceFinding)];
+  const reading = readingFinding(diff), numbers = missingPinNumberFindings(diff, cross);
+  const standard = [...duplicatePartFindings(diff, cross), ...numbers.filter(finding => !isCircuitReferenceFinding(finding)), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
+  const linked = [...sheetLinkFindings(diff, cross), ...numbers.filter(isCircuitReferenceFinding), ...reading.filter(isCircuitReferenceFinding)];
   if (!standard.length && !linked.length) return passedPage(diff, summary);
   // Listed first, whatever the reference draws there: the company standard applies to the drawing being checked.
   const own = summary.findings.filter(finding => !isCircuitReferenceFinding(finding)), references = summary.findings.filter(isCircuitReferenceFinding);
@@ -2376,7 +2593,14 @@ const PIN_NUMBER_REACH = 0.012;
  * when known. Undefined for anything else; never without both drawings' pins.
  */
 function sheetNumberChange(diff: CircuitLocalPageDiff, change: CircuitTextChange): { name: string; old: boolean } | undefined {
-  if (change.kind !== "changed" || change.checkPlacement || !diff.netlists) return undefined;
+  if (change.checkPlacement || !diff.netlists) return undefined;
+  // Printed by one drawing only: the user's newer export prints after each off-page name the sheets it is on (57,59,109),
+  // the older one none (560 lines on one sheet, 2026-12-17). A list of sheets, or one number beside an off-page name.
+  if (change.kind === "added" || change.kind === "removed") {
+    const item = (change.after ?? change.before)!, side = change.after ? "work" as const : "base" as const, name = sheetNumberOf(diff, side, item);
+    return name || /^\d{1,3}(?:,\d{1,3})+$/.test(collapse(item.str)) ? { name: name ?? "", old: false } : undefined;
+  }
+  if (change.kind !== "changed") return undefined;
   const named = sheetNumberOf(diff, "base", change.before) && sheetNumberOf(diff, "work", change.after);
   if (named) return { name: named, old: true };
   const number = (item?: CircuitDiffText) => Boolean(item) && /^\d{1,3}(?:,\d{1,3})*$/.test(collapse(item!.str));
@@ -2396,13 +2620,14 @@ function sheetNumberChange(diff: CircuitLocalPageDiff, change: CircuitTextChange
  */
 function sheetNumbersFinding(changes: ReadonlyArray<{ change: CircuitTextChange; name: string; old: boolean }>): (CircuitLocalFinding & { rank: number }) | null {
   if (!changes.length) return null;
-  const said = changes.map(({ change, name, old }) => `${name ? `${name}：` : ""}${old ? `${collapse(change.before!.str)} → ` : "新的 "}${collapse(change.after!.str)}`);
+  const said = changes.map(({ change, name, old }) => `${name ? `${name}：` : ""}${!change.after ? "少了 " : old ? `${collapse(change.before!.str)} → ` : "新的 "}${collapse((change.after ?? change.before)!.str)}`);
+  const before = changes.filter(({ change }) => change.before), after = changes.filter(({ change }) => change.after);
   return { rank: 6, category: "net-name", priority: "low", certainty: "unclear", location: "跨頁符號",
     title: clip(`${CIRCUIT_FOR_REFERENCE}${changes.length} 個跨頁符號旁的頁碼改了（${said.slice(0, 4).join("、")}${said.length > 4 ? "…" : ""}）`, 280),
-    officialEvidence: clip(changes.map(({ change }) => `${collapse(change.before!.str)}（${describeCircuitDiffPlace(change.before!)}）`).join("、"), 1900),
+    officialEvidence: clip(before.map(({ change }) => `${collapse(change.before!.str)}（${describeCircuitDiffPlace(change.before!)}）`).join("、") || "基準版這些跨頁符號旁沒有印頁碼", 1900),
     workingEvidence: clip(said.join("、"), 1900),
     suggestion: "跨頁符號旁的頁碼是說這條線接到第幾頁。頁碼改了不是這一頁的接線改了；那一頁找不找得到同一個線名，由跨頁符號的檢查（N5）在那一頁看。",
-    officialBox: boundsOf(changes.map(({ change }) => itemBox(change.before!))), workingBox: boundsOf(changes.map(({ change }) => itemBox(change.after!))) };
+    officialBox: before.length ? boundsOf(before.map(({ change }) => itemBox(change.before!))) : null, workingBox: after.length ? boundsOf(after.map(({ change }) => itemBox(change.after!))) : null };
 }
 /** Several plain words with no Ref Des, line name or value in them: a caption or note printed on the sheet. */
 const noteWords = (item?: CircuitDiffText) => {
@@ -2593,6 +2818,68 @@ function sheetLinkFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentInd
       suggestion: kind === "missing" ? "兩版的頁序不同，或跨頁符號旁的頁碼還沒更新時會出現。需要時打開那幾頁，看線名有沒有畫、名字有沒有打錯。" : "問題在連到的那幾頁（那幾頁會各自列出來），這一頁的線接在同一條線上，請一起看。" };
   };
   return (["missing", "problem"] as const).flatMap(kind => { const list = notes.filter(note => note.kind === kind); return list.length > 1 ? [many(kind, list)] : list.map(one); });
+}
+
+/** The resistors and capacitors of a sheet read with their two pins (two parts under one number are two). */
+function passivePins(netlist: CircuitPageNetlist): Array<[string, CircuitPinRead[]]> {
+  const parts = new Map<string, CircuitPinRead[]>();
+  for (const pin of netlist.pins ?? []) if (/^P?[RC]\d/.test(pin.own ?? pin.ref)) { const key = `${pin.own ?? pin.ref}#${pin.copy ?? 0}`, list = parts.get(key); if (list) list.push(pin); else parts.set(key, [pin]); }
+  return [...parts].filter(([, pins]) => pins.length === 2);
+}
+/**
+ * 電阻、電容的第 1、2 腳 (owner 2026-12-17: 「電阻電容一定有1.2腳，沒有顯示就是拉錯來源，要報出錯」): every resistor and capacitor of
+ * the company's library prints 1 and 2 by its pins. One without them in the drawing being checked came from another
+ * library or was pasted from the reference (fourteen of the 6,591 on the user's CPU module, thirteen of them on one
+ * sheet). One finding per part, boxed; a 1 or a 2 standing by that went to no pin leaves it to judge, and so does a sheet
+ * where four in five have none (exported without pin numbers, or the reference's own sheet): said once there. Whether the
+ * reference prints them is its own affair: one line for reference, and only where it prints most of them.
+ */
+function missingPinNumberFindings(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null): CircuitLocalFinding[] {
+  const read = (side: "base" | "work") => {
+    const netlist = circuitSideNetlist(diff, side);
+    if (!netlist) return null;
+    const whole = passivePins(netlist), missing = whole.filter(([, pins]) => pins.some(pin => pin.guessed))
+      .map(([key, pins]) => ({ ref: key.split("#")[0], pins, near: pins.some(pin => pin.numberNear), box: pad(boundsOf(pins.map(pin => pin.box))!, 0.006) }))
+      .sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }));
+    return { total: whole.length, missing };
+  };
+  const work = read("work"), base = read("base"), found: CircuitLocalFinding[] = [];
+  // Over the whole drawing: one that prints them nowhere is drawn that way (the reference checked against its next
+  // version: every one of its 6,596), and one that prints them elsewhere leaves a sheet without any in no doubt.
+  const habit = cross?.unnumbered?.work ?? null;
+  if (work?.missing.length && habit !== null && habit > 0.8) {
+    found.push({ category: "label-name", priority: "low", certainty: "unclear", location: "整頁", title: `${CIRCUIT_FOR_REFERENCE}比對版整份圖的電阻、電容都不印第 1、2 腳，這一頁沒有逐顆檢查`,
+      officialEvidence: "這一項只看比對版。", workingEvidence: `比對版這次讀到的電阻、電容有 ${Math.round(habit * 100)}% 沒有印腳號。`,
+      suggestion: "自己公司的圖應該要有：請確認匯出 PDF 的設定有沒有關掉腳號，重新匯出再比對一次。比對的是官方的圖就不用處理。", officialBox: null, workingBox: null });
+    work.missing.length = 0;
+  }
+  const reference = (ref: string) => {
+    const pins = (diff.netlists?.base.pins ?? []).filter(pin => pin.ref === ref);
+    return { box: pins.length ? pad(boundsOf(pins.map(pin => pin.box))!, 0.006) : null, text: pins.length ? `基準版這一頁有 ${ref}（基準版的圖${pins.some(pin => pin.guessed) ? "不印" : "有印"}電阻電容的腳號，這一項只看比對版）。` : `基準版這一頁沒有讀到 ${ref}（這一項只看比對版）。` };
+  };
+  const FIX = "公司零件庫的電阻、電容都有第 1、2 腳。沒有的話，多半是從別的零件庫拉進來，或是從官方的圖貼過來的。請刪掉這顆，改放公司零件庫的零件，再補上位號、數值與接線。";
+  if (work?.missing.length && (work.total >= 8 && work.missing.length >= work.total * 0.8 || habit === null && work.missing.length === work.total)) {
+    const first = work.missing[0];
+    found.push({ category: "label-name", priority: habit === null ? "medium" : "high", certainty: habit === null ? "unclear" : "suspected", location: describeCircuitDiffPlace(first.box),
+      title: clip(`這一頁 ${work.missing.length} 顆電阻、電容都沒有第 1、2 腳：${work.missing.slice(0, 8).map(part => part.ref).join("、")}${work.missing.length > 8 ? " 等" : ""}`, 280),
+      officialEvidence: "這一項只看比對版。", workingEvidence: clip(`比對版這一頁讀到 ${work.total} 顆兩腳的電阻、電容，${work.missing.length} 顆旁邊沒有印腳號：${work.missing.map(part => part.ref).join("、")}。`, 1900),
+      suggestion: `${habit === null ? "這一頁的電阻電容都沒有，可能是匯出 PDF 時關掉了腳號，或這一頁還是官方的圖。先確認匯出設定；設定沒錯就是零件來源不對。" : "這份圖其他頁的電阻電容都有腳號，只有這一頁沒有：這一頁的零件來源不對，或還是官方的圖。"}${FIX}`, officialBox: null, workingBox: first.box });
+  } else for (const part of work?.missing ?? []) {
+    const numbers = part.pins.filter(pin => !pin.guessed).map(pin => pin.pin), official = reference(part.pins[0].ref);
+    const what = numbers.length ? `只有第 ${numbers[0]} 腳，沒有第 ${numbers[0] === "1" ? "2" : "1"} 腳` : "沒有第 1、2 腳";
+    found.push({ category: "label-name", priority: part.near ? "medium" : "high", certainty: part.near ? "unclear" : "suspected", location: describeCircuitDiffPlace(part.box),
+      title: part.near ? `${part.ref} ${what}（旁邊有腳號，但離得太遠，不確定是不是它的）` : `${part.ref} ${what}，可能拉錯零件來源`,
+      officialEvidence: official.text, workingEvidence: numbers.length ? `比對版的 ${part.ref} 只有一支腳旁邊印了腳號（${numbers[0]}），另一支沒有。` : `比對版的 ${part.ref} 兩支腳旁邊都沒有印腳號。`,
+      suggestion: part.near ? `請放大看 ${part.ref} 兩支腳旁邊有沒有印 1 和 2：有就判定「只是資訊」。沒有的話：${FIX}` : FIX, officialBox: official.box, workingBox: part.box });
+  }
+  if (base?.missing.length && base.missing.length < base.total * 0.5) {
+    const first = base.missing[0];
+    found.push({ category: "label-name", priority: "low", certainty: "unclear", location: describeCircuitDiffPlace(first.box),
+      title: clip(`${CIRCUIT_FOR_REFERENCE}基準版有 ${base.missing.length} 顆電阻、電容沒有印第 1、2 腳：${base.missing.slice(0, 8).map(part => part.ref).join("、")}${base.missing.length > 8 ? " 等" : ""}`, 280),
+      officialEvidence: clip(`基準版這一頁讀到 ${base.total} 顆兩腳的電阻、電容，這幾顆旁邊沒有印腳號：${base.missing.map(part => part.ref).join("、")}。`, 1900), workingEvidence: "這一項只看基準版。",
+      suggestion: "官方版本的畫法，不用改。列出來是因為同一頁其他的電阻電容都有印。", officialBox: first.box, workingBox: null });
+  }
+  return found;
 }
 
 /**

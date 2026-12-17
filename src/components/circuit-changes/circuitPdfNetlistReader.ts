@@ -3,6 +3,7 @@
  * page text with the colour it is printed in (依腳位比對, 2026-12-01). Everything stays in the browser.
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { circuitPartTails, markCircuitPartNames } from "./circuitPdfPartNames";
 import { readCircuitPageNetlist, shareCircuitPageScale, type CircuitPageNetlist, type CircuitVectorDot, type CircuitVectorPage, type CircuitVectorSegment, type CircuitVectorText } from "./circuitPdfNetlist";
 
 type Matrix = [number, number, number, number, number, number];
@@ -17,6 +18,21 @@ function toSegment(px: number, py: number, s: { x1: number; y1: number; x2: numb
   return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
 }
 
+/**
+ * The text layer joins words drawn one by one along a line into one string ("C54_A1B1 C59_A1B1 C64_A1B1" over five
+ * columns of capacitors, on the user's reference CPU module, 2026-12-17): one string, its middle by the third column, so none
+ * of the five parts had a number. Each is put back where it was drawn, when every word of the string is shaped like a Ref
+ * Des and is a drawing command of its own, in order.
+ */
+function splitByDrawing(text: CircuitVectorText, runs: ReadonlyArray<{ x1: number; y1: number; x2: number; y2: number; text: string }>): CircuitVectorText[] | null {
+  const words = text.str.split(/\s+/);
+  if (words.length < 2 || text.rotated || !words.every(word => /^[A-Z]{1,4}\d{1,5}[A-Z]?(?:_[A-Z0-9]+)*$/.test(word))) return null;
+  const own = runs.filter(run => Math.abs(run.y1 - text.y1) <= text.size * 0.6 && run.x1 >= text.x0 - 1 && run.x2 <= text.x1 + 1 && run.x2 > run.x1).sort((a, b) => a.x1 - b.x1);
+  const found: typeof own = [];
+  for (const run of own) if (found.length < words.length && run.text === words[found.length]) found.push(run);
+  return found.length !== words.length ? null : found.map(run => ({ ...text, str: run.text, x0: run.x1, x1: run.x2 }));
+}
+
 /** The strokes, dots and coloured text of one page, in points from the top left of the displayed page. */
 export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitVectorPage> {
   const [{ OPS }, page] = await Promise.all([import("pdfjs-dist"), pdf.getPage(pageNumber)]);
@@ -26,7 +42,7 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
   const list = await page.getOperatorList();
   signal?.throwIfAborted();
   const segments: CircuitVectorSegment[] = [], dots: CircuitVectorDot[] = [], rings: CircuitVectorDot[] = [], drawn = new Set<string>();
-  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number }> = [];
+  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number; text: string }> = [];
   type State = { ctm: Matrix; stroke: string; fill: string; width: number; dashed: boolean };
   let state: State = { ctm: identity, stroke: "#000000", fill: "#000000", width: 1, dashed: false };
   const stack: State[] = [];
@@ -66,7 +82,7 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
       if (text.trim()) {
         const m = multiply(state.ctm, textMatrix);
         const [x1, y1] = apply(view, ...apply(m, 0, 0)), [x2, y2] = apply(view, ...apply(m, advance, 0));
-        runs.push({ colour: state.fill, x1, y1, x2, y2 });
+        runs.push({ colour: state.fill, x1, y1, x2, y2, text: text.trim() });
       }
       textMatrix = multiply(textMatrix, [1, 0, 0, 1, advance, 0]);
     } else if (fn === OPS.constructPath) {
@@ -74,12 +90,25 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
       if (!data || (!fill.has(paint) && !stroke.has(paint))) continue;
       const subs: Array<Array<[number, number]>> = [];
       let sub: Array<[number, number]> = [], curves = 0, i = 0;
+      // How far the curves reach, by the middle of each: a circle of two halves has both ends of both on one line (the power
+      // symbols of the user's reference CPU module, 2026-12-17). Unseen as a circle, no rail of it had a name.
+      const bulges: Array<[number, number]> = [];
       const at = (x: number, y: number) => apply(view, ...apply(state.ctm, x, y));
       while (i < data.length) {
         const op = data[i++];
         if (op === 0) { if (sub.length) subs.push(sub); sub = [at(data[i], data[i + 1])]; i += 2; }
         else if (op === 1) { sub.push(at(data[i], data[i + 1])); i += 2; }
-        else if (op === 2) { curves++; sub.push(at(data[i + 4], data[i + 5])); i += 6; }
+        else if (op === 2) {
+          const from = sub.at(-1), one = at(data[i], data[i + 1]), two = at(data[i + 2], data[i + 3]), to = at(data[i + 4], data[i + 5]);
+          curves++; i += 6;
+          // Followed in four steps where it bulges: pins end on the curve (the hollow back of an OR gate), not on its chord.
+          if (from) for (const t of [0.25, 0.5, 0.75]) {
+            const u = 1 - t, point = [0, 1].map(k => u * u * u * from[k] + 3 * u * u * t * one[k] + 3 * u * t * t * two[k] + t * t * t * to[k]) as [number, number];
+            if (t === 0.5) bulges.push(point);
+            if (Math.hypot(to[0] - from[0], to[1] - from[1]) > 3 || Math.hypot(from[0] - to[0], from[1] - to[1]) < 0.05) sub.push(point);
+          }
+          sub.push(to);
+        }
         else if (op === 3) { curves++; sub.push(at(data[i + 2], data[i + 3])); i += 4; }
         else if (op === 4) { if (sub.length) sub.push(sub[0]); }
         else break;
@@ -89,7 +118,7 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
       if (!points.length) continue;
       // Bounds by a loop: a path of 150,000 points overflowed Math.max(...points) (ChatGPT review, 2026-12-02).
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const [x, y] of points) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+      for (const [x, y] of [...points, ...bulges]) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
       const w = maxX - minX, h = maxY - minY;
       // A junction dot: a small filled round shape.
       if (fill.has(paint) && (curves > 0 || points.length >= 8) && Math.max(w, h) <= 6 && Math.min(w, h) >= Math.max(w, h) * 0.6) {
@@ -132,24 +161,33 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     const spot = `${item.str.trim()}@${Math.min(...xs).toFixed(1)},${Math.min(...ys).toFixed(1)},${Math.max(...xs).toFixed(1)},${Math.max(...ys).toFixed(1)}`;
     if (printed.has(spot)) continue;
     printed.add(spot);
-    texts.push({ str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+    const word: CircuitVectorText = { str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    texts.push(...(splitByDrawing(word, runs) ?? [word]));
   }
   return { width: viewport.width, height: viewport.height, segments, dots, rings, texts };
 }
 
 /** The connections one page of a PDF draws (see readCircuitPageNetlist). */
 export async function readCircuitPdfNetlist(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitPageNetlist> {
-  return readCircuitPageNetlist(await readCircuitVectorPage(pdf, pageNumber, signal), pageNumber);
+  const [page] = nameCircuitPageParts([await readCircuitVectorPage(pdf, pageNumber, signal)]);
+  return readCircuitPageNetlist(page!, pageNumber);
+}
+
+/** Pages with their tailed Ref Des (R24_A1B1) marked: by the tails given, or by those the pages themselves show, taken together. */
+export function nameCircuitPageParts(pages: ReadonlyArray<CircuitVectorPage | null>, partTails?: ReadonlySet<string>) {
+  const tails = partTails ?? new Set(pages.flatMap(page => page ? [...circuitPartTails(page.texts.map(text => ({ str: text.str, x: text.x0, y: text.y0, width: text.x1 - text.x0, height: text.y1 - text.y0 })))] : []));
+  return tails.size ? pages.map(page => page && { ...page, texts: page.texts.map(text => ({ ...text, str: markCircuitPartNames(text.str, tails) })) }) : [...pages];
 }
 
 /**
  * The two pages of a compared pair, read with one ruler (shareCircuitPageScale): each side's reading, or null when that
  * side could not be read. Cancelling still stops it.
  */
-export async function readCircuitPdfNetlistPair(base: { pdf: PDFDocumentProxy; page: number }, work: { pdf: PDFDocumentProxy; page: number }, signal?: AbortSignal) {
-  const pages = (await Promise.allSettled([readCircuitVectorPage(base.pdf, base.page, signal), readCircuitVectorPage(work.pdf, work.page, signal)]))
+export async function readCircuitPdfNetlistPair(base: { pdf: PDFDocumentProxy; page: number }, work: { pdf: PDFDocumentProxy; page: number }, signal?: AbortSignal, partTails?: ReadonlySet<string>) {
+  const read0 = (await Promise.allSettled([readCircuitVectorPage(base.pdf, base.page, signal), readCircuitVectorPage(work.pdf, work.page, signal)]))
     .map(result => result.status === "fulfilled" ? result.value : null);
   signal?.throwIfAborted();
+  const pages = nameCircuitPageParts(read0, partTails);
   shareCircuitPageScale(pages.filter((page): page is CircuitVectorPage => page !== null));
   const read = (page: CircuitVectorPage | null, pageNumber: number) => { if (!page) return null; try { return readCircuitPageNetlist(page, pageNumber); } catch { return null; } };
   return { base: read(pages[0], base.page), work: read(pages[1], work.page) };

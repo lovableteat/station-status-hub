@@ -7,6 +7,7 @@ import type { CircuitCropRect } from "./circuitPdf";
 import { readCircuitPageTexts } from "./circuitPdfPageText";
 import { chooseCircuitRenumbering, circuitPairReadable, circuitRenumberingCost, compareCircuitNetlists, renumberCircuitNetlist, type CircuitPageNetlist } from "./circuitPdfNetlist";
 import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
+import { circuitPartTails, markCircuitPartNames } from "./circuitPdfPartNames";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
   circuitInkDifferenceShare, circuitPageNames, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
@@ -401,7 +402,11 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
   const [basePage, workPage] = await Promise.all([base.pdf.getPage(base.page), work.pdf.getPage(work.page)]);
   try {
     const baseSize = basePage.getViewport({ scale: 1 }), workSize = workPage.getViewport({ scale: 1 });
-    const [baseRead, workRead] = await Promise.all([readCircuitPageTexts(base, signal), readCircuitPageTexts(work, signal)]);
+    const [basePrinted, workPrintedTexts] = await Promise.all([readCircuitPageTexts(base, signal), readCircuitPageTexts(work, signal)]);
+    // A part numbered with a tail (R24_A1B1) is a part, not a line: told from both sheets together, so the two are read alike.
+    const partTails = new Set([...circuitPartTails(basePrinted), ...circuitPartTails(workPrintedTexts)]);
+    const named = (items: typeof basePrinted) => partTails.size ? items.map(item => ({ ...item, str: markCircuitPartNames(item.str, partTails) })) : items;
+    const baseRead = named(basePrinted), workRead = named(workPrintedTexts);
     // Labels typed against each other are one word in the PDF: read apart, each drawing by the Ref Des the other one has.
     const baseTexts = splitCircuitLabels(baseRead, circuitRefdesWords(workRead)), workTexts = splitCircuitLabels(workRead, circuitRefdesWords(baseRead));
     const textComparable = baseTexts.length > 0 && workTexts.length > 0;
@@ -416,7 +421,7 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     // the same pins is not reported, and a pin joined to other pins is. A page whose drawing cannot be read simply has none.
     // Each side read by itself: one drawing that cannot be read keeps the other's crosses and power symbols (ChatGPT review 2026-12-02).
     // ... with one ruler for both pages, so they are read alike (ChatGPT review 2026-12-02).
-    const { base: baseNetlist, work: workPrinted } = await readCircuitPdfNetlistPair(base, work, signal);
+    const { base: baseNetlist, work: workPrinted } = await readCircuitPdfNetlistPair(base, work, signal, partTails);
     // A part the checked drawing numbers its own way, in the same place (位號改了), is the same part: called by the
     // reference's number from here on, so its pins, value and not-fitted mark are compared like any other part's. Before,
     // only parts both drawings print the same number on were compared: of four copies of one circuit, the first (numbered
@@ -462,7 +467,8 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
     const drawn = Boolean(netlists?.base.roles.wire && netlists.base.roles.pin && netlists.work.roles.wire && netlists.work.roles.pin);
     const crossedOn = (side: "base" | "work") => new Map<string, CircuitCropRect>((drawn ? netlists![side].crossed ?? [] : []).map(entry => [entry.ref, entry.box]));
     const crossed = { base: crossedOn("base"), work: crossedOn("work") };
-    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workLabels, crossed, netlists ? { base: netlists.base.parts ?? [], work: netlists.work.parts ?? [] } : undefined) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
+    const { changes: valueChanges, leftovers: valueLeftovers, parts: valueParts } = textComparable ? matchCircuitPartValues(baseTexts, workLabels, crossed, netlists ? { base: netlists.base.parts ?? [], work: netlists.work.parts ?? [] } : undefined,
+      netlists?.base.facts && netlists.work.facts && circuitPairReadable(netlists) ? { base: netlists.base.facts, work: netlists.work.facts } : undefined) : { changes: [], leftovers: { base: [], work: [] }, parts: undefined };
     const valueCounts = content ? content.changes.filter(change => change.value) : [];
     const sameShape = Math.abs(baseSize.width / baseSize.height - workSize.width / workSize.height) <= 0.015;
     let redrawn: CircuitLocalPageDiff["redrawn"] = !sameShape || (content && isCircuitLayoutRedrawn(matched)) ? "layout" : undefined;

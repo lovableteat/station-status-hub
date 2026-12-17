@@ -1451,13 +1451,12 @@ test("案例 78 改號零件的項目寫出兩個位號；依接線或位置認�
   const work = k.renumberCircuitNetlist(printed, new Map(pairs.map(pair => [pair.work, pair.base])));
   const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 7, work: 7 }, netlists: { base, work },
     renumbered: pairs.map(pair => ({ ...pair, by: "lines" })), pins: k.compareCircuitNetlists([base], [work]) };
-  // The capacitor's pins 1 and 2 are not a finding since 2026-12-04: the page's one reference line names it by both Ref Des.
+  // The capacitor's end went from U2 pin 3 to pin 4: a finding naming both Ref Des (2026-12-17; its ends 1 and 2 have no order).
   const titles = plain(local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.map(item => item.title));
-  assert.ok(!titles.some(title => /^C2（比對版C22） /.test(title)), titles.join(" | "));
-  const quiet = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.find(item => item.title === "參考：1 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C2（比對版C22）");
-  assert.ok(quiet, titles.join(" | "));
-  assert.equal(rules.circuitFindingRule(quiet), "C2");
-  assert.equal(rules.circuitFindingSeverity(quiet, { source: "local" }), "reference");
+  const end = local.summarizeCircuitLocalDiff(diff, null, 40, null).findings.find(item => /^C2（比對版C22） 有一端接到別條線/.test(item.title));
+  assert.ok(end, titles.join(" | "));
+  assert.equal(rules.circuitFindingRule(end), "C2");
+  assert.equal(rules.circuitFindingSeverity(end, { source: "local" }), "critical");
   // A renumbered part whose pins are still judged (an inductor in the capacitor's place): its finding names both Ref Des.
   const inductorBase = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2, 0, { cap: "L2" })]), 7, ROLES);
   const inductorPrinted = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2, 20, { capPin: "4", cap: "L22" })]), 7, ROLES);

@@ -308,8 +308,13 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * beside a lying part on the line of that part's pin numbers now outweighs a part whose pin numbers are a whole letter
  * height off its line (reading case 82). Pins of such parts were compared under other parts' numbers, so they are
  * compared again.
+ * 30 (2026-12-17, the user's CPU module against its reference, 374 sheets: 10,830 findings, 1,490 of them 必須馬上修正, nearly
+ * all of them false): tailed part numbers (R24_A1B1), one-colour sheets without junction dots, gates, chokes and shunts are
+ * read; the sheets of each drawing are joined into one board and the boards compared; a value and a not-fitted mark are the
+ * part's they are printed at; a resistor's or capacitor's end on another line is a finding; diodes with pins 1 and 2
+ * exchanged are said as that; and a resistor or capacitor without pins 1 and 2 is one (rule S2).
  */
-export const CIRCUIT_LOCAL_METHOD = 29;
+export const CIRCUIT_LOCAL_METHOD = 30;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.

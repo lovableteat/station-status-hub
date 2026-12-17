@@ -215,11 +215,11 @@ test("words are parts, nets or other words: values and pin numbers never pass fo
 
 test("a redrawn sheet is compared by what is on it: a missing part and a new net are named, wherever they were drawn", () => {
   const k = service();
-  const before = [...grid(sheetNames), item("R99", 0.5, 0.5), item("10K", 0.52, 0.5)];
-  const after = [...grid(sheetNames, 0.02, 0.95), item("NEW_NET", 0.3, 0.7), item("4.7K", 0.4, 0.4), item("REV B", 0.9, 0.95)];
+  const before = [...grid(sheetNames), item("R99", 0.5, 0.5), item("10K", 0.52, 0.5), item("SHIELD", 0.6, 0.6)];
+  const after = [...grid(sheetNames, 0.02, 0.95), item("NEW_NET", 0.3, 0.7), item("4.7K", 0.4, 0.4), item("COVER", 0.6, 0.6), item("REV B", 0.9, 0.95)];
   const { changes, contents } = k.diffCircuitPageContents(before, after);
   const plainChanges = plain(changes.map(change => [change.side, change.type, change.token, change.count, Boolean(change.frame)]));
-  assert.deepEqual(plainChanges, [["base", "refdes", "R99", 1, false], ["work", "net", "NEW_NET", 1, false], ["base", "other", "10K", 1, false], ["work", "other", "4.7K", 1, false], ["work", "other", "REV", 1, true]]);
+  assert.deepEqual(plainChanges, [["base", "refdes", "R99", 1, false], ["work", "net", "NEW_NET", 1, false], ["work", "other", "COVER", 1, false], ["base", "other", "R:10000", 1, false], ["work", "other", "R:4700", 1, false], ["work", "other", "REV", 1, true], ["base", "other", "SHIELD", 1, false]]);
   assert.ok(contents.base.includes("R99") && !contents.work.includes("R99"));
   assert.ok(!contents.work.includes("REV"), "frame words are no part of what a sheet holds");
 

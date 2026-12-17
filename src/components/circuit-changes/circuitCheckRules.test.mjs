@@ -97,6 +97,23 @@ const TITLES = [
   ["1 顆電阻的數值不一樣：基準版這裡標 0Ω，另一版沒有對到同樣的數值（旁邊對不到零件編號）", "label-name", "unclear", "V1", "check"],
   ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 基準版讀到 0Ω、比對版沒有讀到數值", "label-name", "unclear", "V1", "judge"],
   ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge"],
+  // 2026-12-17: the whole board compared, the ends of resistors and capacitors, diodes turned round, pins 1 and 2 printed.
+  ["R23 有一端接到別條線：基準版 RAIL_A，比對版 RAIL_B", "connectivity", "suspected", "C2", "critical"],
+  ["C2（比對版C22） 有一端接到別條線", "connectivity", "suspected", "C2", "critical"],
+  ["R1 兩端接到別條線：基準版 A／B，比對版 C／D", "connectivity", "suspected", "C2", "critical"],
+  ["參考：2 顆電阻、電容的腳接的地方和基準版不一樣（有線沒讀出來，不能確定）：C7、R5", "connectivity", "unclear", "C2", "reference"],
+  ["D2 的第 1、2 腳和基準版相反", "connectivity", "suspected", "C7", "critical"],
+  ["D2 的第 1、2 腳和基準版相反（比對版的二極體大多這樣編號）", "connectivity", "unclear", "C7", "judge"],
+  ["R45 沒有第 1、2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical"],
+  ["C3 只有第 1 腳，沒有第 2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical"],
+  ["R2 沒有第 1、2 腳（旁邊有腳號，但離得太遠，不確定是不是它的）", "label-name", "unclear", "S2", "judge"],
+  ["這一頁 12 顆電阻、電容都沒有第 1、2 腳：C1、C2", "label-name", "unclear", "S2", "judge"],
+  ["參考：比對版整份圖的電阻、電容都不印第 1、2 腳，這一頁沒有逐顆檢查", "label-name", "unclear", "S2", "reference"],
+  ["參考：基準版有 1 顆電阻、電容沒有印第 1、2 腳：R2", "label-name", "unclear", "S2", "reference"],
+  ["R38 的數值不一樣（兩版都不上件）：4.99KΩ → 49.9KΩ", "label-name", "unclear", "V1", "judge"],
+  ["備註裡寫的 C5 數值不一樣：22nF → 47nF", "label-name", "unclear", "V1", "judge"],
+  ["不算錯：3 顆零件兩版畫在不同頁，接線整塊板比過都一樣（U1、U2、U3）", "label-name", "unclear", "C1", "reference"],
+  ["參考：只有一版寫的線名 5 個（RAIL_A、VIN）", "net-name", "unclear", "N6", "reference"],
   ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
   // A test point is a bare pad (2026-12-04): the line a new comparison writes, and the title reports saved before carry.
   ["參考：4 個測試點的不上件標示（NOPOP／NI）只有一版有（測試點沒有零件要上，不列為問題）：TP1、TP2、TP3A、TP10", "label-name", "unclear", "V2", "reference"],
@@ -291,7 +308,7 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
   assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
   for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
-  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.4（2026-12-04）");
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.5（2026-12-17）");
 });
 
 test("one rule says what is to be fixed (red): 必須馬上修正 not judged 只是資訊, or anything but reference judged 有問題 (2026-12-04)", () => {

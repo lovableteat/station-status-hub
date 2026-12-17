@@ -146,7 +146,7 @@ test("the report counts the pages, lists every difference with its judgement and
   assert.equal(summary["網站上的判定"], "待判定 1、有問題 1、只是資訊 0");
   assert.match(summary["AI 用量"], /輸入 5,000、輸出 400/);
   assert.equal(summary["這次比對提早停止"], "連續 3 頁比對失敗，已自動停止");
-  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.4（2026-12-04）/);
+  assert.match(summary["檢查規範"], /線路比對檢查規範 1\.5（2026-12-17）/);
   assert.deepEqual(plain(data.pageRows.map(row => [row[0], row[2]])), [[1, "兩版相同"], [2, "檢查 1"], [3, "比對失敗：AI 太久沒有回應"], [4, "還沒比對"], [5, "沒有比對：官方版沒有對應的頁"], [6, "檢查 1"]]);
   // Only page 2 (its 必須檢查 judged 有問題) is to be fixed, so only its result is filled red (2026-12-04); page 6 has the
   // same level still to judge and is not.
