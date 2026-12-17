@@ -125,11 +125,13 @@ function largeSheet(addBranches) {
     const recoloured = await compare(sheet({ colour: green }), sheet({ colour: blue }));
     assert.ok(recoloured.fullPaint.state === 'different' && recoloured.regions.some(r => r.paintOnly && r.box.x <= 70/400 && (r.box.x+r.box.width)>=70/400), 'equal Rec.709 luma and binary ink but different hues need a localized appearance finding');
     const ghost = await compare(base, sheet({ ghost: true }));
-    assert.ok(ghost.fullPaint.state === 'different' && ghost.regions.some(r => r.paintOnly), 'near-white sub-point line below ink cutoff still changes the page');
+    // A colour nobody can see is no difference (owner, 2026-12-02; rule G1): the pages are known to differ, nothing is listed.
+    assert.ok(ghost.fullPaint.state === 'different' && ghost.fullPaint.nudged && !ghost.regions.length, 'a near-white sub-point line is known and not listed: ' + JSON.stringify([ghost.fullPaint, ghost.regions]));
     const glyph = await compare(sheet({ glyph: 'normal' }), sheet({ glyph: 'bold' }));
     assert.ok(glyph.fullPaint.state === 'different' && !glyph.textChanges.length && glyph.regions.length, 'same Unicode, different font paint');
     const glyphReflow = await compare(sheet({ glyph: 'normal' }), sheet({ glyph: 'bold', reflow: true }));
-    assert.ok(glyphReflow.redrawn && glyphReflow.fullPaint.state === 'different' && glyphReflow.regions.some(r => r.paintOnly && r.box.y <= 96 / 300 && r.box.y + r.box.height >= 96 / 300), 'unchanged Unicode glyph on a reflowed page survives the text-paint filter as raw appearance evidence');
+    // On a sheet laid out again words are compared by what they say, never by how they are painted (rules T1 and G1).
+    assert.ok(glyphReflow.redrawn && glyphReflow.fullPaint.state === 'different' && !glyphReflow.regions.some(r => r.paintOnly), 'a bolder word on a reflowed page: the pages are known to differ, its paint is not listed: ' + JSON.stringify(glyphReflow.regions));
     const bothBlank = await compare(sheet({ blank: true }), sheet({ blank: true }));
     assert.equal(bothBlank.fullPaint.state, 'blank');
     const solid = sheet({ blank: 'solid' });
