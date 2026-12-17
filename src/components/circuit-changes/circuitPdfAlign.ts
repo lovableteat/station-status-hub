@@ -20,7 +20,7 @@ export interface CircuitComparePage {
   conflict?: boolean;
 }
 
-export type CircuitPdfSheetMatchReason = "same-file" | "sequence" | "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict" | "unreadable";
+export type CircuitPdfSheetMatchReason = "same-file" | "sequence" | "position" | "artwork" | "title-and-content" | "title-and-number" | "content" | "ambiguous" | "insufficient" | "manual" | "conflict" | "unreadable";
 export interface CircuitPdfCandidateDiagnostic {
   baselinePage: number;
   reason: string;
@@ -208,6 +208,34 @@ export function pairCircuitPdfSheetsInSequence(baseline: readonly CircuitPdfShee
     start = end;
   }
   return result;
+}
+
+/**
+ * The sheets left over in two drawings of as many sheets that match one to one wherever they could be told: the user's CPU
+ * module has the 374 sheets of its reference, 261 were paired by content, every one of them with the same sheet number, and
+ * the other 113 (block diagrams pasted as pictures, section covers, capacitor fields, sheets whose title was reworded)
+ * stayed 待指定頁碼 and were not compared at all (2026-12-17). With that many witnesses and not one against, the place is the
+ * sheet's identity; a drawing with a sheet put in and another taken out has witnesses against in between. Said as what it
+ * is (依頁碼推定), with a note where the two sheets' titles or parts do not agree, and as easy to change by hand as any other.
+ */
+export function pairCircuitPdfSheetsByPosition(baseline: readonly CircuitPdfSheetIdentity[], working: readonly CircuitPdfSheetIdentity[],
+  matches: readonly CircuitPdfSheetMatch[], incompatible: (base: CircuitPdfSheetIdentity, work: CircuitPdfSheetIdentity) => boolean): CircuitPdfSheetMatch[] {
+  const paired = matches.filter(match => match.page !== null).length;
+  if (baseline.length !== working.length || matches.length !== working.length || paired < 10 || paired < matches.length * 0.5 || paired === matches.length) return [...matches];
+  if (matches.some((match, index) => match.readFailure || (match.page !== null && match.page !== index + 1))) return [...matches];
+  return matches.map((match, index) => {
+    if (match.page !== null) return match;
+    const base = baseline[index], work = working[index], candidate = match.candidateDiagnostic;
+    // Two sheets with parts or line names of their own and hardly one in common are two drawings, whatever their place: a
+    // sheet drawn anew is for a person to confirm.
+    const names = (sheet: CircuitPdfSheetIdentity) => new Set(sheet.tokens.filter(circuitIdentifier)), theirs = names(base), mine = [...names(work)];
+    if (theirs.size >= 2 && mine.length >= 2 && mine.filter(name => theirs.has(name)).length < Math.min(theirs.size, mine.length) * 0.1) return match;
+    const doubt = candidate && candidate.baselinePage !== index + 1 && candidate.score >= 0.5 ? `內容也有點像基準版第 ${candidate.baselinePage} 頁`
+      : base.tokens.length && work.tokens.length && incompatible(base, work) ? "兩版的圖名或零件不太一樣" : "";
+    return { page: index + 1, reason: "position", ...(doubt ? { captionWarning: `${doubt}，請看一下是不是同一頁` } : {}),
+      title: match.title, titleSource: match.titleSource, printedPage: match.printedPage,
+      baselineTitle: base.title, baselineTitleSource: base.titleSource, baselinePrintedPage: base.printedPage };
+  });
 }
 
 export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentity[], workInput: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
@@ -633,7 +661,7 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const l = new Set(identifiers(left)), r = identifiers(right);
     return l.size >= 2 && r.length >= 2 && r.every(t => !l.has(t));
   };
-  return pairCircuitPdfSheetsInSequence(baseline, working, matchCircuitArtwork(baseline, working, matched, incompatible), incompatible);
+  return pairCircuitPdfSheetsByPosition(baseline, working, pairCircuitPdfSheetsInSequence(baseline, working, matchCircuitArtwork(baseline, working, matched, incompatible), incompatible), incompatible);
 }
 
 /** Per working page (index page − 1): baseline page minus working page, or null for a sheet whose counterpart could not be verified. */

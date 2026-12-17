@@ -1149,3 +1149,49 @@ test("整塊板: a part drawn on another sheet of the redraw and joined the same
   assert.deepEqual(plain([...new Set(other.differences.get(6).map(entry => entry.ref))]), ["U1"]);
   assert.equal(other.differences.get(6)[0].base.page, 5);
 });
+
+// 2026-12-17, a block of the reference CPU module: the port names printed inside it named the lines drawn to it.
+test("the ports of a sheet block name no line: the name printed on the line outside is the line's", () => {
+  const k = service();
+  const block = (x, y, port, name) => s => {
+    const line = (x1, y1, x2, y2) => s.page.segments.push({ x1, y1, x2, y2, colour: REFERENCE.body, width: 0.5, path: 9000 + s.page.segments.length });
+    line(x, y, x + 90, y); line(x, y + 40, x + 90, y + 40); line(x, y, x, y + 40); line(x + 90, y, x + 90, y + 40);
+    s.wire([x - 60, y + 24], [x, y + 24]);
+    if (name) s.name(name, x - 34, y + 24);
+    s.page.texts.push({ str: port, colour: REFERENCE.name, size: 6, rotated: false, x0: x + 2, x1: x + 2 + port.length * 3.3, y0: y + 18, y1: y + 24 });
+  };
+  const names = extra => new Set(k.readCircuitPageNetlist(circuit(REFERENCE, NAMES, { extra }), 5).names.flatMap(entry => entry.names));
+  const read = names(s => { block(300, 300, "1V8_EN", "1V2_EN")(s); block(300, 420, "1V8_EN", "3V3_EN")(s); });
+  assert.ok(read.has("1V2_EN") && read.has("3V3_EN"), [...read].join(" "));
+  assert.ok(!read.has("1V8_EN"), "the same port on two copies of the block would join their lines");
+});
+
+test("two off-page names on lines 7 pt apart each keep their own line's end", () => {
+  const k = service();
+  // Two lines ending at x 430 and 426; the upper name stands a little over its arrow, the lower a little under, nearer to the upper line's end.
+  const netlist = k.readCircuitPageNetlist(circuit(REFERENCE, NAMES, { extra: s => {
+    const u3 = s.part("U3", 300, 300, { right: ["1", "2"] });
+    s.wire(u3["1"], [400, u3["1"][1]], [400, 340], [430, 340]); s.wire(u3["2"], [390, u3["2"][1]], [390, 347], [426, 347]);
+    const word = (str, x0, y0) => s.page.texts.push({ str, colour: REFERENCE.name, size: 6, rotated: false, x0, x1: x0 + str.length * 3.3, y0, y1: y0 + 6 });
+    word("AUX_RAIL_PWR_N", 434.6, 335); word("MAIN_RAIL_PWR_P", 430, 342.5);
+  } }), 5);
+  const on = pin => netlist.names.find(entry => entry.net === netlist.pins.find(item => item.ref === "U3" && item.pin === pin).net)?.names.join();
+  assert.deepEqual([on("1"), on("2")], ["AUX_RAIL_PWR_N", "MAIN_RAIL_PWR_P"]);
+});
+
+test("a sheet pasted as a picture is known by the picture, its title block notwithstanding; a sheet left empty is compared", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const word = (str, x, y) => ({ str, x, y, width: 0.03, height: 0.01 }), zone = { x: 0.75, y: 0.88, width: 0.25, height: 0.12 };
+  const frame = Array.from({ length: 30 }, (_, index) => word(`FIELD${index}`, 0.8, 0.9));
+  const page = pictures => k.readCircuitPageNetlist({ width: 800, height: 600, segments: [], dots: [], texts: [], ...(pictures ? { pictures } : {}) }, 5);
+  const pasted = page([{ x0: 90, y0: 150, x1: 700, y1: 380 }]), logo = page([{ x0: 700, y0: 560, x1: 760, y1: 575 }]);
+  assert.ok(pasted.picture > 0.2); assert.equal(logo.picture, undefined, "a logo is no pasted sheet");
+  assert.equal(local.isCircuitPictureSheet(frame, zone, pasted), true);
+  assert.equal(local.isCircuitPictureSheet(frame, zone, logo), false);
+  assert.equal(local.isCircuitPictureSheet(frame, zone, page()), false, "an empty sheet has no picture: what is missing on it is missing");
+  assert.equal(local.isCircuitPictureSheet([...frame, ...Array.from({ length: 13 }, (_, index) => word(`R${index + 10}`, 0.2, 0.3))], zone, pasted), false, "a drawing beside a picture is read");
+  // A third of the words is no test where the title block alone has 30: eighteen mounting holes were each 只在基準版讀到.
+  const diff = { words: { base: 60, work: 35 }, textComparable: true };
+  assert.equal(local.circuitSparseSide(diff), null);
+  assert.equal(local.circuitSparseSide({ ...diff, pictures: { base: false, work: true } }), "work");
+});

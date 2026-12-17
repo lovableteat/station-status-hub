@@ -45,6 +45,8 @@ export interface CircuitLocalPageDiff {
   textComparable: boolean;
   /** How many words (strings) each drawing has on the page; absent on diffs made before 2026-12-02. */
   words?: { base: number; work: number };
+  /** The sheets that are a pasted picture: hardly a word beside the title block, and a picture (isCircuitPictureSheet). */
+  pictures?: { base: boolean; work: boolean };
   /** Both pages were drawn at the same size and compared point by point. */
   graphicsComparable: boolean;
   textChanges: CircuitTextChange[];
@@ -2128,6 +2130,16 @@ function partHolding(diff: CircuitLocalPageDiff) {
     return best?.ref ?? null;
   };
 }
+/**
+ * A sheet pasted as a picture (a block diagram, a table, a page of the reference not redrawn): a picture over a twentieth of
+ * the sheet or more, no part with pins, and hardly a word outside the title block. A sheet left empty has no picture and is
+ * compared: what the other drawing has there is missing.
+ */
+export function isCircuitPictureSheet(items: readonly CircuitDiffText[], zone: CircuitCropRect | null | undefined, netlist: Pick<CircuitPageNetlist, "picture" | "pins"> | undefined): boolean {
+  if (!netlist?.picture || (netlist.pins?.length ?? 0) >= 4) return false;
+  const inZone = (item: CircuitDiffText) => Boolean(zone && center(item).x >= zone.x && center(item).y >= zone.y);
+  return items.filter(item => collapse(item.str).length > 1 && !inZone(item)).length <= 12;
+}
 /** At least this many words on the page before a drawing reading a third of them or fewer counts as mostly unread. */
 const SPARSE_MIN = 15;
 /**
@@ -2136,8 +2148,12 @@ const SPARSE_MIN = 15;
  * redraw's PWR SEQUENCE sheet listed every block name of the reference as missing). Said once (判讀有問題); the other
  * drawing's words are not each listed as missing.
  */
-export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "textComparable">): "base" | "work" | null {
+export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "textComparable" | "pictures">): "base" | "work" | null {
   const words = diff.words;
+  // (The words of the title block and the frame are no reading of the sheet: 35 of them hid that a page of mounting holes was
+  // a picture, and all eighteen holes were 只在基準版讀到; 2026-12-17.)
+  if (diff.pictures?.work) return "work";
+  if (diff.pictures?.base) return "base";
   if (!words) return null;
   const few = words.base <= words.work ? "base" : "work", many = few === "base" ? "work" : "base";
   return words[many] >= SPARSE_MIN && words[few] * 3 <= words[many] ? few : null;

@@ -15,7 +15,9 @@ export interface CircuitVectorSegment { x1: number; y1: number; x2: number; y2: 
 export interface CircuitVectorDot { x: number; y: number; size: number; colour: string }
 export interface CircuitVectorText { str: string; colour: string; size: number; rotated: boolean; x0: number; y0: number; x1: number; y1: number }
 /** `rings`: small circles only outlined (round power symbols). */
-export interface CircuitVectorPage { width: number; height: number; segments: CircuitVectorSegment[]; dots: CircuitVectorDot[]; rings?: CircuitVectorDot[]; texts: CircuitVectorText[] }
+export interface CircuitVectorPage { width: number; height: number; segments: CircuitVectorSegment[]; dots: CircuitVectorDot[]; rings?: CircuitVectorDot[]; texts: CircuitVectorText[];
+  /** Where pictures (pasted bitmaps) are painted. */
+  pictures?: Array<{ x0: number; y0: number; x1: number; y1: number }> }
 
 /** Which colour draws what on a sheet, found from how the strokes meet (no colour is assumed). */
 export interface CircuitInkRoles { wire: string | null; pin: string | null; body: string | null; name: string | null }
@@ -76,6 +78,8 @@ export interface CircuitPageNetlist {
   pinWords?: string[];
   /** Ref Des printed for a part, with no part found for them. */
   looseRefs?: string[];
+  /** Share of the sheet its largest pasted picture covers (from a twentieth up). */
+  picture?: number;
   /**
    * What is printed at each part: its value (as circuitLabelKey writes it) and a not-fitted mark, given to the part by the
    * column of words under its number or by the symbol they stand at, with where each is (2026-12-17).
@@ -1455,6 +1459,35 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
   return target;
 }
 
+function pictureShare(page: CircuitVectorPage) {
+  const share = Math.max(0, ...(page.pictures ?? []).map(box => Math.max(0, Math.min(box.x1, page.width) - Math.max(box.x0, 0)) * Math.max(0, Math.min(box.y1, page.height) - Math.max(box.y0, 0)) / (page.width * page.height)));
+  return share >= 0.05 ? { picture: Math.round(share * 100) / 100 } : {};
+}
+
+/**
+ * The words along the sides of a sheet block: a closed box with words in it and no line of the sheet, the block of a
+ * sub-sheet with its ports. A port's name is the sub-sheet's own (the same 1V8_EN on every copy of the block), not the name
+ * of the line drawn to it, which is printed outside: read as one it joined the good signals of two copies into one line and
+ * gave an enable the name of another supply's (the reference CPU module, 2026-12-17).
+ */
+function blockPorts(page: CircuitVectorPage, structure: PageStructure): Set<number> {
+  const ports = new Set<number>(), flat: Array<{ x0: number; x1: number; y: number }> = [], upright: Array<{ y0: number; y1: number; x: number }> = [], near = (a: number, b: number) => Math.abs(a - b) <= 0.6;
+  for (const s of page.segments) {
+    if (Math.abs(s.y1 - s.y2) < 0.05 && Math.abs(s.x1 - s.x2) > 25) flat.push({ x0: Math.min(s.x1, s.x2), x1: Math.max(s.x1, s.x2), y: s.y1 });
+    else if (Math.abs(s.x1 - s.x2) < 0.05 && Math.abs(s.y1 - s.y2) > 10) upright.push({ y0: Math.min(s.y1, s.y2), y1: Math.max(s.y1, s.y2), x: s.x1 });
+  }
+  // A box by its two upright sides of one height, closed over and under by a line from the one to the other.
+  for (const [index, left] of upright.entries()) for (const right of upright) {
+    if (right.x - left.x < 25 || !near(left.y0, right.y0) || !near(left.y1, right.y1) || upright.findIndex(other => near(other.x, left.x) && near(other.y0, left.y0) && near(other.y1, left.y1)) !== index) continue;
+    const closed = (y: number) => flat.some(side => near(side.y, y) && near(side.x0, left.x) && near(side.x1, right.x));
+    if (!closed(left.y0) || !closed(left.y1)) continue;
+    const inside = (x: number, y: number) => x > left.x + 1 && x < right.x - 1 && y > left.y0 + 1 && y < left.y1 - 1;
+    if (structure.wires.some(s => inside(s.x1, s.y1) && inside(s.x2, s.y2)) || structure.pins.some(item => item.shape && inside(...item.outer))) continue;
+    page.texts.forEach((text, at) => { if (inside(...centre(text)) && (text.x0 - left.x <= text.size * 1.2 || right.x - text.x1 <= text.size * 1.2)) ports.add(at); });
+  }
+  return ports;
+}
+
 /**
  * The text colour of line names: the colour printed at lines whose words are mostly shaped like line names. Words used as
  * pin numbers or Ref Des, and pin names inside a part, do not count. The reference prints every line name in red; the
@@ -1642,7 +1675,7 @@ function splitNameStrings(page: CircuitVectorPage): CircuitVectorPage {
  */
 export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: number, roles: CircuitInkRoles = circuitInkRoles(drawing)): CircuitPageNetlist {
   const page = splitNameStrings(separateByOrder(drawing));
-  const empty: CircuitPageNetlist = { page: pageNumber, roles, pins: [], names: [], stats: { wires: 0, pins: 0, parts: 0, unnamedParts: 0, unnumberedPins: 0, dots: page.dots.length, segments: page.segments.length, texts: page.texts.length } };
+  const empty: CircuitPageNetlist = { page: pageNumber, roles, pins: [], names: [], ...pictureShare(page), stats: { wires: 0, pins: 0, parts: 0, unnamedParts: 0, unnumberedPins: 0, dots: page.dots.length, segments: page.segments.length, texts: page.texts.length } };
   if (!roles.wire || !roles.pin) return empty;
   const structure = structureOf(page, { wire: roles.wire, pin: roles.pin, body: roles.body });
   const { nets, symbols, usedTexts, takenRefs } = structure;
@@ -1688,12 +1721,13 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const pinRoots = () => pinRootSet ??= new Set(structure.pins.filter(item => item.shape).map(item => nets.find(item.key)));
   const wireLength = () => { if (!lengthByRoot) { lengthByRoot = new Map(); structure.wires.forEach((s, index) => { const root = nets.find(wireKey(index)); lengthByRoot!.set(root, (lengthByRoot!.get(root) ?? 0) + length(s)); }); } return lengthByRoot; };
   type Found = { name: string; root: string | null; end: boolean; size: number; rail?: boolean; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string; byOwnEnd?: boolean; port?: boolean };
-  const candidates: Found[] = [];
+  const candidates: Found[] = [], ports = blockPorts(page, structure);
   // Sheets that print the load along a supply (5V, then 0.01A or 3A, on the line into each driver of the reference CPU
   // module) say how much it carries there, not what it is called: "5V" joined eleven supplies into one line (2026-12-17).
   const loads = page.texts.some(text => /^\d+(?:\.\d+)?m?A$/.test(text.str.trim()));
   for (const [index, text] of page.texts.entries()) {
     if (usedTexts.has(index) || takenRefs.has(index) || structure.partLabels.has(index) || (text.colour === pinNameColour && nearChip(text))) continue;
+    if (ports.has(index)) continue;
     if (loads && /^\d+(?:\.\d+)?V$/.test(text.str.trim()) && !structure.symbolNames.has(text)) continue;
     // (The word past a power triangle's point is a name though shaped like a Ref Des.)
     const railWord = structure.symbolNames.has(text) ? circuitNameKey(text.str.trim()) : null;
@@ -1747,6 +1781,21 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     return false;
   };
   found.forEach((item, index) => { if (item.ends?.length && !placedAt.has(index)) takeBack(index, new Set([index])); });
+  // Two names that both stand nearer, taken together, each at the other's end change places: with two off-page names on
+  // lines 4 pt apart the lower one hung 4.4 pt under the upper line's end and 4.6 pt past its own, took the upper, and left
+  // the lower end to a name 11 pt away: one pair's N read as another pair's P (the user's CPU module, 2026-12-17).
+  for (let round = 0, swapped = true; swapped && round < 5; round++) {
+    swapped = false;
+    for (const [a, atA] of placedAt) for (const other of found[a].ends ?? []) {
+      const b = holder.get(other.at);
+      if (b === undefined || b === a || other.at === placedAt.get(a)!.at) continue;
+      const back = found[b].ends?.find(option => option.at === placedAt.get(a)!.at), now = found[a].ends!.find(option => option.at === placedAt.get(a)!.at), theirs = found[b].ends!.find(option => option.at === other.at);
+      if (!back || !now || !theirs || other.gap + back.gap > now.gap + theirs.gap - structure.scale.reach) continue;
+      holder.set(other.at, a); holder.set(back.at, b); placedAt.set(a, other); placedAt.set(b, back);
+      swapped = true;
+      break;
+    }
+  }
   const placed = new Set(placedAt.keys());
   // A connector's direction word that won a line end is the connector's, not the line's name.
   for (const [index, option] of placedAt) found[index].root = found[index].port ? null : nets.find(wireKey(option.wire));
@@ -1862,7 +1911,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, dots: page.dots.length,
       segments: page.segments.length, texts: page.texts.length, refWords: structure.refWords, refsRead: takenRefs.size },
     ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}), ...(parts.length ? { parts } : {}), ...(partWords.length ? { partWords } : {}),
-    ...(drawn.length ? { drawn } : {}), ...(structure.typeWords.length ? { typeWords: structure.typeWords } : {}), ...(structure.pinWords.length ? { pinWords: structure.pinWords } : {}), ...(structure.looseRefs.length ? { looseRefs: structure.looseRefs } : {}), facts };
+    ...(drawn.length ? { drawn } : {}), ...(structure.typeWords.length ? { typeWords: structure.typeWords } : {}), ...(structure.pinWords.length ? { pinWords: structure.pinWords } : {}), ...(structure.looseRefs.length ? { looseRefs: structure.looseRefs } : {}), ...pictureShare(page), facts };
 }
 
 /**
@@ -2438,8 +2487,9 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
   const base = joinSide(basePages), work = joinSide(workPages);
   const baseRefs = new Set([...base.pins.values()].map(pin => pin.ref)), workRefs = new Set([...work.pins.values()].map(pin => pin.ref));
   // A four-terminal shunt drawn with its sense pins in one drawing and as a plain resistor in the other: pin 2 is a sense
-  // pin there and the far end here, so its numbers say nothing (the user's CPU module, 2026-12-17). Not compared by number.
-  const drawnApart = (ref: string) => { if (!TWO_ENDED.test(ref)) return false; const mine = pinsPerPart(base.pins).get(ref) ?? 0, theirs = pinsPerPart(work.pins).get(ref) ?? 0; return mine !== theirs && Math.min(mine, theirs) === 2; };
+  // pin there and the far end here, so its numbers say nothing (the user's CPU module, 2026-12-17). Nor do they where one
+  // end of a resistor was not read: the one left is called 1, whichever it is. Not compared by number.
+  const drawnApart = (ref: string) => { if (!TWO_ENDED.test(ref)) return false; const mine = pinsPerPart(base.pins).get(ref) ?? 0, theirs = pinsPerPart(work.pins).get(ref) ?? 0; return mine !== theirs && mine > 0 && theirs > 0 && Math.min(mine, theirs) <= 2; };
   const shared = [...base.pins.values()].filter(pin => workRefs.has(pin.ref) && work.pins.has(pin.key) && !drawnApart(pin.ref));
   const votes = new Map<string, Map<string, number>>(), back = new Map<string, Map<string, number>>();
   const vote = (b: string, w: string) => { const row = votes.get(b) ?? new Map<string, number>(); tally(row, w); votes.set(b, row); const column = back.get(w) ?? new Map<string, number>(); tally(column, b); back.set(w, column); };

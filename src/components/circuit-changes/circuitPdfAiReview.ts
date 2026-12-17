@@ -313,8 +313,10 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * read; the sheets of each drawing are joined into one board and the boards compared; a value and a not-fitted mark are the
  * part's they are printed at; a resistor's or capacitor's end on another line is a finding; diodes with pins 1 and 2
  * exchanged are said as that; and a resistor or capacitor without pins 1 and 2 is one (rule S2).
+ * 31 (the same day): the ports of a sheet block name no line, two off-page names on lines a few points apart keep their own
+ * line's end, and a sheet pasted as a picture is known by the picture and not by its few words, title block and all.
  */
-export const CIRCUIT_LOCAL_METHOD = 30;
+export const CIRCUIT_LOCAL_METHOD = 31;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.

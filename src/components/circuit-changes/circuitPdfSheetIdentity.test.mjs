@@ -325,3 +325,29 @@ test("a sheet that reads like the reference sheet at its place, between paired s
   assert.deepEqual(run(two,two,[paired(1,uart),open(two[1]),open(two[2]),paired(4,power)]).map(pair=>pair[0]),[1,2,3,4]);
   assert.deepEqual(run(two,[uart,two[1],power],[paired(1,uart),open(two[1]),paired(4,power)]).map(pair=>pair[0]),[1,null,4]);
 });
+
+// 2026-12-17, the user's 374-sheet module: 261 sheets paired by content, every one with the same sheet number; the other 113 were not compared at all.
+test("sheets left over in two drawings of as many sheets are paired by their place when every sheet told by its content is at its own",()=>{
+  const {pairCircuitPdfSheetsByPosition}=load("src/components/circuit-changes/circuitPdfAlign.ts");
+  const {projectPairEvidence}=load("src/components/circuit-changes/circuitPdfPairEvidence.ts");
+  const real=n=>drawing(`CHANNEL SHEET ${n}`,n,[`NET_A${n}X`,`U${4400+n}`,`NET_B${n}Y`,`R${7000+n}`],14), blank=n=>drawing("",n,[],14);
+  const open=sheet=>({page:null,reason:"insufficient",title:sheet.title,printedPage:sheet.printedPage,baselineTitle:"",baselinePrintedPage:null});
+  const paired=(page,sheet)=>({page,reason:"content",title:sheet.title,printedPage:sheet.printedPage,baselineTitle:sheet.title,baselinePrintedPage:sheet.printedPage});
+  const left=new Set([3,8,14]), book=Array.from({length:14},(_,i)=>left.has(i+1)?blank(i+1):real(i+1)), given=book.map((sheet,i)=>left.has(i+1)?open(sheet):paired(i+1,sheet));
+  const run=(base,work,matches,incompatible=()=>false)=>pairCircuitPdfSheetsByPosition(base,work,matches,incompatible);
+  const done=run(book,book,given);
+  assert.deepEqual(pure(done.map(match=>match.page)),Array.from({length:14},(_,i)=>i+1));
+  assert.deepEqual(pure([done[2].reason,done[0].reason]),["position","content"]);
+  const view=projectPairEvidence(3,3,done[2]);
+  assert.equal(view.statusText,"已配對");assert.match(view.reasonText,/^依頁碼推定/);
+  // Parts in common under another title: paired, and said to be looked at. Nothing in common: a person decides.
+  const other=sheet=>[book.map((own,i)=>i===7?real(8):own),book.map((own,i)=>i===7?sheet:own),given];
+  const reworded=run(...other(drawing("REWORDED",8,["NET_A8X","U4408","NET_Q9Z"],14)),()=>true)[7];
+  assert.equal(reworded.page,8);assert.match(reworded.captionWarning,/請看一下是不是同一頁/);
+  assert.equal(run(...other(real(40)))[7].page,null);
+  // One sheet told by its content to be elsewhere, another number of sheets, or too few witnesses: nobody is placed.
+  const unmoved=(base,work,matches)=>assert.deepEqual(pure(run(base,work,matches).filter(match=>match.reason==="position")),[]);
+  unmoved(book,book,given.map((match,i)=>i===4?paired(6,book[4]):match));
+  unmoved([...book,real(15)],book,given);
+  unmoved(book,book,given.map((match,i)=>i<8?open(book[i]):match));
+});

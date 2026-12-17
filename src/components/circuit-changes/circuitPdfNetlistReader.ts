@@ -49,6 +49,7 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
   let fontSize = 0, textMatrix: Matrix = identity, lineMatrix: Matrix = identity, leading = 0, annotation = false;
   const fill = new Set([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   const stroke = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
+  const pictureOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintInlineImageXObjectGroup]), pictures: NonNullable<CircuitVectorPage["pictures"]> = [];
   const textOps = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
   for (let index = 0; index < list.fnArray.length; index++) {
     const fn = list.fnArray[index], args = list.argsArray[index] ?? [];
@@ -58,6 +59,11 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     if (fn === OPS.save || fn === OPS.paintFormXObjectBegin) { stack.push({ ...state }); if (fn === OPS.paintFormXObjectBegin && args[0]?.length === 6) state.ctm = multiply(state.ctm, args[0]); }
     else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) state = stack.pop() ?? state;
     else if (fn === OPS.transform) state.ctm = multiply(state.ctm, args);
+    else if (pictureOps.has(fn)) {
+      // A picture fills the unit square of the space it is painted in.
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => apply(multiply(view, state.ctm), x, y)), xs = corners.map(point => point[0]), ys = corners.map(point => point[1]);
+      pictures.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+    }
     else if (fn === OPS.setStrokeRGBColor) state.stroke = hex(args[0]);
     else if (fn === OPS.setFillRGBColor) state.fill = hex(args[0]);
     else if (fn === OPS.setLineWidth) state.width = Number(args[0]) || 0;
@@ -164,7 +170,7 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     const word: CircuitVectorText = { str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
     texts.push(...(splitByDrawing(word, runs) ?? [word]));
   }
-  return { width: viewport.width, height: viewport.height, segments, dots, rings, texts };
+  return { width: viewport.width, height: viewport.height, segments, dots, rings, texts, ...(pictures.length ? { pictures } : {}) };
 }
 
 /** The connections one page of a PDF draws (see readCircuitPageNetlist). */

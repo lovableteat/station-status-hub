@@ -10,7 +10,7 @@ import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
 import { circuitPartTails, markCircuitPartNames } from "./circuitPdfPartNames";
 export { readCircuitPageTexts } from "./circuitPdfPageText";
 import {
-  circuitInkDifferenceShare, circuitPageNames, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
+  circuitInkDifferenceShare, circuitPageNames, circuitRefdesWords, circuitTextChangeBoxes, diffCircuitInkMasks, diffCircuitPageContents, diffCircuitPageTexts, findCircuitTitleBlock, isCircuitPictureSheet, isCircuitLayoutRedrawn, matchCircuitPartValues, REDRAW_STYLE_SHARE, splitCircuitLabels,
   findCircuitNearbyRenumberedParts, findCircuitRenumberedParts, renumberCircuitTexts, type CircuitGraphicRegion, type CircuitLocalPageDiff,
 } from "./circuitPdfLocalDiff";
 
@@ -477,7 +477,8 @@ export async function compareCircuitPdfPages(base: CircuitDiffPageSource, work: 
       ? { ...(baseTexts.length ? { base: circuitPageNames(baseTexts) } : {}), ...(workTexts.length ? { work: circuitPageNames(workTexts) } : {}) } : null;
     // How many words each drawing has here: one reading far fewer than the other is said once (circuitSparseSide).
     const words = { base: baseTexts.length, work: workTexts.length };
-    const common = { textComparable, pages, words, titleBlock, valueChanges, valueCounts, valueLeftovers, ...(valueParts ? { valueParts } : {}), ...(content ? { contents: content.contents } : {}), ...(indexNames ? { indexNames } : {}), ...connections };
+    const pictures = { base: isCircuitPictureSheet(baseTexts, titleBlock.base, netlists?.base), work: isCircuitPictureSheet(workTexts, titleBlock.work, netlists?.work) };
+    const common = { textComparable, pages, words, ...(pictures.base || pictures.work ? { pictures } : {}), titleBlock, valueChanges, valueCounts, valueLeftovers, ...(valueParts ? { valueParts } : {}), ...(content ? { contents: content.contents } : {}), ...(indexNames ? { indexNames } : {}), ...connections };
     const longEdge = Math.min(LONG_EDGE_MAX, Math.max(baseSize.width, baseSize.height) * DENSITY), scale = longEdge / Math.max(baseSize.width, baseSize.height);
     const width = Math.max(1, Math.round(baseSize.width * scale)), height = Math.max(1, Math.round(baseSize.height * scale));
     // A very large translation clips the content and makes confirmation crops impractically large.
