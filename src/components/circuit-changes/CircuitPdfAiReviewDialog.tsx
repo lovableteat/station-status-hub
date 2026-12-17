@@ -9,9 +9,11 @@ import { loadSpecFillModels, type SpecFillModel } from "../material-requests/mat
 import { buildCircuitLocalReport, circuitLocalReviewSettled, hasOldCircuitLocalEvidence, CIRCUIT_AI_CATEGORY_LABELS, circuitPdfAiReviewKey, isCircuitLocalReportOutdated, isCircuitReportIdentical, runCircuitPdfAiReview, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport, type CircuitPdfReviewPage } from "./circuitPdfAiReview";
 import { buildCircuitPdfAiBatchPages, CIRCUIT_PDF_AI_BATCH_CONCURRENCY, CircuitPdfAiBatchStop, isCircuitPageInRun, parseCircuitPdfAiPageSelection, planCircuitPdfAiBatchRun, restoreCircuitPdfAiBatchPages, runCircuitPdfAiBatchReview, type CircuitPdfAiBatchPage, type CircuitPdfAiBatchPolicy, type CircuitPdfAiBatchWait } from "./circuitPdfAiBatchReview";
 import { CIRCUIT_DECISION_HINTS, CIRCUIT_DECISION_LABELS, CIRCUIT_DECISION_ORDER, CIRCUIT_RUN_LABELS, CIRCUIT_SEVERITY, CIRCUIT_SEVERITY_ORDER, circuitCheckRule, circuitFailureKind, circuitFindingAnswer, circuitFindingRule, circuitFindingSeverity, circuitFindingText, circuitNeedsFix, describeCircuitCheckRule, explainCircuitAiFailure, type CircuitSeverity } from "./circuitCheckRules";
-import { sayCircuitFailure } from "./circuitPdfFailureWords";
+import { CIRCUIT_NO_ANSWER, sayCircuitFailure } from "./circuitPdfFailureWords";
 import { CircuitCheckRulesView } from "./CircuitCheckRulesView";
-import { circuitSideIndexed, findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
+import { withinCircuitLimit } from "./circuitPdfDeadline";
+import { readCircuitPageTexts } from "./circuitPdfPageText";
+import { circuitPageNames, circuitSideIndexed, findCircuitCommonChanges, indexCircuitPageContents, summarizeCircuitLocalDiff, type CircuitCommonChanges, type CircuitContentIndex, type CircuitLocalPageDiff } from "./circuitPdfLocalDiff";
 import { compareCircuitPdfPages } from "./circuitPdfLocalDiffReader";
 import { checkCircuitSheetLinks, compareCircuitLineNames } from "./circuitPdfNetlist";
 import { describeCircuitAiPage, type CircuitAiReportPage } from "./circuitPdfAiReport";
@@ -95,6 +97,9 @@ function FailureNote({ page, localRead }: { page: CircuitPdfAiBatchPage; localRe
       {copied === "failed" && <small role="status">這台電腦不允許網頁複製，請直接選取上面的系統訊息複製。</small>}</p>}
   </section>;
 }
+
+/** How long one page may take to be read and compared: the densest sheets measured take under ten seconds. */
+const PAGE_LIMIT = 90_000;
 
 function ReviewCountdown({ deadline, retryAt, batch = false }: { deadline: number | null; retryAt: number | null; batch?: boolean }) {
   const [now, setNow] = useState(() => performance.now());
@@ -185,6 +190,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   const relistedRef = useRef(new Set<number>());
   /** The stored results were looked up for the batch on screen (false after a failed or stopped look-up). */
   const savedChecked = useRef(false);
+  /** The warning that a running comparison would be lost was shown once: the next press closes. */
+  const leaving = useRef(false);
   const exportRequest = useRef<AbortController | null>(null);
   const commonRef = useRef<CircuitCommonChanges | null>(null);
   // Which sheets of each PDF hold every Ref Des and net name, from the last batch: a part a redraw put on another sheet is not "missing".
@@ -340,6 +347,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
     const targetKey = (page: CircuitPdfAiBatchPage) => circuitPdfAiReviewKey({ officialVersionId: sourceOfficial.id, workingVersionId: sourceWorking.id, officialPage: page.officialPage!, workingPage: page.workingPage });
     request.current = controller;
     if (!resume) setBatchScope(scope);
+    leaving.current = false;
     setBatchRunning(true); setBatchStopped(false); setError(""); setNotice(""); setStop(null); setDeadline(null); setRetryAt(null); setWait(null);
     const fullPlan = buildCircuitPdfAiBatchPages(officialCount, workingCount, officialPageFor);
     // A run of chosen pages leaves every other page as it was (2026-12-02: 「之前比對的紀錄其他的頁面會直接消失」).
@@ -349,7 +357,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
     batchRef.current = pages; setBatch(pages);
     if (!resume || !lastRun) setLastRun({ scope: resume ? "all" : scope, pages: pages.filter(page => isCircuitPageInRun(page) && page.officialPage !== null).map(page => page.workingPage) });
     if (!resume) savedChecked.current = false;
-    const aiModel = useAi ? model : undefined;
+    let aiModel = useAi ? model : undefined;
     const relisted = relistedRef.current;
     if (!resume) relisted.clear();
     try {
@@ -359,7 +367,15 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       if (!savedChecked.current && allPages.onLoadAll) {
         setPhase("loading");
         const latest = new Map<string, CircuitPdfAiReviewReport>();
-        for (const report of await allPages.onLoadAll()) { const known = latest.get(report.key); if (!known || report.createdAt > known.createdAt) latest.set(report.key, report); }
+        let stored: CircuitPdfAiReviewReport[] = [], lookedUp = true;
+        try { stored = await withinCircuitLimit(allPages.onLoadAll(), 120_000, () => CIRCUIT_NO_ANSWER, signal); }
+        catch (failure) {
+          if (!live() || signal.aborted) return;
+          // The pages are compared all the same, in this browser only: without knowing what is stored, no page is paid for twice.
+          lookedUp = false; aiModel = undefined;
+          setNotice(`${sayCircuitFailure("已存的比對結果沒有讀到", failure, { again: "" })}這次先全部用本機比對（不使用 AI），比好一樣會存進系統。`);
+        }
+        for (const report of stored) { const known = latest.get(report.key); if (!known || report.createdAt > known.createdAt) latest.set(report.key, report); }
         if (!live() || signal.aborted) return;
         // A page with an answer in hand (stored or waiting to be stored) keeps it.
         // A page listed by an older 本機比對 that nobody judged is compared again (free, no AI), so it is listed the current way.
@@ -377,7 +393,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
           return report && !isCircuitLocalReportOutdated(report) ? { ...page, status: "complete" as const, report, error: undefined, failureKind: undefined } : page;
         });
         batchRef.current = pages; setBatch(pages);
-        savedChecked.current = true;
+        savedChecked.current = lookedUp;
       }
       // 本機比對: every page left is read in the browser first. No AI, no tokens, works without a connection.
       const todo = pages.filter(page => isCircuitPageInRun(page) && (page.status === "pending" || page.status === "failed"));
@@ -388,7 +404,8 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         if (signal.aborted || !live()) break;
         if (!localRef.current.has(page.workingPage)) {
           updateBatch({ ...page, status: "checking", error: undefined, failureKind: undefined, report: undefined });
-          try { localRef.current.set(page.workingPage, await compareCircuitPdfPages({ pdf: sourceOfficial.pdf, page: page.officialPage! }, { pdf: sourceWorking.pdf, page: page.workingPage }, signal)); }
+          // A page that does not answer is left after its time, and 停止 does not wait for it.
+          try { localRef.current.set(page.workingPage, await withinCircuitLimit(compareCircuitPdfPages({ pdf: sourceOfficial.pdf, page: page.officialPage! }, { pdf: sourceWorking.pdf, page: page.workingPage }, signal), PAGE_LIMIT, () => new Error(`等了 ${PAGE_LIMIT / 1000} 秒還沒有讀完這一頁`), signal)); }
           catch (failure) { if (!signal.aborted) unreadable.set(page.workingPage, sayCircuitFailure(`比對版第 ${page.workingPage} 頁在這台電腦上沒有讀出來`, failure, { again: "" })); }
           if (!live()) return;
           updateBatch({ ...page, status: "pending", error: undefined, failureKind: undefined, report: undefined });
@@ -406,9 +423,23 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       // Pages of each PDF not read with words in this window (pages not chosen, a scanned sheet, pages paired with nothing,
       // such as a reference twice as long as the redraw): a part or line name not found may be on one of them (C1 / N6).
       // Per PDF, since a name only the redraw has is looked for in the reference and the other way round.
-      const searched = (side: "base" | "work") => new Set(diffs.filter(diff => circuitSideIndexed(diff, side)).map(diff => diff.pages![side])).size;
-      const partial = { base: searched("base") < officialCount, work: searched("work") < workingCount };
-      const cross = { ...indexCircuitPageContents(diffs), names, links: checkCircuitSheetLinks(diffs, names), partial };
+      // Sheets paired with nothing are read for their words here, so one such sheet does not leave every other page in doubt.
+      const index = indexCircuitPageContents(diffs), read = { base: new Set<number>(), work: new Set<number>() };
+      for (const diff of diffs) for (const side of ["base", "work"] as const) if (circuitSideIndexed(diff, side)) read[side].add(diff.pages![side]);
+      if (diffs.length >= fullPlan.filter(page => page.officialPage !== null).length) {
+        const alone = { base: unpairedCircuitBaselinePages(officialCount, fullPlan.map(page => page.officialPage)), work: fullPlan.filter(page => page.officialPage === null).map(page => page.workingPage) };
+        for (const side of ["base", "work"] as const) for (const page of alone[side].slice(0, 60)) {
+          try {
+            const texts = await withinCircuitLimit(readCircuitPageTexts({ pdf: (side === "base" ? sourceOfficial : sourceWorking).pdf, page }, signal), 20_000, () => new Error("page did not answer"), signal);
+            if (!texts.length) continue;
+            for (const name of circuitPageNames(texts)) (index[side] as Map<string, number[]>).set(name, [...(index[side].get(name) ?? []), page]);
+            read[side].add(page);
+          } catch { if (signal.aborted) return; }
+        }
+      }
+      if (!live()) return;
+      const partial = { base: read.base.size < officialCount, work: read.work.size < workingCount };
+      const cross = { ...index, names, links: checkCircuitSheetLinks(diffs, names), partial };
       crossRef.current = cross;
       pages = batchRef.current.map(page => {
         if (!isCircuitPageInRun(page) || (page.status !== "pending" && page.status !== "failed")) return page;
@@ -527,7 +558,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
       // The same order as a batch: read both pages in the browser, and ask the AI only when they really differ.
       let diff: CircuitLocalPageDiff | undefined;
       // What was read is kept like a batch's: a later run does not read the page again, and a failure can say it was read.
-      try { diff = await compareCircuitPdfPages({ pdf: official.pdf, page: official.page }, { pdf: working.pdf, page: working.page }, controller.signal); localRef.current.set(working.page, diff); }
+      try { diff = await withinCircuitLimit(compareCircuitPdfPages({ pdf: official.pdf, page: official.page }, { pdf: working.pdf, page: working.page }, controller.signal), PAGE_LIMIT, () => new Error(`等了 ${PAGE_LIMIT / 1000} 秒還沒有讀完這一頁`), controller.signal); localRef.current.set(working.page, diff); }
       catch (failure) { if (controller.signal.aborted) return; if (!model || !useAi) throw Object.assign(new Error(sayCircuitFailure("這一頁在這台電腦上沒有讀出來", failure, { again: "" })), { kind: "no-ai" }); }
       if (!active.current || current.current !== captured || controller.signal.aborted) return;
       const summary = diff ? summarizeCircuitLocalDiff(diff, commonRef.current, 40, cross) : null;
@@ -604,7 +635,13 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
   }
   function close(next: boolean) {
     if (next) return;
-    if (savingReview || batchRef.current.some(page => page.status === "saving")) return;
+    if (savingReview || batchRef.current.some(page => page.status === "saving")) { setError("正在把比好的結果存進系統，存好就可以關。"); return; }
+    // Results are stored once every page is read (a part is looked for on all of them): said before they are lost.
+    if (batchRunning && phase === "local" && localProgress.done > 0 && !leaving.current) {
+      leaving.current = true;
+      setError(`已經讀了 ${localProgress.done}／${localProgress.total} 頁，全部讀完才會開始存進系統。現在關掉，這 ${localProgress.done} 頁要重新讀（不花 AI 費用）。確定要關就再按一次。`);
+      return;
+    }
     if (dirty) { setError("這一頁的判定改了還沒儲存，現在關掉會不見。先按「儲存判定」或「恢復已儲存」，再關。"); return; }
     if (unsavedCount) { setError(`有 ${unsavedCount} 頁比好了但還沒存進系統，現在關掉會不見。先按「繼續未完成頁面」把它們存好，或按「捨棄未儲存結果」，再關。`); return; }
     request.current?.abort(); exportRequest.current?.abort(); onOpenChange(false);
@@ -737,7 +774,7 @@ export function CircuitPdfAiReview({ open, onOpenChange, official: sourceOfficia
         ? <div className="circuit-pdf-ai-empty" role="status"><LoaderCircle className="circuit-pdf-ai-spin" aria-hidden="true" /><h3>正在讀取已存的比對結果…</h3><p>在任何一台電腦比對過的頁都存在系統裡，讀完就會列出來。</p></div>
         : savedLoad.state === "failed"
           ? <div className="circuit-pdf-ai-empty" role="alert"><WifiOff aria-hidden="true" /><h3>已存的比對結果讀不到</h3><p>可能是網路中斷；結果都還在系統裡。<Button type="button" variant="outline" size="sm" title="重新讀取這兩個版本已存的比對結果" onClick={() => setSavedLoad(value => ({ state: "idle", attempt: value.attempt + 1 }))}><RotateCcw aria-hidden="true" />重新讀取</Button></p></div>
-          : <div className="circuit-pdf-ai-empty"><Sparkles aria-hidden="true" /><h3>還沒有比對結果</h3><p>這兩個版本還沒有人比對過（每台電腦比對的結果都會存在系統裡，這裡會直接列出）。按「全部頁面比對」：相同頁直接完成；若已勾選 AI，會複查差異與無法確認的頁面。每頁結果自動儲存，中斷後再按一次只會接著做還沒比對的頁；完成後按「下載報告」。比對照哪些規則，按「檢查規則」查看。</p></div>)}
+          : <div className="circuit-pdf-ai-empty"><Sparkles aria-hidden="true" /><h3>還沒有比對結果</h3><p>這兩個版本還沒有人比對過（每台電腦比對的結果都會存在系統裡，這裡會直接列出）。按「全部頁面比對」：相同頁直接完成；若已勾選 AI，會複查差異與無法確認的頁面。全部讀完後逐頁儲存，中斷後再按一次只會接著做還沒比對的頁；完成後按「下載報告」。比對照哪些規則，按「檢查規則」查看。</p></div>)}
       {result && <section className="circuit-pdf-ai-results" aria-label="本頁比對結果"><header><h3>比對版第 {result.workingPage} 頁 · 基準版第 {result.officialPage} 頁{resultView && <span className="circuit-pdf-ai-result-label" data-severity={resultView.top ?? undefined} data-fix={resultView.fix || undefined} data-outcome={resultView.outcome}>{resultView.label}</span>}{resultRun && <em className="circuit-pdf-ai-run-tag">{resultRun}</em>}</h3>{resultView && resultView.outcome !== "identical" && <p className="circuit-pdf-ai-result-action"><strong>要不要處理：</strong>{resultView.action}</p>}{hasOldCircuitLocalEvidence(result) && <p role="status">這是舊版比對結果，部分圖形或名稱可能漏列。可重新比對這一頁，原判定保留在歷次紀錄。</p>}<p className="circuit-pdf-ai-result-summary">{result.summary}</p>{!historyId && previousReports.some(item => item.key === result.key && item.id !== result.id && hasOldCircuitLocalEvidence(item)) && <p>舊版 AI 發現與判定可從「歷次比對」查看。此次結果需獨立核對。</p>}<small>{result.generatedBy} · {new Date(result.createdAt).toLocaleString("zh-TW")} · {result.modelLabel}{result.usage ? ` · ${(result.usage.input + result.usage.output).toLocaleString()} tokens` : ""}</small></header>
         <CircuitPdfAdditionalCandidates key={`${result.id}:${focusFinding ?? ""}`} report={result} focusFinding={focusFinding}
           official={result.key === key ? official : null} working={result.key === key ? working : null} />

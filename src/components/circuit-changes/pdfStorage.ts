@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeCircuitPdfRegistry, type CircuitPdfRegistry } from "./circuitPdf";
+import { withinCircuitLimit } from "./circuitPdfDeadline";
 import { CIRCUIT_NO_ANSWER, circuitFailure } from "./circuitPdfFailureWords";
 
 /**
@@ -16,11 +17,10 @@ const registryKey = (seriesId: string) => `circuit-change-pdfs:${seriesId}`;
 
 /** `what` says, as a sentence of its own, what did not happen: it opens the message a person reads when the wait runs out. */
 async function withDeadline<T>(work: (signal: AbortSignal) => PromiseLike<T>, what: string, milliseconds = 20_000): Promise<T> {
+  // The wait ends by itself when the time is up: the file store takes no signal, and its limit of five minutes never came.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), milliseconds);
-  try { return await work(controller.signal); }
+  try { return await withinCircuitLimit(work(controller.signal), milliseconds, () => { controller.abort(); return CIRCUIT_NO_ANSWER; }); }
   catch (error) { throw circuitFailure(what, controller.signal.aborted ? CIRCUIT_NO_ANSWER : error); }
-  finally { clearTimeout(timer); }
 }
 
 type Row = { column_order?: unknown; updated_at?: string } | null;

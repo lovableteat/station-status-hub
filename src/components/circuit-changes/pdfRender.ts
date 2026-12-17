@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { circuitCropOutputSize, type CircuitCropRect } from "./circuitPdf";
+import { drawCircuitPdfNotes } from "./circuitPdfNotes";
 import type { CircuitPdfInkStroke } from "./circuitPdfInk";
 
 /**
@@ -64,6 +65,8 @@ export async function renderCircuitPdfPage(pdf: PDFDocumentProxy, pageNumber: nu
   try { await task.promise; }
   finally { signal?.removeEventListener("abort", cancel); }
   if (signal?.aborted) return null;
+  await drawCircuitPdfNotes(page, buffer.getContext("2d"), viewport, [ratio, 0, 0, ratio, 0, 0]);
+  if (signal?.aborted) return null;
   canvas.width = width; canvas.height = height;
   canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`;
   canvas.getContext("2d")?.drawImage(buffer, 0, 0);
@@ -88,6 +91,8 @@ export async function renderCircuitPdfRegion(pdf: PDFDocumentProxy, pageNumber: 
   catch (failure) { if (signal?.aborted) return false; throw failure; }
   finally { signal?.removeEventListener("abort", cancel); }
   if (signal?.aborted) return false;
+  await drawCircuitPdfNotes(page, buffer.getContext("2d"), viewport, [ratio, 0, 0, ratio, -region.x * ratio, -region.y * ratio]);
+  if (signal?.aborted) return false;
   canvas.width = width; canvas.height = height;
   Object.assign(canvas.style, { left: `${region.x}px`, top: `${region.y}px`, width: `${region.width}px`, height: `${region.height}px` });
   canvas.getContext("2d")?.drawImage(buffer, 0, 0);
@@ -104,6 +109,7 @@ export async function cropCircuitPdfPage(pdf: PDFDocumentProxy, pageNumber: numb
   canvas.width = output.width; canvas.height = output.height;
   await page.render({ canvas, viewport, transform: [1, 0, 0, 1, -rect.x * viewport.width, -rect.y * viewport.height] }).promise;
   const context = canvas.getContext("2d");
+  await drawCircuitPdfNotes(page, context, viewport, [1, 0, 0, 1, -rect.x * viewport.width, -rect.y * viewport.height]);
   if (context) for (const stroke of strokes) {
     if (stroke.removedAt || !stroke.points.length) continue;
     context.strokeStyle = stroke.color; context.fillStyle = stroke.color; context.lineWidth = stroke.width * viewport.width; context.lineCap = "round"; context.lineJoin = "round";

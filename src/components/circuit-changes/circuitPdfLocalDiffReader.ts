@@ -4,6 +4,7 @@
  */
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { CircuitCropRect } from "./circuitPdf";
+import { drawCircuitPdfNotes } from "./circuitPdfNotes";
 import { readCircuitPageTexts } from "./circuitPdfPageText";
 import { chooseCircuitRenumbering, circuitPairReadable, circuitRenumberingCost, compareCircuitNetlists, renumberCircuitNetlist, type CircuitPageNetlist } from "./circuitPdfNetlist";
 import { readCircuitPdfNetlistPair } from "./circuitPdfNetlistReader";
@@ -60,6 +61,7 @@ async function renderPixels(source: CircuitDiffPageSource, box: CircuitCropRect,
     const task = page.render({ canvas, viewport, transform, operationsFilter, background: "#fff" }), cancel = () => task.cancel();
     signal?.addEventListener("abort", cancel, { once: true });
     try { await task.promise; } finally { signal?.removeEventListener("abort", cancel); }
+    await drawCircuitPdfNotes(page, context, viewport, transform);
     signal?.throwIfAborted();
     return context.getImageData(0, 0, width, height).data;
   } finally { canvas.width = canvas.height = 0; }

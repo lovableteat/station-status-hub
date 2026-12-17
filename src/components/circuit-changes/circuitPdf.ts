@@ -33,7 +33,10 @@ export interface CircuitPdfRegistry {
   pages: Record<string, CircuitPdfPageMark>;
   /** Where each person stopped reading, keyed by user id. */
   positions: Record<string, CircuitPdfPosition>;
+  /** Pages paired by hand, by version pair (`baseline>working`): shared, so a colleague sees the same pairs and their results. */
+  pins?: Record<string, CircuitPdfPagePins>;
 }
+export interface CircuitPdfPagePins { at: string; pins: Array<{ from: number; offset: number }> }
 export interface CircuitCropRect { x: number; y: number; width: number; height: number }
 
 export const emptyCircuitPdfRegistry = (): CircuitPdfRegistry => ({ version: 1, documents: [], pages: {}, positions: {} });
@@ -113,6 +116,14 @@ export function normalizeCircuitPdfRegistry(value: unknown): CircuitPdfRegistry 
       result.positions[user.slice(0, 100)] = { documentId: text(position.documentId, 100), page, at };
     }
   }
+  if (source.pins && typeof source.pins === "object") {
+    for (const [pair, entry] of Object.entries(source.pins as Record<string, unknown>).slice(0, 200)) {
+      const value = entry && typeof entry === "object" ? entry as Record<string, unknown> : {}, at = stamp(value.at);
+      if (!pair || pair.length > 200 || !at || !Array.isArray(value.pins)) continue;
+      const pins = value.pins.slice(0, 500).flatMap(pin => { const row = pin && typeof pin === "object" ? pin as Record<string, unknown> : {}; return Number.isInteger(row.from) && Number.isInteger(row.offset) ? [{ from: Number(row.from), offset: Number(row.offset) }] : []; });
+      (result.pins ??= {})[pair] = { at, pins };
+    }
+  }
   return result;
 }
 
@@ -129,7 +140,9 @@ export function mergeCircuitPdfRegistry(base: CircuitPdfRegistry, incoming: Circ
   for (const [page, mark] of Object.entries(incoming.pages)) if (!pages[page] || later(mark.at, pages[page].at)) pages[page] = mark;
   const positions = { ...base.positions };
   for (const [user, position] of Object.entries(incoming.positions)) if (!positions[user] || later(position.at, positions[user].at)) positions[user] = position;
-  return { version: 1, documents: [...documents.values()], pages, positions };
+  const pins = { ...base.pins };
+  for (const [pair, entry] of Object.entries(incoming.pins ?? {})) if (!pins[pair] || later(entry.at, pins[pair].at)) pins[pair] = entry;
+  return { version: 1, documents: [...documents.values()], pages, positions, ...(Object.keys(pins).length ? { pins } : {}) };
 }
 
 /** Newest drawing date first; on the same date the later upload first. Removed versions are not offered. */

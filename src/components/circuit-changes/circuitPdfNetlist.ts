@@ -2289,11 +2289,12 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   // Parts sharing one Ref Des cannot be told apart by it: none of them is compared pin by pin (before, the first one read
   // stood for all and the others were dropped without a word), and the duplicate is a finding of its own.
   const duplicates = findCircuitDuplicateParts(pages), twice = new Set(duplicates.map(part => part.ref));
-  const pins = new Map<string, SidePin>();
+  // `repeats`: every pin of a number a part prints more than once (two ground pins both called 2), the first one included.
+  const pins = new Map<string, SidePin>(), repeats = new Map<string, SidePin[]>();
   for (const page of pages) for (const pin of page.pins ?? []) {
     if (twice.has(pin.own ?? pin.ref)) continue;
-    const key = `${pin.ref}.${pin.pin}`;
-    if (!pins.has(key)) pins.set(key, { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), piece: local(page, pin.net), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored, noConnect: Boolean(pin.noConnect) });
+    const key = `${pin.ref}.${pin.pin}`, read: SidePin = { key, ref: pin.ref, pin: pin.pin, root: union.find(local(page, pin.net)), piece: local(page, pin.net), page: page.page, box: pin.box, guessed: Boolean(pin.guessed) && !pin.anchored, noConnect: Boolean(pin.noConnect) }, first = pins.get(key);
+    if (!first) pins.set(key, read); else repeats.set(key, [...(repeats.get(key) ?? [first]), read]);
   }
   const nets = new Map<string, SideNet>();
   const netOf = (root: string) => { let net = nets.get(root); if (!net) { net = { root, names: new Set(), pins: new Set(), pages: new Set() }; nets.set(root, net); } return net; };
@@ -2301,7 +2302,7 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
   for (const pin of pins.values()) { const entry = netOf(pin.root); entry.pins.add(pin.key); entry.pages.add(pin.page); }
   const byName = new Map<string, string>();
   for (const net of nets.values()) for (const name of net.names) byName.set(name, net.root);
-  return { pins, nets, byName, duplicates };
+  return { pins, repeats, nets, byName, duplicates };
 }
 
 /**
@@ -2600,6 +2601,20 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
         base: { names: [...(baseNet?.names ?? [])].sort(), with: partners(baseNet, pin.key, workRefs), page: pin.page, box: pin.box },
         work: { names: [...(workNet?.names ?? [])].sort(), with: partners(workNet, other.key, baseRefs), page: other.page, box: other.box } });
     }
+  }
+  // A number printed at several pins of one part: each line of the reference needs as many of them in the checked drawing.
+  // Only the first was compared, and the second with its line cut read 內容相同 (2026-12-17).
+  const sameLine = (b: string, w: string) => match.get(b) === w || Boolean(named(b, w));
+  for (const [key, mine] of base.repeats) {
+    const theirs = work.repeats.get(key), { ref, pin } = mine[0];
+    if (!theirs || theirs.length !== mine.length || differences.some(entry => entry.ref === ref && entry.pin === pin)) continue;
+    const left = [...theirs];
+    const lost = mine.filter(item => { const at = left.findIndex(other => sameLine(item.root, other.root)); if (at < 0) return match.has(item.root); left.splice(at, 1); return false; });
+    if (!lost.length || !left.length) continue;
+    const baseNet = base.nets.get(lost[0].root), workNet = work.nets.get(left[0].root);
+    agreed?.delete(key);
+    differences.push({ ref, pin, base: { names: [...(baseNet?.names ?? [])].sort(), with: partners(baseNet, key, workRefs), page: lost[0].page, box: lost[0].box },
+      work: { names: [...(workNet?.names ?? [])].sort(), with: partners(workNet, key, baseRefs), page: left[0].page, box: left[0].box } });
   }
   const pairs: CircuitLinePair[] = [];
   for (const [b, w] of match) {

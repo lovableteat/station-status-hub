@@ -11,14 +11,16 @@ const db = supabase as unknown as AdditiveClient<{ circuit_pdf_ai_reviews: Revie
 export class CircuitAiReviewConflict extends Error { constructor(message: string) { super(message); this.name = "CircuitAiReviewConflict"; } }
 /** The request never reached the database (offline, a dropped connection, no answer in time): worth waiting for, not a rejected result. */
 const UNREACHED = "現在連不上系統，這一頁的結果沒有存進去。它還留在這個視窗，連線恢復後再存一次。";
+const READ = "已存的比對結果沒有讀到", UNREAD = "現在連不上系統，已存的比對結果沒有讀到。存在系統裡的結果都還在，連線恢復後再讀一次。";
 const UNREACHABLE = /failed to fetch|networkerror|network request failed|load failed|timed? ?out|timeout|aborted|err_internet|err_network/i;
 /** `what` says, as a sentence of its own, what did not happen (「已存的比對結果沒有讀到」). */
 async function request<Row, Result>(query: AdditiveQuery<Row, Result>, what: string) {
   let answer;
+  const unreached = what === READ ? UNREAD : UNREACHED;
   try { answer = await query.abortSignal(AbortSignal.timeout(20_000)); }
-  catch { throw new AiRequestFailure(UNREACHED, "network"); }
+  catch { throw new AiRequestFailure(unreached, "network"); }
   const { data, error, status } = answer;
-  if (error && (status === 0 || UNREACHABLE.test(error.message ?? ""))) throw new AiRequestFailure(UNREACHED, "network");
+  if (error && (status === 0 || UNREACHABLE.test(error.message ?? ""))) throw new AiRequestFailure(unreached, "network");
   if (error && (status === 409 || error.code === "PT409")) throw new CircuitAiReviewConflict("這一頁的比對結果剛剛被別人改過，所以你這次的沒有存進去，也沒有蓋掉別人的。請關掉 AI 比對再打開，看過最新的內容再改。");
   if (error) throw circuitFailure(what, { ...error, status });
   return data;
@@ -59,32 +61,54 @@ function decodeReport(value: unknown) {
   return { ...summary, additionalLocalFindings };
 }
 
-const READ = "已存的比對結果沒有讀到", HALF = "已存的比對結果只讀到一半，系統回來的內容少了一段。請再讀一次。";
+const HALF = "已存的比對結果只讀到一半，系統回來的內容少了一段。請再讀一次。";
 function saved(row: ReviewRow): SavedCircuitPdfAiReview {
   const report = normalizeCircuitPdfAiReviewReport(decodeReport(row?.report));
   if (!report || !Number.isInteger(row.revision) || row.revision < 1) throw new Error("系統裡存的一筆比對結果內容不完整，讀不出來。請把那一頁重新比對一次；一直這樣請找管理者。");
   return { report, revision: row.revision };
+}
+/** The rows that can be read. One damaged record is left out, its page then reads 還沒比對; it used to take every page with it. */
+function readable(rows: readonly ReviewRow[]): SavedCircuitPdfAiReview[] {
+  const found: SavedCircuitPdfAiReview[] = []; let failure: unknown;
+  for (const row of rows) { try { found.push(saved(row)); } catch (error) { failure = error; console.warn("線路比對：系統裡有一筆比對結果讀不出來，已略過"); } }
+  if (failure && !found.length) throw failure;
+  return found;
 }
 export async function loadCircuitPdfAiReviews(seriesId: string, targetKey: string): Promise<SavedCircuitPdfAiReview[]> {
   const rows: SavedCircuitPdfAiReview[] = [];
   for (let offset = 0; ; offset += 100) {
     const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).eq("target_key", targetKey).order("created_at", { ascending: false }).order("id").range(offset, offset + 99), READ);
     if (!Array.isArray(page)) throw new Error(HALF);
-    rows.push(...page.map(saved));
+    rows.push(...readable(page));
     if (page.length < 100) return rows;
   }
 }
-/** Every saved review of one baseline / working pair (all pages, newest first), read in pages of 100. */
+/**
+ * The newest saved review of every page of one baseline / working pair. The list is read first without the reports: a pair
+ * of 374 sheets compared five times was 50 MB of results to show one fifth of them (2026-12-17).
+ */
 export async function loadCircuitPdfAiPairReviews(seriesId: string, officialVersionId: string, workingVersionId: string): Promise<SavedCircuitPdfAiReview[]> {
   const prefix = circuitPdfAiReviewKey({ officialVersionId, workingVersionId, officialPage: 1, workingPage: 1 }).replace(/1:1$/, "");
   const pattern = prefix.replace(/[\\%_]/g, character => `\\${character}`) + "%";
-  const rows: SavedCircuitPdfAiReview[] = [];
-  for (let offset = 0; ; offset += 100) {
-    const page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).like("target_key", pattern).order("created_at", { ascending: false }).order("id").range(offset, offset + 99), READ);
+  const newest = new Map<string, string>();
+  for (let offset = 0; ; offset += 1000) {
+    const page = await request(db.from("circuit_pdf_ai_reviews").select("id,target_key").eq("series_id", seriesId).like("target_key", pattern).order("created_at", { ascending: false }).order("id").range(offset, offset + 999), READ) as unknown as Array<{ id: string; target_key: string }> | null;
     if (!Array.isArray(page)) throw new Error(HALF);
-    rows.push(...page.map(saved).filter(row => row.report.key.startsWith(prefix)));
-    if (page.length < 100) return rows;
+    for (const row of page) if (row?.target_key?.startsWith(prefix) && !newest.has(row.target_key)) newest.set(row.target_key, row.id);
+    if (page.length < 1000) break;
   }
+  const ids = [...newest.values()], parts = Array.from({ length: Math.ceil(ids.length / 40) }, (_, index) => ids.slice(index * 40, index * 40 + 40));
+  const raw: ReviewRow[][] = new Array(parts.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, parts.length) }, async () => {
+    while (next < parts.length) {
+      const at = next++, page = await request(db.from("circuit_pdf_ai_reviews").select("report,revision").eq("series_id", seriesId).in("id", parts[at]), READ);
+      if (!Array.isArray(page)) throw new Error(HALF);
+      raw[at] = page;
+    }
+  }));
+  const all = raw.flat();
+  return all.length ? readable(all).filter(row => row.report.key.startsWith(prefix)) : [];
 }
 export async function saveCircuitPdfAiReview(seriesId: string, report: CircuitPdfAiReviewReport, expectedRevision: number): Promise<SavedCircuitPdfAiReview> {
   if (!normalizeCircuitPdfAiReviewReport(report)) throw new Error(`比對版第 ${report.workingPage} 頁的結果少了該有的內容，所以沒有存進系統。請重新比對這一頁。`);
@@ -96,5 +120,13 @@ export async function saveCircuitPdfAiReview(seriesId: string, report: CircuitPd
       throw new Error(`比對版第 ${report.workingPage} 頁找到 ${report.findings.length + report.additionalLocalFindings.length} 項，內容太多，超過系統一頁能存的 2 MB，所以沒有存進系統。這一頁的結果還留在這個視窗，關掉之前請先按「下載報告」。`);
     }
   }
-  return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: wire, p_expected_revision: expectedRevision }), `比對版第 ${report.workingPage} 頁的結果還沒存進系統`));
+  try { return saved(await request(db.rpc("circuit_pdf_save_ai_review", { p_series_id: seriesId, p_report: wire, p_expected_revision: expectedRevision }), `比對版第 ${report.workingPage} 頁的結果還沒存進系統`)); }
+  catch (failure) {
+    if (!(failure instanceof CircuitAiReviewConflict)) throw failure;
+    // An earlier try of this very save may have got through though its answer was lost: the same judgements stored are ours.
+    const same = (row: CircuitPdfAiReviewReport) => JSON.stringify(row.findings.map(item => [item.id, item.decision, item.reviewNote, item.reviewedBy])) === JSON.stringify(report.findings.map(item => [item.id, item.decision, item.reviewNote, item.reviewedBy]));
+    const stored = await loadCircuitPdfAiReviews(seriesId, report.key).then(rows => rows.find(row => row.report.id === report.id), () => undefined);
+    if (stored && stored.report.summary === report.summary && same(stored.report)) return stored;
+    throw failure;
+  }
 }

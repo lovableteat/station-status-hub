@@ -4,7 +4,7 @@
  * the reviewer's judgement, columns the reviewer fills in, and what could not be compared and why. Pure rows here, in the
  * words of 線路比對檢查規範 (circuitCheckRules.ts); circuitPdfAiReportExport.ts turns them into the Excel file with crops.
  */
-import { hasOldCircuitLocalEvidence, isCircuitReportIdentical, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
+import { hasOldCircuitLocalEvidence, isCircuitLocalReportOutdated, isCircuitReportIdentical, type CircuitPdfAiFinding, type CircuitPdfAiReviewReport } from "./circuitPdfAiReview";
 import type { CircuitCropRect } from "./circuitPdf";
 import { projectPairEvidence, type CircuitPairEvidence } from "./circuitPdfPairEvidence";
 import {
@@ -175,7 +175,7 @@ export function buildCircuitAiReportData({ officialName, workingName, pages, gen
     const shownAs = !report || !failure ? "" : failure.kind === "save" ? "這一頁比好了，但還沒存進系統" : "這次比對失敗，顯示先前結果";
     const failureText = failure ? `${shownAs ? `${shownAs}。` : ""}${failure.title}。${failure.why} 要不要處理：${failure.action}。怎麼處理：${failure.steps.join(" ")}${failure.detail ? `（系統訊息：${failure.detail}）` : ""}` : "";
     const pairing = projectPairEvidence(page.workingPage, page.officialPage, page.pairing);
-    pageRows.push([page.workingPage, page.officialPage ?? "無", shownAs ? `${view.label}（${shownAs}）` : view.label, shownAs && failure ? `${view.action}；${failure.title}：${failure.action}` : view.action, view.counts.critical, view.counts.check, view.counts.judge, view.counts.reference,
+    pageRows.push([page.workingPage, page.officialPage ?? "無", [shownAs ? `${view.label}（${shownAs}）` : view.label, report && isCircuitLocalReportOutdated(report) ? "舊規則比對的結果，請重新比對" : ""].filter(Boolean).join("；"), shownAs && failure ? `${view.action}；${failure.title}：${failure.action}` : view.action, view.counts.critical, view.counts.check, view.counts.judge, view.counts.reference,
       view.method, report?.summary ?? "", failureText, report ? taipei(report.createdAt) : "", report?.generatedBy ?? "",
       `${pairing.statusText}：${pairing.reasonText}`, pairing.official.title ?? "", pairing.official.printedPage ?? "", pairing.working.title ?? "", pairing.working.printedPage ?? ""].map(value => value ?? ""));
     pageLevels.push(view.top); pageOutcomes.push(view.outcome); pageFix.push(view.fix);

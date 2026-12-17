@@ -241,7 +241,10 @@ export function pairCircuitPdfSheetsByPosition(baseline: readonly CircuitPdfShee
 export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentity[], workInput: readonly CircuitPdfSheetIdentity[]): CircuitPdfSheetMatch[] {
   const failedPages = (sheets: readonly CircuitPdfSheetIdentity[]) => sheets.flatMap(sheet => sheet.textReadFailedPage ?? []);
   const badBase = failedPages(baseInput), badWork = failedPages(workInput);
-  if (badBase.length || badWork.length) {
+  // A few sheets of a long drawing that could not be read do not keep the others from being matched (2026-12-17); they stay
+  // open themselves. In a short drawing one unread sheet can be the owner of any match.
+  const few = badBase.length + badWork.length <= Math.min(baseInput.length, workInput.length) * 0.03;
+  if ((badBase.length || badWork.length) && !few) {
     const sides = [badBase.length && `基準版 PDF 第 ${badBase.join("、")} 頁`, badWork.length && `比對版 PDF 第 ${badWork.join("、")} 頁`].filter(Boolean);
     const readFailure = `${sides.join("與")}的文字讀了兩次都沒有讀出來，所以這次沒有配對。請把圖面關掉再打開一次。`;
     // A missing baseline may be the real match; a missing working page may own the apparent match in reverse.
@@ -661,7 +664,10 @@ export function matchCircuitPdfSheets(baseInput: readonly CircuitPdfSheetIdentit
     const l = new Set(identifiers(left)), r = identifiers(right);
     return l.size >= 2 && r.length >= 2 && r.every(t => !l.has(t));
   };
-  return pairCircuitPdfSheetsByPosition(baseline, working, pairCircuitPdfSheetsInSequence(baseline, working, matchCircuitArtwork(baseline, working, matched, incompatible), incompatible), incompatible);
+  const unread = new Set(badWork);
+  return pairCircuitPdfSheetsByPosition(baseline, working, pairCircuitPdfSheetsInSequence(baseline, working, matchCircuitArtwork(baseline, working, matched, incompatible), incompatible), incompatible)
+    .map((match, index) => !unread.has(index + 1) ? match : { ...match, captionWarning: match.page ? "比對版這一頁的文字讀了兩次都沒有讀出來，請看一下是不是同一頁" : undefined,
+      ...(match.page ? {} : { reason: "unreadable" as const, readFailure: `比對版 PDF 第 ${index + 1} 頁的文字讀了兩次都沒有讀出來，其他頁照常配對。` }) });
 }
 
 /** Per working page (index page − 1): baseline page minus working page, or null for a sheet whose counterpart could not be verified. */

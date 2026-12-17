@@ -273,12 +273,12 @@ test('reference items past the list of 40 are no reason to ask an AI; anything e
   const diff = { graphicsComparable: true, fullPaint: { state: 'different', width: 800, height: 600 } };
   const summary = { own: 0, omitted: 5, findings: Array.from({ length: 40 }, (_, i) => renamed(i)), additionalFindings: Array.from({ length: 5 }, (_, i) => renamed(40 + i)) };
   assert.equal(k.circuitLocalReviewSettled(diff, summary), true);
-  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, omitted: 6, additionalFindings: [...summary.additionalFindings, { title: 'R5 第 2 腳接的地方不一樣' }] }), false);
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, omitted: 6, additionalFindings: [...summary.additionalFindings, { title: 'U5 第 2 腳接的地方不一樣' }] }), false);
   assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, own: 1 }), false);
   assert.equal(k.circuitLocalReviewSettled({ ...diff, graphicsComparable: false }, summary), false);
-  // Only what the pins explain may overflow: other reference items past the list still ask for a look, as before.
+  // Nor is any other item for reference (2026-12-17: pages with nothing to handle went to the paid service all the same).
   const otherReference = { title: '參考：比對版的 NET_9 寫第 7 頁，那一頁找不到這個線名' };
-  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, additionalFindings: [...summary.additionalFindings, otherReference] }), false);
+  assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, additionalFindings: [...summary.additionalFindings, otherReference] }), true);
   assert.equal(k.circuitLocalReviewSettled(diff, { ...summary, additionalFindings: [{ title: '參考：這裡的線或符號不一樣（接法照腳位比過）' }, { title: '不算錯：U3 零件裡印的字和另一版不同 4 處（腳名稱等）' }] }), true);
 });
 

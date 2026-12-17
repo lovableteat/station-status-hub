@@ -126,3 +126,13 @@ test("the 更換紀錄 leaves out deleted PDFs and merges the same PDF set again
   assert.equal(hidden, 1);
   same(pdf.compactCircuitOfficialHistory([], new Set()).entries, []);
 });
+
+test("pages paired by hand are part of the shared list: kept, merged by time, malformed ones dropped", () => {
+  const pins = (at, offset) => ({ at, pins: [{ from: 3, offset }] });
+  const read = pdf.normalizeCircuitPdfRegistry({ documents: [], pins: { "a>b": { at: "2026-12-17T01:00:00.000Z", pins: [{ from: 3, offset: 1 }, { from: "x", offset: 1 }] }, "c>d": { at: "never", pins: [] } } });
+  same(read.pins, { "a>b": pins("2026-12-17T01:00:00.000Z", 1) });
+  const empty = pdf.emptyCircuitPdfRegistry();
+  same(pdf.mergeCircuitPdfRegistry(read, { ...empty, pins: { "a>b": pins("2026-12-17T02:00:00.000Z", 2) } }).pins["a>b"].pins, [{ from: 3, offset: 2 }]);
+  same(pdf.mergeCircuitPdfRegistry(read, { ...empty, pins: { "a>b": pins("2026-12-16T02:00:00.000Z", 9) } }).pins["a>b"].pins, [{ from: 3, offset: 1 }]);
+  assert.equal("pins" in pdf.mergeCircuitPdfRegistry(empty, empty), false);
+});

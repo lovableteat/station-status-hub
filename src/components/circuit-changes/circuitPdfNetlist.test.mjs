@@ -1243,3 +1243,37 @@ test("a sheet of capacitors on one line takes the line's name from its heading; 
   // A heading over a drawing whose lines have names names none of them.
   assert.deepEqual(line(k.readCircuitPageNetlist(bank(REFERENCE, "C1_VDDP", "AUX_RAIL"), 5), "1"), ["AUX_RAIL"]);
 });
+
+// 2026-12-17: changes that read 內容相同 or 參考 before, planted one by one.
+test("the second of two pins of one number, cut from its line, is a difference; both where they were is none", () => {
+  const k = service();
+  const lines = [{ names: ["GND"], pins: ["U1.2", "U2.2", "C1.2"] }, { names: ["P3V3"], pins: ["U1.1", "U2.1", "C1.1"] }];
+  const doubled = cut => { const pair = pagePair(k, 4, lines, lines); for (const side of ["base", "work"]) { const netlist = pair.netlists[side], pin = netlist.pins.find(entry => entry.ref === "U1" && entry.pin === "2"); netlist.pins.push({ ...pin, box: { ...pin.box, x: pin.box.x + 0.1 }, net: side === "work" && cut ? 99 : pin.net }); } return k.compareCircuitNetlists([pair.netlists.base], [pair.netlists.work]); };
+  assert.deepEqual(plain(doubled(false).differences), []);
+  assert.deepEqual(plain(doubled(true).differences.map(entry => `${entry.ref}.${entry.pin}`)), ["U1.2"]);
+});
+
+test("missed before: long part numbers, most parts gone, a chip's type, a line name by the title block, lines without pin numbers", () => {
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  for (const word of ["LED1001", "CON1201", "TPM1001", "FAN1001"]) assert.equal(local.circuitTokenType(word), "refdes", word);
+  assert.equal(local.circuitTokenType("TMP4612"), "other", "a maker's number is still none");
+  // Thirty parts, twenty-two of them gone: the drawing's parts are read, so it is no picture.
+  const words = { base: 90, work: 24 }, pins = Array.from({ length: 16 }, () => ({}));
+  assert.equal(local.circuitSparseSide({ words, textComparable: true }), "work");
+  assert.equal(local.circuitSparseSide({ words, textComparable: true, netlists: { base: { pins }, work: { pins } } }), null);
+  const lines = [{ names: ["P3V3"], pins: ["U1.1", "U2.1", "R1.1"] }, { names: ["GND"], pins: ["U1.2", "U2.2", "R1.2"] }, { names: ["EN_A"], pins: ["U1.3", "U2.3"] }], pair = pagePair(k, 6, lines, lines);
+  const at = (str, x, y) => ({ str, x, y, width: 0.04, height: 0.01 });
+  const page = (textChanges, netlists = pair.netlists) => local.summarizeCircuitLocalDiff({ ...pageDiff({ ...pair, netlists }), fullPaint: { state: "different", width: 800, height: 600 }, textChanges }, null, 40, null);
+  const type = page([{ kind: "changed", before: at("TPS51200", 0.4, 0.4), after: at("TPS51206", 0.4, 0.4) }]).findings.find(finding => finding.title.includes("TPS51206"));
+  assert.equal(type.title, "字改了：TPS51200 → TPS51206"); assert.equal(local.isCircuitReferenceFinding(type), false);
+  assert.ok(page([{ kind: "changed", before: at("TPS51200DR", 0.4, 0.4), after: at("TPS51200DT", 0.4, 0.4) }]).findings.filter(finding => /TPS51200/.test(finding.title)).every(finding => local.isCircuitReferenceFinding(finding)), "another package is none");
+  // A line's name low on the sheet is a line's name, not the title block's.
+  const named = page([{ kind: "removed", before: at("EN_A", 0.9, 0.95) }]).findings.map(finding => finding.title);
+  assert.ok(!named.some(title => title.startsWith("不算錯：標題欄")), named.join(" | "));
+  // Pins whose number was not read: the parts are named, for reference; a page read that badly does not pass.
+  const unread = { ...pair.netlists.work, drawn: [{ ref: "U1", pins: 5, box: { x: 0.1, y: 0.1, width: 0.1, height: 0.1 } }] };
+  assert.ok(page([], { base: pair.netlists.base, work: unread }).findings.some(finding => finding.title.startsWith("參考：1 顆零件有腳沒讀到腳號，這些腳的接線沒有比：U1")));
+  const poor = { ...unread, stats: { ...pair.netlists.work.stats, unnumberedPins: 40 } };
+  const both = page([], { base: poor, work: poor });
+  assert.equal(both.wiringUnread, true); assert.notEqual(both.passed, true);
+});

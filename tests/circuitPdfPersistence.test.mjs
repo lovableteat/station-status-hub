@@ -153,7 +153,8 @@ test("AI review HTTP 409 and PT409 conflicts remain visible without retries", as
   for (const failure of [{ error: { code: "PT409", message: "stale revision" } }, { error: { message: "stale revision" }, status: 409 }]) {
     const supabase = fakeSupabase(() => failure);
     await assert.rejects(load("pdfAiReviewStorage", supabase).saveCircuitPdfAiReview("series-1", report(), 4), /這一頁的比對結果剛剛被別人改過.*也沒有蓋掉別人的/);
-    assert.equal(supabase.calls.length, 1);
+    // One save, never sent again; the one look at what is stored is to tell our own earlier save, whose answer was lost, from a colleague's.
+    assert.equal(supabase.calls.filter(call => call.args?.p_expected_revision !== undefined).length, 1);
     assert.equal(supabase.calls[0].args.p_expected_revision, 4);
   }
 });

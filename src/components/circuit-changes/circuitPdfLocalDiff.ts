@@ -336,6 +336,8 @@ export const isCircuitPartAttribute = (word: string) => {
  * read as Ref Des, the same type under six sensors made six parts of one name across a board (2026-12-02).
  */
 const PART_NUMBER = /^[A-Z]{3,4}\d{4,5}[A-Z]?$/;
+/** Three or four letters that number parts, whatever the length of the number (LED1001, CON1201: a missing one was a word for reference). */
+const LONG_REFDES = /^(LED|CON|CONN|TPM|FAN|XTAL|OSC|TVS|ESD|EMI|JTAG|HDR|BAT|RLY|MOS|FET)\d{4}[A-Z]?$/;
 /**
  * Pin and part names that look like net names, as one library or another writes them (the real E1.S redraw, 2026-11-24):
  * a pin with two functions (GND/PG, A0/NC, OE3#/SMB_CLK), a pin with a note (VDD(I2C-bus)), a pin number in front
@@ -347,7 +349,7 @@ const PIN_NAME = /[/()]|^\d+_|^NC([#_.]?\d+)?$|^(THERMAL|EXPOSED)_?PAD|^E-?PAD(_
 export function circuitTokenType(token: string): CircuitContentType | null {
   const word = token.trim().toUpperCase();
   if (word.length < 2 || !/[A-Z]/.test(word) || /^\d+(?:\.\d+)?$/.test(word)) return null;
-  if (REFDES.test(word) && !NOT_REFDES.has(word.match(/^[A-Z]+/)![0]) && !DIELECTRIC.test(word) && !PART_NUMBER.test(word)) return "refdes";
+  if (REFDES.test(word) && !NOT_REFDES.has(word.match(/^[A-Z]+/)![0]) && !DIELECTRIC.test(word) && (!PART_NUMBER.test(word) || LONG_REFDES.test(word))) return "refdes";
   // A word ending in a comma, semicolon or colon is a word of a sentence (a note: 「… pull-up to VCCB,」 read as a line name
   // in the cross-check with another AI, 2026-12-02); no name ends that way.
   if (/[,;:]$/.test(word)) return "other";
@@ -1672,7 +1674,8 @@ const TITLE_FIELD = /^(?:(?:title|size|document(?: number| no\.?)?|doc\.? ?no\.?
 export function findCircuitTitleBlock(items: readonly CircuitDiffText[]): CircuitCropRect | null {
   const fields = items.filter(item => { const point = center(item); return point.x > 0.55 && point.y > 0.75 && TITLE_FIELD.test(collapse(item.str)); });
   if (fields.length < 2) return null;
-  const x = Math.max(0, Math.min(...fields.map(item => item.x)) - 0.02), y = Math.max(0, Math.min(...fields.map(item => item.y)) - 0.04);
+  // (At most two fifths across and a fifth up: a field name low in the drawing made it 43 % by 27 %, line names and all.)
+  const x = Math.max(0.6, Math.min(...fields.map(item => item.x)) - 0.02), y = Math.max(0.8, Math.min(...fields.map(item => item.y)) - 0.04);
   return { x, y, width: 1 - x, height: 1 - y };
 }
 const FALLBACK_TITLE_BLOCK: CircuitCropRect = { x: 0.8, y: 0.9, width: 0.2, height: 0.1 };
@@ -2148,7 +2151,7 @@ const SPARSE_MIN = 15;
  * redraw's PWR SEQUENCE sheet listed every block name of the reference as missing). Said once (判讀有問題); the other
  * drawing's words are not each listed as missing.
  */
-export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "textComparable" | "pictures">): "base" | "work" | null {
+export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "textComparable" | "pictures" | "netlists">): "base" | "work" | null {
   const words = diff.words;
   // (The words of the title block and the frame are no reading of the sheet: 35 of them hid that a page of mounting holes was
   // a picture, and all eighteen holes were 只在基準版讀到; 2026-12-17.)
@@ -2156,7 +2159,19 @@ export function circuitSparseSide(diff: Pick<CircuitLocalPageDiff, "words" | "te
   if (diff.pictures?.base) return "base";
   if (!words) return null;
   const few = words.base <= words.work ? "base" : "work", many = few === "base" ? "work" : "base";
+  // A drawing whose parts were read is no picture, however many of them are gone (30 parts, 22 of them missing).
+  if ((diff.netlists?.[few].pins.length ?? 0) >= 4) return null;
   return words[many] >= SPARSE_MIN && words[few] * 3 <= words[many] ? few : null;
+}
+/**
+ * The type of a chip rewritten as another of its family (TPS51200 → TPS51206): no pin says so, and it is another part. The
+ * same type with another ending (package, reel) is none.
+ */
+function partTypeChange(change: CircuitTextChange) {
+  if (change.kind !== "changed") return false;
+  const core = (item?: CircuitDiffText) => /^([A-Z]{2,}\d{3,})[A-Z0-9-]*$/.exec(collapse(item?.str ?? "").toUpperCase())?.[1] ?? "";
+  const before = core(change.before), after = core(change.after);
+  return Boolean(before && after && before !== after && before.length === after.length && before.slice(0, 4) === after.slice(0, 4) && before.length >= 7 && circuitTokenType(before) !== "refdes");
 }
 /** Ends the title of a word or drawing difference the pins decided (pinsDecide): for reference, nothing to judge. */
 const PIN_CHECKED = "（接法照腳位比過）";
@@ -2315,6 +2330,7 @@ function keepCircuitFindingCategories<T extends CircuitLocalFinding>(findings: r
  * (SMD_12X10), net classes and part numbers by the hundred, 7,667 "names only one drawing has" on that board. And a name
  * that is on a line says nothing the pins of that line have not said: they were compared one by one over the whole board.
  */
+function onLine(diff: CircuitLocalPageDiff, side: "base" | "work", token: string) { return Boolean(diff.netlists?.[side].names.some(entry => entry.names.includes(token))); }
 function wordRoles(diff: CircuitLocalPageDiff, view: PinView | null, cross?: CircuitContentIndex | null) {
   const read = (side: "base" | "work") => {
     const netlist = circuitSideNetlist(diff, side);
@@ -2358,7 +2374,7 @@ function summarizeRedrawn(diff: CircuitLocalPageDiff, limit: number, cross?: Cir
     // A part drawn inside the title block's zone is a part: its number is on the pins the reading found there. A pull-up
     // drawn low on the user's E1.S sheet, renumbered, went with the company name and the date as 「標題欄的字」 and its new
     // number was listed nowhere (found by the AI service's second look, 2026-12-03).
-    if (change.frame && !(change.type === "refdes" && partOnSheet(diff, change.side, change.token, change.item))) { frames.push(change); continue; }
+    if (change.frame && !(change.type === "refdes" && partOnSheet(diff, change.side, change.token, change.item)) && !(change.type === "net" && onLine(diff, change.side, change.token))) { frames.push(change); continue; }
     if (sparse && change.side !== sparse) continue;
     // Printed inside a part (its pin names): the part's own, compared by its pins.
     const part = holding(change.side, change.item);
@@ -2468,7 +2484,11 @@ function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonCh
   // One drawing has this page as a picture (its words cannot be read): its words are not compared and nothing is listed for
   // it (owner 2026-12-02: 「你只需要直接用AI讀取內容不就好了…要不然就乾脆不要你也不用顯示」); an AI service, when chosen, reads it.
   const picture = circuitSparseSide(diff);
-  const compared = summarizeComparedPage(diff, common, limit, cross), hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0) + (picture ? 1 : 0);
+  const first = summarizeComparedPage(diff, common, limit, cross);
+  // Lines that could not be told by their pins were not compared, alike as both readings failed: the page does not pass as
+  // 內容相同 (two lines of a chip without pin numbers exchanged, 2026-12-17).
+  const unread = !picture && Boolean(diff.netlists) && diff.fullPaint?.state !== "equal" && !circuitPairReadable(diff.netlists);
+  const compared = unread ? { ...first, wiringUnread: true } : first, hidden = (compared.hidden ?? 0) + (diff.leftOut ?? 0) + (picture ? 1 : 0);
   const summary: CircuitLocalSummary = { ...compared, ...(hidden ? { hidden } : {}), ...(picture ? { picture } : {}) };
   // Checks of the drawing being checked that do not depend on what changed: differential pairs with a half missing, and its
   // off-page connectors followed to the sheets they name (2026-12-01); and a Ref Des more than one of its parts carries
@@ -2477,7 +2497,7 @@ function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonCh
   // finding (the company's symbol being the black triangle); on 2026-12-04 the owner: 「電源符號我們這邊也有人用圓形，你幫我
   // 把它改成這樣子也算對」. Triangle or round, both are right, and nothing is listed. The reader still tells the two apart
   // (roundPower in the page's reading), since a symbol's name is read from it either way.
-  const reading = readingFinding(diff), numbers = missingPinNumberFindings(diff, cross);
+  const reading = [...readingFinding(diff), ...unnumberedPinsFinding(diff)], numbers = missingPinNumberFindings(diff, cross);
   const standard = [...duplicatePartFindings(diff, cross), ...numbers.filter(finding => !isCircuitReferenceFinding(finding)), ...reading.filter(finding => !isCircuitReferenceFinding(finding)), ...(circuitPairReadable(diff.netlists) ? pairFindings(diff, cross?.names ?? (diff.pins ? compareCircuitLineNames([diff]) : null)) : [])];
   const linked = [...sheetLinkFindings(diff, cross), ...numbers.filter(isCircuitReferenceFinding), ...reading.filter(isCircuitReferenceFinding)];
   if (!standard.length && !linked.length) return passedPage(diff, summary);
@@ -2757,6 +2777,24 @@ function readingFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
     officialBox: null, workingBox: null }];
 }
 
+/** The parts with pins whose number was not read: nothing says where those pins go, so they are named. One line a page. */
+function unnumberedPinsFinding(diff: CircuitLocalPageDiff): CircuitLocalFinding[] {
+  if (!diff.netlists || diff.fullPaint?.state === "equal" || !circuitPairReadable(diff.netlists)) return [];
+  const missing = (side: "base" | "work") => {
+    const netlist = diff.netlists![side], read = new Map<string, number>();
+    for (const pin of netlist.pins ?? []) { const key = `${pin.own ?? pin.ref}#${pin.copy ?? 0}`; read.set(key, (read.get(key) ?? 0) + 1); }
+    return (netlist.drawn ?? []).flatMap(part => { const gone = part.pins - (read.get(`${part.own ?? part.ref}#${part.copy ?? 0}`) ?? 0); return part.pins >= 2 && gone > 0 ? [{ ref: part.own ?? part.ref, gone, box: part.box }] : []; });
+  };
+  const base = missing("base"), work = missing("work"), refs = [...new Set([...work, ...base].map(part => part.ref))];
+  if (!refs.length) return [];
+  const said = (list: typeof base) => list.map(part => `${part.ref}（${part.gone} 支）`).join("、") || "都讀到了";
+  return [{ category: "connectivity", priority: "low", certainty: "unclear", location: describeCircuitDiffPlace((work[0] ?? base[0]).box),
+    title: clip(`${CIRCUIT_FOR_REFERENCE}${refs.length} 顆零件有腳沒讀到腳號，這些腳的接線沒有比：${refs.slice(0, 8).join("、")}${refs.length > 8 ? " 等" : ""}`, 280),
+    officialEvidence: clip(`基準版沒讀到腳號的：${said(base)}。`, 1900), workingEvidence: clip(`比對版沒讀到腳號的：${said(work)}。`, 1900),
+    suggestion: "腳旁邊沒有印腳號，或印得太遠，程式分不出是第幾腳。這幾顆其他的腳照樣比過；這幾支腳請看一次接線。",
+    officialBox: base[0]?.box ?? null, workingBox: work[0]?.box ?? null }];
+}
+
 /**
  * Differential pairs (PCIe, USB, clocks; owner 2026-12-01: 「你的 PCIE 或者是 SPI 之類的，你也要能夠做基本的檢查」): a line of a
  * pair the reference draws together on this sheet needs its other half somewhere in the checked drawing.
@@ -3022,7 +3060,9 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   // (Not a part's number where the reading found that part's pins: see partOnSheet.)
   const partWord = (side: "base" | "work", item?: CircuitDiffText) => Boolean(item) && collapse(item!.str).split(" ").some(word => { const name = circuitNameKey(word); return name?.type === "refdes" && partOnSheet(diff, side, name.key, item!); });
   const titled = (change: CircuitTextChange) => (!change.before || inside(zones.base, center(change.before))) && (!change.after || inside(zones.work, center(change.after)))
-    && !partWord("base", change.before) && !partWord("work", change.after);
+    && !partWord("base", change.before) && !partWord("work", change.after)
+    // Nor a line's name printed low on the sheet or by its edge, where the off-page names stand.
+    && !(change.before && onLine(diff, "base", collapse(change.before.str))) && !(change.after && onLine(diff, "work", collapse(change.after.str)));
   const titleChanges = diff.textChanges.filter(titled);
   const titleRegions = diff.regions.filter(region => { const middle = { x: region.box.x + region.box.width / 2, y: region.box.y + region.box.height / 2 }; return (region.base && inside(zones.base, middle)) || (region.work && inside(zones.work, middle)); });
   // Coloured marks someone drew and a frame the content moved against are not the circuit (2026-11-25, the real E1.S pair).
@@ -3082,7 +3122,7 @@ function summarizeDrawingChanges(diff: CircuitLocalPageDiff, common: CircuitComm
   const sparse = circuitSparseSide(diff), unread = (change: CircuitTextChange) => sparse !== null && change.kind === (sparse === "work" ? "removed" : "added");
   const decide = pinsDecide(diff, view);
   const listedChanges = grouping.rest.filter(change => !pinNames.includes(change) && !renamedChange(change) && !inPart.has(change) && !unread(change));
-  const quiet = new Set(listedChanges.filter(change => decide && !isCircuitCommonChange(change, common) && decide.word(change)));
+  const quiet = new Set(listedChanges.filter(change => decide && !isCircuitCommonChange(change, common) && decide.word(change) && !partTypeChange(change)));
   const findings: Array<CircuitLocalFinding & { rank: number; shared: boolean }> = listedChanges.map(change => {
     const shared = isCircuitCommonChange(change, common);
     if (!shared && !quiet.has(change)) counts[change.kind]++;

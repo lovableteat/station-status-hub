@@ -31,7 +31,7 @@ export interface CircuitPdfModel {
   /** The baseline page shown beside a working page (0: none). Pages are matched by content, then by the user's pins. */
   comparePageFor: (page: number) => number;
   /** How the baseline page on screen was found, and whether the two PDFs are still being read to match their pages. */
-  alignment: { source: CircuitAlignSource; offset: number | null; aligning: boolean; conflict?: boolean; match?: CircuitPdfSheetMatch };
+  alignment: { progress?: { done: number; total: number }; error?: string; retry?: () => void; source: CircuitAlignSource; offset: number | null; aligning: boolean; conflict?: boolean; match?: CircuitPdfSheetMatch };
   matchFor: (workingPage: number) => CircuitPdfSheetMatch | undefined;
   /** Preview a reordered subset against the whole baseline using only evidence available within that subset. */
   matchSubset: (workingPhysicalPages: readonly number[]) => CircuitPdfSheetMatch[];
@@ -91,7 +91,7 @@ const withArtwork = (raw: CircuitPdfSheetIdentity[], images: CircuitPdfSheetImag
   const artwork = page?.page === index + 1 && page.state === "read" && page.images.length === 1 ? page.images[0].signature : undefined;
   return artwork ? {...sheet, artwork} : sheet;
 }) });
-async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, signal: AbortSignal) {
+async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, signal: AbortSignal, onPage?: (done: number) => void) {
   const digest = contentDigests.get(pdf);
   const key = digest || (row.localOnly ? row.sha256 : row.path);
   const stored = key ? identityCache.get(key) : localIdentities.get(pdf);
@@ -111,7 +111,7 @@ async function identitiesOf(row: CircuitPdfDocument, pdf: PDFDocumentProxy, sign
     return kept.sheets;
   }
   let complete = true;
-  const sheets = await readCircuitPdfRawSheetIdentities(pdf, signal, () => { complete = false; });
+  const sheets = await readCircuitPdfRawSheetIdentities(pdf, signal, () => { complete = false; }, onPage);
   if (complete && !signal.aborted) keep(sheets);
   return sheets;
 }
@@ -170,6 +170,9 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const [activeId, setActiveId] = useState("");
   const [compareId, setCompareId] = useState("");
   // Pins per version pair ("baseline>working"), and the automatic page match per pair.
+  /** How far the matching of the two drawings' sheets has come, and why it failed. */
+  const [alignment, setAlignment] = useState({ done: 0, total: 0, error: "" }), [alignRetry, setAlignRetry] = useState(0);
+  const retryAlignment = useCallback(() => { setComputed(null); setAlignRetry(value => value + 1); }, []);
   const [pinBook, setPinBook] = useState<Record<string, CircuitAlignPin[]>>({});
   const [computed, setComputed] = useState<{ key: string; base: PDFDocumentProxy; work: PDFDocumentProxy; data: SheetAlignment | null } | null>(null);
   const [page, setPage] = useState(1);
@@ -198,14 +201,20 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const compare = documents.find(row => row.id === compareId && row.id !== activeId) || defaultCompare || null;
   const pairKey = active && compare ? `${compare.id}>${active.id}` : "";
   const reverseKey = active && compare ? `${active.id}>${compare.id}` : "";
-  const explicitPins = useMemo(() => pinBook[pairKey] ?? readPins(seriesId, pairKey), [pinBook, pairKey, seriesId]);
-  const oppositePins = useMemo(() => pinBook[reverseKey] ?? readPins(seriesId, reverseKey), [pinBook, reverseKey, seriesId]);
+  // Pairs set by hand are shared with the PDF list (2026-12-17: kept in one browser only, a colleague saw those pages as not
+  // compared); what this computer kept before counts until the pair has been saved there.
+  const sharedPins = registry.pins;
+  const explicitPins = useMemo(() => pinBook[pairKey] ?? (sharedPins?.[pairKey] ? normalizeCircuitAlignPins(sharedPins[pairKey].pins) : readPins(seriesId, pairKey)), [pinBook, pairKey, seriesId, sharedPins]);
+  const oppositePins = useMemo(() => pinBook[reverseKey] ?? (sharedPins?.[reverseKey] ? normalizeCircuitAlignPins(sharedPins[reverseKey].pins) : readPins(seriesId, reverseKey)), [pinBook, reverseKey, seriesId, sharedPins]);
   const inverse = useMemo(() => reversedPagePins(oppositePins), [oppositePins]);
   const pins = explicitPins.length ? explicitPins : inverse.pins;
   const activeProxy = active ? pdfs[active.id] || null : null, compareProxy = compare ? pdfs[compare.id] || null : null;
   const ready = computed?.key === pairKey && computed.base === compareProxy && computed.work === activeProxy;
   const aligned = ready ? computed.data : null;
-  const autoOffsets = useMemo(() => aligned ? circuitAlignOffsets(aligned.matches.map(item => item.page)) : null, [aligned]);
+  // Until the sheets are matched, two drawings of as many sheets are shown page by page (said as 對齊中): the first reading of
+  // two drawings of 374 sheets took half a minute with nothing beside the sheet being read.
+  const provisional = !ready && Boolean(active && compare && activeProxy && compareProxy && active.pages === compare.pages) ? active!.pages : 0;
+  const autoOffsets = useMemo(() => aligned ? circuitAlignOffsets(aligned.matches.map(item => item.page)) : provisional ? Array<number | null>(provisional).fill(0) : null, [aligned, provisional]);
   const pairs = useMemo(() => {
     const mapped = resolveCircuitPagePairs(active?.pages ?? 0, compare?.pages ?? 0, autoOffsets, pins, "page");
     for (const from of inverse.conflicts) if (mapped[from - 1]) mapped[from - 1] = { page: 0, offset: null, source: "pin", conflict: true };
@@ -263,11 +272,13 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
   const compareOffset = resolved?.offset ?? 0;
   const officialPage = compare && official && compare.id === official.id ? comparePage : active && official && active.id === official.id ? page : 0;
   const alignmentKey = `${pairKey}|${autoOffsets ? autoOffsets.join(",") : "-"}|${pins.map(pin => `${pin.from}:${pin.offset}`).join(",")}|${[...inverse.conflicts].join(",")}`;
+  const sharePins = useRef<(delta: Partial<CircuitPdfRegistry>) => void>(() => {});
   const savePins = useCallback((pair: string, next: CircuitAlignPin[]) => {
     if (!pair) return;
     setPinBook(book => ({ ...book, [pair]: next }));
     writePins(seriesId, pair, next);
-  }, [seriesId]);
+    if (canEdit) sharePins.current({ pins: { [pair]: { at: now(), pins: next } } });
+  }, [seriesId, canEdit]);
   // What is on screen right now, for actions that continue from it (a new upload keeps the page being read).
   const onScreen = useRef<{ documentId: string; page: number }>({ documentId: "", page: 1 });
   onScreen.current = { documentId: active?.id || "", page };
@@ -276,7 +287,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     clearTimeout(flushTimer.current);
     if (flushing.current) { await flushing.current; }
     const delta = pending.current;
-    if (!canEdit || (!delta.documents.length && !Object.keys(delta.pages).length && !Object.keys(delta.positions).length)) return;
+    if (!canEdit || (!delta.documents.length && !Object.keys(delta.pages).length && !Object.keys(delta.positions).length && !Object.keys(delta.pins ?? {}).length)) return;
     const captured = scopeRef.current;
     pending.current = empty();
     const run = (async () => {
@@ -305,6 +316,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     flushTimer.current = setTimeout(() => { void flush().catch(() => {}); }, 900);
     return Promise.resolve();
   }, [canEdit, flush]);
+  sharePins.current = delta => void queue(delta);
 
   // Switching to another tab or closing the browser sends progress that is still waiting for its short delay.
   useEffect(() => {
@@ -401,10 +413,12 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     const controller = new AbortController(), { signal } = controller;
     // The same file on both sides (the official version and an own version uploaded from one PDF): read once, and every
     // sheet is its own counterpart. Words alone leave its sparse sheets unmatched (pairIdenticalCircuitPdfSheets).
-    const digest = contentDigests.get(activeProxy);
+    const digest = contentDigests.get(activeProxy), sheets = { base: 0, work: 0 };
+    setAlignment({ done: 0, total: 0, error: "" });
+    const onPage = (side: "base" | "work") => (done: number) => { if (signal.aborted) return; sheets[side] = done; setAlignment({ done: sheets.base + sheets.work, total: activeProxy.numPages + (sameFile ? 0 : compareProxy.numPages), error: "" }); };
     const sameFile = Boolean(digest) && digest === contentDigests.get(compareProxy) && activeProxy.numPages === compareProxy.numPages;
-    const read = sameFile ? identitiesOf(active, activeProxy, signal).then(sheets => [sheets, sheets] as const)
-      : Promise.all([identitiesOf(compare, compareProxy, signal), identitiesOf(active, activeProxy, signal)]);
+    const read = sameFile ? identitiesOf(active, activeProxy, signal, onPage("work")).then(sheets => [sheets, sheets] as const)
+      : Promise.all([identitiesOf(compare, compareProxy, signal, onPage("base")), identitiesOf(active, activeProxy, signal, onPage("work"))]);
     void read.then(async ([baseText, workText]) => {
         // Decode one document at a time so the native pixel buffers of both books do not compete for memory.
         const {raw: base, images: baseImages} = await sheetArtwork(compareProxy, baseText, signal);
@@ -417,10 +431,14 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
           matchCache.set(base, byWork);
         }
         setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: { baseline: applyCircuitPdfContentsTitles(base), baseRaw: base, workRaw: work, baseImages, workImages, matches } });
-      }).catch(() => { if (!signal.aborted) setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: null }); });
+      }).catch(failure => {
+        if (signal.aborted) return;
+        setComputed({ key: pairKey, base: compareProxy, work: activeProxy, data: null });
+        setAlignment({ done: 0, total: 0, error: sayCircuitFailure("兩份圖的頁面沒有配對成功", failure, { kept: "圖面和已存的結果都還在。", again: "按「重新配對」" }) });
+      });
     return () => controller.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ids and PDF proxies identify immutable documents
-  }, [open, pairKey, activeProxy, compareProxy]);
+  }, [open, pairKey, activeProxy, compareProxy, alignRetry]);
 
   // The first time a version is shown, it opens where this person stopped (yesterday's page on today's PDF).
   useEffect(() => {
@@ -609,7 +627,7 @@ export function useCircuitPdfs({ open, seriesId, canEdit, userId, userName, auto
     opening, openError, needsLocalFile: Boolean(localFileId), page, comparePage, compareOffset,
     localIdentityWarning: [active, compare].some(row => row?.localOnly && !row.sha256)
       ? "這份 PDF 是早期只留在電腦上的版本，系統認不出你選的是不是同一個檔，所以只能看圖和以前的紀錄，不能重新比對。要比對的話，請把原檔當成新的版本再上傳一次。" : undefined,
-    comparePageFor, matchFor, matchSubset, loadSheetClues, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
+    comparePageFor, matchFor, matchSubset, loadSheetClues, alignment: { source: resolved?.source === "same" ? "auto" : resolved?.source ?? "unmatched", offset: resolved?.offset ?? null, ...(aligning && alignment.total ? { progress: { done: alignment.done, total: alignment.total } } : {}), ...(ready && !aligned && alignment.error ? { error: alignment.error, retry: retryAlignment } : {}), aligning, conflict: resolved?.conflict, match: matchFor(page) }, alignmentKey,
     setComparePage: target => { if (Number.isInteger(target)) setCompareOffset(target - pageRef.current); },
     clearComparePin: () => changePagePin(null),
     upload, openLocal, show, select, setCompare: id => { if (id === activeId) return; setCompareId(id); }, setCompareOffset, swapComparison,

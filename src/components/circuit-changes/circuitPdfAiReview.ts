@@ -176,7 +176,9 @@ export function normalizeCircuitPdfAiReviewReport(value: unknown): CircuitPdfAiR
   const data = object(value), target = { officialVersionId: data.officialVersionId, workingVersionId: data.workingVersionId, officialPage: data.officialPage, workingPage: data.workingPage } as CircuitPdfAiReviewTarget;
   if (data.version !== 1 || typeof data.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.id) || !validTarget(target) || data.key !== circuitPdfAiReviewKey(target) || !text(data.officialName, 500) || !text(data.workingName, 500)
     || !text(data.generatedBy, 160) || !text(data.modelLabel, 300) || !Number.isFinite(Date.parse(String(data.createdAt)))
-    || !Number.isFinite(Date.parse(String(data.updatedAt))) || Date.parse(String(data.updatedAt)) < Date.parse(String(data.createdAt))) return null;
+    || !Number.isFinite(Date.parse(String(data.updatedAt))) || Date.parse(String(data.updatedAt)) < Date.parse(String(data.createdAt)) - 86_400_000) return null;
+  // (A day's grace between the two: one is this computer's clock and the other the server's, and a computer half a second
+  // fast made its own results unreadable, and with one of them the whole list; 2026-12-17.)
   try {
     const parsed = parseAnalysis(data);
     const findings = parsed.findings.map((finding, index) => {
@@ -317,8 +319,10 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * line's end, and a sheet pasted as a picture is known by the picture and not by its few words, title block and all.
  * 32 (the same day): chips one under another each have the number over them, and a part drawn level with the title block of
  * another sheet is found there; a sheet of capacitors on one line takes the line's name from its heading.
+ * 33 (the same day): parts numbered LED1001, pins of one number, the type of a chip, line names by the title block and notes
+ * typed onto the PDF are compared; a page whose lines could not be told by their pins no longer reads 內容相同.
  */
-export const CIRCUIT_LOCAL_METHOD = 32;
+export const CIRCUIT_LOCAL_METHOD = 33;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.
@@ -335,7 +339,7 @@ export const isCircuitLocalReportOutdated = hasOldCircuitLocalEvidence;
  * Findings past the list of 40 someone still has to look at: everything but the reference items the pins themselves
  * explain (a renamed line, the words inside a part, a word or drawing difference where the pins decided the wiring).
  */
-const pendingPastList = (summary: CircuitLocalSummary) => (summary.additionalFindings ?? []).filter(finding => !isCircuitPinExplainedFinding(finding)).length;
+const pendingPastList = (summary: CircuitLocalSummary) => (summary.additionalFindings ?? []).filter(finding => !isCircuitPinExplainedFinding(finding) && !isCircuitReferenceFinding(finding)).length;
 /**
  * A page the comparison has fully explained, so no AI is asked about it: drawings that overlay, nothing of the page's own,
  * and nothing past the list of 40 but what the pins explain (a page of many renamed lines, each its own 不算錯 finding since
