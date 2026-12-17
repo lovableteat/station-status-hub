@@ -223,7 +223,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
     {session.result.engine051?.inputNotes.skuAlert && <p className="rv-alert" title={session.result.engine051.inputNotes.skuAlert}>未指定 SKU 組態，二擇一的零件都當成上件，雙上拉等檢查可能誤報。</p>}
     {(liveReview?.loading || liveReview?.error) && <p className="rv-alert" role="status">{liveReview.name}，暫時顯示比對當時的清單。</p>}
     {filters.key && all.some(row => row.key === filters.key) && !tracking.some(row => row.key === filters.key) && <p role="status" className="rv-alert">目前設定未列入這一筆，請到 Rule pool 確認規則設定。</p>}
-    {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。<Button variant="link" onClick={onRerun}>重新比對</Button></div>}
+    {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。{liveReview.waiting && `「${liveReview.waiting}」重新比對後才會反映。`}<Button variant="link" onClick={onRerun}>重新比對</Button></div>}
     {pendingJump && <div className="rv-alert">#{numbers.get(pendingJump)} 被篩選隱藏。
       <Button variant="outline" onClick={() => pick(pendingJump, true)}>清除篩選再跳轉</Button>
       <Button variant="ghost" onClick={() => setPendingJump("")}>取消</Button></div>}

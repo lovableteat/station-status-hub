@@ -44,9 +44,10 @@ export function useComparisonHistory({ rules, apply, target, message, start, wai
   const choose = (record: ComparisonRecord, repeat?: ComparisonSession) => {
     load(record);
     if (record.aHandle || record.bHandle) setPrompt({ record, repeat });
-    else message((repeat ? "設定已儲存，報表還沒更新。" : "已帶入版本名稱。") + "請重新選擇來源檔案與選用設定。");
+    else message((repeat ? "結果還沒更新。" : "已帶入版本名稱。") + "請重新選擇來源檔案與選用設定。");
   };
-  const rerun = () => {
+  /** `saved`: called right after a commit, so wait until the new profile state has been read back. */
+  const rerun = (saved = true) => {
     if (!target) return;
     const record = state.records.find(r => r.id === target.id) ?? {
       id: target.id, mode: "compare" as const, projectName: target.projectName, savedAt: target.savedAt,
@@ -55,7 +56,7 @@ export function useComparisonHistory({ rules, apply, target, message, start, wai
     const previous = memory.current;
     if (previous?.accountId === accountId && previous.id === target.id) {
       load(record, previous.sources);
-      setPending({ accountId, previous: state });
+      setPending({ accountId, previous: saved ? state : undefined });
     } else choose(record, target);
   };
   const allow = async () => {
@@ -69,7 +70,7 @@ export function useComparisonHistory({ rules, apply, target, message, start, wai
       if (current !== sequence.current) return;
       load(record, { a, b, optional: {}, datasheets: [] });
       if (automatic) setPending({ accountId, previous: undefined });
-      else message((repeat ? "設定已儲存。原始輸入可能有變動，請核對後再開始。" : "已讀取可用的資料夾，請核對選檔。")
+      else message((repeat ? "原始輸入可能有變動，請核對後再開始。" : "已讀取可用的資料夾，請核對選檔。")
         + (record.extraInputs ? "請重新加入選用檔案。" : ""));
     } catch {
       if (current === sequence.current) message("無法讀取原資料夾，請重新選擇來源檔案。");
@@ -83,7 +84,7 @@ export function useComparisonHistory({ rules, apply, target, message, start, wai
     launched.current = pending;
     setPending(undefined);
     if (pending.accountId !== accountId || !inSetup) return;
-    if (blocked || rules.blocker) message("設定已儲存，請確認執行列的提示再重新比對。");
+    if (blocked || rules.blocker) message("請先處理執行列的提示，再重新比對。");
     else start();
   }, [pending, accountId, state, inSetup, waiting, rules.pending, rules.blocker, busy, blocked, message, start]);
   return { remember, rerun, choose, prompt, allow, reading, dismiss: () => {

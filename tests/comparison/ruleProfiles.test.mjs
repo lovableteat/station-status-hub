@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import harness from "../support/renderHarness.cjs";
-import { changeCount, currentRules, newConfirmations, projectReview, ruleImpact, switchesChanged } from "../../src/components/comparison/ruleProfileModel.ts";
+import { changeCount, currentRules, needLabels, newConfirmations, projectReview, rerunNeeds, ruleImpact, switchesChanged } from "../../src/components/comparison/ruleProfileModel.ts";
 import { reviewCounts } from "../../src/components/comparison/reviewTools.ts";
 
 const { React, create, act, loader, browser } = harness;
@@ -163,7 +163,32 @@ test("the review list, its counts and the Rule pool impact agree, and replies of
   assert.equal(at(null).needReplyFilled, 2, "switching the rule on again brings the stored reply back");
   assert.equal(JSON.stringify({ result, replies }), before, "a switch never edits the stored result or replies");
 
-  // Results from before 0.5.1 carry no rule snapshot, so a profile leaves them as they were checked.
+  // Results from before 0.5.1 carry no rule snapshot. Their rows still follow the switches, as on the desktop.
   const { engine051: _none, heldRows: _held, ...old } = result;
-  assert.equal(projectReview(old, { ...profile, disabled_rule_ids: ["PART_ADDED"] }).result, old);
+  old.rows = [...old.rows, row("e", "g4", "PART_ADDED", "PU1", "WARN")];
+  old.findings = [...old.findings, { id: "g4", rule: "PART_ADDED", severity: "WARN", status: "NEW" }];
+  const keys = selected => projectReview(old, selected).result.rows.map(r => r.key).join("");
+  assert.equal(keys(null), "abcd", "Power parts follow their switch, which is off by default");
+  assert.equal(projectReview(old, null).changed, true, "the hidden row is announced");
+  assert.equal(keys({ ...profile, options: { include_power: true } }), "abcde");
+  assert.equal(keys({ ...profile, options: { include_power: true }, disabled_rule_ids: ["PART_ADDED"] }), "cd");
+  assert.equal(projectReview(old, { ...profile, options: { tp_review: false } }).result.rows.at(-1).severity, "INFO");
+  assert.equal(projectReview(old, undefined).result, old, "an unreadable profile changes nothing");
+  const single = { ...old, mode: "single" };
+  assert.equal(projectReview(single, { ...profile, disabled_rule_ids: ["PART_ADDED"] }).result, single);
+});
+
+test("a switch the stored run was not made with is named until the comparison runs again", () => {
+  const off = { yaml_off_rules: [{ rule: "BOM_NETLIST_MISMATCH", name: "", by: "bomchk.findings: false" }, { rule: "STRAP_PU_PD_BOTH", name: "", by: "netrules.enabled（沒有 STRAP）" }] };
+  const result = { engine051: { settings: null, rulePool: off } };
+  const names = (r, options, force_on) => needLabels(rerunNeeds(r, { ...profile, options, force_on }));
+  assert.equal(needLabels(rerunNeeds(result, null)), "");
+  assert.equal(names(result, { tp_review: false, coupon_review: false, include_power: true }), "", "these act on the stored rows");
+  assert.equal(names(result, { gp_keep_warn: false, pc_decouple: false }), "-GP 符號名變更、PC 電容算去耦電容");
+  assert.deepEqual(rerunNeeds(result, { ...profile, force_on: ["bomchk.findings", "netrules:STRAP", "i2c.enabled"] }).map(n => n.switch),
+    ["bomchk.findings", "netrules:STRAP"], "a switch that was already on in the config needs nothing");
+  const ran = { engine051: { settings: { ...profile, options: { pc_decouple: false } }, rulePool: { ...off, force_on: { effective: [{ switch: "bomchk.findings" }] } } } };
+  assert.equal(names(ran, { pc_decouple: false }, ["bomchk.findings"]), "");
+  assert.equal(names(ran, {}), "PC 電容算去耦電容", "switching back also needs a run");
+  assert.equal(names({}, { coupon_review: false }, ["bomchk.findings"]), "強制開啟的規則、Coupon", "earlier results did not store coupons");
 });

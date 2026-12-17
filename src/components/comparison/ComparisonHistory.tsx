@@ -47,7 +47,7 @@ export function ComparisonHistory({ rules, history, disabled }: {
     </Dialog>
     <Dialog open={!!history.prompt} onOpenChange={open => { if (!open) history.dismiss(); }}>
       <DialogContent className="rp-dialog"><DialogHeader><DialogTitle>重新讀取原資料夾</DialogTitle>
-        <DialogDescription>{history.prompt && title(history.prompt.record)}。{history.prompt?.repeat ? "設定已儲存。若檔案與上次相同，讀取後會自動重新比對。" : "讀取後可逐項確認檔案。"}</DialogDescription></DialogHeader>
+        <DialogDescription>{history.prompt && title(history.prompt.record)}。{history.prompt?.repeat ? "若檔案與上次相同，讀取後會自動重新比對。" : "讀取後可逐項確認檔案。"}</DialogDescription></DialogHeader>
         <div className="ac-row"><Button variant="outline" onClick={history.dismiss}>重新選檔</Button>
           <Button pending={history.reading} disabled={disabled} onClick={() => void history.allow()}>允許讀取</Button></div>
       </DialogContent>

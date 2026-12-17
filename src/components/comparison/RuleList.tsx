@@ -11,9 +11,11 @@ function readQuery() {
   return { search: params.get("ruleSearch") ?? "", categories: params.getAll("ruleCategory") };
 }
 
-export function RuleList({ catalog, evaluation, profile, counts, disabled, isAdmin, flip, cancel, newly }: {
+export function RuleList({ catalog, evaluation, profile, counts, disabled, isAdmin, flip, cancel, newly, waiting = [] }: {
   catalog: RuleDescription; evaluation: RuleEvaluation; profile: RuleProfile;
   counts?: Map<string, number>; disabled: boolean; isAdmin: boolean; newly: string[];
+  /** Config switches that are forced on here and were off in the stored run. */
+  waiting?: string[];
   flip: (rule: string, turnOn: boolean) => void; cancel: (key: string) => void;
 }) {
   const [{ search, categories }, setQuery] = useState(readQuery);
@@ -59,7 +61,7 @@ export function RuleList({ catalog, evaluation, profile, counts, disabled, isAdm
         {newly.length > 0 && <><strong>關閉前請確認</strong>{newly.map(id => <p key={id}>{name(id)} {needs_confirm[id].join("、")}</p>)}</>}
       </div>}
       {profile.force_on?.map(key => <div key={key} className="rp-warning ac-row">
-        <span>強制開啟 · {catalog.switches[key]?.rules.map(name).join("、") || key}（重新比對後生效）</span>
+        <span>強制開啟 · {catalog.switches[key]?.rules.map(name).join("、") || key}{waiting.includes(key) && "（重新比對後才有結果）"}</span>
         <Button variant="outline" disabled={disabled || !isAdmin} onClick={() => cancel(key)}>取消強制</Button>
       </div>)}
       <div className="rp-list-top">
@@ -92,7 +94,7 @@ export function RuleList({ catalog, evaluation, profile, counts, disabled, isAdm
               <p>{rule.help}</p>
               {!!needs_confirm[rule.id]?.length && <p>關閉前請注意 {needs_confirm[rule.id].join("、")}</p>}
             </details>
-            <span className={count ? "rp-count" : "ac-muted"}>{counts ? count + " 筆" : "—"}</span>
+            <span className={count ? "rp-count" : "ac-muted"}>{forced && waiting.includes(rule.switch) ? "待重跑" : counts ? count + " 筆" : "—"}</span>
           </div>;
         })}
       </section>)}

@@ -741,7 +741,9 @@ export default function ComparisonWorkspace() {
   };
   const inSetup = filters.tab === "compare" && (!session || editing) && started === null;
   const repeatTarget = useMemo(() => sessions.filter(item => item.result.mode !== "single").sort(byCheckTime)[0], [sessions]);
-  const history = useComparisonHistory({ rules, target: repeatTarget, inSetup, busy,
+  // Rule pool describes and re-runs the comparison that is open, or the latest one when none is.
+  const ruleTarget = session && session.result.mode !== "single" ? session : repeatTarget;
+  const history = useComparisonHistory({ rules, target: ruleTarget, inSetup, busy,
     waiting: engine.mode === "browser" && [a, activeB].some(v => v.files.length && !v.classification && !v.classificationError),
     blocked: !!inputErrors.length || !!labelError || !canEdit, start: () => void start(),
     message: message => setNotice({ tone: "info", message }),
@@ -841,7 +843,7 @@ export default function ComparisonWorkspace() {
         <details open className="comparison-optional"><summary title="這裡的 IC Datasheet 與進階設定都是選用的，不放也能比對；點標題可以收合或再展開">選用設定<ChevronDown /></summary><div className="comparison-optional-grid">{applicableOptions.map(option => <OptionalFileField key={option.key} id={`comparison-option-${option.key}`} label={option.label} accept={option.accept} file={optional[option.key]} disabled={!canEdit || busy} onChange={file => setOptional(current => ({ ...current, [option.key]: file }))} />)}<details className="comparison-datasheets-run"><summary>IC Datasheet · {datasheets.length} 份</summary><div className="flex items-center gap-2"><Label>IC Datasheet 規格書 PDF（選用）</Label><Button type="button" variant="ghost" size="sm" title="前往位址庫，核對或補上 IC Datasheet 的位址規則。" onClick={openLibraryImport}>前往位址庫</Button></div><p className="comparison-help">{datasheetProcessing} 這批規格書與「位址庫」共用。</p><DatasheetFiles value={datasheets} onChange={setDatasheets} disabled={!canEdit || busy} inputPrefix="comparison-run-datasheets" /></details></div><p>已保存的使用者位址庫會自動套用；可在「位址庫」核對與管理。</p></details>
         {runActions}
       </section>}
-      {filters.tab === "rules" && <ComparisonRules key={accountId} rules={rules} session={repeatTarget} canEdit={canEdit} busy={busy} rerun={history.rerun} setup={() => { focusOptions.current = true; setup(); }} />}
+      {filters.tab === "rules" && <ComparisonRules key={accountId} rules={rules} session={ruleTarget} canEdit={canEdit} busy={busy} rerun={history.rerun} setup={() => { focusOptions.current = true; setup(); }} />}
       {(filters.tab === "bom" || filters.tab === "nobom") && <ComparisonBom key={filters.tab} tab={filters.tab} model={bom} error={bomError}
         session={session} config={optional.config} compact={compact} busy={busy} commit={commit} onReview={reviewControlRow} onExport={exportBom}
         onSetup={() => { setMode("compare"); setup(); }} urls={urls} />}
@@ -859,7 +861,7 @@ export default function ComparisonWorkspace() {
           ] : [
             ["新增 ERROR", counts.newErrors], ["新增 WARN", counts.newWarnings], ["A → B 變更", counts.changes], ["電容未判定（缺電壓）", counts.unresolved],
           ]).map(([label, value]) => <div key={label} data-metric={label}><span>{label}</span><b>{value ?? "—"}</b></div>)}</div>
-          {session.result.mode !== "single" && !session.result.engine051 && <p className="ac-muted">舊版結果保留原有報表、回覆與歷程。即時規則與新版查料功能重新比對後可用。</p>}
+          {session.result.mode !== "single" && !session.result.engine051 && <p className="ac-muted">舊版結果保留原有報表、回覆與歷程。新版查料功能重新比對後可用。</p>}
           <div className="ac-next">
             {session.result.mode !== "single" ? <>
               <div><b>開始審查</b><p>{counts.needReply - counts.needReplyFilled} 筆待回覆 · 共 {counts.total} 列</p><Button onClick={() => navigate("review")}>前往審查追蹤</Button></div>
@@ -901,7 +903,7 @@ export default function ComparisonWorkspace() {
         {!!unmatchedReplies.length && filters.tab === "review" && <details className="ac-unmatched"><summary>這幾筆舊回覆沒有對到列（{unmatchedReplies.length} 筆）</summary><ul>{unmatchedReplies.map(key => <li key={key}>{key} · {Object.values(session.replies[key]).filter(Boolean).join(" · ")}</li>)}</ul><p>回覆保留在備份與含回覆 Excel，可依追蹤 Key 核對。</p></details>}
         <div className={overview ? "ac-output" : "contents"}>
         {overview && !singleMessages && !!listedIssues.length && <details key={`issues:${session.id}:${reportRuns}`} className="comparison-input-issues" open><summary title="查看所有輸入提醒，點擊可以收合或再展開。">輸入完整性 · {listedIssues.length} 項提醒</summary>{listedIssues.map(([level, message], index) => <div key={index} className="comparison-input-issue"><Badge className={`comparison-severity is-${level.toLowerCase()}`}>{level}</Badge><span>{message}</span></div>)}</details>}
-        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={displayed} liveReview={liveReview} sessions={sessions} onDecide={decideReview} onRerun={() => { setMode("compare"); setup(); }} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
+        {(overview || filters.tab === "review") && session.result.mode !== "single" && <><ComparisonResults key={`${accountId}:${session.id}`} session={displayed} liveReview={liveReview} sessions={sessions} onDecide={decideReview} onRerun={() => history.rerun(false)} filters={filters} update={update} clear={clear} reviewMode={reviewMode} changeReviewMode={changeReviewMode} canEdit={canEdit} onReviewKey={key => openReview("key", key, session.id)} onReviewGroup={id => openReview("group", id, session.id)} previousRun={generatedOnPage.get(runIdentity(accountId, session.id)) !== session.result.meta.generated} onSaveReplies={saveReplies} onRemember={rememberReview} review={filters.tab === "review"} pdfUrl={urls.schematic} pdfUrlA={urls.schematic_a} busy={busy} /></>}
         {filters.tab === "control" && <ComparisonControlSignals key={`${accountId}:${session.id}`} session={session} pdfUrl={urls.schematic} busy={busy} canEdit={canEdit} onDownload={downloadArtifact} onReview={reviewControlRow} onSingle={() => startSingle()} onCheckSide={side => startSingle(side)} onRerun={() => { setMode("compare"); setup(); }} />}
         {(filters.tab === "power" || filters.tab === "i2c") && (session.result.scope?.kind === "dsn" ? <p className="comparison-help">這次沒有 Netlist，{filters.tab === "power" ? "Power Tree" : "I²C Map"} 沒有檢查。</p> : <ComparisonCharts sourceTools={chartSource} key={filters.tab} kind={filters.tab} sourceLabel={diagramSourceLabel(session.result)}
           artifact={session.result.artifacts.find(artifact => artifact.key === `${filters.tab === "power" ? "ptree_html" : "i2c_html"}${chartSide === "a" && session.result.mode !== "single" ? "_a" : ""}`)}

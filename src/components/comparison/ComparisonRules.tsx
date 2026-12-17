@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { downloadLocal } from "./downloads";
 import { applyProfileEdit, type ProfileState } from "./profileStore";
 import { defaultOptions, type ProfileResult, type RuleDescription, type RuleEvaluation, type RuleOptions, type RuleProfile } from "./rulePool";
-import { builtinName, changeCount, newConfirmations, ruleImpact, switchesChanged } from "./ruleProfileModel";
+import { builtinName, changeCount, needLabels, newConfirmations, rerunNeeds, ruleImpact, switchesChanged } from "./ruleProfileModel";
 import { notifyRuleProfile, type useComparisonRules } from "./useRuleProfile";
 import { RuleList } from "./RuleList";
 import type { ComparisonSession } from "./types";
@@ -20,14 +20,22 @@ const options: [keyof RuleOptions, string, string?][] = [
   ["power_net_review", "接線與電壓檢查"],
   ["tp_review", "測試點（TP）", "關閉後，僅涉及測試點的結果降為 INFO"],
   ["coupon_review", "Coupon（阻抗測試結構）", "關閉後降為 INFO，與 COUPON_NETLIST 自動填入無關"],
-  ["gp_keep_warn", "-GP 符號名變更維持 WARN"],
+  ["gp_keep_warn", "-GP 符號名變更維持 WARN", "關閉後，沒有讀到數值或料號差異的改名降為 INFO，重新比對後生效"],
   ["pc_decouple", "PC 電容算去耦電容", "重新比對後生效"],
   ["protected_power_scope", "不可停用的規則套用到自訂 Power 範圍", "進階 · 重新比對後生效"],
 ];
+/** What the unsaved changes do to the open comparison, so a switch never looks as if nothing happened. */
+function effectText(before: ReturnType<typeof ruleImpact>, impact: ReturnType<typeof ruleImpact>, waiting: string) {
+  const lowered = impact.reasons.TP + impact.reasons.Coupon;
+  // The untouched built-in set lists the wiring of Power parts and every other set follows the Power switch (as on the desktop).
+  const power = impact.reasons.power - before.reasons.power;
+  return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆` + (power > 0 ? `（收起的有 ${power} 筆是 Power 料）` : ""), lowered > 0 && `${lowered} 筆降為 INFO`,
+    waiting && `「${waiting}」重新比對後才會反映`].filter(Boolean).join("，") || "審查清單筆數不變";
+}
 const reason = (e: unknown) => e instanceof Error ? e.message : "請重新讀取後再試。";
 
 export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }: {
-  rules: Rules; session?: ComparisonSession; canEdit: boolean; busy: boolean; rerun: () => void; setup: () => void;
+  rules: Rules; session?: ComparisonSession; canEdit: boolean; busy: boolean; rerun: (saved?: boolean) => void; setup: () => void;
 }) {
   const { request, accountId, state, saved, profile, dirty, error, isAdmin, reload } = rules;
   const [catalog, setCatalog] = useState<RuleDescription>();
@@ -46,7 +54,9 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const result = session?.result;
-  const impact = useMemo(() => result?.engine051 && ruleImpact(result, profile), [result, profile]);
+  const impact = useMemo(() => result && ruleImpact(result, profile), [result, profile]);
+  const before = useMemo(() => result && ruleImpact(result, saved), [result, saved]);
+  const needs = useMemo(() => result ? rerunNeeds(result, profile) : [], [result, profile]);
   useEffect(() => {
     if (!state || error || busy) return;
     let ignore = false;
@@ -94,7 +104,9 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
   const newly = newConfirmations(base, shown, evaluation);
   const changes = changeCount(base, shown);
   const confirm = !!(unconfirmed.length || newly.length);
-  const repeat = !!session && switchesChanged(saved, shown);
+  const reruns = (next: RuleProfile) => !!result && (switchesChanged(saved, next) || rerunNeeds(result, next).length > 0);
+  const repeat = reruns(shown);
+  const waiting = needLabels(needs);
   const newName = (mode: "copy" | "new") => {
     setName(""); setFormError(""); setDialog(mode); setActivate(true);
   };
@@ -118,7 +130,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     await commit({ save: validated.profile, activeId: use ? next.profile_id : state.activeId,
       draft: empty && !use ? state.draft : null, confirmations: validated.confirmations },
     "已儲存「" + next.name + "」" + (use ? "，下一次比對會用這組。" : "，使用中的設定組不變。"),
-    use && !!session && switchesChanged(saved, next));
+    use && reruns(next));
   };
   const importFile = async (input: File) => {
     if (input.size > 2 * 1024 * 1024) throw new Error("設定組超過 2 MiB，請選擇其他 JSON 檔案。");
@@ -135,7 +147,8 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     setNotice("已匯出「" + rules.name + "」" + (dirty ? "，含畫面上的修改。" : "。"));
   };
   const next = dialog === "switch" ? destination : dialog === "new" ? catalog.builtin : shown;
-  const willRun = !!session && (dialog === "switch" || activate) && switchesChanged(saved, next);
+  const willRun = (dialog === "switch" || activate) && reruns(next ?? catalog.builtin);
+  const runReason = [switchesChanged(saved, next) && "測試點或 Coupon", result && needLabels(rerunNeeds(result, next))].filter(Boolean).join("、");
   const confirmCopy = dialog === "copy" && !!(evaluation.gaps.length || newly.length);
   return <section className="rp" aria-label="規則設定">
     <div className="ac-row rp-top">
@@ -170,15 +183,18 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
         })}
         <div className="rp-impact" aria-live="polite">
           <h3>對審查清單的影響</h3>
+          {session && <p>{session.projectName}</p>}
           {impact ? <><strong>顯示 {impact.visible}／{impact.total} 筆</strong>
             <p>規則隱藏 {impact.reasons.rule} · Power 料 {impact.reasons.power} · 設定檔關閉 {impact.reasons.yaml_off}</p>
-            <p>降為 INFO 測試點 {impact.reasons.TP} · Coupon {impact.reasons.Coupon}</p></> : <p>{result ? "舊結果沒有規則快照，重新比對後可用。" : "完成雙板比對後可查看影響筆數。"}</p>}
+            <p>降為 INFO 測試點 {impact.reasons.TP} · Coupon {impact.reasons.Coupon}</p></> : <p>完成雙板比對後可查看影響筆數。</p>}
+          {result && !result.engine051 && <p>這份是舊版引擎的結果，當時沒有列出的項目要重新比對才看得到。</p>}
           <p>關閉規則只隱藏結果，檢查照常執行。測試點與 Coupon 也會更新含回覆 Excel。PDF 與原始報表須重新比對。</p>
           <p>{isAdmin ? "管理員可調整不可停用的規則與強制開啟設定。" : "不可停用的規則與設定檔已關閉的開關僅限管理員調整。"}</p>
           {back}
         </div>
       </div>
       <RuleList catalog={catalog} evaluation={evaluation} profile={shown} counts={impact?.counts} newly={newly}
+        waiting={needs.flatMap(n => n.switch ?? [])}
         disabled={disabled} isAdmin={isAdmin}
         flip={(rule, turnOn) => void act(async () => update(await request<ProfileResult>({ action: "force_step", profile: shown, rule, turnOn })))}
         cancel={key => void act(async () => update(await request<ProfileResult>({ action: "force_cancel", profile: shown, switch: key })))} />
@@ -186,8 +202,9 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     <footer className="ac-row comparison-section">
       <strong>{dirty ? "改了 " + changes + " 項" : "下一次比對使用「" + rules.name + "」"}</strong>
       {confirm && <label><input type="checkbox" checked={agreed} disabled={disabled} onChange={e => setAgreed(e.target.checked)} />我了解這些範圍不會列入審查，報告會寫出來</label>}
-      {dirty && !confirm && <span className="ac-muted">草稿已套用到審查與下次比對</span>}
+      {(dirty || waiting) && <span className="ac-muted" role="status">{!impact ? "下次比對會使用這份草稿" : dirty ? effectText(before, impact, waiting) : `「${waiting}」重新比對後才會反映`}</span>}
       <div className="ac-row">
+        {waiting && <Button variant="outline" disabled={disabled || confirm} onClick={() => rerun(false)}>重新比對</Button>}
         <Button variant="outline" disabled={disabled || !dirty} onClick={() => void act(() => commit({ activeId: state.activeId, draft: null }, "已放棄修改。"))}>放棄修改</Button>
         <Button variant={shown.type === "builtin" ? "default" : "outline"} disabled={disabled || (confirm && !agreed)} onClick={() => newName("copy")}>另存新設定組</Button>
         {shown.type !== "builtin" && <Button disabled={disabled || (!dirty && !confirm) || (confirm && !agreed)}
@@ -203,7 +220,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
           <label><input type="checkbox" checked={activate} onChange={e => setActivate(e.target.checked)} />下一次比對使用這組</label></>}
         {dirty && (dialog === "switch" || (dialog === "new" && activate)) && <p className="rp-confirm">切換會放棄目前未儲存的修改。</p>}
         {confirmCopy && !confirm && <label><input type="checkbox" checked={agreed} onChange={e => setAgreed(e.target.checked)} />我了解畫面列出的涵蓋缺口，這些範圍不會列入審查。</label>}
-        {willRun && <p className="rp-confirm">測試點或 Coupon 已變更，將重新比對「{session.projectName}」。若原檔不在此頁，需允許讀取或重選檔案。</p>}
+        {willRun && <p className="rp-confirm">「{runReason}」重新比對後才會完整更新，將重新比對「{session.projectName}」。若原檔不在此頁，需允許讀取或重選檔案。</p>}
         {formError && <p role="alert">{formError}</p>}
         <div className="ac-row"><Button variant="outline" disabled={working} onClick={() => setDialog(null)}>取消</Button>
           <Button disabled={disabled || (confirmCopy && !agreed)} onClick={() => void act(() => dialog === "switch"

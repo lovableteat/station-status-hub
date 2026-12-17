@@ -41,14 +41,34 @@ export function profileSignature(p: RuleProfile | null) {
     { ...defaultOptions, ...p.options }]);
 }
 
+export interface RerunNeed { label: string; switch?: string }
+const checkOptions = { gp_keep_warn: "-GP 符號名變更", pc_decouple: "PC 電容算去耦電容", protected_power_scope: "自訂 Power 範圍" } as const;
+/** Settings that change what the engine checks and that the stored run was not made with. They show only after another run. */
+export function rerunNeeds(result: ComparisonResult, profile: RuleProfile | null): RerunNeed[] {
+  const info = result.engine051;
+  const now = { ...defaultOptions, ...profile?.options }, then = { ...defaultOptions, ...info?.settings?.options };
+  const ran = new Set(info?.rulePool.force_on?.effective?.map(e => e.switch));
+  // Same test as rulepool.recompare_lines: the stored run had this switch off in its config and did not force it.
+  const wasOff = (s: string) => !info || !!info.rulePool.yaml_off_rules?.some(({ by }) =>
+    s.startsWith("netrules:") ? by === `netrules.enabled（沒有 ${s.slice(9)}）` : by.startsWith(s + ":"));
+  const needs: RerunNeed[] = (profile?.force_on ?? []).filter(s => !ran.has(s) && wasOff(s)).map(s => ({ label: "強制開啟的規則", switch: s }));
+  for (const key of Object.keys(checkOptions) as (keyof typeof checkOptions)[])
+    if (now[key] !== then[key]) needs.push({ label: checkOptions[key] });
+  // Earlier engines did not store which parts are coupons, so this switch has nothing to act on.
+  if (!info && !now.coupon_review) needs.push({ label: "Coupon" });
+  return needs;
+}
+export const needLabels = (needs: RerunNeed[]) => [...new Set(needs.map(n => n.label))].join("、");
+
 // undefined means the selection cannot be read. null is an explicit built-in selection.
+// Results of earlier engines have no snapshot. Like the desktop tool, their stored rows still follow the current switches.
 export function projectReview(original: ComparisonResult, profile: RuleProfile | null | undefined) {
   const all = [...original.rows, ...original.heldRows ?? []];
   const info = original.engine051;
-  if (!info || profile === undefined) {
+  if (original.mode === "single" || profile === undefined) {
     return { original, all, result: original, changed: false, hidden: all.length - original.rows.length };
   }
-  const judge = liveJudge(info.downgradeSnapshot, switchesOf(profile));
+  const judge = liveJudge(info?.downgradeSnapshot, switchesOf(profile));
   const rows = all.filter(row => !liveHidden(row, profile, info)).map(row => {
     const [severity, dgReason] = judge(row);
     return { ...row, severity, dgReason };
@@ -69,8 +89,9 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   });
   const findingWording = original.findingWording?.flatMap(item =>
     indexes.has(item.index) ? [{ ...item, index: indexes.get(item.index)! }] : []);
-  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording },
-    changed: profileSignature(profile) !== profileSignature(info.settings), hidden: all.length - rows.length };
+  const hidden = all.length - rows.length;
+  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden,
+    changed: info ? profileSignature(profile) !== profileSignature(info.settings) : !!profile || hidden > 0 };
 }
 
 export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null) {
