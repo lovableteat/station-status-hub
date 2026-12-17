@@ -1463,6 +1463,13 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
   return target;
 }
 
+/** Names set far smaller than the numbers of a sheet, each printed at several places: the pins inside a symbol (T1 and T2 of a shunt), on a sheet too bare to be read by its lines. */
+function tinyPinWords(page: CircuitVectorPage) {
+  const words = page.texts.filter(text => /^[A-Z]{1,3}\d{1,5}$/.test(text.str.trim())), sizes = words.map(text => text.size).sort((a, b) => a - b), usual = sizes[Math.floor(sizes.length * 0.8)] ?? 0;
+  const tiny = words.filter(text => text.size < usual * 0.4 && /^[A-Z]{1,2}\d{1,2}$/.test(text.str.trim())).map(text => text.str.trim());
+  const pinWords = [...new Set(tiny.filter((word, index) => tiny.indexOf(word) !== index))].sort();
+  return pinWords.length ? { pinWords } : {};
+}
 function pictureShare(page: CircuitVectorPage) {
   const share = Math.max(0, ...(page.pictures ?? []).map(box => Math.max(0, Math.min(box.x1, page.width) - Math.max(box.x0, 0)) * Math.max(0, Math.min(box.y1, page.height) - Math.max(box.y0, 0)) / (page.width * page.height)));
   return share >= 0.05 ? { picture: Math.round(share * 100) / 100 } : {};
@@ -1679,7 +1686,7 @@ function splitNameStrings(page: CircuitVectorPage): CircuitVectorPage {
  */
 export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: number, roles: CircuitInkRoles = circuitInkRoles(drawing)): CircuitPageNetlist {
   const page = splitNameStrings(separateByOrder(drawing));
-  const empty: CircuitPageNetlist = { page: pageNumber, roles, pins: [], names: [], ...pictureShare(page), stats: { wires: 0, pins: 0, parts: 0, unnamedParts: 0, unnumberedPins: 0, dots: page.dots.length, segments: page.segments.length, texts: page.texts.length } };
+  const empty: CircuitPageNetlist = { page: pageNumber, roles, pins: [], names: [], ...pictureShare(page), ...tinyPinWords(page), stats: { wires: 0, pins: 0, parts: 0, unnamedParts: 0, unnumberedPins: 0, dots: page.dots.length, segments: page.segments.length, texts: page.texts.length } };
   if (!roles.wire || !roles.pin) return empty;
   const structure = structureOf(page, { wire: roles.wire, pin: roles.pin, body: roles.body });
   const { nets, symbols, usedTexts, takenRefs } = structure;

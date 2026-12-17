@@ -16,3 +16,10 @@ test("work that never answers ends at its limit, and at once when stopped; work 
   assert.equal(await withinCircuitLimit(Promise.resolve(7), 1000, () => new Error("late")), 7);
   await assert.rejects(withinCircuitLimit(Promise.reject(new Error("broken")), 1000, () => new Error("late")), /broken/);
 });
+
+test("a request that is sent each time somebody waits for it (a database query) is sent once", async () => {
+  let sent = 0;
+  const query = { then: (done, failed) => { sent++; return Promise.resolve("row").then(done, failed); } };
+  assert.equal(await withinCircuitLimit(query, 1000, () => new Error("late")), "row");
+  assert.equal(sent, 1);
+});

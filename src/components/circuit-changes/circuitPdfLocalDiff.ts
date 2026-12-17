@@ -187,7 +187,7 @@ function swappedLabels(before: CircuitDiffText[], after: CircuitDiffText[], shif
  * of both drawings that together hold the very same words, as often, are no difference. A piece with a number of a part, a
  * value or a not-fitted mark in it is kept out (CPU0 is no such number): there the words together are what says whose value it is.
  */
-function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]) {
+function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]): [CircuitDiffText[], CircuitDiffText[]] {
   const wordsOf = (item: CircuitDiffText) => item.str.split(" ").filter(Boolean);
   const plain = (item: CircuitDiffText) => {
     if (item.referenceRuns) return false;
@@ -195,7 +195,7 @@ function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]) {
     return words.length > 3 || words.every(word => (circuitTokenType(word.replace(/[,.:;]$/, "")) !== "refdes" || /^[A-Z]{3,}\d$/.test(word)) && !isValueKey(circuitLabelKey(word)));
   };
   const sides = [removed, added].map(list => new Set(list.filter(plain)));
-  if (!sides[0].size || !sides[1].size || ![...sides[0], ...sides[1]].some(item => item.str.includes(" "))) return;
+  if (!sides[0].size || !sides[1].size || ![...sides[0], ...sides[1]].some(item => item.str.includes(" "))) return [[], []];
   // `over`: how many more of a word the first drawing's pieces hold than the second's.
   const over = new Map<string, number>();
   for (const [at, side] of sides.entries()) for (const item of side) for (const word of wordsOf(item)) over.set(word, (over.get(word) ?? 0) + (at ? -1 : 1));
@@ -211,6 +211,7 @@ function dropSameWords(removed: CircuitDiffText[], added: CircuitDiffText[]) {
     for (const word of wordsOf(worst.item)) over.set(word, (over.get(word) ?? 0) - (worst.at ? -1 : 1));
   }
   for (const [at, list] of [removed, added].entries()) { const same = sides[at]; if (same.size) list.splice(0, list.length, ...list.filter(item => !same.has(item))); }
+  return [[...sides[0]], [...sides[1]]];
 }
 
 /**
@@ -254,7 +255,10 @@ export function diffCircuitPageTexts(beforeItems: readonly CircuitDiffText[], af
     olds.forEach((item, index) => { if (!usedOld.has(index)) removed.push(item); });
     news.forEach((item, index) => { if (!usedNew.has(index)) added.push(item); });
   }
-  dropSameWords(removed, added);
+  // Kept as words that only changed place: never listed, and the drawing under them is known to be these words.
+  const [cutBefore, cutAfter] = dropSameWords(removed, added);
+  for (let index = 0; cutBefore.length && cutAfter.length && index < Math.max(cutBefore.length, cutAfter.length); index++)
+    changes.push({ kind: "moved", before: cutBefore[Math.min(index, cutBefore.length - 1)], after: cutAfter[Math.min(index, cutAfter.length - 1)] });
   // A string removed and another added at the same spot is one text that was rewritten (a net renamed, a value changed).
   // A longer or shorter name keeps the end it is anchored at, so the nearest of start, middle and end decides.
   const anchors = (item: CircuitDiffText, shifted: boolean) => { const dx = shifted ? shift.dx : 0, dy = shifted ? shift.dy : 0; return [[item.x + dx, item.y + dy], [item.x + item.width / 2 + dx, item.y + item.height / 2 + dy], [item.x + item.width + dx, item.y + item.height + dy]]; };
@@ -273,7 +277,7 @@ export function diffCircuitPageTexts(beforeItems: readonly CircuitDiffText[], af
   for (const change of changes) if (!change.checkPlacement && (change.before?.referenceRuns || change.after?.referenceRuns)) change.checkPlacement = "inferred-ref";
   const where = (change: CircuitTextChange) => center((change.after ?? change.before)!);
   changes.sort((left, right) => { const l = where(left), r = where(right); return Math.abs(l.y - r.y) > 0.01 ? l.y - r.y : l.x - r.x; });
-  const unchanged = after.length - changes.filter(change => change.after).length;
+  const unchanged = after.length - new Set(changes.flatMap(change => change.after && !cutAfter.includes(change.after) ? [change.after] : [])).size;
   return { changes, shift, unchanged, totals: { before: before.length, after: after.length } };
 }
 
@@ -1674,8 +1678,7 @@ const TITLE_FIELD = /^(?:(?:title|size|document(?: number| no\.?)?|doc\.? ?no\.?
 export function findCircuitTitleBlock(items: readonly CircuitDiffText[]): CircuitCropRect | null {
   const fields = items.filter(item => { const point = center(item); return point.x > 0.55 && point.y > 0.75 && TITLE_FIELD.test(collapse(item.str)); });
   if (fields.length < 2) return null;
-  // (At most two fifths across and a fifth up: a field name low in the drawing made it 43 % by 27 %, line names and all.)
-  const x = Math.max(0.6, Math.min(...fields.map(item => item.x)) - 0.02), y = Math.max(0.8, Math.min(...fields.map(item => item.y)) - 0.04);
+  const x = Math.max(0, Math.min(...fields.map(item => item.x)) - 0.02), y = Math.max(0, Math.min(...fields.map(item => item.y)) - 0.04);
   return { x, y, width: 1 - x, height: 1 - y };
 }
 const FALLBACK_TITLE_BLOCK: CircuitCropRect = { x: 0.8, y: 0.9, width: 0.2, height: 0.1 };
@@ -2345,7 +2348,7 @@ function wordRoles(diff: CircuitLocalPageDiff, view: PinView | null, cross?: Cir
   const diagram = !view && !diff.readFailed && empty("base") && empty("work") || Boolean(view && diff.netlists && diff.netlists.base.pins.length < 4 && diff.netlists.work.pins.length < 4 && cross?.board);
   return {
     diagram,
-    noPart: (change: CircuitContentChange) => change.type === "refdes" && !sides[change.side] && empty(change.side) && !NO_PIN_PART.test(change.token) || change.type === "refdes" && Boolean(sides[change.side]) && !sides[change.side]!.parts.has(keyOf(change.token)) && (!NO_PIN_PART.test(change.token) || Boolean(diff.netlists?.[change.side].pinWords?.includes(change.token))),
+    noPart: (change: CircuitContentChange) => change.type === "refdes" && !sides[change.side] && Boolean(diff.netlists?.[change.side].pinWords?.includes(change.token)) || change.type === "refdes" && Boolean(sides[change.side]) && !sides[change.side]!.parts.has(keyOf(change.token)) && (!NO_PIN_PART.test(change.token) || Boolean(diff.netlists?.[change.side].pinWords?.includes(change.token))),
     noLine: (change: CircuitContentChange) => change.type === "net" && Boolean(sides[change.side]) && !sides[change.side]!.lines.has(change.token),
     settled: (change: CircuitContentChange) => diagram ? Boolean(cross?.board) : change.type !== "refdes" && Boolean(view && cross?.board),
   };
