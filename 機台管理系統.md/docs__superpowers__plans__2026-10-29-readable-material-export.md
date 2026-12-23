@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-29-readable-material-export.md`；程式參考基準：`478908dcaf942bc21bfaef9e646a058264b2e0e7`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/plans/2026-10-29-readable-material-export.md`；程式參考基準：`04ab45c99d673539ff6657a7fa5062fa0de773fc`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 顯示欄位匯出可讀性與最新進度
 
