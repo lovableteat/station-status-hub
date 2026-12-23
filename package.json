@@ -141,7 +141,8 @@
       "minimatch": "11.0.8"
     },
     "@capacitor/cli": {
-      "tar": "8.0.5"
+      "tar": "8.0.5",
+      "plist": "5.2.2"
     }
   }
 }
