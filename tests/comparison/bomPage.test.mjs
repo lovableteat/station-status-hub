@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import harness from "../support/renderHarness.cjs";
-import { bomList, bomModel, defaultMarks, markSignature } from "../../src/components/comparison/bomPage.ts";
+import { readFile } from "node:fs/promises";
+import { bomList, bomModel, defaultMarks, marksDiff, marksOf } from "../../src/components/comparison/bomPage.ts";
 import { runToken } from "../../src/components/comparison/filters.ts";
 
 function fixture() {
@@ -79,8 +80,30 @@ test("a part link selects its own tab even outside the list, and refuses wrong r
   assert.ok(locate("different", "B", "U1").invalid);
   assert.ok(locate("run", "x", "U1").invalid);
   assert.ok(locate("run", "A", "U0").invalid);
-  assert.equal(markSignature(defaultMarks), markSignature({ ...defaultMarks, values: [" nopop ", "NI", "NI"], install: undefined }));
-  assert.notEqual(markSignature(defaultMarks), markSignature({ ...defaultMarks, props: ["Other"] }));
+  // The three lists are compared as sets, case ignored; a snapshot without its own install list is read with the legacy one.
+  const respelled = { props: [...defaultMarks.props].reverse().map(p => ` ${p.toLowerCase()} `),
+    values: [...defaultMarks.values.map(v => ` ${v.toLowerCase()} `), "NI"], install: undefined };
+  assert.deepEqual(marksDiff(defaultMarks, respelled), []);
+  assert.deepEqual(marksDiff(defaultMarks, { ...defaultMarks, props: ["Other"] }), ["props"]);
+});
+
+test("the drawing marks of the page are the ones the engine classifies with", async () => {
+  // tests/comparison/fixtures/dnp_marks.json is written from lookup.dnp_of; server/tests holds the engine to the same file.
+  const cases = JSON.parse(await readFile(new URL("./fixtures/dnp_marks.json", import.meta.url), "utf8"));
+  assert.ok(cases.length >= 15);
+  for (const { dnp, marks } of cases) {
+    if (marks === null) assert.throws(() => marksOf(dnp), JSON.stringify(dnp));
+    else assert.deepEqual(marksOf(dnp), marks, JSON.stringify(dnp));
+  }
+  assert.deepEqual(marksOf(), cases[0].marks);
+  assert.deepEqual(defaultMarks.props, ["Optional", "POP?", "Assembly Option", "Assembly Options", "DNP"]);
+  // A result of engine 0.5.1 was classified with two properties and two values: the present settings differ, and say where.
+  const before = { props: ["Optional", "POP?"], values: ["NI", "NOPOP"], install: ["I", "POP", "MOUNT"] };
+  assert.deepEqual(marksDiff(before, marksOf()), ["props", "values"]);
+  // A result of engine 0.5.4 with the built-in settings does not differ from them (the page showed a warning on every one).
+  assert.deepEqual(marksDiff(cases[0].marks, marksOf()), []);
+  // Only the per-property table differs: said as a change of the install values, as lookup.dnp_diff does.
+  assert.deepEqual(marksDiff(marksOf(), marksOf({ property_overrides: { Optional: { no_bom: ["X"] } } })), ["install"]);
 });
 
 test("rendered BOM keeps empty headers, clears all conditions, jumps to the exact review key and opens the missing page", async () => {
@@ -115,4 +138,14 @@ test("rendered BOM keeps empty headers, clears all conditions, jumps to the exac
     await click(tree.root.find(n => n.type === "stub" && n.props.title?.includes("不受篩選影響")));
     assert.deepEqual(calls, ["held", "export"]);
   } finally { await act(async () => tree?.unmount()); }
+});
+
+test("the BOM page lists the review rules the engine's own BOM sheet lists", async () => {
+  // lookup.py: KEY_RULES of checks/bom_compare.py plus the duplicate-RefDes rule. Engine 0.5.4 added one; the page had not.
+  const engine = await readFile(new URL("../../public/comparison/engine/autocheck/checks/bom_compare.py", import.meta.url), "utf8");
+  const page = await readFile(new URL("../../src/components/comparison/bomLookup.ts", import.meta.url), "utf8");
+  const names = text => [...text.matchAll(/"([A-Z_]+)"/g)].map(match => match[1]).sort();
+  const wanted = [...names(engine.match(/^KEY_RULES = \{([^}]+)\}/m)[1]), "BOM_DUP_REFDES"].sort();
+  assert.ok(wanted.includes("STUFF_MARK_CONFLICT") && wanted.length >= 14);
+  assert.deepEqual(names(page.match(/const keyRules = new Set\(\[([^\]]+)\]\)/)[1]), wanted);
 });

@@ -32,7 +32,8 @@ def apply_power_tree_compat() -> None:
                 if rail.get("v") is not None:
                     details.append(f"{a_label} 電壓: {diagram._vline(rail)}")
                 details.extend(diagram._vhover(rail))
-            if source and not rail.get("vcands"):
+            # 0.5.4: a rail in voltage conflict has no source to name; the layout states the conflict itself.
+            if source and source != "電壓衝突" and not rail.get("vcands"):
                 label = source.lstrip("≈")
                 details.append(f"電壓來源: {V_LABEL.get(label, label)}")
                 if rail.get("vapprox"):

@@ -254,10 +254,10 @@ export function revisionHints(value: RevisionSelection, inventory = inspectRevis
   let bom = "";
   if (value.files.length && !selected("bom")) {
     if (value.manual?.bom && choices.bom === "") bom = selected("dsn")
-      ? "這一版已選擇不使用 BOM。DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。"
+      ? "這一版已選擇不使用 BOM。上件改用 DSN 的零件屬性判斷（Optional、POP? 等通用欄位與 SKU 欄），BOM 相關檢查會略過。"
       : "這一版已選擇不使用 BOM。所有零件都會視為有上件，BOM 相關檢查會略過。";
     else if (parent && value.classification?.bomParents.includes(parent)) bom = `這個資料夾沒有 BOM。上一層 ${parent} 有完整的 netlist + BOM，是不是要填上一層？ 沒有 BOM 時 DNP 判斷會失效，所有零件都被當成有上件。`;
-    else if (selected("dsn")) bom = "沒有找到 BOM：DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。";
+    else if (selected("dsn")) bom = "沒有找到 BOM：上件改用 DSN 的零件屬性判斷（Optional、POP? 等通用欄位與 SKU 欄），BOM 相關檢查會略過。";
     else bom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
   }
   const dsn = revisionBasis(inventory, choices) === "dsn"

@@ -44,6 +44,8 @@ def track(row):
                 wording=dict(tag=tag, title=f"【{tag}】{title}" if tag else title, detail=detail))
 
 
-expected = dict(findings=[f.to_dict() for f in res.findings], rows=list(map(track, rows)), heldRows=list(map(track, held)),
+# The findings are read from the file the desktop wrote: it carries the Power mark and the tool severity of a lowered finding.
+written = json.loads((out / "findings_EVT_vs_DVT.json").read_text(encoding="utf-8"))["findings"]
+expected = dict(findings=written, rows=list(map(track, rows)), heldRows=list(map(track, held)),
                 bomLookup=lookup.build(res, rows, held, run_id, "EVT_vs_DVT"), bom_compare=res.bom_compare)
 (out / "expected.json").write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")

@@ -54,6 +54,17 @@ test("live preview counts findings separately from visible, held and downgraded 
   assert.deepEqual(ruleImpact(now, { ...profile, options: { include_power: true } }).reasons.Power, 0);
   assert.deepEqual(projectReview(now, null).result.rows.map(r => [r.refdes[0], r.severity, r.dgReason]),
     [["R1", "WARN", ""], ["R2", "WARN", ""], ["TP1", "WARN", ""], ["PU1", "INFO", "Power"]]);
+  // The page counts what came down from ERROR or WARN, as the desktop review page does. A Power row the tool itself lists
+  // as INFO is marked but was not lowered; a row the compare already lowered keeps the severity the tool gave it.
+  const mixed = { ...now, heldRows: [...now.heldRows, { ...row("PART_ADDED", "PR9"), severity: "ERROR", toolSeverity: "ERROR" },
+    { ...row("PART_ADDED", "PC9"), severity: "INFO", toolSeverity: "INFO" },
+    { ...row("PIN_MOVED", "PQ9"), severity: "INFO", toolSeverity: "ERROR", dgReason: "Power" }] };
+  const view = projectReview(mixed, null);
+  assert.deepEqual(view.result.rows.slice(-3).map(r => [r.refdes[0], r.severity, r.dgReason]),
+    [["PR9", "INFO", "Power"], ["PC9", "INFO", "Power"], ["PQ9", "INFO", "Power"]]);
+  assert.deepEqual([view.lowered, view.loweredFrom], [3, { ERROR: 2, WARN: 1 }]);
+  assert.equal(ruleImpact(mixed, null).reasons.Power, 3, "the Rule pool footer counts the same three rows");
+  assert.deepEqual(projectReview(mixed, { ...profile, options: { include_power: true, power_part_review: true, power_net_review: true } }).loweredFrom, { ERROR: 0, WARN: 0 });
 });
 
 test("hook rechecks coverage, blocks a bad read, then drops the old account immediately", async () => {

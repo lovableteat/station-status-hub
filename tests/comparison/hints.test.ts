@@ -84,12 +84,14 @@ test("a row the switches lowered to INFO says so in the list, the detail heading
   assert.equal(liveMark("", "WARN"), "");
   const tools = await read("src/components/comparison/ComparisonReviewTools.tsx");
   assert.match(tools, /export function LoweredMark/);
-  assert.match(tools, /這一筆降為 INFO，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開/);
+  assert.match(tools, /降為 INFO，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開/);
+  // A Power row the tool itself lists as INFO was not lowered, and its hint does not say it was.
+  assert.match(tools, /工具原本就列為 INFO，不用回覆/);
   assert.match(await read("src/components/comparison/ReviewList.tsx"), /<LoweredMark row=\{item\} \/>/);
   assert.match(await read("src/components/comparison/ReviewBench.tsx"), /<LoweredMark row=\{row\} full \/>/);
   const results = await read("src/components/comparison/ComparisonResults.tsx");
   assert.equal(results.match(/<LoweredMark /g)?.length, 2);
-  assert.match(results, /Power 件降為 INFO \{liveReview\.lowered\} 筆/);
+  assert.match(results, /Power 件降為 INFO \{liveReview\.lowered\} 筆（原 ERROR \{liveReview\.loweredFrom\.ERROR\}、原 WARN \{liveReview\.loweredFrom\.WARN\}）/);
   // The heading lets the mark drop to its own line on a phone instead of squeezing the level badge.
   assert.match(await read("src/components/comparison/reviewBench.css"), /\.rv-current-heading \{ flex-wrap: wrap;/);
 });

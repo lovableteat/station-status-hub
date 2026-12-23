@@ -743,6 +743,9 @@ def _single(payload, root, progress):
     progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
     with _validated_designs({label: 'B'}):
         result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
+    # The engine's sentence sends the reader to its command line; this page has none.
+    result.warnings[:] = [w.replace('要看某一個 SKU，請用指令列 autocheck diagram --sku。', '網站的單板檢查還不能指定 SKU。')
+                          for w in result.warnings]
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     paths = write_single(result, root / 'out', publish=False)
@@ -1080,13 +1083,23 @@ def autocheck_dispatch(request_json, progress):
     return json.dumps(_plain(result), ensure_ascii=False, allow_nan=False)
 
 
+def _input_notes(notes):
+    """lines / alerts / skuAlert of the page. Since 0.5.4 the engine's boxes carry a level: only the warnings are
+    alerts, and skuAlert joins exactly those; an info box stays a line of the summary and is no warning."""
+    boxes = notes.get('boxes')
+    if not isinstance(boxes, list):
+        return {'lines': notes.get('lines', []), 'alerts': notes.get('alerts', []), 'skuAlert': notes.get('sku_alert', '')}
+    warnings = [f"{box['title']}：{box['text']}" for box in boxes if box.get('level') != 'info']
+    return {'lines': notes.get('lines', []), 'alerts': warnings, 'skuAlert': '；'.join(warnings)}
+
+
 def _snapshots(result, output, profile):
     cov = result.coverage
     notes = cov.get('INPUT_NOTES') or {}
     run_id = output['runId']
     info = {'runId': run_id, 'manifest': {s: {'files': result.manifest.get(s, {}).get('files', {})} for s in 'ab'},
             'refdes': {'a': sorted(result.a.parts), 'b': sorted(result.b.parts)},
-            'inputNotes': {'lines': notes.get('lines', []), 'alerts': notes.get('alerts', []), 'skuAlert': notes.get('sku_alert', '')},
+            'inputNotes': _input_notes(notes),
             'downgradeSnapshot': output['snapshot'], 'gpSuffix': cov.get('GP_SUFFIX'),
             'rulePool': cov.get('RULE_POOL') or rulepool.summary(result.cfg, profile),
             'settings': profile, 'powerParts': result.cfg['compare']['power_parts']}
@@ -1255,7 +1268,7 @@ def _bom_export(payload, root):
     settings = {'name': payload.get('name') or summary['profile']['name'],
                 'revision': f'第 {rev} 版（{sha}）' if profile else f'內建（{sha}）',
                 'hidden_rules': [dict(rule=x['rule'], name=x['name'], rows=x['findings']) for x in summary['hidden_rules']],
-                'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關'), ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
+                'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關（0.5.2 以前的比對）'), ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
                 'gaps': [g['gap'] for g in summary['gaps']]}
     name = bom_xlsx.file_name(data['sides']['A']['label'], data['sides']['B']['label'], data['generated'])
     path = root / name

@@ -27,7 +27,10 @@ export function LoweredMark({ row, full }: { row: Pick<TrackRow, "dgReason" | "t
   const mark = liveMark(row.dgReason, row.toolSeverity);
   if (!mark) return null;
   const [name, option] = row.dgReason === "Power" ? ["Power 件", "Power 料"] : row.dgReason === "TP" ? ["測試點", "測試點（TP）"] : ["Coupon", "Coupon"];
-  return <span className="rv-lowered" title={`這一筆降為 INFO，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「${option}」`}>{full ? mark : name}</span>;
+  const was = row.toolSeverity === "ERROR" || row.toolSeverity === "WARN" ? row.toolSeverity : "";
+  const hint = row.toolSeverity === "INFO" ? `${name}的結果，工具原本就列為 INFO，不用回覆`
+    : `這一筆${was ? `從 ${was} ` : ""}降為 INFO，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「${option}」`;
+  return <span className="rv-lowered" title={hint}>{full ? mark : name}</span>;
 }
 
 export function ToolOriginal({ row, findingId }: { row: Pick<TrackRow, "rule" | "title" | "detail">; findingId?: string }) {

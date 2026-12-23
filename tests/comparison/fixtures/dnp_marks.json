@@ -1,0 +1,495 @@
+[
+ {
+  "dnp": {},
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "value_map": {
+    "not_populated": [
+     "ni",
+     "skip"
+    ]
+   }
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "SKIP"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "dsn_values": [
+    "OFF"
+   ]
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "OFF"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "dsn_property": "Fit"
+  },
+  "marks": {
+   "props": [
+    "Fit"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "dsn_property": [
+    "Optional",
+    " optional ",
+    "Stuff"
+   ]
+  },
+  "marks": {
+   "props": [
+    "optional",
+    "Stuff"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "dsn_property": null
+  },
+  "marks": {
+   "props": [],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "dsn_install_values": [
+    "YES"
+   ]
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "YES"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "property_overrides": {
+    "Optional": {
+     "populated": [
+      "Y"
+     ]
+    },
+    "Fit": {
+     "not_populated": [
+      "0"
+     ]
+    }
+   }
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "Y",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "FIT": {
+     "0": "ni"
+    },
+    "OPTIONAL": {
+     "Y": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "property_overrides": {
+    "Optional": {
+     "no_bom": [
+      "X"
+     ]
+    }
+   }
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on",
+     "X": "nobom"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "property_overrides": {
+    "optional": {
+     "populated": [
+      "Z"
+     ]
+    }
+   }
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "Z",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "Z": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "property_overrides": null
+  },
+  "marks": {
+   "props": [
+    "Optional",
+    "POP?",
+    "Assembly Option",
+    "Assembly Options",
+    "DNP"
+   ],
+   "values": [
+    "NI",
+    "NOPOP",
+    "NONPOP",
+    "NC",
+    "DNP",
+    "DNI",
+    "DNL",
+    "UNMOUNT",
+    "DNF",
+    "NOSTUFF",
+    "NO STUFF",
+    "DNS"
+   ],
+   "install": [
+    "I",
+    "POP",
+    "MOUNT"
+   ],
+   "by": {
+    "OPTIONAL": {
+     "I": "on"
+    }
+   },
+   "any": [
+    "POP",
+    "MOUNT"
+   ]
+  }
+ },
+ {
+  "dnp": {
+   "value_map": {
+    "populated": [
+     "NI"
+    ]
+   }
+  },
+  "marks": null
+ },
+ {
+  "dnp": {
+   "value_map": {
+    "maybe": [
+     "X"
+    ]
+   }
+  },
+  "marks": null
+ },
+ {
+  "dnp": {
+   "value_map": {
+    "not_populated": [
+     ""
+    ]
+   }
+  },
+  "marks": null
+ },
+ {
+  "dnp": {
+   "value_map": {
+    "not_populated": "NI"
+   }
+  },
+  "marks": null
+ }
+]

@@ -142,16 +142,30 @@ type SummaryResult = ComparisonResult & {
   engine051?: { inputNotes?: { lines?: string[]; alerts?: string[]; skuAlert?: string | boolean } };
 };
 
+/** What the install state of a compare rests on, one warning each (input_notes.boxes of engine 0.5.4, which joins them into
+ * skuAlert). A result of engine 0.5.1 knows one sentence about an unspecified SKU. */
+export function installAlerts(result: SummaryResult): string[] {
+  const notes = result.engine051?.inputNotes;
+  const joined = typeof notes?.skuAlert === "string" ? notes.skuAlert : "";
+  const own = notes?.alerts ?? [];
+  return !joined ? [] : own.length && own.join("；") === joined ? own : [joined];
+}
+
 export function inputSummary(result: SummaryResult) {
   const notes = result.engine051?.inputNotes;
-  const lines = [...(notes?.lines ?? [])];
-  const alerts = [...(notes?.alerts ?? []), ...result.warnings];
-  if (notes?.skuAlert) alerts.push(typeof notes.skuAlert === "string" ? notes.skuAlert : "請核對 SKU 組態與上件狀態。");
+  const own = notes?.alerts ?? [];
+  const alerts = [...own, ...result.warnings];
+  // skuAlert repeats warnings that are already listed one by one; only a sentence of its own is added.
+  const sku: unknown = notes?.skuAlert;
+  if (typeof sku === "string" ? sku && sku !== own.join("；") : sku) alerts.push(typeof sku === "string" ? sku : "請核對 SKU 組態與上件狀態。");
+  // The engine's lines begin with its own warnings: here each is said once, as a warning.
+  const lines = (notes?.lines ?? []).filter(line => !alerts.includes(line));
   for (const [level, message] of result.inputIssues) (level === "INFO" ? lines : alerts).push(message);
   for (const side of result.mode === "single" ? ["b"] as const : ["a", "b"] as const) {
     const { label, sources } = result.meta[side];
     const files = (sources ?? []).map(source => String(source.path || source.file || source.name || "").replaceAll("\\", "/").split("/").pop()).filter(Boolean);
     lines.push((result.mode === "single" ? "單板" : side.toUpperCase()) + " · " + label + "　" + (files.join("、") || "沒有記錄輸入檔名"));
   }
-  return { lines: [...new Set(lines)], alerts: [...new Set(alerts)] };
+  const said = new Set(alerts);
+  return { lines: [...new Set(lines)].filter(line => !said.has(line)), alerts: [...said] };
 }

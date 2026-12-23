@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from autocheck_api.app import create_app, DEFAULT_DIR
 FIXTURES = DEFAULT_DIR.parents[1] / "tests/comparison/fixtures"
 sys.path.insert(0, str(FIXTURES))
 from board_051 import build, inputs
+from board_054 import write_features
 
 DESKTOP = Path(os.environ.get("AUTOCHECK_DESKTOP", DEFAULT_DIR / "engine"))
 REFERENCE = DESKTOP.parent / "desktop-result-EVT_vs_DVT"
@@ -40,11 +42,31 @@ def cells(sheet):
     return {cell.coordinate: cell.value for row in sheet for cell in row if cell.value is not None}
 
 
-@pytest.mark.parametrize("case", ["parity", "extended"] + (["reference"] if REFERENCE.is_dir() else []))
+def test_the_drawing_marks_the_page_mirrors(app):
+    """tests/comparison/bomPage.test.mjs holds the page's marksOf() to the same file: the two cannot drift apart unseen."""
+    import copy
+    from autocheck import lookup
+    from autocheck.config import _merge, load_config
+    from autocheck.stuffing import StuffingError
+    cases = json.loads((FIXTURES / "dnp_marks.json").read_text(encoding="utf8"))
+    assert len(cases) >= 15
+    for case in cases:
+        cfg = load_config(None)
+        _merge(cfg, {"dnp": copy.deepcopy(case["dnp"])})
+        try:
+            marks = lookup.dnp_of(cfg)
+        except StuffingError:
+            marks = None
+        assert marks == case["marks"], case["dnp"]
+
+
+@pytest.mark.parametrize("case", ["parity", "extended", "features", "features_nobom"] + (["reference"] if REFERENCE.is_dir() else []))
 def test_desktop_contract(app, tmp_path, case):
     for side, label in zip("ab", ["EVT", "DVT"]):
         if case == "reference":
             shutil.copytree(DESKTOP.parent / "boards" / label, tmp_path / side)
+        elif case.startswith("features"):
+            write_features(tmp_path / side, side == "b", case == "features")
         else:
             build(tmp_path / side, side == "b", case == "extended")
     payload, parts = inputs(tmp_path)
@@ -78,11 +100,31 @@ def test_desktop_contract(app, tmp_path, case):
         assert any(p["company_pn"]["A"] != p["company_pn"]["B"] for p in web["bomLookup"]["parts"])
     direct = subprocess.run([sys.executable, "-B", str(FIXTURES / "direct_051.py"), str(DESKTOP.resolve()),
                              web["meta"]["generated"], info["runId"]], cwd=tmp_path, capture_output=True,
-                            text=True, encoding="utf8", timeout=120)
+                            text=True, encoding="utf8", timeout=300)
     assert direct.returncode == 0, direct.stderr
     out = tmp_path / "direct"
     expected = json.loads((out / "expected.json").read_text(encoding="utf8"))
+    files = {a["name"]: base64.b64decode(a["bytes"]) for a in web["artifacts"]}
     web["bom_compare"] = json.loads(binary(web, "bom_compare"))
+    if case.startswith("features"):
+        rules = {f["rule"] for f in web["findings"]}
+        assert {"GND_WORD_NONZERO", "VOLT_TRACE_CONFLICT", "PIN_SWAP_EQUIV", "PINS_SWAPPED"} <= rules, rules
+        lowered = [r for r in web["rows"] if r["dgReason"] == "Power"]
+        assert {r["toolSeverity"] for r in lowered} >= {"WARN", "INFO"} and {r["severity"] for r in lowered} == {"INFO"}
+        assert any(f.get("power_part") and f.get("tool_severity") == "WARN" for f in web["findings"])
+        notes = info["inputNotes"]
+        assert "腳名外包反斜線" in str(notes["lines"])
+        assert notes["skuAlert"] == "；".join(notes["alerts"]) and set(notes["alerts"]) <= set(notes["lines"])
+        volts = files["volt_source_DVT.csv"].decode("utf8")
+        assert all(word in volts for word in ("等電位", "無上游路徑", "來源衝突")), volts
+        tree = files["power_tree_DVT.html"].decode("utf8")
+        assert "電壓衝突" in tree and "電壓來源: 電壓衝突" not in tree
+        if case == "features_nobom":
+            assert {"STUFF_MARK_CONFLICT", "NON_MLCC_RATIO"} <= rules and "有未上件的直通件" in volts
+            starts = ("尚未指定 SKU 上件組合", "上件標示互相矛盾", "零件值寫不上件")
+            assert len(notes["alerts"]) == 3 and all(a.startswith(s) for a, s in zip(notes["alerts"], starts)), notes["alerts"]
+        else:
+            assert "MLCC_DERATING" in rules and "電阻追蹤" in volts and "上界" in volts
     for name, value in expected.items():
         if isinstance(value, list):
             assert len(web[name]) == len(value)
@@ -99,6 +141,22 @@ def test_desktop_contract(app, tmp_path, case):
         wanted["版本資訊"][address] = actual["版本資訊"][address].value
     for sheet in actual:
         assert cells(sheet) == cells(wanted[sheet.title]), sheet.title
+    if case.startswith("features"):
+        assert "電壓來源表 (DVT)" in actual.sheetnames
+    # Every report file both sides write by the same name. Tables and text match byte for byte; the pages differ only by
+    # the link to the desktop's own local viewer and the time they were written.
+    local = re.compile(r"http://localhost:\d+/app/static/_review/[0-9a-f]+/")
+    stamp = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?")
+    compared = 0
+    for path in sorted(out.iterdir()):
+        if path.name not in files or path.suffix not in (".csv", ".txt", ".html", ".drawio"):
+            continue
+        mine, theirs = files[path.name], path.read_bytes()
+        if path.suffix in (".html", ".drawio"):
+            mine, theirs = [stamp.sub("", local.sub("", x.decode("utf8"))) for x in (mine, theirs)]
+        assert mine == theirs, path.name
+        compared += 1
+    assert compared >= 6, sorted(files)
     print(case, "findings", len(web["findings"]), "rows", len(web["rows"]), "sheets", len(actual.sheetnames),
           "cells", sum(len(cells(s)) for s in actual), "lookup bytes",
           len(json.dumps(web["bomLookup"], ensure_ascii=False, separators=(",", ":")).encode()))

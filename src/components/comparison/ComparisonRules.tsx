@@ -15,7 +15,7 @@ import "./comparisonRules.css";
 
 type Rules = ReturnType<typeof useComparisonRules>;
 const options: [keyof RuleOptions, string, string?][] = [
-  ["include_power", "Power 料（P 開頭零件）", "總開關 · 關閉時降為 INFO，標示 Power 件"],
+  ["include_power", "Power 料（PC、PR、PL、PU、PQ、PD 等電源件）", "總開關 · 關閉時降為 INFO，標示 Power 件"],
   ["power_part_review", "零件與 BOM 變更"],
   ["power_net_review", "接線與電壓檢查"],
   ["tp_review", "測試點（TP）", "關閉後，僅涉及測試點的結果降為 INFO"],
@@ -26,7 +26,7 @@ const options: [keyof RuleOptions, string, string?][] = [
 ];
 /** Hover text of each 比對選項 switch: what on and off do. */
 const optionHints: Partial<Record<keyof RuleOptions, string>> = {
-  include_power: "開：P 開頭零件（Power 料）的結果照原本的嚴重度列入審查。關：這些結果降為 INFO、標示「Power 件」，不用回覆",
+  include_power: "開：電源件（位號 PC、PR、PL、PU、PQ、PD 等）的結果照原本的嚴重度列入審查。關：這些結果降為 INFO、標示「Power 件」，不用回覆；BOM 有、線路圖沒有的位置號例外。PJ 連接器、PCIe 插槽、CPU 座、LED、按鈕不算電源件",
   power_part_review: "開：Power 料的零件與 BOM 變更列入審查。關：降為 INFO、標示「Power 件」",
   power_net_review: "開：Power 料的接線與電壓檢查列入審查。關：降為 INFO、標示「Power 件」",
   tp_review: "開：只和測試點有關的結果照常列入審查。關：這些結果降為 INFO",
@@ -76,7 +76,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
       request<RuleEvaluation>({ action: "evaluate", profile, confirmations: state.confirmations })])
       .then(([description, data]) => {
         if (ignore) return;
-        if (!description.rules?.length || !data.effective) throw new Error("請確認使用 0.5.1 版引擎。");
+        if (!description.rules?.length || !data.effective) throw new Error("比對引擎沒有回傳規則清單。請重新整理網頁再試；使用比對伺服器時，請管理員更新伺服器的引擎。");
         descriptionCache.current = { request, value: description };
         setCatalog(description);
         setReport({ state, data });

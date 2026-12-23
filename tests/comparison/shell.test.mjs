@@ -3,7 +3,7 @@ import test from "node:test";
 import harness from "../support/renderHarness.cjs";
 import { reviewSession } from "./fixtures/controlReview.mjs";
 import { comparisonTabs, readComparisonFilters, writeComparisonFilter } from "../../src/components/comparison/filters.ts";
-import { inputSummary } from "../../src/components/comparison/runPresentation.ts";
+import { inputSummary, installAlerts } from "../../src/components/comparison/runPresentation.ts";
 
 const { React, act, create, loader, browser } = harness;
 const label = node => typeof node === "string" ? node : node.children.map(label).join("");
@@ -40,6 +40,27 @@ test("input summary supports legacy sources, only shows file names and keeps sin
   assert.doesNotMatch(single.lines.join(" "), /first.dat/);
   assert.match(single.lines.join(" "), /來源.*補充.*單板.*second.dat/);
   assert.deepEqual(single.alerts.filter(value => ["請確認", "核對上件"].includes(value)), ["請確認", "核對上件"]);
+});
+
+test("each warning of the input summary is said once, and the review page shows the engine's own warnings", () => {
+  const { result } = reviewSession();
+  const boxes = ["尚未指定上件組合（A 版）：SKU 欄位未參與上件判定。", "上件標示互相矛盾：A 版 1 顆：每條規則各取最壞的情況。"];
+  // Engine 0.5.4: the lines begin with the warnings, and skuAlert joins them.
+  result.engine051 = { inputNotes: { lines: [...boxes, "A 版 X、B 版 Y：比對結果同時含改版與 SKU 差異。", "EVT：BOM 120 列。"], alerts: boxes, skuAlert: boxes.join("；") } };
+  result.warnings = [];
+  result.inputIssues = [];
+  const summary = inputSummary(result);
+  assert.deepEqual(summary.alerts, boxes);
+  assert.deepEqual(summary.lines.slice(0, 2), ["A 版 X、B 版 Y：比對結果同時含改版與 SKU 差異。", "EVT：BOM 120 列。"], "an info box is a line, not a warning");
+  assert.ok(!summary.lines.some(line => boxes.includes(line)) && !summary.alerts.includes(boxes.join("；")));
+  assert.deepEqual(installAlerts(result), boxes);
+  // Engine 0.5.1 kept one sentence about the SKU among its warnings.
+  result.engine051 = { inputNotes: { lines: ["未指定 SKU：EVT", "腳名有反斜線", "EVT：BOM 120 列。"], alerts: ["未指定 SKU：EVT", "腳名有反斜線"], skuAlert: "未指定 SKU：EVT" } };
+  assert.deepEqual(inputSummary(result).alerts, ["未指定 SKU：EVT", "腳名有反斜線"]);
+  assert.deepEqual(inputSummary(result).lines.slice(0, 1), ["EVT：BOM 120 列。"]);
+  assert.deepEqual(installAlerts(result), ["未指定 SKU：EVT"]);
+  result.engine051 = { inputNotes: { lines: ["EVT：BOM 120 列。"], alerts: [], skuAlert: "" } };
+  assert.deepEqual(installAlerts(result), []);
 });
 
 test("navigation badges, persisted rail choices, sorted searchable runs and selection callbacks", async () => {

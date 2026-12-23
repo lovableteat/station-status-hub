@@ -23,7 +23,7 @@ import type { SaveReview } from "./reviewBoard";
 import { pushWorkspaceHistory } from "@/lib/workspaceHistory";
 import { runToken } from "./filters";
 import "./reviewBench.css";
-import { FINDING_TAG_GUIDE, findingFilterEmptyText } from "./runPresentation";
+import { FINDING_TAG_GUIDE, findingFilterEmptyText, installAlerts } from "./runPresentation";
 
 const categoryLabels: Record<string, string> = Object.assign(Object.create(null), { PART: "元件", BOM: "BOM 差異", CONN: "連線差異", DRC: "DRC", CAPV: "電容耐壓", BOMCHK: "BOM 檢查", NETRULE: "線路規則", NAMING: "命名規則", I2C: "I²C" });
 const fieldLabels = { disp: "處置", owner: "負責人", target_rev: "預計版次", note: "備註", filled: "填寫日期" };
@@ -218,12 +218,12 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const chips = !!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>;
   const context = <div className="rv-context">
     <span className="whitespace-nowrap">顯示 {visible.length}／{all.length} 筆</span>
-    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}{!!liveReview.lowered && <span title="P 開頭的 Power 料降為 INFO、標示「Power 件」，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「Power 料」"> · Power 件降為 INFO {liveReview.lowered} 筆</span>}</span>}
+    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}{!!liveReview.lowered && <span title="電源件（位號 PC、PR、PL、PU、PQ、PD 等）的結果降為 INFO、標示「Power 件」，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「Power 料」"> · Power 件降為 INFO {liveReview.lowered} 筆（原 ERROR {liveReview.loweredFrom.ERROR}、原 WARN {liveReview.loweredFrom.WARN}）</span>}</span>}
     {previousRun && <details className="ac-previous"><summary title="展開看這份結果是什麼時候比對的">歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
   </div>;
   const notices = review && <>
     {locked && onDecide && <ReviewDecision session={session} sessions={sessions ?? []} decide={onDecide} disabled={busy || !canEdit} />}
-    {session.result.engine051?.inputNotes.skuAlert && <p className="rv-alert" title={session.result.engine051.inputNotes.skuAlert}>未指定 SKU 組態，二擇一的零件都當成上件，雙上拉等檢查可能誤報。</p>}
+    {installAlerts(session.result).map(text => <p className="rv-alert" key={text}>{text}</p>)}
     {(liveReview?.loading || liveReview?.error) && <p className="rv-alert" role="status">{liveReview.name}，暫時顯示比對當時的清單。</p>}
     {filters.key && all.some(row => row.key === filters.key) && !tracking.some(row => row.key === filters.key) && <p role="status" className="rv-alert">目前設定未列入這一筆，請到 Rule pool 確認規則設定。</p>}
     {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。{liveReview.waiting && `「${liveReview.waiting}」重新比對後才會反映。`}<Button variant="link" title="用同一批檔案重新比對，讓目前的規則設定完整反映" onClick={onRerun}>重新比對</Button></div>}
@@ -257,7 +257,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
     </div>
     </>}
     {!side && review && !session.result.artifacts.some(file => file.key === "schematic") && <p className="comparison-notice" role="status">這次比對沒有 B 版標註線路圖。仍可查看可用的 A 圖及填寫回覆。</p>}
-    {!review && <details className="comparison-finding-guide"><summary title="展開看 NEW、CHANGE、EXISTING 等標籤各代表什麼">標籤說明</summary>{FINDING_TAG_GUIDE}</details>}
+    {!review && <details className="comparison-finding-guide"><summary title="展開看【請修改】【請確認】【備查】三種標籤各代表什麼">標籤說明</summary>{FINDING_TAG_GUIDE}</details>}
     <div className={side ? "rv-controls" : "rv-normal"}>
     {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽", "左邊清單、右邊兩版線路圖，一次看一筆並填回覆"], ["batch", "批次填寫", "一張大表一次填很多筆的處置、負責人與備註"], ["list", "結果清單", "只看清單，不開線路圖"]] as const).map(([key, title, hint]) => <Button key={key} title={hint} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}{!phone && foldToggle}</div>}
     {!phone && filterbar}

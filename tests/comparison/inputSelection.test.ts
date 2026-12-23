@@ -43,7 +43,7 @@ test("classification fills every slot, skips rejected singletons and keeps manua
 test("BOM and multiple-netlist messages match the desktop wording and stay inside the supplied folder", () => {
   const board = side();
   const parent = "這個資料夾沒有 BOM。上一層 Kit 有完整的 netlist + BOM，是不是要填上一層？ 沒有 BOM 時 DNP 判斷會失效，所有零件都被當成有上件。";
-  const ni = "沒有找到 BOM：DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。";
+  const ni = "沒有找到 BOM：上件改用 DSN 的零件屬性判斷（Optional、POP? 等通用欄位與 SKU 欄），BOM 相關檢查會略過。";
   const noBom = "沒有找到 BOM：DNP 判斷會失效 (所有零件都被當成有上件)，BOM 相關檢查會略過。";
   assert.equal(inputs.revisionHints(board).pick, "這個資料夾底下有不只一組 netlist，目前取零件數最多的那組：" + pickReason + "。要比另一組就把路徑填到那一版的資料夾。");
   assert.equal(inputs.revisionHints(board).bom, ni);
@@ -51,7 +51,7 @@ test("BOM and multiple-netlist messages match the desktop wording and stay insid
   assert.equal(inputs.revisionHints(accepted).bom, "");
   assert.equal(inputs.revisionHints({ ...board, classification: { ...report, bomParents: ["Kit"] } }).bom, parent);
   const declined = inputs.selectRevisionRole(accepted, "bom", "");
-  assert.equal(inputs.revisionHints(declined).bom, "這一版已選擇不使用 BOM。DNP 改用 DSN 零件屬性 Optional=NI 判斷，BOM 相關檢查會略過。");
+  assert.equal(inputs.revisionHints(declined).bom, "這一版已選擇不使用 BOM。上件改用 DSN 的零件屬性判斷（Optional、POP? 等通用欄位與 SKU 欄），BOM 相關檢查會略過。");
   assert.equal(inputs.revisionHints(inputs.selectRevisionRole(declined, "dsn", "")).bom, "這一版已選擇不使用 BOM。所有零件都會視為有上件，BOM 相關檢查會略過。");
   assert.equal(inputs.revisionHints(inputs.selectRevisionRole(board, "dsn", "")).bom, noBom);
   assert.equal(inputs.revisionHints({ files: paths("Kit").map(p => fake(p)), selected: {} }).bom, noBom);

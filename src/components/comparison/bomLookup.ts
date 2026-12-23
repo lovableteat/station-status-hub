@@ -24,7 +24,7 @@ export const H_VALUE: string = "依數值比對（單位相同、數值相等）
 export const H_MID: string = "此寫法依電阻值判讀";
 export const H_BOTH: string = "依數值比對，同時比對文字";
 export const H_TEXT: string = "未判讀為數值，依文字比對";
-const keyRules = new Set(["BOM_ALT_CHANGED", "BOM_DUP_REFDES", "BOM_MPN_NOT_FOUND", "BOM_NETLIST_MISMATCH", "BOM_NI_CONFLICT", "BOM_PN_CHANGED", "BOM_REF_NOT_IN_NETLIST", "BOM_VALUE_MISMATCH", "PART_ADDED", "PART_REMOVED", "PART_SYMBOL_CHANGED", "SPEC_SOURCE_CONFLICT", "STUFF_CHANGED"]);
+const keyRules = new Set(["BOM_ALT_CHANGED", "BOM_DUP_REFDES", "BOM_MPN_NOT_FOUND", "BOM_NETLIST_MISMATCH", "BOM_NI_CONFLICT", "BOM_PN_CHANGED", "BOM_REF_NOT_IN_NETLIST", "BOM_VALUE_MISMATCH", "PART_ADDED", "PART_REMOVED", "PART_SYMBOL_CHANGED", "SPEC_SOURCE_CONFLICT", "STUFF_CHANGED", "STUFF_MARK_CONFLICT"]);
 
 export type Side = "A" | "B";
 type Pair<T> = Record<Side, T>;

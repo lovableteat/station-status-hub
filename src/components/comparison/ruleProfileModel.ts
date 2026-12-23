@@ -73,17 +73,22 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   const all = [...original.rows, ...original.heldRows ?? []];
   const info = original.engine051;
   if (original.mode === "single" || profile === undefined) {
-    return { original, all, result: original, changed: false, hidden: all.length - original.rows.length, power: undefined, lowered: 0 };
+    return { original, all, result: original, changed: false, hidden: all.length - original.rows.length, power: undefined, lowered: 0, loweredFrom: { ERROR: 0, WARN: 0 } };
   }
   const judge = liveJudge(info?.downgradeSnapshot, switchesOf(profile));
   // Power parts are off by default, so say how many of their rows, and how many errors, are not in the list.
   const power = { rows: 0, errors: 0 };
+  const loweredFrom = { ERROR: 0, WARN: 0 };
   const rows = all.filter(row => {
     const reason = liveHidden(row, profile, info);
     if (reason === "power") { power.rows++; if ((row.toolSeverity || row.severity) === "ERROR") power.errors++; }
     return !reason;
   }).map(row => {
     const [severity, dgReason] = judge(row);
+    // Since engine 0.5.4 Power parts stay in the list as INFO. The page counts the rows that came down from ERROR or WARN, as
+    // the desktop review page does: a Power row the tool itself lists as INFO is marked, not lowered.
+    const was = row.toolSeverity || row.severity;
+    if (dgReason === "Power" && (was === "ERROR" || was === "WARN")) loweredFrom[was]++;
     return { ...row, severity, dgReason };
   });
   // One finding can expand to several review rows. Preserve its display order and count it once.
@@ -103,9 +108,8 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   const findingWording = original.findingWording?.flatMap(item =>
     indexes.has(item.index) ? [{ ...item, index: indexes.get(item.index)! }] : []);
   const hidden = all.length - rows.length;
-  // Since engine 0.5.4 Power parts stay in the list as INFO; the page says how many, next to what the settings hide.
-  const lowered = rows.filter(row => row.dgReason === "Power").length;
-  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden, power, lowered,
+  const lowered = loweredFrom.ERROR + loweredFrom.WARN;
+  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden, power, lowered, loweredFrom,
     // A run stored before 2026-12-17 with the built-in set still lists the wiring of Power parts in its reports.
     changed: info ? profileSignature(profile) !== profileSignature(info.settings) || rows.length !== original.rows.length : !!profile || hidden > 0 };
 }
@@ -122,7 +126,8 @@ export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null
     if (hidden) { reasons[hidden]++; continue; }
     visible++;
     const [, reason] = judge(row);
-    if (reason) reasons[reason]++;
+    // "N 筆降為 INFO" counts what came down: a Power row the tool itself lists as INFO is marked, not lowered.
+    if (reason && !(reason === "Power" && (row.toolSeverity || row.severity) === "INFO")) reasons[reason]++;
   }
   return { counts, visible, total: rows.length, reasons };
 }
