@@ -113,6 +113,29 @@ test('worker forwards profile, live tracker switches, structured progress and bo
   assert.deepEqual(prepare('tracker', { template: new ArrayBuffer(1), rows: [], switches }, fs).switches, switches);
 });
 
+test('worker prepares the 上件組合（SKU） peek and keeps the chosen columns of a compare', () => {
+  const { prepare } = worker();
+  const written = [];
+  const fs = { mkdirTree() {}, writeFile(path) { written.push(path); } };
+  const peek = prepare('sku', { dsn: file('Kit/board.dsn', 'x'), pstxprt: file('Kit/pstxprt.dat', 'x'), choice: '', options: { config: 'dnp: {}\n', ruleProfile: { name: '測試' }, isAdmin: false, library: 'ignored' } }, fs);
+  assert.deepEqual(JSON.parse(JSON.stringify(peek)), { dsn: '/work/test/sku/Kit/board.dsn', pstxprt: '/work/test/sku/Kit/pstxprt.dat', choice: '',
+    options: { ruleProfile: { name: '測試' }, isAdmin: false, config: 'dnp: {}\n' }, root: '/work/test' });
+  assert.deepEqual(written, ['/work/test/sku/Kit/board.dsn', '/work/test/sku/Kit/pstxprt.dat']);
+  // No choice = the tool picks; a choice that is not text is dropped, never passed on.
+  assert.equal('choice' in prepare('sku', { dsn: file('board.dsn'), choice: 3 }, fs), false);
+  assert.equal(prepare('sku', { dsn: file('board.dsn'), bom: file('bom.csv') }, fs).bom, '/work/test/sku/bom.csv');
+  assert.throws(() => prepare('sku', { options: {} }, fs), /路徑/);
+  assert.throws(() => prepare('sku', { dsn: file('../board.dsn') }, fs), /路徑/);
+  assert.throws(() => prepare('sku', { dsn: file('board.dsn'), bom: file('BOARD.DSN') }, fs), /重複/);
+  assert.throws(() => prepare('sku', { dsn: { path: 'board.dsn', bytes: new ArrayBuffer(64 * 1024 * 1024 + 1) } }, fs), /限制/);
+  assert.throws(() => prepare('sku', { dsn: file('board.dsn'), options: { config: { path: 'c.yaml' } } }, fs), /config/);
+  assert.throws(() => prepare('sku', { dsn: file('board.dsn'), options: { config: 'a'.repeat(2 * 1024 * 1024 + 1) } }, fs), /config/);
+  const run = prepare('run', { a: [], b: [], options: {}, skuA: 'SKU_A', skuB: '' }, fs);
+  assert.equal(run.skuA, 'SKU_A');
+  assert.equal(run.skuB, '');
+  assert.equal(prepare('single', { a: [], b: [], options: {}, skuB: 'SKU_B' }, fs).skuB, 'SKU_B');
+});
+
 test('Folder datasheets preserve nested paths and duplicate basenames without weakening payload limits', () => {
   const fsFiles = new Map();
   const fs = { mkdirTree() {}, writeFile(path, bytes) { fsFiles.set(path, bytes); } };

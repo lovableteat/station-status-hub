@@ -197,6 +197,33 @@ def test_bad_requests_are_rejected_before_the_engine_runs(client):
     assert incomplete.status_code == 400 and "缺少必要 netlist" in incomplete.json()["error"]
 
 
+def test_sku_peek_over_http_and_unknown_kinds_still_refused(client, monkeypatch):
+    """The 上件組合（SKU） picker asks the server about one side's DSN as multipart, like the browser worker; nothing else changes."""
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    from dsn_revisions import revision_dsn
+    before = temp_dirs()
+    # Without a part list the parts are those that carry a PCB Footprint, as the engine reads a DSN alone.
+    marked = revision_dsn(True, extra=[("R5", {"PCB Footprint": "Shape-R", "SKU_A": "NI", "SKU_B": ""}),
+                                       ("C1_A", {"PCB Footprint": "Shape-C", "SKU_A": "", "SKU_B": ""})])
+    request = {"dsn": {"path": "design/drawing.dsn", "part": "f0"}, "choice": "SKU_A", "options": {"config": "{}\n"}}
+    response = post(client, "sku", request, [("f0", ("drawing.dsn", marked, "application/octet-stream"))])
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["available"] is True and answer["sku"] == "SKU_A" and answer["how"] == "manual"
+    assert [c["name"] for c in answer["columns"]] == ["SKU_A", "SKU_B"] and answer["columns"][0]["ni"] == 1
+    assert answer["bomDecides"] is False and temp_dirs() == before
+    # Without a choice the one column that carries a mark is picked by itself.
+    del request["choice"]
+    auto = post(client, "sku", request, [("f0", ("drawing.dsn", marked, "application/octet-stream"))]).json()
+    assert (auto["sku"], auto["how"]) == ("SKU_A", "auto")
+    plain = post(client, "sku", request, [("f0", ("drawing.dsn", revision_dsn(False), "application/octet-stream"))])
+    assert plain.json() == {"available": False}
+    assert post(client, "sku", {"options": {}}).json() == {"error": "檔案路徑無效"}
+    assert post(client, "sku", dict(request, options={"config": 5}), [("f0", ("drawing.dsn", marked))]).json() == {"error": "config 格式或大小無效"}
+    assert post(client, "nope", {}).status_code == 404
+    assert post(client, "skus", {}).status_code == 404
+
+
 def test_materialize_applies_the_worker_limits(tmp_path):
     parts = {f"f{i}": b"x" for i in range(1001)}
     refs = [{"path": f"{i}.dat", "part": f"f{i}"} for i in range(1001)]

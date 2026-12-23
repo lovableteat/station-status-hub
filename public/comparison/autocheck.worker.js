@@ -1,6 +1,7 @@
 /* The user's AutoCheck runs in this worker; engineering inputs stay in its in-memory filesystem. */
 const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.29.3/full/';
 const LIMITS = { count: 1000, file: 64 * 1024 * 1024, total: 128 * 1024 * 1024 };
+const SKU_ROLES = ['dsn', 'pstxprt', 'bom'];
 let runtime;
 let sequence = 0;
 let queue = Promise.resolve();
@@ -110,6 +111,23 @@ function validateRequest(type, payload) {
     return { ...payload, a, b, options: out };
   }
   if (type === 'datasheet') return { ...payload, file: validateFiles([payload.file], totals)[0] };
+  if (type === 'sku') {
+    // One side's DSN (plus its part list and BOM) read before a compare, for the 上件組合（SKU） picker.
+    const roles = SKU_ROLES.filter(key => key === 'dsn' || payload[key] != null);
+    const files = validateFiles(roles.map(key => payload[key]), totals);
+    const options = payload.options || {};
+    const out = {};
+    for (const key of ['ruleProfile', 'isAdmin']) if (options[key] !== undefined) out[key] = options[key];
+    if (options.config != null) {
+      const size = typeof options.config === 'string' ? new TextEncoder().encode(options.config).length : -1;
+      if (size < 0 || size > 2 * 1024 * 1024) throw new Error('config 格式或大小無效');
+      totals.count += 1;
+      totals.bytes += size;
+      if (totals.count > LIMITS.count || totals.bytes > LIMITS.total) throw new Error('輸入超過限制（1000 個檔案、總計 128 MiB）');
+      out.config = options.config;
+    }
+    return { ...Object.fromEntries(roles.map((key, index) => [key, files[index]])), ...(typeof payload.choice === 'string' && { choice: payload.choice }), options: out };
+  }
   if (type === 'tracker') {
     if (!(payload.template instanceof ArrayBuffer) || payload.template.byteLength > LIMITS.file) {
       throw new Error('Excel 範本格式或大小無效');
@@ -197,6 +215,11 @@ function writeInputs(pyodide, root, type, payload) {
     return { ...payload, a: payload.a.map(file => write(file, 'a')), b: payload.b.map(file => write(file, 'b')), options, root };
   }
   if (type === 'datasheet') return { ...payload, file: write(payload.file, 'datasheets'), root };
+  if (type === 'sku') {
+    const out = { ...payload, root };
+    for (const key of SKU_ROLES) if (payload[key]) out[key] = write(payload[key], 'sku');
+    return out;
+  }
   if (type === 'tracker') {
     const template = write({ path: 'template.xlsx', bytes: payload.template }, 'tracker');
     return { ...payload, template, root };

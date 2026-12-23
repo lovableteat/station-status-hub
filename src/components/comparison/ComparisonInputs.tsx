@@ -12,10 +12,11 @@ import { isFileDrag, readDroppedFiles } from "@/lib/droppedFiles";
 
 import { directoryFiles, pickDirectory } from "./comparisonFolders";
 import { ROLE_PURPOSE } from "./comparisonHints";
+import { SkuPicker, type SkuPeekOptions, type SkuSideState } from "./ComparisonSkuPicker";
 
 export type RevisionInput = RevisionSelection & { handle?: FileSystemDirectoryHandle };
 
-export function ComparisonInputs({ side, step, label, onLabel, value, onChange, disabled, runtime, engineMode, canClassify, declaredOverride, single = false }: { side: "A" | "B"; step?: number; label: string; onLabel: (value: string) => void; value: RevisionInput; onChange: Dispatch<SetStateAction<RevisionInput>>; disabled: boolean; runtime: EngineRuntime; engineMode: EngineMode; canClassify: boolean; declaredOverride?: File; single?: boolean }) {
+export function ComparisonInputs({ side, step, label, onLabel, value, onChange, disabled, runtime, engineMode, canClassify, declaredOverride, single = false, skuOptions, onSku }: { side: "A" | "B"; step?: number; label: string; onLabel: (value: string) => void; value: RevisionInput; onChange: Dispatch<SetStateAction<RevisionInput>>; disabled: boolean; runtime: EngineRuntime; engineMode: EngineMode; canClassify: boolean; declaredOverride?: File; single?: boolean; skuOptions?: SkuPeekOptions; onSku?: (state?: SkuSideState) => void }) {
   const folder = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   // One hidden input serves every slot; the slot asking for a file is remembered until the dialog closes.
@@ -70,6 +71,9 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
     return { role, candidates, selected, chosen, state, status, reason };
   });
   const readyCount = rows.filter(row => row.role.required && row.chosen).length;
+  const chosenFor = (role: InputRole) => rows.find(row => row.role.key === role)?.chosen ?? undefined;
+  // The SKU picker reads the DSN once the slots are settled; a server reads it only after it was asked to pick this side's files.
+  const skuSettled = canClassify && !value.classifying && (engineMode === "browser" || Boolean(value.classification));
   const [dragging, setDragging] = useState(false);
   const [problem, setProblem] = useState("");
   // A delayed folder drop may finish after another source or result has already been selected.
@@ -172,6 +176,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
         </div>
       </div>;
     })}</div>}
+    {!inventory.error && <SkuPicker side={side} dsn={chosenFor("dsn")} pstxprt={chosenFor("pstxprt")} bom={chosenFor("bom")} settled={skuSettled} runtime={runtime} engineMode={engineMode} disabled={disabled} options={skuOptions} onSku={onSku} />}
     {hints && [hints.pick, hints.bom, hints.mixed, !single && hints.dsn].filter(Boolean).map(hint => <p key={hint} className="comparison-input-warning" role="status"><AlertCircle /><span>{hint === hints.pick && NETLIST_ROLES.some(role => value.manual?.[role]) && "桌面版預選時的說明："}{hint}</span></p>)}
     <p className="comparison-input-footnote" title="可以把整個資料夾拖到這裡，拖曳不會跳確認視窗。">{value.files.length ? `可將資料夾拖到這裡，拖曳不會跳確認視窗。${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : "可以把整個資料夾拖到這裡。"}</p>
   </section>;

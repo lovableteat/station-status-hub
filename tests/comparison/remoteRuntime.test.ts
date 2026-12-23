@@ -60,6 +60,29 @@ test("tracker and datasheet requests carry their single file", async () => {
   assert.equal(JSON.parse(sheet.form.get("request") as string).file.path, "TMP.pdf");
 });
 
+test("the 上件組合（SKU） peek sends one side's DSN, part list and BOM as parts and its answer stays plain JSON", async () => {
+  const { form, count, bytes: total } = encodeRequest("sku", { dsn: { path: "Kit/board.dsn", bytes: bytes("dsn") }, bom: { path: "Kit/bom.csv", bytes: bytes("bom") },
+    choice: "SKU_A", options: { config: "dnp: {}\n", ruleProfile: null } });
+  const request = JSON.parse(form.get("request") as string);
+  assert.equal(request.choice, "SKU_A");
+  assert.equal(request.dsn.path, "Kit/board.dsn");
+  assert.equal(await text(form, request.dsn.part), "dsn");
+  assert.equal(await text(form, request.bom.part), "bom");
+  assert.equal(request.pstxprt, undefined);
+  assert.equal(request.options.config, "dnp: {}\n");
+  assert.equal(count, 3);
+  assert.equal(total, 3 + 3 + "dnp: {}\n".length);
+  assert.throws(() => encodeRequest("sku", { options: {} }), /路徑無效/);
+  assert.throws(() => encodeRequest("sku", { dsn: { path: "../board.dsn", bytes: bytes("x") } }), /上層目錄/);
+  assert.throws(() => encodeRequest("sku", { dsn: { path: "board.dsn", bytes: bytes("x") }, options: { config: 5 } }), /config 格式/);
+  const answer = { available: true, columns: [] };
+  assert.deepEqual(decodeResult("sku", answer), answer);
+  // The compare carries the chosen columns as plain top-level keys.
+  const run = JSON.parse(encodeRequest("run", { a: [], b: [], options: {}, skuA: "SKU_A", skuB: "" }).form.get("request") as string);
+  assert.equal(run.skuA, "SKU_A");
+  assert.equal(run.skuB, "");
+});
+
 test("decodeResult restores ArrayBuffers from base64", () => {
   const run = decodeResult("run", { rows: [], artifacts: [{ key: "xlsx", name: "a.xlsx", mime: "x", bytes: Buffer.from("hello").toString("base64") }] }) as { artifacts: { key: string; bytes: ArrayBuffer }[] };
   assert.equal(run.artifacts[0].key, "xlsx");

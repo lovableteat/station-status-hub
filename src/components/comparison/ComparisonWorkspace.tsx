@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "@/components/ui/sonner";
 import { ComparisonEngineVersion } from "./ComparisonEngineVersion";
 import { ComparisonInputs, type RevisionInput } from "./ComparisonInputs";
+import { SkuBothNote, type SkuSideState } from "./ComparisonSkuPicker";
 import { ComparisonResults } from "./ComparisonResults";
 import { ComparisonLibrary } from "./ComparisonLibrary";
 import { DatasheetFiles } from "./DatasheetFiles";
@@ -161,6 +162,8 @@ export default function ComparisonWorkspace() {
   const [aLabel, setALabel] = useState("EVT");
   const [bLabel, setBLabel] = useState("DVT");
   const [projectName, setProjectName] = useState("");
+  // 上件組合（SKU） of each panel, reported by the panel: kept out of RevisionInput and every saved shape.
+  const [skuSides, setSkuSides] = useState<{ A?: SkuSideState; B?: SkuSideState; single?: SkuSideState }>({});
   const names = comparisonNames(mode, aLabel, bLabel, singleLabel, projectName, singleInput.files);
   const sourceALabel = aLabel.trim() || "A";
   const sourceBLabel = bLabel.trim() || "B";
@@ -511,7 +514,11 @@ export default function ComparisonWorkspace() {
       checkSource();
       const pickedSource = { a: selectedNetlistFolder(aFiles, useDsn), b: selectedNetlistFolder(bFiles, useDsn) };
       const previous = changedRunSources(old?.result.source, pickedSource).length ? undefined : old;
-      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { structuredProgress: true, a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options }, showProgress);
+      // Only a column chosen by hand for the current DSN is sent; without it the engine picks, as before.
+      const skuA = mode === "single" ? undefined : skuSides.A?.send;
+      // The single-board check always names skuB (null = the tool picks): that is how the engine knows this page has the picker.
+      const skuB = mode === "single" ? skuSides.single?.send ?? null : skuSides.B?.send;
+      const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { structuredProgress: true, a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(skuA !== undefined && { skuA }), ...(skuB !== undefined && { skuB }) }, showProgress);
       checkSource();
       await mutations.settled();
       checkSource();
@@ -859,7 +866,7 @@ export default function ComparisonWorkspace() {
         </div>
         {dsnRun && <p className="comparison-input-warning" role="status"><TriangleAlert />{aBasis === "dsn" && bBasis === "dsn" ? "這次沒有 Netlist" : `${aBasis === "dsn" ? "舊版 A" : "新版 B"} 沒有 Netlist`}：只會比兩版 DSN 裡的零件與屬性，線路連接、Power Tree、I²C、控制訊號不會檢查。{(aBasis === "netlist" || bBasis === "netlist") && "另一版的 Netlist 這次不會用到。"}</p>}
         {identical && <p className="comparison-input-warning" role="status"><TriangleAlert />{dsnRun ? "A、B 的 DSN 看起來是同一份；零件不會有差異。" : "A、B 的 Netlist 三份看起來是同一份；連線與零件不會有差異，只會比出 BOM 等其他檔案的不同。請確認沒有選到同一個資料夾。"}</p>}
-        {mode === "compare" ? <div className="comparison-revision-grid"><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="A" step={1} label={aLabel} onLabel={setALabel} value={a} onChange={setA} disabled={!canEdit || busy} /><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="B" step={2} declaredOverride={optional.i2cDeclared} label={bLabel} onLabel={setBLabel} value={b} onChange={setB} disabled={!canEdit || busy} /></div> : <><div className="comparison-single-sources"><span>可另選資料夾，或沿用本次已選來源：</span><Button variant="outline" disabled={!canEdit || busy || !a.files.length} title="把 A 版的檔案與版本名稱帶入單板檢查。" onClick={() => { setSingleInput(a); setSingleLabel(sourceALabel); }}>沿用 A · {sourceALabel}</Button><Button variant="outline" disabled={!canEdit || busy || !b.files.length} title="把 B 版的檔案與版本名稱帶入單板檢查。" onClick={() => { setSingleInput(b); setSingleLabel(sourceBLabel); }}>沿用 B · {sourceBLabel}</Button></div><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="B" step={1} declaredOverride={optional.i2cDeclared} label={singleLabel} onLabel={setSingleLabel} value={singleInput} onChange={setSingleInput} disabled={!canEdit || busy} single /></>}
+        {mode === "compare" ? <><div className="comparison-revision-grid"><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="A" step={1} label={aLabel} onLabel={setALabel} value={a} onChange={setA} disabled={!canEdit || busy} skuOptions={{ config: optional.config, ruleProfile: rules.options.ruleProfile, isAdmin: rules.options.isAdmin }} onSku={state => setSkuSides(sides => ({ ...sides, A: state }))} /><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="B" step={2} declaredOverride={optional.i2cDeclared} label={bLabel} onLabel={setBLabel} value={b} onChange={setB} disabled={!canEdit || busy} skuOptions={{ config: optional.config, ruleProfile: rules.options.ruleProfile, isAdmin: rules.options.isAdmin }} onSku={state => setSkuSides(sides => ({ ...sides, B: state }))} /></div><SkuBothNote a={skuSides.A} b={skuSides.B} /></> : <><div className="comparison-single-sources"><span>可另選資料夾，或沿用本次已選來源：</span><Button variant="outline" disabled={!canEdit || busy || !a.files.length} title="把 A 版的檔案與版本名稱帶入單板檢查。" onClick={() => { setSingleInput(a); setSingleLabel(sourceALabel); }}>沿用 A · {sourceALabel}</Button><Button variant="outline" disabled={!canEdit || busy || !b.files.length} title="把 B 版的檔案與版本名稱帶入單板檢查。" onClick={() => { setSingleInput(b); setSingleLabel(sourceBLabel); }}>沿用 B · {sourceBLabel}</Button></div><ComparisonInputs runtime={runtimeRef.current} engineMode={engine.mode} canClassify={canEdit} side="B" step={1} declaredOverride={optional.i2cDeclared} label={singleLabel} onLabel={setSingleLabel} value={singleInput} onChange={setSingleInput} disabled={!canEdit || busy} single skuOptions={{ config: optional.config }} onSku={state => setSkuSides(sides => ({ ...sides, single: state }))} /></>}
         <details open className="comparison-optional"><summary title="這裡的 IC Datasheet 與進階設定都是選用的，不放也能比對；點標題可以收合或再展開">選用設定<ChevronDown /></summary><div className="comparison-optional-grid">{applicableOptions.map(option => <OptionalFileField key={option.key} id={`comparison-option-${option.key}`} label={option.label} purpose={OPTIONAL_PURPOSE[option.key]} accept={option.accept} file={optional[option.key]} disabled={!canEdit || busy} onChange={file => setOptional(current => ({ ...current, [option.key]: file }))} />)}<details className="comparison-datasheets-run"><summary title="選 IC 規格書 PDF，讓 I²C 檢查認得資料庫裡沒有的位址；位址庫已有的料不用放">IC Datasheet · {datasheets.length} 份</summary><div className="flex items-center gap-2"><Label>IC Datasheet 規格書 PDF（選用）</Label><Button type="button" variant="ghost" size="sm" title="前往位址庫，核對或補上 IC Datasheet 的位址規則。" onClick={openLibraryImport}>前往位址庫</Button></div><p className="comparison-help">{datasheetProcessing} 這批規格書與「位址庫」共用。</p><DatasheetFiles value={datasheets} onChange={setDatasheets} disabled={!canEdit || busy} inputPrefix="comparison-run-datasheets" /></details></div><p>已保存的使用者位址庫會自動套用；可在「位址庫」核對與管理。</p></details>
         {runActions}
       </section>}

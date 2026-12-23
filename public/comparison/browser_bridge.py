@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 import yaml
 
-from autocheck import cli, downgrade, lookup, pipeline, review, review_store, rulepool, ui_results, wording_zh
+from autocheck import cli, downgrade, lookup, pipeline, review, review_store, rulepool, stuffing, ui_results, wording_zh
 from autocheck.checks import i2c_map as i2c
 from autocheck.cli import SOURCE_FILE, no_i2c_page, note_source, write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
@@ -742,10 +742,13 @@ def _single(payload, root, progress):
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     progress('解析單板 netlist，產生 Power Tree、I²C Map 與控制訊號 PU／PD 審查')
     with _validated_designs({label: 'B'}):
-        result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets')
-    # The engine's sentence sends the reader to its command line; this page has none.
-    result.warnings[:] = [w.replace('要看某一個 SKU，請用指令列 autocheck diagram --sku。', '網站的單板檢查還不能指定 SKU。')
-                          for w in result.warnings]
+        result = run_single(files, label, config, option('railMap'), option('i2cDeclared'), root / 'datasheets',
+                            sku=_sku_value(payload.get('skuB')))
+    # The engine's sentence sends the reader to its command line; this page has a picker above the file table instead. A page with
+    # the picker always names skuB; a tab opened before the picker existed does not, and has to be reloaded to get it.
+    where = ('要看某一個 SKU，請在上方的「上件組合（SKU）」選擇。' if 'skuB' in payload
+             else '要看某一個 SKU，請重新整理頁面，再到檔案表下方的「上件組合（SKU）」選擇。')
+    result.warnings[:] = [w.replace('要看某一個 SKU，請用指令列 autocheck diagram --sku。', where) for w in result.warnings]
     result.warnings.extend(library['warnings'])
     readable = _report_context(result, root, payload, library)
     paths = write_single(result, root / 'out', publish=False)
@@ -789,7 +792,9 @@ def _run(payload, root, progress):
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
     profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
     opts = rulepool.options_of(profile)
-    switches = dict(rule_profile=profile, include_power=opts['include_power'], pair_test_points=opts['pair_test_points'])
+    # skuA / skuB: the column the user chose by hand for that side's DSN; anything else leaves the choice to the engine.
+    switches = dict(rule_profile=profile, include_power=opts['include_power'], pair_test_points=opts['pair_test_points'],
+                    sku_a=_sku_value(payload.get('skuA')), sku_b=_sku_value(payload.get('skuB')))
     scope = None
     if profile and rulepool.unconfirmed(load_config(config), profile, options.get('confirmations') or {}):
         raise ValueError('這個設定組還有未確認的涵蓋缺口，請先到 Rule pool 確認。')
@@ -1040,6 +1045,66 @@ def _tracker(payload, root):
     return _artifact(out, 'xlsx')
 
 
+def _sku_value(value):
+    """'auto' unless the page sent a column (or '' = not specified) chosen by hand."""
+    return value if isinstance(value, str) else stuffing.AUTO
+
+
+SKU_OPEN_LIMIT = 500
+
+
+def _sku(payload, root):
+    """The 上件組合（SKU） picker of one side before a compare: ui_sku.choice() + block() of the desktop tool, without Streamlit.
+    {'available': False} = no picker, the compare runs with the engine's own choice."""
+    files = {'dsn': Path(payload['dsn'])}
+    for key in ('pstxprt', 'bom'):
+        if payload.get(key):
+            files[key] = Path(payload[key])
+    options = payload.get('options') or {}
+    try:
+        # The same settings a compare reads (_prepare_context + pipeline.run); a bad config is reported by the compare itself.
+        custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
+        config = root / 'sku-effective.yaml'
+        config.write_text(yaml.safe_dump(custom, allow_unicode=True), encoding='utf-8')
+        cfg = load_config(config)
+        profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
+        if profile is not None:
+            cfg = stuffing.with_list(cfg, rulepool.options_of(profile)['not_populated'])
+        stuffing.spec(cfg)
+    except Exception:  # noqa: BLE001
+        return {'available': False}
+    try:
+        if not stuffing.has_sku(files, cfg):
+            return {'available': False}
+        d = stuffing.peek(files, cfg)
+        if d is None or not d.sku_cols:
+            return {'available': False}
+        choice = payload.get('choice')
+        # As the desktop: a remembered choice counts only when it is '' or a column this DSN still has.
+        stuffing.apply(d, cfg, choice if isinstance(choice, str) and (choice == '' or choice in d.sku_cols) else stuffing.AUTO)
+        bom = stuffing.bom_decides(files, cfg)
+    except stuffing.StuffingError:
+        return {'available': False}                        # the compare stops with the reason
+    except Exception as error:  # noqa: BLE001  (an unreadable DSN: the compare reports it in full)
+        message = str(error)
+        for folder in {str(root / 'sku') + os.sep, (root / 'sku').as_posix() + '/'}:
+            message = message.replace(folder, '')
+        return {'available': False, 'error': f'讀不到 DSN 的 SKU 欄位（{type(error).__name__}: {message}）。'}
+    sp, got = stuffing.spec(cfg), {}
+    for props in d.dsn_props.values():                     # ui_sku._general: the general columns this board uses
+        for name, _value, _kind in stuffing.general(props, sp):
+            got[stuffing.norm(name)] = name
+        if len(got) == len(sp.props):
+            break
+    missing = sum(1 for x in d.sku_open if x['why'] == 'missing')
+    return {'available': True,
+            'columns': [{'name': name, **{k: c[k] for k in ('ni', 'on', 'blank', 'unknown', 'missing')}} for name, c in d.sku_cols.items()],
+            'general': [got[p] for p in sp.props if p in got], 'sku': d.sku, 'how': d.sku_how, 'why': d.sku_why, 'bomDecides': bom,
+            'open': [{'refdes': x['refdes'], 'why': x['why'], 'raw': x['raw']} for x in d.sku_open[:SKU_OPEN_LIMIT]],
+            'openCount': len(d.sku_open), 'openMissing': missing, 'openOdd': len(d.sku_open) - missing,
+            'conflicts': list(d.mark_conflict)[:10], 'conflictCount': len(d.mark_conflict)}
+
+
 def autocheck_dispatch(request_json, progress):
     request = json.loads(request_json)
     kind, payload = request['type'], request['payload']
@@ -1059,6 +1124,8 @@ def autocheck_dispatch(request_json, progress):
         finally:
             if annotation_progress is not None:
                 annotation_progress['report'] = None
+    elif kind == 'sku':
+        result = _sku(payload, root)
     elif kind == 'rulepool':
         result = _rulepool(payload, root)
     elif kind == 'bom_export':

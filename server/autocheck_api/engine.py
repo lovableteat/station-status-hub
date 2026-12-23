@@ -24,7 +24,8 @@ LIMITS = {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
 LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）"
 TEXT_LIMIT = 2 * 1024 * 1024
 ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
-KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export")
+KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export", "sku")
+SKU_ROLES = ("dsn", "pstxprt", "bom")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library")
 TEXT_OPTIONS = ("config", "library")
 log = logging.getLogger("autocheck_api")
@@ -127,6 +128,18 @@ def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) ->
     if kind == "datasheet":
         (path, data), = inputs.files([payload.get("file")])
         return {**payload, "file": _write(root, "datasheets", path, data), "root": str(root)}
+    if kind == "sku":
+        # One side's DSN (plus its part list and BOM) read before a compare, for the 上件組合（SKU） picker.
+        roles = [key for key in SKU_ROLES if key == "dsn" or payload.get(key) is not None]
+        written = {key: _write(root, "sku", path, data) for key, (path, data) in zip(roles, inputs.files([payload.get(key) for key in roles]))}
+        options = payload.get("options") or {}
+        if not isinstance(options, dict):
+            raise RequestError("工作內容格式無效")
+        out = {key: options[key] for key in ("ruleProfile", "isAdmin") if key in options}
+        if options.get("config") is not None:
+            out["config"] = inputs.text(options["config"], "config")
+        choice = {"choice": payload["choice"]} if isinstance(payload.get("choice"), str) else {}
+        return {**written, **choice, "options": out, "root": str(root)}
     if kind == "tracker":
         template = payload.get("template")
         data = parts.get(template.get("part")) if isinstance(template, dict) and isinstance(template.get("part"), str) else None

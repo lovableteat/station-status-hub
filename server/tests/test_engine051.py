@@ -60,7 +60,11 @@ def test_the_drawing_marks_the_page_mirrors(app):
         assert marks == case["marks"], case["dnp"]
 
 
-@pytest.mark.parametrize("case", ["parity", "extended", "features", "features_nobom"] + (["reference"] if REFERENCE.is_dir() else []))
+# features_sku: the no-BOM feature board with the SKU columns chosen by hand, as the page's 上件組合（SKU） picker sends them.
+SKU_CASE = {"skuA": "SKU_A", "skuB": "SKU_B"}
+
+
+@pytest.mark.parametrize("case", ["parity", "extended", "features", "features_nobom", "features_sku"] + (["reference"] if REFERENCE.is_dir() else []))
 def test_desktop_contract(app, tmp_path, case):
     for side, label in zip("ab", ["EVT", "DVT"]):
         if case == "reference":
@@ -71,6 +75,8 @@ def test_desktop_contract(app, tmp_path, case):
             build(tmp_path / side, side == "b", case == "extended")
     payload, parts = inputs(tmp_path)
     payload["structuredProgress"] = True
+    if case == "features_sku":
+        payload.update(SKU_CASE)
     with TestClient(app) as client:
         response = client.post("/api/autocheck/run", data={"request": json.dumps(payload)},
                                files={k: (k, data) for k, data in parts.items()})
@@ -98,8 +104,9 @@ def test_desktop_contract(app, tmp_path, case):
         assert "X101" in info["downgradeSnapshot"]["coupon"]["excludable"]
         assert "金手指 GF1" in str(info["inputNotes"]) and "SKU_A" in str(info["inputNotes"])
         assert any(p["company_pn"]["A"] != p["company_pn"]["B"] for p in web["bomLookup"]["parts"])
+    sku = [SKU_CASE["skuA"], SKU_CASE["skuB"]] if case == "features_sku" else []
     direct = subprocess.run([sys.executable, "-B", str(FIXTURES / "direct_051.py"), str(DESKTOP.resolve()),
-                             web["meta"]["generated"], info["runId"]], cwd=tmp_path, capture_output=True,
+                             web["meta"]["generated"], info["runId"], *sku], cwd=tmp_path, capture_output=True,
                             text=True, encoding="utf8", timeout=300)
     assert direct.returncode == 0, direct.stderr
     out = tmp_path / "direct"
@@ -123,6 +130,8 @@ def test_desktop_contract(app, tmp_path, case):
             assert {"STUFF_MARK_CONFLICT", "NON_MLCC_RATIO"} <= rules and "有未上件的直通件" in volts
             starts = ("尚未指定 SKU 上件組合", "上件標示互相矛盾", "零件值寫不上件")
             assert len(notes["alerts"]) == 3 and all(a.startswith(s) for a, s in zip(notes["alerts"], starts)), notes["alerts"]
+        elif case == "features_sku":
+            assert not any(a.startswith("尚未指定 SKU 上件組合") for a in notes["alerts"]), notes["alerts"]
         else:
             assert "MLCC_DERATING" in rules and "電阻追蹤" in volts and "上界" in volts
     for name, value in expected.items():
@@ -381,3 +390,92 @@ def test_partial_inputs_and_current_switches(app, tmp_path, missing):
     names = list(next(lines))
     actual = {line[names.index("追蹤 Key")]: line[names.index("嚴重度")] for line in lines}
     assert all(actual[r["key"]] == r["toolSeverity"] for r in result["rows"] if r["dgReason"])
+
+
+def _sku_request(client, folder, choice=None, dsn=None):
+    """One side's 上件組合（SKU） peek over HTTP, laid out as the page sends it (DSN + part list, no BOM here)."""
+    sources = {"dsn": dsn or folder / "synthetic-power.dsn", "pstxprt": folder / "pstxprt.dat"}
+    payload = {key: {"path": f"board/{path.name}", "part": f"f{i}"} for i, (key, path) in enumerate(sources.items())}
+    payload["options"] = {}
+    if choice is not None:
+        payload["choice"] = choice
+    response = client.post("/api/autocheck/sku", data={"request": json.dumps(payload)},
+                           files={f"f{i}": (path.name, path.read_bytes()) for i, path in enumerate(sources.values())})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_the_sku_picker_answers_as_the_engine_reads_the_dsn(app, tmp_path):
+    """The picker of each side is ui_sku.choice() + block() of the desktop: compared with stuffing.peek / apply on the same files."""
+    from autocheck import stuffing
+    from autocheck.config import load_config
+    from dsn_revisions import revision_dsn
+    folder = tmp_path / "b"
+    write_features(folder, True, bom=False)
+    cfg = load_config(None)
+    files = {"dsn": folder / "synthetic-power.dsn", "pstxprt": folder / "pstxprt.dat"}
+
+    def engine(choice):
+        d = stuffing.peek(files, cfg)
+        stuffing.apply(d, cfg, choice)
+        return d
+
+    with TestClient(app) as client:
+        # None = let the tool pick; a column chosen by hand; "" = not specified; a column this DSN does not have = the tool picks.
+        for choice, applied in [(None, stuffing.AUTO), ("SKU_A", "SKU_A"), ("", ""), ("SKU_Z", stuffing.AUTO)]:
+            got, d = _sku_request(client, folder, choice), engine(applied)
+            assert got["available"] is True, choice
+            assert got["columns"] == [{"name": n, **{k: c[k] for k in ("ni", "on", "blank", "unknown", "missing")}}
+                                      for n, c in d.sku_cols.items()]
+            assert (got["sku"], got["how"], got["why"]) == (d.sku, d.sku_how, d.sku_why), choice
+            assert got["bomDecides"] is stuffing.bom_decides(files, cfg) is False
+            assert got["open"] == [dict(x) for x in d.sku_open][:500] and got["openCount"] == len(d.sku_open)
+            assert got["openMissing"] == sum(x["why"] == "missing" for x in d.sku_open)
+            assert got["openMissing"] + got["openOdd"] == got["openCount"]
+            assert got["conflicts"] == list(d.mark_conflict)[:10] and got["conflictCount"] == len(d.mark_conflict)
+            sp = stuffing.spec(cfg)
+            used = {stuffing.norm(n) for props in d.dsn_props.values() for n, _v, _k in stuffing.general(props, sp)}
+            assert [stuffing.norm(n) for n in got["general"]] == [p for p in sp.props if p in used]
+            if choice == "SKU_A":
+                assert got["how"] == "manual" and any(x["why"] == "unknown" for x in got["open"]), got["open"]
+            if choice is None:
+                assert got["sku"] == "" and got["why"] == "many", "two columns carry marks: nothing is picked by itself"
+        # A DSN without any SKU column: no picker.
+        plain = tmp_path / "plain.dsn"
+        plain.write_bytes(revision_dsn(False))
+        assert _sku_request(client, folder, dsn=plain) == {"available": False}
+        # A file that is no DSN: no picker; when the engine could not read it, the reason is given in plain words.
+        broken = tmp_path / "broken.dsn"
+        broken.write_bytes(b"SKU_A not a design file")
+        answer = _sku_request(client, folder, dsn=broken)
+        assert answer["available"] is False and answer.get("error", "讀不到 DSN 的 SKU 欄位").startswith("讀不到 DSN 的 SKU 欄位"), answer
+        assert str(tmp_path) not in json.dumps(answer, ensure_ascii=False)
+
+
+def test_the_single_board_check_takes_the_sku_column(app, tmp_path):
+    """skuB reaches run_single: the drawings say which column they show, a column the DSN lacks stops the check."""
+    folder = tmp_path / "b"
+    write_features(folder, True, bom=False)
+    parts, refs = {}, []
+    for path in sorted(folder.iterdir()):
+        refs.append({"path": path.name, "part": f"f{len(parts)}"})
+        parts[refs[-1]["part"]] = path.read_bytes()
+    engine = app.state.engine
+
+    def single(**sku):
+        return engine.run("single", {"b": refs, "bLabel": "DVT", "options": {}, **sku}, parts)
+
+    # The page with the picker always names skuB (None = the tool picks) and is pointed at the picker.
+    auto = single(skuB=None)
+    assert "要看某一個 SKU，請在上方的「上件組合（SKU）」選擇。" in " ".join(auto["warnings"]), auto["warnings"]
+    assert "指令列" not in " ".join(auto["warnings"])
+    chosen = single(skuB="SKU_A")
+    assert "DVT：上件組合 SKU_A（手動選擇）。" in chosen["warnings"], chosen["warnings"]
+    # A tab opened before the picker existed sends no skuB: the same result, and the sentence says to reload first.
+    older = single()
+    assert "要看某一個 SKU，請重新整理頁面，再到檔案表下方的「上件組合（SKU）」選擇。" in " ".join(older["warnings"]), older["warnings"]
+    assert "指令列" not in " ".join(older["warnings"]) and len(older["warnings"]) == len(auto["warnings"])
+    assert [w for w in older["warnings"] if "上件組合（SKU）" not in w] == [w for w in auto["warnings"] if "上件組合（SKU）" not in w]
+    assert single(skuB=5)["warnings"] == auto["warnings"], "anything that is not a string is left to the tool"
+    with pytest.raises(ValueError, match="SKU_Z"):
+        single(skuB="SKU_Z")

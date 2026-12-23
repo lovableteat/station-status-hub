@@ -31,7 +31,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-23&inputs=3`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-23&inputs=4`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
@@ -133,6 +133,17 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     request = { ...body, a: files(type === "single" ? [] : body.a), b: files(body.b), options: out };
   } else if (type === "datasheet") {
     request = { ...body, file: files([body.file])[0] };
+  } else if (type === "sku") {
+    // One side's DSN (plus its part list and BOM) for the 上件組合（SKU） picker; the same checks as autocheck.worker.js.
+    const roles = ["dsn", "pstxprt", "bom"].filter(key => key === "dsn" || body[key] != null);
+    const list = files(roles.map(key => body[key]));
+    const options = (body.options ?? {}) as Record<string, unknown>;
+    if (options.config != null) {
+      const size = typeof options.config === "string" ? new TextEncoder().encode(options.config).length : -1;
+      if (size < 0 || size > TEXT_LIMIT) throw new Error("config 格式或大小無效");
+      account(size, false);
+    }
+    request = { ...body, ...Object.fromEntries(roles.map((key, index) => [key, list[index]])) };
   } else if (type === "tracker") {
     if (!(body.template instanceof ArrayBuffer) || body.template.byteLength > ENGINE_LIMITS.file) throw new Error("Excel 範本格式或大小無效");
     if (!Array.isArray(body.rows) || body.rows.length > 100000) throw new Error("追蹤列格式或數量無效");
