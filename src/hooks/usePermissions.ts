@@ -32,12 +32,15 @@ interface PermissionsContextValue {
   /** Whether an administrator explicitly assigned this account as a reviewer. */
   isPerformanceManager: boolean;
   loading: boolean;
+  /** The last read of this account's permissions failed. Every module stays closed until a read succeeds. */
+  loadFailed: boolean;
   hasPermission: (permission: Permission) => boolean;
   hasAnyPermission: (permissions: Permission[]) => boolean;
   canViewModule: (module: string) => boolean;
   canEditModule: (module: string) => boolean;
   getWorkspaceAccess: (module: string) => "none" | "view" | "edit";
-  reloadPermissions: () => Promise<void>;
+  /** background: read again without the loading state, so the page on screen stays mounted. */
+  reloadPermissions: (options?: { background?: boolean }) => Promise<void>;
 }
 
 const PermissionsContext = createContext<PermissionsContextValue | undefined>(
@@ -56,6 +59,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   const userIdRef = useRef(user?.userId);
   userIdRef.current = user?.userId;
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const requestIdRef = useRef(0);
 
   const resetPermissions = useCallback(() => {
@@ -74,6 +78,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
 
     if (!userId) {
       resetPermissions();
+      setLoadFailed(false);
       setLoading(false);
       return;
     }
@@ -84,6 +89,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       setEffectiveRole("admin");
       setAccountActive(true);
       setPermissionsUserId(userId);
+      setLoadFailed(false);
       setLoading(false);
       return;
     }
@@ -124,11 +130,14 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       setEffectiveRole(userResult.data.role);
       setAccountActive(userResult.data.status === "active");
       setPermissionsUserId(userId);
+      setLoadFailed(false);
     } catch (error) {
       if (!isCurrent()) return;
       console.error("Failed to load current database permissions:", error);
       // Fail closed. A revoked permission must never be restored from stale browser storage.
       resetPermissions();
+      // The home page says why it is empty: "could not be read" is not "this account has no access".
+      setLoadFailed(true);
     } finally {
       if (isCurrent()) setLoading(false);
     }
@@ -258,6 +267,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       isAdmin,
       isPerformanceManager,
       loading,
+      loadFailed,
       hasPermission,
       hasAnyPermission,
       canViewModule,
@@ -273,6 +283,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       hasPermission,
       isAdmin,
       isPerformanceManager,
+      loadFailed,
       loading,
       permissions,
       reloadPermissions,

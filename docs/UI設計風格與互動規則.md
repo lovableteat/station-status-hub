@@ -324,6 +324,8 @@ AI 回答與請求必須有 loading／進度／取消或錯誤回饋，來源選
 | 無權限 | 保留合法導覽，明確表達檢視／管理限制；伺服器也必須拒絕未授權操作 |
 | 初次空白 | 說明尚未建立／上傳的資料與合理下一步；唯讀使用者不顯示可執行的建立承諾 |
 | 空篩選結果 | 保留表頭／欄位骨架與 active chips，提供清除；機台使用精確契約文字 |
+| 首頁讀不到權限 | 不顯示「0 個入口」的空清單；用一張說明面板講清楚發生什麼事（讀不到這個帳號的權限）、常見原因（登入過期、網路中斷）與下一步，主要按鈕「再試一次」（背景重讀、按下後顯示讀取中、不會登出），次要按鈕「重新登入」。讀不到期間所有工作區維持關閉 |
+| 首頁沒有可進入的工作區 | 與「讀不到」分開說：權限讀到了但沒有開放任何工作區（或帳號未啟用），請管理員開啟後按「重新讀取」；只開放後台管理時主要按鈕改為「前往後台管理」。兩種情況都顯示目前登入的帳號名稱 |
 | 載入中 | 保留布局線索，`aria-busy`／`aria-live`；不要把上一份資料誤標成新查詢結果 |
 | 儲存／執行中 | 按鈕文字與 disabled 防止重複操作，必要時呈現進度與可取消性 |
 | 可恢復錯誤 | 顯示具體錯誤與重試；保留草稿、已成功檔案與既有登入狀態 |
@@ -414,7 +416,7 @@ AI 回答與請求必須有 loading／進度／取消或錯誤回饋，來源選
 | 必要篩選與 PCB 契約 | `AGENTS.md` |
 | token、最後覆寫、mobile、安全區、動效 | `src/index.css`、`tailwind.config.ts` |
 | 共用控制 | `src/components/ui/button.tsx`、`input.tsx`、`textarea.tsx`、`select.tsx`、`dialog.tsx`、`dropdown-menu.tsx`、`card.tsx`、`table.tsx` |
-| 工作區入口與權限衍生 | `src/pages/Index.tsx`、`src/lib/workspacePermissions.ts` |
+| 工作區入口與權限衍生 | `src/pages/Index.tsx`、`src/lib/workspacePermissions.ts`；首頁沒有入口時的說明在 `src/components/layout/WorkspaceAccessNotice.tsx`、`workspaceAccessCopy.ts`，讀取失敗的狀態是 `usePermissions` 的 `loadFailed` |
 | 首頁與導覽 | `src/components/layout/WorkspaceEntrance.tsx`、`WorkspacePreview.tsx`、`MainWorkspaceHeader.tsx`、`MobileWorkspaceDock.tsx` |
 | 維修標題與 loading | `src/components/maintenance/MaintenancePageHeader.tsx`、`MaintenanceLoading.tsx` |
 | 檔案庫 | `src/components/test-plan/TestPlanWorkspace.tsx`、`useFileLibraryFilters.ts`、`test-plan.css` |

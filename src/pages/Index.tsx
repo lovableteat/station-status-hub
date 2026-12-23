@@ -35,6 +35,7 @@ import { MobileWorkspaceDock } from "@/components/layout/MobileWorkspaceDock";
 import { PermissionGuard } from "@/components/layout/PermissionGuard";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { WorkspaceEntrance } from "@/components/layout/WorkspaceEntrance";
+import { WorkspaceAccessNotice } from "@/components/layout/WorkspaceAccessNotice";
 import { Button } from "@/components/ui/button";
 import { LoadingStatus } from "@/components/ui/loading-status";
 import { MaintenanceLoading as MaintenanceLoadingStatus } from "@/components/maintenance/MaintenanceFeedback";
@@ -382,7 +383,7 @@ const Index = () => {
   const { activeProjectId, isSwitchingProject } = useTestProject();
   // Watches only: the test rows load when a page that shows them opens, not with every workspace.
   const { isUpdating } = useUnifiedData({ demand: false });
-  const { canViewModule, loading: permissionsLoading } = usePermissions();
+  const { canViewModule, loading: permissionsLoading, loadFailed: permissionsFailed, reloadPermissions } = usePermissions();
   const isCompactLayout = useIsCompactLayout();
   const isDemoMode =
     import.meta.env.DEV &&
@@ -684,6 +685,17 @@ const Index = () => {
 
   const renderWorkspaceContent = () => {
     if (activeWorkspace === null) {
+      // No entrance to show: say why (not read, or nothing opened for this account) instead of an empty page.
+      if (!permissionsLoading && entranceItems.length === 0) {
+        return <WorkspaceAccessNotice
+          problem={permissionsFailed ? "failed" : "none"}
+          adminOnly={!permissionsFailed && canOpenAdminWorkspace}
+          account={user?.displayName || user?.username || ""}
+          onRetry={() => reloadPermissions({ background: true })}
+          onLeave={logout}
+          onOpenAdmin={() => handleWorkspaceChange("user-management")}
+        />;
+      }
       return <WorkspaceEntrance items={entranceItems} onSelect={handleWorkspaceChange} showIssues={canViewModule("issues")} onOpenIssue={(issueId) => handleStationNavigation("issues", { openIssue: issueId })} onOpenIssues={() => handleStationNavigation("issues")} />;
     }
 
