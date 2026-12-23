@@ -48,7 +48,7 @@ export const MORE_HINT = "使用說明、匯入備份、引擎版本與處理位
 
 /** What each downloadable report holds and who reads it. */
 export const EXPORT_ITEM_HINTS: Record<string, string> = {
-  xlsx: "全部審查列加上目前已存的回覆，給負責人逐筆追蹤與回填",
+  xlsx: "全部審查列加上目前已存的回覆，給負責人逐筆追蹤與回填；目前設定不列入的列會留著，嚴重度寫「不適用」",
   ctrl_pull: "控制訊號上下拉的檢查表：全部訊號一張、待確認一張",
   pdf: "這次比對的摘要報告，可直接寄給相關的人看",
   schematic: "B 版線路圖 PDF，問題位置已框起來並寫上編號",

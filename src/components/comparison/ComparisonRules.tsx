@@ -200,7 +200,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
             <p>規則隱藏 {impact.reasons.rule}{impact.reasons.power > 0 && ` · Power 料 ${impact.reasons.power}`} · 設定檔關閉 {impact.reasons.yaml_off}</p>
             <p>降為 INFO 測試點 {impact.reasons.TP} · Coupon {impact.reasons.Coupon} · Power 件 {impact.reasons.Power}</p></> : <p>完成雙板比對後可查看影響筆數。</p>}
           {result && !result.engine051 && <p>這份是舊版引擎的結果，當時沒有列出的項目要重新比對才看得到。</p>}
-          <p>關閉規則只隱藏結果，檢查照常執行。測試點、Coupon 與 Power 料也會更新含回覆 Excel。PDF 與原始報表須重新比對。</p>
+          <p>關閉規則只隱藏結果，檢查照常執行。含回覆 Excel 跟著目前設定，隱藏的列寫「不適用」、不算進統計。PDF 與原始報表須重新比對。</p>
           <p>{isAdmin ? "管理員可調整不可停用的規則與強制開啟設定。" : "不可停用的規則與設定檔已關閉的開關僅限管理員調整。"}</p>
           {back}
         </div>

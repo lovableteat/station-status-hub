@@ -113,6 +113,18 @@ test('worker forwards profile, live tracker switches, structured progress and bo
   assert.deepEqual(prepare('tracker', { template: new ArrayBuffer(1), rows: [], switches }, fs).switches, switches);
 });
 
+test('worker hands the tracker download the set in use and the rows the compare held back', () => {
+  const { prepare } = worker();
+  const fs = { mkdirTree() {}, writeFile() {} };
+  const heldRows = [{ key: 'RULE|R1' }];
+  const sent = prepare('tracker', { template: new ArrayBuffer(1), rows: [], heldRows, ruleProfile: null, isAdmin: false }, fs);
+  // null is the built-in set: the key itself tells the bridge to follow the page's list, so it must not be dropped.
+  assert.equal('ruleProfile' in sent && sent.ruleProfile, null);
+  assert.equal(JSON.parse(JSON.stringify(sent)).ruleProfile, null);
+  assert.deepEqual(sent.heldRows, heldRows);
+  assert.equal(sent.isAdmin, false);
+});
+
 test('worker prepares the 上件組合（SKU） peek and keeps the chosen columns of a compare', () => {
   const { prepare } = worker();
   const written = [];
@@ -598,6 +610,24 @@ assert formulas(original) == formulas(w)
 assert original['版本資訊']['B5'].value == w['版本資訊']['B5'].value
 assert all(row[owner].value is None for row in original['追蹤表'].iter_rows(min_row=2))
 True`), true);
+  // The download follows the set the page sends with it: with the set of the compare the copy has no extra column, with one
+  // rule switched off afterwards its rows are marked 否 under 目前設定適用 (the built-in set travels as null and must arrive).
+  const listed = JSON.stringify([...new Set(run.result.rows.map(row => row.rule))]);
+  const rule = python.runPython(`import json\nfrom autocheck import rulepool\nnext(r for r in json.loads('${listed}') if r not in rulepool.PROTECTED_RULES)`);
+  const without = JSON.parse(python.runPython(`json.dumps(rulepool.new_profile('審查', ['${rule}']))`));
+  const marked = () => python.runPython(`w = load_workbook('/fixture/followed.xlsx')
+head = [c.value for c in w['追蹤表'][1]]
+sum(row[head.index('目前設定適用')] == '否' for row in w['追蹤表'].iter_rows(min_row=2, values_only=True)) if '目前設定適用' in head else -1`);
+  for (const [ruleProfile, expected] of [[null, -1], [without, run.result.rows.filter(row => row.rule === rule).length]]) {
+    const followed = await bridge.dispatch('tracker', {
+      template: artifacts.get('xlsx').bytes, rows: run.result.rows, heldRows: run.result.heldRows ?? [], engine051: run.result.engine051,
+      generated: run.result.meta.generated, switches: { tp_review: true, coupon_review: true }, ruleProfile, isAdmin: false,
+      aLabel: 'EVT', bLabel: 'DVT', replies: {},
+    });
+    assert.equal(followed.type, 'result', followed.message);
+    python.FS.writeFile('/fixture/followed.xlsx', new Uint8Array(followed.result.bytes));
+    assert.equal(marked(), expected);
+  }
   const datasheet = await bridge.dispatch('datasheet', { file: { path: 'TMP9999.pdf', bytes: python.FS.readFile('/fixture/datasheet.pdf').slice().buffer }, name: 'TMP9999', mpn: 'TMP9999' });
   assert.equal(datasheet.type, 'result', datasheet.message);
   assert.equal(Object.keys(datasheet.result.entry.table).length, 4);

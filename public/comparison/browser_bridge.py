@@ -11,8 +11,8 @@ from contextlib import contextmanager
 
 import yaml
 
-from autocheck import cli, downgrade, lookup, pipeline, review, review_store, rulepool, stuffing, ui_results, wording_zh
-from autocheck.checks import i2c_map as i2c
+from autocheck import cli, downgrade, livestate, lookup, pipeline, review, review_store, rulepool, stuffing, ui_results, wording_zh
+from autocheck.checks import i2c_map as i2c, input_notes
 from autocheck.cli import SOURCE_FILE, no_i2c_page, note_source, write_outputs, write_single
 from autocheck.config import DEFAULT, load_config
 from autocheck.loader import classify_report, files_in
@@ -1019,7 +1019,8 @@ def _tracker(payload, root):
     rows = [TrackRow(**{key: value for key, value in row.items() if key in TrackRow.__dataclass_fields__}) for row in payload['rows']]
     workbook = load_workbook(payload['template'], keep_links=False)
     aliases, _ = _reply_matches(rows, payload)
-    _fill_workbook(workbook, payload.get('replies') or {}, aliases)
+    # The sheet is rewritten first and the replies go in after it, as review.export_xlsx does: the new column then sits where the
+    # desktop's copy has it, before the two reply-source columns the fill adds at the right end.
     if payload.get('switches') is not None:
         switches = payload['switches']
         tp, cp = switches.get('tp_review'), switches.get('coupon_review')
@@ -1027,22 +1028,85 @@ def _tracker(payload, root):
             raise ValueError('請指定測試點和 Coupon 開關。')
         info = payload.get('engine051') or {}
         snap = info.get('downgradeSnapshot') or {}
-        # 0.5.4: the Power switches act on the download too (two booleans: part / BOM rows, wiring / voltage rows). A page that
-        # does not send them gets the rows as the compare listed them; a run before 0.5.2 has no Power block and stays as it was.
-        power = switches.get('power')
-        power = tuple(power) if isinstance(power, list) and len(power) == 2 and all(type(x) is bool for x in power) else None
-        scope = switches.get('scope') if switches.get('scope') in ('default', 'custom') else None
-        judge = downgrade.LiveJudge(snap, tp, cp, load_config(None), rulepool.PROTECTED_RULES, power, scope)
         then = downgrade.output_power(snap)
-        state = downgrade.state_line(tp, cp, info.get('runId', ''), payload.get('generated', ''), (power or then) if then else None)
-        error = review.relevel_sheet(workbook, _review_rows(payload['rows']), judge, state)
+        stored = _review_rows(payload['rows'])
+        if 'ruleProfile' in payload:
+            # The page sent its current set (None = the built-in one): the copy follows the review page's own list, as the desktop's
+            # download does. A row the current settings take off the list stays in the sheet as 「不適用」 under the new column
+            # 目前設定適用, and is left out of the counts. As on the desktop, a copy whose settings are those of the output files
+            # is not rewritten at all.
+            held = payload.get('heldRows') or []
+            if not isinstance(held, list) or len(held) + len(stored) > 100000:
+                raise ValueError('追蹤列格式或數量無效')
+            stored = _review_rows([*payload['rows'], *held])
+            for d in stored[len(payload['rows']):]:
+                d['比對時隱藏'] = True          # hidden by the compare's own settings: not a row of this sheet
+            view = _live_view(payload, info)
+            judge = view if view.behind(view.rows(stored)) else None
+            pending = [*_not_followed(view), *(x for x in view.lines() if x == livestate.SCOPE_GONE)] if judge else []
+            state = downgrade.state_line(view.opts['tp_review'], view.opts['coupon_review'], info.get('runId', ''),
+                                         payload.get('generated', ''), view.power if then else None, view.switch_line())
+        else:
+            # A tab opened before the page sent its set. 0.5.4: the Power switches act on the download too (two booleans: part /
+            # BOM rows, wiring / voltage rows). A page that does not send them gets the rows as the compare listed them; a run
+            # before 0.5.2 has no Power block and stays as it was.
+            power = switches.get('power')
+            power = tuple(power) if isinstance(power, list) and len(power) == 2 and all(type(x) is bool for x in power) else None
+            scope = switches.get('scope') if switches.get('scope') in ('default', 'custom') else None
+            judge = downgrade.LiveJudge(snap, tp, cp, load_config(None), rulepool.PROTECTED_RULES, power, scope)
+            state = downgrade.state_line(tp, cp, info.get('runId', ''), payload.get('generated', ''), (power or then) if then else None)
+            pending = []
+        error = review.relevel_sheet(workbook, stored, judge, state) if judge is not None else ''
         if error:
-            raise ValueError(error)
+            # With the set: the desktop's sentence. A copy that cannot follow the settings is not handed out as if it did.
+            raise ValueError(f'下載的 Excel 沒辦法照目前的設定重寫（{error}），請重新比對一次。' if 'ruleProfile' in payload else error)
+        if pending:
+            # Said in the copy itself: its 審核開關 line reads "rewritten by the current settings", and these two were not.
+            about = workbook['版本資訊']
+            line = about.max_row + 1
+            about.cell(line, 1, NOT_FOLLOWED)
+            about.cell(line, 2, ''.join(pending))
+    _fill_workbook(workbook, payload.get('replies') or {}, aliases)
     _safe_workbook(workbook)
     day = datetime.datetime.now().strftime('%Y%m%d')
     out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}_回覆_{day}.xlsx'
     workbook.save(out)
     return _artifact(out, 'xlsx')
+
+
+# Why the -GP / PC capacitor switches are not live for a website result: the reason a run's live_state carries for such a switch.
+_STATE_NOT_KEPT = '網站沒有保存另一種設定的結果，要重新比對'
+NOT_FOLLOWED = '尚未套用的設定'      # 版本資訊 of the downloaded copy: the switches of today it does not show
+
+
+def _not_followed(view):
+    """One sentence per -GP / PC capacitor switch whose setting of today the rows do not show: the website has the compare's state only."""
+    lines = []
+    for sw, option in livestate.OPTION.items():
+        then, now = livestate.was(view.snap, sw), bool(view.opts[option])
+        if then is not None and then != now:
+            lines.append(f'{livestate.NAME[sw]}：這份 Excel 還是比對當時的「{livestate.TEXT[sw][then]}」，'
+                         f'目前設定是「{livestate.TEXT[sw][now]}」，重新比對後才會換過來。')
+    return lines
+
+
+def _live_view(payload, info):
+    """livestate.LiveView of a stored website result under the page's current set, as the desktop review page builds it for its
+    Excel download. The website keeps neither the rows of the other -GP / PC capacitor state nor the run's live_state, so both
+    switches are given as not live, with the setting the compare ran with: those rows and the state line stay the compare's."""
+    profile = _profile(payload.get('ruleProfile'), payload.get('isAdmin') is True)
+    cfg = load_config(None)
+    if info.get('powerParts'):
+        cfg['compare']['power_parts'] = info['powerParts']
+    then = rulepool.options_of(info.get('settings'))
+    # What the compare really ran with, where the result says so (a config file may have set either one without the set):
+    # the -GP run record exists only when those rows were graded (cli._gp_snap); 輸入辨識摘要 opens with the PC capacitor line.
+    said = (info.get('inputNotes') or {}).get('lines') or []
+    pc = next((x for x in (True, False) if input_notes.pc_line(x) in said), then['pc_decouple'])
+    on = {'gp': False if info.get('gpSuffix') else then['gp_keep_warn'], 'pc': pc}
+    snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'),
+                live_state={sw: {'on': on[sw], 'ok': False, 'why': _STATE_NOT_KEPT} for sw in livestate.OPTION})
+    return livestate.LiveView(snap, profile, cfg)
 
 
 def _sku_value(value):

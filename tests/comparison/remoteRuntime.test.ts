@@ -60,6 +60,16 @@ test("tracker and datasheet requests carry their single file", async () => {
   assert.equal(JSON.parse(sheet.form.get("request") as string).file.path, "TMP.pdf");
 });
 
+test("the tracker download carries the set in use and the rows the compare held back to a comparison server", () => {
+  const sent = encodeRequest("tracker", { template: bytes("xlsx"), rows: [{ key: "k" }], heldRows: [{ key: "h" }], ruleProfile: null, isAdmin: false,
+    switches: { tp_review: true, coupon_review: true } });
+  const request = JSON.parse(sent.form.get("request") as string);
+  // null is the built-in set: the key itself tells the server to follow the page's list.
+  assert.equal("ruleProfile" in request && request.ruleProfile, null);
+  assert.deepEqual(request.heldRows, [{ key: "h" }]);
+  assert.equal(request.isAdmin, false);
+});
+
 test("the 上件組合（SKU） peek sends one side's DSN, part list and BOM as parts and its answer stays plain JSON", async () => {
   const { form, count, bytes: total } = encodeRequest("sku", { dsn: { path: "Kit/board.dsn", bytes: bytes("dsn") }, bom: { path: "Kit/bom.csv", bytes: bytes("bom") },
     choice: "SKU_A", options: { config: "dnp: {}\n", ruleProfile: null } });

@@ -8,7 +8,7 @@ import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
-from autocheck import cli, lookup, review, review_store, wording_zh
+from autocheck import cli, lookup, review, review_store, rulepool, wording_zh
 from autocheck.loader import classify, files_in
 from autocheck.pipeline import run
 
@@ -18,8 +18,10 @@ datasheets = Path("datasheets").resolve()
 a, b = [classify(files_in(Path(s))) for s in "ab"]
 # Optional 4th / 5th argument: the SKU column chosen for A / B, as the desktop's picker passes it ("auto" = the tool picks).
 sku_a, sku_b = (sys.argv[4:6] + ["auto", "auto"][len(sys.argv[4:6]):])
-res = run(a, b, "EVT", "DVT", datasheets_dir=datasheets, include_power=False,      # as app.py passes the built-in set
-          sku_a=sku_a, sku_b=sku_b)
+# Optional 6th argument: a JSON file with the Rule pool set the compare runs with (none = the built-in set).
+profile = rulepool.validate(json.loads(Path(sys.argv[6]).read_text(encoding="utf8"))) if len(sys.argv) > 6 else None
+res = run(a, b, "EVT", "DVT", datasheets_dir=datasheets, sku_a=sku_a, sku_b=sku_b,
+          include_power=rulepool.options_of(profile)["include_power"], rule_profile=profile)     # as app.py passes the set in use
 res.generated = sys.argv[2]
 for f in [*res.findings, *res.held]:
     f.detail = f.detail.replace(str(datasheets), "datasheets")

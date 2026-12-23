@@ -12,6 +12,7 @@ import sys
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 import pytest
 
 from autocheck_api.app import create_app, DEFAULT_DIR
@@ -327,6 +328,209 @@ def test_the_built_in_set_lists_power_parts_as_info(app, tmp_path):
         names = list(next(lines))
         actual = {line[names.index("追蹤 Key")]: line[names.index("嚴重度")] for line in lines}
         assert all(actual[r["key"]] == ("INFO" if want == "INFO" else r["toolSeverity"]) for r in shown.values())
+
+
+NOT_FOLLOWED = "尚未套用的設定"      # 版本資訊 label of browser_bridge.NOT_FOLLOWED
+
+
+def _download(engine, source, profile, **extra):
+    """The Excel download as the page asks for it: the listed rows, the rows the compare held back, and the set in use."""
+    from autocheck import rulepool
+    options = rulepool.options_of(profile)
+    data = dict(rows=source["rows"], heldRows=source["heldRows"], engine051=source["engine051"], generated=source["meta"]["generated"],
+                switches={key: options[key] for key in ("tp_review", "coupon_review")}, ruleProfile=profile, template=dict(part="t"))
+    data.update(extra)
+    return load_workbook(io.BytesIO(base64.b64decode(engine.run("tracker", data, {"t": binary(source, "xlsx")})["bytes"])))
+
+
+def _tracked(book):
+    """(headers, 追蹤 Key -> {header: value}) of 追蹤表."""
+    lines = book["追蹤表"].values
+    names = list(next(lines))
+    return names, {line[names.index("追蹤 Key")]: dict(zip(names, line)) for line in lines if line[names.index("追蹤 Key")]}
+
+
+def _about(book):
+    """版本資訊 as label -> text."""
+    return {line[0]: line[1] for line in book["版本資訊"].values if line[0]}
+
+
+def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
+    """The page sends its current set with the download. A row that set takes off the review list stays in the sheet as 不適用
+    under the column 目前設定適用 and is left out of the counts; with the settings of the compare the stored copy is handed out
+    as it is. The -GP and PC capacitor switches need a new compare on the website: the copy says which state its rows have."""
+    from autocheck import livestate, review, rulepool
+    from autocheck.checks import input_notes
+    engine = app.state.engine
+    for side in "ab":
+        build(tmp_path / side, side == "b", True)
+    payload, parts = inputs(tmp_path)
+    first = engine.run("run", payload, parts)
+    rule_of = {row["key"]: row["rule"] for row in first["rows"]}
+    off = sum(rule == "PART_ADDED" for rule in rule_of.values())
+    assert off and not first["heldRows"]
+    # The reply copy with nothing rewritten: the stored sheet plus the two reply-source columns at the right end.
+    plain = load_workbook(io.BytesIO(base64.b64decode(engine.run(
+        "tracker", dict(rows=first["rows"], template=dict(part="t")), {"t": binary(first, "xlsx")})["bytes"])))
+    stored_names, stored = _tracked(plain)
+    assert review.VALID_COL not in stored_names and stored_names[-2:] == ["回覆來源", "批次編號"]
+
+    # The set of the compare: nothing to follow, so no column and no "rewritten" line.
+    same = _download(engine, first, None)
+    assert same.sheetnames == plain.sheetnames and all(cells(sheet) == cells(plain[sheet.title]) for sheet in same)
+    assert "下載時依目前設定重寫" not in _about(same)["審核開關"] and review.VALID_COL not in _about(same)
+
+    # One rule switched off after the compare.
+    without = rulepool.new_profile("審查", ["PART_ADDED"])
+    book = _download(engine, first, without)
+    names, lines = _tracked(book)
+    assert names == [*stored_names[:-2], review.VALID_COL, *stored_names[-2:]] and set(lines) == set(stored)
+    for key, line in lines.items():
+        gone = rule_of[key] == "PART_ADDED"
+        assert line[review.VALID_COL] == ("否" if gone else "是"), key
+        assert line["嚴重度"] == (review.NOT_VALID if gone else stored[key]["嚴重度"]), key
+    about = _about(book)
+    assert about[review.VALID_COL] == (f"Excel 的列數跟比對當時一樣（{len(stored)} 列），其中 {off} 列目前設定下不適用，"
+                                       f"嚴重度寫「不適用」，不算進統計。" + review.PDF_LINE)
+    assert "-GP 符號名變更：維持 WARN；PC 電容：算去耦證據" in about["審核開關"] and "下載時依目前設定重寫" in about["審核開關"]
+    assert NOT_FOLLOWED not in about
+    severity = get_column_letter(names.index("嚴重度") + 1)
+    counts = [cell.value for row in book["統計"] for cell in row if isinstance(cell.value, str) and "追蹤表!" in cell.value]
+    assert counts and all(f"追蹤表!${severity}$" in formula for formula in counts), "every count leaves the 不適用 rows out"
+    assert any(formula.endswith(f'"<>{review.NOT_VALID}")') for formula in counts)
+
+    # The same rule switched off at the compare: its rows are not in the sheet, and the copy says how many the list has more.
+    payload["options"]["ruleProfile"] = without
+    held = engine.run("run", payload, parts)
+    assert len(held["heldRows"]) == off and len(held["rows"]) == len(first["rows"]) - off
+    back = _download(engine, held, None)
+    names, lines = _tracked(back)
+    assert names[-3] == review.VALID_COL and len(lines) == len(held["rows"])
+    assert {line[review.VALID_COL] for line in lines.values()} == {"是"}
+    assert _about(back)[review.VALID_COL] == (f"Excel 的列數跟比對當時一樣（{len(lines)} 列）；審查頁另有 {off} 筆不在這份 Excel，"
+                                              f"重跑比對後才會有。" + review.PDF_LINE)
+    assert review.VALID_COL not in _tracked(_download(engine, held, without))[0], "its own set: the stored copy"
+
+    # TP and Coupon through the set give the severities the two switches alone gave before the set was sent.
+    lowered = rulepool.new_profile("審查", options=dict(tp_review=False, coupon_review=False))
+    names, lines = _tracked(_download(engine, first, lowered))
+    alone = dict(rows=first["rows"], engine051=first["engine051"], generated=first["meta"]["generated"], template=dict(part="t"),
+                 switches=dict(tp_review=False, coupon_review=False))
+    old_names, old = _tracked(load_workbook(io.BytesIO(base64.b64decode(
+        engine.run("tracker", alone, {"t": binary(first, "xlsx")})["bytes"]))))
+    assert old_names == stored_names and sorted(names) == sorted([*stored_names, review.VALID_COL])
+    assert {key: {**line, review.VALID_COL: "是"} for key, line in old.items()} == lines
+    assert any(line["嚴重度"] != stored[key]["嚴重度"] for key, line in lines.items()), "the board has test points to lower"
+
+    # -GP and PC capacitor: the rows stay those of the compare, and the copy says so.
+    other = rulepool.new_profile("審查", options=dict(gp_keep_warn=False, pc_decouple=False))
+    book = _download(engine, first, other)
+    names, lines = _tracked(book)
+    assert {key: line["嚴重度"] for key, line in lines.items()} == {key: line["嚴重度"] for key, line in stored.items()}
+    about = _about(book)
+    assert "-GP 符號名變更：維持 WARN；PC 電容：算去耦證據" in about["審核開關"]
+    assert about[NOT_FOLLOWED] == ("-GP 符號名變更：這份 Excel 還是比對當時的「維持 WARN」，目前設定是「分級，多數列為 INFO」，"
+                                   "重新比對後才會換過來。PC 電容：這份 Excel 還是比對當時的「算去耦證據」，目前設定是「不算去耦證據」，"
+                                   "重新比對後才會換過來。")
+    # The state of the compare is read from what the result says about itself, not only from the set it ran with.
+    payload["options"]["ruleProfile"] = other
+    graded = engine.run("run", payload, parts)
+    assert graded["engine051"]["gpSuffix"] and input_notes.pc_line(False) in graded["engine051"]["inputNotes"]["lines"]
+    about = _about(_download(engine, graded, None))
+    assert "-GP 符號名變更：分級，多數列為 INFO；PC 電容：不算去耦證據" in about["審核開關"]
+    assert "還是比對當時的「分級，多數列為 INFO」" in about[NOT_FOLLOWED] and "還是比對當時的「不算去耦證據」" in about[NOT_FOLLOWED]
+    assert NOT_FOLLOWED not in _about(_download(engine, graded, other))
+    by_config = dict(first["engine051"], inputNotes=dict(first["engine051"]["inputNotes"], lines=[
+        input_notes.pc_line(False) if line == input_notes.pc_line(True) else line for line in first["engine051"]["inputNotes"]["lines"]]))
+    assert by_config["inputNotes"]["lines"] != first["engine051"]["inputNotes"]["lines"]
+    assert "PC 電容：這份 Excel 還是比對當時的「不算去耦證據」" in _about(_download(engine, first, None, engine051=by_config))[NOT_FOLLOWED]
+
+    # A result of an earlier engine (no snapshot) follows the rule switches too, as the review list of the page does.
+    names, lines = _tracked(_download(engine, first, without, engine051=None))
+    assert sorted(key for key, line in lines.items() if line[review.VALID_COL] == "否") == sorted(
+        key for key, rule in rule_of.items() if rule == "PART_ADDED")
+
+    # Refused, not guessed: a set only an administrator may use, rows that are not a list, a sheet that does not fit the rows.
+    with pytest.raises(ValueError, match="管理員"):
+        _download(engine, first, rulepool.new_profile("審查", options=dict(dev_unlock=True)))
+    with pytest.raises(ValueError, match="追蹤列"):
+        _download(engine, first, without, heldRows="x")
+    with pytest.raises(ValueError, match="沒辦法照目前的設定重寫.*請重新比對一次"):
+        _download(engine, first, without, rows=first["rows"][1:], heldRows=[])
+    assert livestate.OPTION.keys() == {"gp", "pc"}, "a third switch of this kind needs its own line in the bridge"
+
+
+# The sets the desktop parity below downloads with. None of them touches the -GP or PC capacitor switch: the desktop stores the
+# other state of those two and follows them, the website does not yet (docs/autocheck-0540-integration.md).
+def _download_sets():
+    from autocheck import rulepool
+    new = rulepool.new_profile
+    return {"same": None, "rule": new("審查", ["PART_ADDED"]), "rules": new("審查", ["PART_ADDED", "NET_RENAMED", "SINGLE_PIN_NET"]),
+            "lowered": new("審查", options=dict(tp_review=False, coupon_review=False)),
+            "power": new("審查", options=dict(include_power=True)),
+            "mixed": new("審查", ["NET_RENAMED"], options=dict(tp_review=False, include_power=True, power_net_review=False))}
+
+
+def _add_power_part(root):
+    """One Power IC on side B (synthetic), as test_the_built_in_set_lists_power_parts_as_info adds it: rows for the Power switches."""
+    for name, text in [("chip", "primitive 'PWR_IC';\npin\n  'A':\n    PIN_NUMBER='(1)';\n  'B':\n    PIN_NUMBER='(2)';\nend_pin;\nbody\nVALUE='PWR_IC';\nend_body;\nend_primitive;\n"),
+                       ("xprt", "PART_NAME\nPU901 'PWR_IC':;\nP_PATH=':page1_POWER';\n"),
+                       ("xnet", "NET_NAME\n'PWR_X'\nNODE_NAME PU901 1\n\n 'A':;\nNET_NAME\n'PWR_Y'\nNODE_NAME PU901 2\n\n 'B':;\n")]:
+        with (root / "b" / ("pst" + name + ".dat")).open("a") as stream:
+            stream.write(text)
+
+
+@pytest.mark.parametrize("compared_with", ["built_in", "rule"])
+def test_the_downloaded_copy_is_the_desktop_download(app, tmp_path, compared_with):
+    """Cell by cell: the copy the website hands out under a set is the one the desktop's review page hands to its download
+    button for the same compare and the same set (tests/comparison/fixtures/direct_download.py)."""
+    from autocheck import review
+    engine, sets = app.state.engine, _download_sets()
+    for side in "ab":
+        build(tmp_path / side, side == "b", True)
+    _add_power_part(tmp_path)
+    payload, parts = inputs(tmp_path)
+    payload["options"]["ruleProfile"] = sets[compared_with] if compared_with != "built_in" else None
+    web = engine.run("run", payload, parts)
+    (tmp_path / "sets.json").write_text(json.dumps(sets, ensure_ascii=False), encoding="utf8")
+    profile = []
+    if payload["options"]["ruleProfile"]:
+        (tmp_path / "profile.json").write_text(json.dumps(payload["options"]["ruleProfile"], ensure_ascii=False), encoding="utf8")
+        profile = ["auto", "auto", "profile.json"]
+    for script, args in (("direct_051.py", [web["meta"]["generated"], web["engine051"]["runId"], *profile]), ("direct_download.py", ["sets.json"])):
+        direct = subprocess.run([sys.executable, "-B", str(FIXTURES / script), str(DESKTOP.resolve()), *args], cwd=tmp_path,
+                                capture_output=True, text=True, encoding="utf8", timeout=300)
+        assert direct.returncode == 0, direct.stderr
+    out = tmp_path / "direct"
+    expected = json.loads((out / "expected.json").read_text(encoding="utf8"))
+    assert [row["key"] for row in web["rows"]] == [row["key"] for row in expected["rows"]]
+    assert [row["key"] for row in web["heldRows"]] == [row["key"] for row in expected["heldRows"]]
+    rewritten = json.loads((out / "downloads.json").read_text(encoding="utf8"))
+    assert rewritten == {name: name != ("same" if compared_with == "built_in" else compared_with) for name in sets}
+    stamp = re.compile(r"；(?:比對|下載)時間 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+    levels, said = {}, {}
+    for name, chosen in sets.items():
+        actual, wanted = _download(engine, web, chosen), load_workbook(out / f"download_{name}.xlsx")
+        assert actual.sheetnames == wanted.sheetnames, name
+        note = [row for row in range(1, wanted["版本資訊"].max_row + 1) if wanted["版本資訊"].cell(row, 1).value == review.DOWNLOAD_NOTE]
+        assert len(note) == 1 and note[0] == wanted["版本資訊"].max_row, "the desktop's own last line: when it was exported"
+        wanted["版本資訊"].delete_rows(note[0])
+        for book in (actual, wanted):
+            book["版本資訊"]["B6"] = stamp.sub("", book["版本資訊"]["B6"].value)
+        for address in ("B3", "B5"):          # config hash and drawing name: each side's own, held by test_desktop_contract
+            wanted["版本資訊"][address] = actual["版本資訊"][address].value
+        assert (review.VALID_COL in _about(actual)) == rewritten[name], name
+        for sheet in actual:
+            assert cells(sheet) == cells(wanted[sheet.title]), (name, sheet.title)
+        levels[name] = {key: line["嚴重度"] for key, line in _tracked(wanted)[1].items()}
+        said[name] = _about(wanted).get(review.VALID_COL, "")
+    # What was compared is the real thing: rows marked 不適用, severities the switches moved, rows the list has more.
+    if compared_with == "built_in":
+        assert review.NOT_VALID in levels["rule"].values() and "列目前設定下不適用" in said["rules"]
+        assert levels["lowered"] != levels["same"] and levels["power"] != levels["same"] and levels["mixed"] != levels["power"]
+    else:
+        assert "筆不在這份 Excel" in said["same"] and review.NOT_VALID in levels["rules"].values()
+        assert "筆不在這份 Excel" in said["mixed"] and review.NOT_VALID in levels["mixed"].values()
 
 
 def test_the_voltage_source_table_reaches_the_result(app, tmp_path):
