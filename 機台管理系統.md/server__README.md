@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`server/README.md`；程式參考基準：`f5012378e1fa2bf5f05526a97655c47bd9de4b9d`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`server/README.md`；程式參考基準：`478908dcaf942bc21bfaef9e646a058264b2e0e7`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # AutoCheck 比對伺服器
 
@@ -63,7 +63,7 @@ GitHub Pages 的正式站是 `https://…`，瀏覽器不允許 https 頁面連�
 - 與瀏覽器模式相同：最多 1000 個檔案、單檔 64 MiB、總計 128 MiB；超過回 400。
 - 一個程序一次處理一件比對（引擎有程序層級狀態）；多人同時用可加 `--workers N`。
 - 處理超過 10 分鐘網頁會放棄等待。
-- 更新引擎：`public/comparison` 更新後重新部署伺服器（Docker 重新 build；Windows 拉新版 repo 後重啟）。網頁「測試連線」會顯示伺服器的引擎版次，可對照 `public/comparison/engine/manifest.json`。
+- 更新引擎：`public/comparison` 更新後重新部署伺服器（Docker 重新 build；Windows 拉新版 repo 後重啟）。網頁「測試連線」會顯示伺服器的引擎版次，可對照 `public/comparison/engine/manifest.json`（2026-12-23 起為 AutoCheck 0.5.4、revision `2026-12-23`、75 份檔案）。伺服器不知道送來工作的頁面是哪一版，沒有瀏覽器 worker 那一層舊頁面格式轉換；更新到 0.5.4 前請使用者重新整理網頁，否則舊頁面會拒絕存入含 Power 件標記的結果。
 
 ## API
 

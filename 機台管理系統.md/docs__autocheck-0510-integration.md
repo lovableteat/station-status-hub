@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/autocheck-0510-integration.md`；程式參考基準：`f5012378e1fa2bf5f05526a97655c47bd9de4b9d`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/autocheck-0510-integration.md`；程式參考基準：`478908dcaf942bc21bfaef9e646a058264b2e0e7`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # AutoCheck 0.5.1 整合與介面改版
 
@@ -8,7 +8,7 @@
 
 ## 引擎
 
-- 由 0.2.0（2026-12-03）更新為 0.5.1，`engine/manifest.json` 列 71 份檔案，revision `2026-12-15`。桌面安裝、啟動與 Streamlit 畫面的檔案不發布。
+- 由 0.2.0（2026-12-03）更新為 0.5.1，`engine/manifest.json` 列 71 份檔案，revision `2026-12-17.2`（2026-12-15 版加上下方的數值變更與 Power 料修正）。桌面安裝、啟動與 Streamlit 畫面的檔案不發布。
 - 發布前清除註解裡的人名與內部代號。去除註解後的程式與設定值和來源相同。
 - 新規則四條：`CAP_NO_RATING`、`CAP_RATING_CONFLICT`、`SYMBOL_PINS_CHANGED`、`SPEC_SOURCE_CONFLICT`。
 - 橋接重接 `cli.write_outputs`（run id、審查庫第二版、檢視器資料、降級快照）。一律在同一個程序內繪圖，`publish=False`。DSN 比對替換的 17 個入口逐一重驗。
@@ -19,7 +19,7 @@
 
 | 變化 | 原因 |
 | --- | --- |
-| P 開頭的 Power 料，零件與 BOM 類結果預設不列 | 桌面版預設，可在 Rule pool 開啟 |
+| P 開頭的 Power 料預設不列 | 桌面版預設，可在 Rule pool 開啟 |
 | 「IC 電源只有大電容」一般 IC 從 INFO 改為 WARN | 0.5.1 的調整 |
 | 換 symbol 的零件，多支腳位合成一筆 | 改為整顆判定，原本逐腳的回覆列在「沒有對到列的舊回覆」 |
 
@@ -35,7 +35,6 @@
 
 | 項目 | 網站做法與原因 |
 | --- | --- |
-| -GP 降級開關 | 固定維持 WARN。合成資料證實同料號的電感由 1 µH 改為 10 µH 也會被降成 INFO |
 | 不可停用規則與強制開啟 | 依網站管理員權限，不用密碼。頁面公開，密碼放在前端沒有保護作用 |
 | 設定組與比對紀錄 | 依帳號存在瀏覽器（`work-platform:comparison:profiles`）。JSON 與桌面版相容 |
 | 資料夾 | 瀏覽器不能用路徑讀檔。支援的瀏覽器可記住資料夾授權，其他情況重新選檔 |
@@ -45,6 +44,25 @@
 | 備份 | 超過上限時先省略兩份乾淨線路圖，匯入後改用原檢視器 |
 | 署名 | 不顯示 |
 | 上線時還開著的舊頁面 | 引擎檔名固定，舊頁面會載入新引擎。worker 依網址的 revision 認出舊頁面，回傳舊格式，舊頁面可以繼續比對與存檔 |
+
+## 數值變更誤降修正（2026-12-17）
+
+「零件值或封裝變更」有兩種情況會把真的改值降成 INFO。桌面版與網站用同一份修正（`checks/gp_suffix.py` 的 `known_difference`、`checks/diff.py`）：
+
+- 關掉「-GP 符號名變更維持 WARN」時，電感、磁珠、電阻，以及只有 BOM 說明看得出差異的電容。例：IND-1uH-GP 改為 IND-10uH。
+- 不論開關，電阻值沒寫 ohm 時，兩版都讀不出值就被當成相同。例：4.7K 0402 改為 10K 0402。
+
+兩版都讀得到而且不同才維持 WARN，讀不到時照原規則。零件名稱寫的數值只用來發現不同，不用來判定相同。-GP 開關開或關時，維持 WARN 的列文字相同，已存的回覆對得上。由 INFO 改列 WARN 的電阻，重新比對後內容視為已變，舊回覆留作紀錄。網站先前鎖住的 -GP 開關已開放。合成大板中，44 顆原本列為 INFO 的電阻改列 WARN，其餘發現不變。
+
+## Rule pool 開關沒有反應（2026-12-17）
+
+- 舊版引擎的結果原本完全不套用規則開關。現在和桌面版一樣，以目前設定篩選已存的列，回覆不動。
+- 要重跑才生效的開關（強制開啟、-GP、PC 電容、自訂 Power 範圍）原本顯示「已套用」，也不會重新比對。現在由 `rerunNeeds` 判斷並點名，儲存時重新比對，頁尾也有「重新比對」。
+- 頁尾寫出清單筆數的變化。
+
+## 內建設定的 Power 料（2026-12-17）
+
+「全部開啟（內建）」的 Power 料開關是關的，但只收起零件與 BOM 類結果，接線與電壓結果仍會列出（桌面版第 10 包的已知問題 7）。現在和其他設定組一致，P 開頭零件的結果都不列，不可停用的規則除外。比對時在 `pipeline.run`、審查頁在 `rulepool.live_hidden` 與 `rulePool.ts` 的 `liveHidden` 處理，桌面版同一份修正。命令列沒有指定設定組時維持原樣。已存的比對不必重跑。審查頁會寫出收起的 Power 料筆數與其中的 ERROR 筆數。
 
 ## 一致性核對
 
@@ -63,7 +81,7 @@
 1. 先讀前一份紀錄的同名章節。解壓後和 manifest 逐檔比對，清除註解裡的人名與內部代號，重新產生 manifest，更新 `runtime.ts` 的 worker revision。
 2. 重新核對橋接用到的介面：`pipeline.run`、`run_single`、`cli.write_outputs`、`write_single`、`lookup.build`、`bom_xlsx`、`viewer_data`、`downgrade`、`rulepool`、`review.relevel_sheet`、`review_store.fingerprint`。
 3. `rulePool.ts`、`refdesGroups.ts`、`bomLookup.ts`、`reviewScope.ts` 是對應 Python 邏輯的前端版本，規則改變時要一起更新。`tests/comparison/engine051.test.mjs` 會用 Python 產生的資料核對。
-4. 若新版修正電感的 -GP 降級，先用合成資料確認，再解除 `describe.lockedOptions.gp_keep_warn`。
+4. 確認新版包含 2026-12-17 的數值變更修正。`server/tests/test_engine051.py` 的 `test_a_known_value_change_is_never_lowered` 會檢查。
 
 ## 尚未驗證
 
