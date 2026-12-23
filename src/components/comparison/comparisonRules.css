@@ -141,3 +141,10 @@
 .ac-running progress::-webkit-progress-value { background: hsl(var(--primary)); }
 .ac-running progress::-moz-progress-bar { background: hsl(var(--primary)); }
 .ac-running progress:indeterminate { appearance: auto; }
+/* Loading the engine: a centred block that says what is happening and how long it takes (2026-12-23). */
+.rp-loading { flex-direction: column; text-align: center; }
+.rp-loading strong { font-size: 15px; }
+.rp-loading p { margin-top: 4px; color: hsl(var(--muted-foreground)); font-size: 13px; }
+/* The chat launcher sits in the bottom-right corner (56 px) when someone is signed in to chat: keep that corner free. */
+@media (min-width: 1024px) { body:has([data-chat-launcher]) .rp footer { padding-right: 86px; } }
+@media (max-width: 1023px) { body:has([data-chat-launcher]) .rp footer { padding-right: 68px; } }

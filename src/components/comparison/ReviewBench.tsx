@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type Re
 import { ArrowRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Save, List, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
-import { PdfFrame, ReviewReplyFields, ToolOriginal } from "./ComparisonReviewTools";
+import { LoweredMark, PdfFrame, ReviewReplyFields, ToolOriginal } from "./ComparisonReviewTools";
 import { useReviewLayout } from "./ReviewLayout";
 import { ReviewJump, ReviewList } from "./ReviewList";
 import { ReviewDrawings } from "./ReviewDrawings";
@@ -104,21 +104,21 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
   const dual = !!session.result.engine051 && ["viewer", "schematic_clean_a", "schematic_clean_b"].every(k => session.result.artifacts.some(a => a.key === k));
   const list = <ReviewList session={session} rows={rows} numbers={numbers} current={row?.key} checked={checked} toggle={toggle} pick={jump} busy={saving} />;
   const title = <div className="rv-list-title">{chips}
-    {compact && !!checked.size && <Button disabled={saving} variant="outline" onClick={clear}>清除勾選 {chosen.length}</Button>}</div>;
-  const sheet = compact && <Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline" aria-label={`審查清單 · ${rows.length} 筆`}><List />清單 {rows.length}</Button></SheetTrigger>
+    {compact && !!checked.size && <Button disabled={saving} variant="outline" title="取消所有勾選，回到一次回覆一筆" onClick={clear}>清除勾選 {chosen.length}</Button>}</div>;
+  const sheet = compact && <Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline" aria-label={`審查清單 · ${rows.length} 筆`} title="打開清單：跳到別筆、篩選，或勾選多筆一起回覆"><List />清單 {rows.length}</Button></SheetTrigger>
     <SheetContent side="bottom" className="rv-sheet"><SheetTitle>審查清單</SheetTitle><SheetDescription>勾選兩筆以上可批次回覆</SheetDescription>
       <ReviewJump all={all} pick={pick} done={() => setOpen(false)} />
       <div className="rv-sheet-controls">{controls}</div>
-      {notices}{title}{list}<Button onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>;
+      {notices}{title}{list}<Button title="關閉清單，回到線路圖與回覆欄" onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>;
   const shortcuts = (row: TrackRow) => <div className="comparison-review-shortcuts">
-        <Button size="sm" variant="ghost" disabled={!row.refdes.length || saving} onClick={() => { for (let offset = 1; offset < rows.length; offset++) { const next = rows[(index + offset) % rows.length]; if (next.refdes.join(",") === row.refdes.join(",")) { jump(next.key); return; } } setMessage("目前篩選結果沒有下一個相同 RefDes。"); }}>同 RefDes</Button>
-        <Button size="sm" variant="ghost" title="回到目前篩選範圍內上次審查的項目。" disabled={!resumeKey || saving} onClick={() => jump(resumeKey)}>回上次審到</Button>
+        <Button size="sm" variant="ghost" disabled={!row.refdes.length || saving} title={!row.refdes.length ? "這一筆沒有 RefDes，無法找相同零件" : "跳到目前篩選結果裡，下一筆 RefDes 相同的項目"} onClick={() => { for (let offset = 1; offset < rows.length; offset++) { const next = rows[(index + offset) % rows.length]; if (next.refdes.join(",") === row.refdes.join(",")) { jump(next.key); return; } } setMessage("目前篩選結果沒有下一個相同 RefDes。"); }}>同 RefDes</Button>
+        <Button size="sm" variant="ghost" title={!resumeKey ? "還沒有上次審到的紀錄，或那一筆不在目前的篩選範圍裡" : "跳回上次審到的那一筆（只找目前篩選範圍內）"} disabled={!resumeKey || saving} onClick={() => jump(resumeKey)}>回上次審到</Button>
 
         {dual && showPdf && <>
-          <Button variant="outline" aria-pressed={sync} onClick={() => setSync(!sync)}><Link2 />同步移動</Button>
-          <Button variant="outline" aria-pressed={follow} onClick={() => setFollow(!follow)}>翻頁連動</Button>
-          <Button variant="outline" onClick={() => setFit(f => f + 1)}>整頁</Button>
-          <Button variant="outline" onClick={() => setHome(f => f + 1)}>回到這一筆</Button>
+          <Button variant="outline" aria-pressed={sync} title={sync ? "開著：拖曳或縮放一邊的圖，另一邊跟著動。按一下改成各自移動" : "關著：兩張圖各自移動。按一下改成一起移動"} onClick={() => setSync(!sync)}><Link2 />同步移動</Button>
+          <Button variant="outline" aria-pressed={follow} title={follow ? "開著：一邊翻頁，另一邊翻到相同的圖頁。按一下改成各自翻頁" : "關著：兩邊各自翻頁。按一下改成一起翻頁"} onClick={() => setFollow(!follow)}>翻頁連動</Button>
+          <Button variant="outline" title="兩張圖都縮到看得到整頁" onClick={() => setFit(f => f + 1)}>整頁</Button>
+          <Button variant="outline" title="兩張圖都回到這一筆問題的位置" onClick={() => setHome(f => f + 1)}>回到這一筆</Button>
         </>}
         {settings}
       </div>;
@@ -136,19 +136,19 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
       {!row ? <p className="comparison-empty-result">目前篩選條件沒有符合的比對結果</p> : <>
       <div className="comparison-review-navigation">
       <div className="comparison-review-stepper">
-        <Button variant="ghost" size="icon" aria-label="第一筆審查" title="第一筆" disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
-        <Button variant="ghost" size="icon" aria-label="上一筆審查" title="上一筆" disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
-        <select aria-label="審查項目" title={(row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}><ReviewOptions rows={rows} numbers={numbers} names={session.result.ruleNames} /></select>
-        <Button variant="ghost" size="icon" aria-label="下一筆審查" title="下一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
-        <Button variant="ghost" size="icon" aria-label="最後一筆審查" title="最後一筆" disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
+        <Button variant="ghost" size="icon" aria-label="第一筆審查" title={index <= 0 ? "已經在第一筆" : "跳到目前清單的第一筆"} disabled={index <= 0 || saving} onClick={() => go(0)}><ChevronsLeft /></Button>
+        <Button variant="ghost" size="icon" aria-label="上一筆審查" title={index <= 0 ? "已經在第一筆" : "回到清單上一筆，沒存的修改會留著"} disabled={index <= 0 || saving} onClick={() => go(index - 1)}><ChevronLeft /></Button>
+        <select aria-label="審查項目" title={"直接選要看的那一筆。目前：" + (row.wording ?? row).title} value={row.key} disabled={saving} onChange={event => jump(event.target.value)}><ReviewOptions rows={rows} numbers={numbers} names={session.result.ruleNames} /></select>
+        <Button variant="ghost" size="icon" aria-label="下一筆審查" title={index + 1 >= rows.length ? "已經是最後一筆" : "前往清單下一筆，沒存的修改會留著"} disabled={index + 1 >= rows.length || saving} onClick={() => go(index + 1)}><ChevronRight /></Button>
+        <Button variant="ghost" size="icon" aria-label="最後一筆審查" title={index + 1 >= rows.length ? "已經是最後一筆" : "跳到目前清單的最後一筆"} disabled={index + 1 >= rows.length || saving} onClick={() => go(rows.length - 1)}><ChevronsRight /></Button>
       </div>
       <span className="comparison-review-progress">第 {index + 1} / {rows.length} 筆</span>
       {compact ? sheet : shortcuts(row)}</div>
       {compact && <div className="rv-phone-bar">
         {showPdf && <div className="comparison-pdf-mobile-sides" role="group" aria-label="切換線路圖">
-          {(["a", "b"] as const).map(side => <Button key={side} variant="outline" aria-pressed={side === mobileSide} onClick={() => setMobileSide(side)}>{side.toUpperCase()} · {session.result.meta[side].label}</Button>)}
+          {(["a", "b"] as const).map(side => <Button key={side} variant="outline" aria-pressed={side === mobileSide} title={`顯示${side === "a" ? "舊版 A" : "新版 B"}的線路圖`} onClick={() => setMobileSide(side)}>{side.toUpperCase()} · {session.result.meta[side].label}</Button>)}
         </div>}
-        <Button variant="outline" aria-expanded={tools} onClick={() => setTools(!tools)}>工具</Button>
+        <Button variant="outline" aria-expanded={tools} title={tools ? "收起圖面工具" : "展開同 RefDes、回上次審到、圖面同步與版面設定"} onClick={() => setTools(!tools)}>工具</Button>
         {tools && shortcuts(row)}
       </div>}
       {showPdf && <>
@@ -167,29 +167,29 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
           <p>嚴重度 {Object.entries(counts.sevs).map(([s, n]) => s + " " + n).join("、")} 已有回覆 {counts.has} · 未填 {counts.blank}</p>
           {!checked.has(row.key) && <p>目前看的 #{numbers.get(row.key)} 不在勾選裡，不會被寫入。</p>}
           {stale && <div role="alert">{stale.message}{stale.keys.map(k => <div key={k}>#{numbers.get(k)}<ReplyText reply={stale.latest.replies[k]} /></div>)}
-            <Button onClick={() => { setBase(reviewVersions(stale.latest, [...checked])); setStale(undefined); setMessage(""); }}>已確認最新回覆</Button></div>}
+            <Button title="已看過別人剛存的回覆，之後的寫入以它為準" onClick={() => { setBase(reviewVersions(stale.latest, [...checked])); setStale(undefined); setMessage(""); }}>已確認最新回覆</Button></div>}
         </section>
         <section className="comparison-review-compose">
           <ReviewReplyFields prefix="checked-reply" value={{ ...EMPTY_REPLY, ...batch }} disabled={disabled} onChange={(k, v) => setBatch(b => ({ ...b, [k]: v }))} />
-          <div className="ac-row rv-range"><label><input type="radio" checked={!overwrite} onChange={() => setOverwrite(false)} /> 只填未填的</label>
-            <label><input type="radio" checked={overwrite} onChange={() => setOverwrite(true)} /> 全部覆蓋（會蓋掉 {counts.has} 筆）</label>空白不改</div>
+          <div className="ac-row rv-range"><label title="只寫入還沒有回覆的那幾筆，已有回覆的不動"><input type="radio" title="只寫入還沒有回覆的那幾筆，已有回覆的不動" checked={!overwrite} onChange={() => setOverwrite(false)} /> 只填未填的</label>
+            <label title="勾選的每一筆都寫入，已有的回覆會被蓋掉；空白的欄位不改"><input type="radio" title="勾選的每一筆都寫入，已有的回覆會被蓋掉；空白的欄位不改" checked={overwrite} onChange={() => setOverwrite(true)} /> 全部覆蓋（會蓋掉 {counts.has} 筆）</label>空白不改</div>
           <div className="comparison-review-actions">
-            <Button disabled={disabled || !count || !!stale} onClick={() => void save(true)}>寫入 {count} 筆並前往下一筆</Button>
-            <Button variant="outline" disabled={disabled || !count || !!stale} onClick={() => void save()}>只寫入</Button>
-            <Button variant="ghost" disabled={saving} onClick={clear}>清除勾選</Button></div>
+            <Button disabled={disabled || !count || !!stale} title={!count ? "先在上方填入要寫的欄位" : stale ? "先按「已確認最新回覆」" : "把上方的回覆寫進勾選的項目，再跳到下一筆未填的"} onClick={() => void save(true)}>寫入 {count} 筆並前往下一筆</Button>
+            <Button variant="outline" disabled={disabled || !count || !!stale} title={!count ? "先在上方填入要寫的欄位" : stale ? "先按「已確認最新回覆」" : "把上方的回覆寫進勾選的項目，停在原位"} onClick={() => void save()}>只寫入</Button>
+            <Button variant="ghost" disabled={saving} title="取消所有勾選，回到一次回覆一筆" onClick={clear}>清除勾選</Button></div>
           {message && <p role="status">{message}</p>}
         </section>
       </> : <>
         <section className="comparison-review-current" aria-label="目前審查項目">
           <div className="rv-current-heading"><span className={"rv-level is-" + row.severity.toLowerCase()}>{row.severity}</span>
-            <b>#{numbers.get(row.key)} {ruleName(row.rule, session.result.ruleNames)} {row.refdes.join("、")}</b></div>
-          {session.reviewState?.changed[row.key] && <details className="rv-changed"><summary>{session.replies[row.key]?.disp ? "內容已變，查看舊回覆" : "內容已變，請重新填"}</summary>
+            <b>#{numbers.get(row.key)} {ruleName(row.rule, session.result.ruleNames)} {row.refdes.join("、")}</b><LoweredMark row={row} full /></div>
+          {session.reviewState?.changed[row.key] && <details className="rv-changed"><summary title="這一筆和上次比對的內容不同；展開看當時的回覆">{session.replies[row.key]?.disp ? "內容已變，查看舊回覆" : "內容已變，請重新填"}</summary>
             <ReplyText reply={session.reviewState.changed[row.key]} /></details>}
           <h3>{(row.wording ?? row).title}</h3>
-          <details><summary>定位與追蹤資料</summary><p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
+          <details><summary title="展開看這一筆的項次、頁碼、狀態與追蹤 Key">定位與追蹤資料</summary><p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
             {(["a", "b"] as const).map(side => <span key={side}> · {side.toUpperCase()} 版：{describePdfAnnotation((side === "a" ? locationsA : locationsB).get(row.key), row.nets)}</span>)}</p></details>
           <details open className="comparison-review-evidence" key={`evidence:${row.key}`}><summary title="展開或收合這筆差異的細節、Net 與 Pin。">細節（工具）</summary><p>{(row.wording ?? row).detail || "這筆沒有其他細節。"}</p>{row.nets.length > 0 && <p>Net：{row.nets.join("、")}</p>}{row.pins.length > 0 && <p>Pin：{row.pins.join("、")}</p>}</details>
-          {session.result.bomLookup && !!row.refdes.length && <div className="rv-bom-links">{row.refdes.map(rd => <Button variant="link" key={rd} onClick={() => onBom(rd)}>在 BOM 對照看 {rd}</Button>)}</div>}
+          {session.result.bomLookup && !!row.refdes.length && <div className="rv-bom-links">{row.refdes.map(rd => <Button variant="link" key={rd} title={`到 BOM 對照看 ${rd} 兩版的料號與規格`} onClick={() => onBom(rd)}>在 BOM 對照看 {rd}</Button>)}</div>}
           {row.wording && <ToolOriginal key={row.key} row={row} />}
           {row.parent && rows.some(item => item.key === row.parent) && <Button size="sm" variant="link" disabled={saving} title="前往這筆子項的同根因父項。" onClick={() => jump(row.parent!)}>查看根因 #{numbers.get(row.parent)}</Button>}
           {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看同根因全部子項的處置，點選項次可前往該筆。">同根因子項 · {children.length} 筆</summary>
@@ -199,7 +199,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         </section>
         <section className="comparison-review-compose"><h3>審查回覆</h3><ReviewReplyFields prefix="side-reply" value={draft} disabled={!canEdit || saving || busy} onChange={(field, value) => { bases.current[row.key] ??= reviewVersions(session, [row.key])[row.key]; setMessage(""); setDrafts(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); }} />
           <p className="comparison-review-feedback" role="status">{message || (drafts[row.key] ? "此筆有未儲存的修改" : Object.keys(drafts).length ? `另有 ${Object.keys(drafts).length} 筆未儲存草稿` : draft.filled ? `填寫日期：${draft.filled}` : "尚未填寫")}</p>
-          <div className="comparison-review-actions"><Button size="sm" variant="outline" title="儲存這筆項目改過的回覆欄位。" disabled={!canEdit || saving || busy} onClick={() => void save()}><Save />{saving ? "儲存中…" : "儲存回覆"}</Button><Button size="sm" title="儲存後前往下一筆，最後一筆會停在原位。" disabled={!canEdit || saving || busy} onClick={e => { if (!e || e.detail < 2) void save(true); }}>儲存並下一筆<ArrowRight /></Button></div>
+          <div className="comparison-review-actions"><Button size="sm" variant="outline" title={!canEdit ? "這個帳號只能檢視，不能儲存回覆" : "儲存這一筆改過的回覆欄位，停在原位"} disabled={!canEdit || saving || busy} onClick={() => void save()}><Save />{saving ? "儲存中…" : "儲存回覆"}</Button><Button size="sm" title={!canEdit ? "這個帳號只能檢視，不能儲存回覆" : "儲存這一筆後前往下一筆；最後一筆會停在原位"} disabled={!canEdit || saving || busy} onClick={e => { if (!e || e.detail < 2) void save(true); }}>儲存並下一筆<ArrowRight /></Button></div>
         </section>
         {conflict && <ConflictDialog conflict={conflict} dismiss={() => setConflict(undefined)} draft={drafts[row.key] ?? {}} disabled={disabled}
           override={() => void save(false, conflict.latest)} keep={() => {

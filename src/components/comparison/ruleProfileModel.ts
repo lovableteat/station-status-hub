@@ -1,4 +1,4 @@
-import { defaultOptions, liveHidden, liveJudge, type RuleEvaluation, type RuleProfile } from "./rulePool.ts";
+import { defaultOptions, liveHidden, liveJudge, powerSwitches, type ReviewSwitches, type RuleEvaluation, type RuleProfile } from "./rulePool.ts";
 import type { ProfileState } from "./profileStore.ts";
 import type { ComparisonResult } from "./types.ts";
 
@@ -18,8 +18,11 @@ export function currentRules(state: ProfileState, isAdmin: boolean) {
   return { saved, profile, dirty: !!draft, name: !profile || profile.type === "builtin" ? builtinName : profile.name };
 }
 
-export const switchesOf = (profile?: RuleProfile | null) => ({
+// Engine 0.5.4: the Power switches and the protected Power scope act on the stored rows at once, like TP and Coupon.
+export const switchesOf = (profile?: RuleProfile | null): Required<ReviewSwitches> => ({
   tp_review: profile?.options?.tp_review ?? true, coupon_review: profile?.options?.coupon_review ?? true,
+  power: powerSwitches(profile?.options),
+  scope: profile?.options?.protected_power_scope === "custom" ? "custom" : "default",
 });
 export function switchesChanged(a: RuleProfile | null, b: RuleProfile | null) {
   const x = switchesOf(a), y = switchesOf(b);
@@ -30,7 +33,7 @@ export function changeCount(base: RuleProfile, draft: RuleProfile) {
     a.filter(x => !b.includes(x)).length + b.filter(x => !a.includes(x)).length;
   const a = { ...defaultOptions, ...base.options }, b = { ...defaultOptions, ...draft.options };
   return difference(base.disabled_rule_ids, draft.disabled_rule_ids) + difference(base.force_on, draft.force_on)
-    + (Object.keys(a) as (keyof typeof a)[]).filter(k => k !== "dev_unlock" && a[k] !== b[k]).length;
+    + (Object.keys(a) as (keyof typeof a)[]).filter(k => k !== "dev_unlock" && JSON.stringify(a[k]) !== JSON.stringify(b[k])).length;
 }
 export function newConfirmations(base: RuleProfile, profile: RuleProfile, evaluation: RuleEvaluation) {
   return profile.disabled_rule_ids.filter(id => !base.disabled_rule_ids.includes(id)
@@ -52,8 +55,12 @@ export function rerunNeeds(result: ComparisonResult, profile: RuleProfile | null
   const wasOff = (s: string) => !info || !!info.rulePool.yaml_off_rules?.some(({ by }) =>
     s.startsWith("netrules:") ? by === `netrules.enabled（沒有 ${s.slice(9)}）` : by.startsWith(s + ":"));
   const needs: RerunNeed[] = (profile?.force_on ?? []).filter(s => !ran.has(s) && wasOff(s)).map(s => ({ label: "強制開啟的規則", switch: s }));
+  // Engine 0.5.4 stores the protected-rule patterns of both scopes, so the page follows that switch without a new run.
+  const scopes = info?.downgradeSnapshot?.power?.protected_by_scope;
+  const live = (key: keyof typeof checkOptions) => key === "protected_power_scope" && !!scopes
+    && typeof scopes[now.protected_power_scope] === "object" && scopes[now.protected_power_scope] !== null;
   for (const key of Object.keys(checkOptions) as (keyof typeof checkOptions)[])
-    if (now[key] !== then[key]) needs.push({ label: checkOptions[key] });
+    if (now[key] !== then[key] && !live(key)) needs.push({ label: checkOptions[key] });
   // Earlier engines did not store which parts are coupons, so this switch has nothing to act on.
   if (!info && !now.coupon_review) needs.push({ label: "Coupon" });
   return needs;
@@ -66,7 +73,7 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   const all = [...original.rows, ...original.heldRows ?? []];
   const info = original.engine051;
   if (original.mode === "single" || profile === undefined) {
-    return { original, all, result: original, changed: false, hidden: all.length - original.rows.length, power: undefined };
+    return { original, all, result: original, changed: false, hidden: all.length - original.rows.length, power: undefined, lowered: 0 };
   }
   const judge = liveJudge(info?.downgradeSnapshot, switchesOf(profile));
   // Power parts are off by default, so say how many of their rows, and how many errors, are not in the list.
@@ -96,7 +103,9 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   const findingWording = original.findingWording?.flatMap(item =>
     indexes.has(item.index) ? [{ ...item, index: indexes.get(item.index)! }] : []);
   const hidden = all.length - rows.length;
-  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden, power,
+  // Since engine 0.5.4 Power parts stay in the list as INFO; the page says how many, next to what the settings hide.
+  const lowered = rows.filter(row => row.dgReason === "Power").length;
+  return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden, power, lowered,
     // A run stored before 2026-12-17 with the built-in set still lists the wiring of Power parts in its reports.
     changed: info ? profileSignature(profile) !== profileSignature(info.settings) || rows.length !== original.rows.length : !!profile || hidden > 0 };
 }
@@ -106,7 +115,7 @@ export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null
   for (const row of result.findings) if (typeof row.rule === "string") counts.set(row.rule, (counts.get(row.rule) ?? 0) + 1);
   const judge = liveJudge(result.engine051?.downgradeSnapshot, switchesOf(profile));
   const rows = [...result.rows, ...result.heldRows ?? []];
-  const reasons = { rule: 0, yaml_off: 0, power: 0, TP: 0, Coupon: 0 };
+  const reasons = { rule: 0, yaml_off: 0, power: 0, TP: 0, Coupon: 0, Power: 0 };
   let visible = 0;
   for (const row of rows) {
     const hidden = liveHidden(row, profile, result.engine051);

@@ -141,7 +141,7 @@ def build(res, rows: list, rows_held: list, run_id: str, name: str) -> dict:
             p["fields"] = dict((res.bom_specs.get(r) or {}).get("fields") or {})
         parts.append(p)
     sides = {s: dict(bc["sides"][s], bom_file=re.split(r"[\\/]", bc["sides"][s].get("bom_file") or "")[-1], dsn_given=ds[s].dsn_refs is not None,
-                     dnp=dnp_of(cfg))
+                     dnp=dnp_of(cfg), sku=ds[s].sku)
              for s in "AB"}
     return {"schema": FORMAT, "run_id": run_id, "compare": name, "generated": str(res.generated), "cross_design": bool(passive_cmp.active(res.a, res.b, cfg)[0]),
             "sides": sides, "populations": bc["populations"], "parts": parts,
@@ -396,26 +396,49 @@ NB_SHORT = {"neither": "兩版皆未標", "one": "只有一版標", "no_data": "
 M_ABSENT, M_NO_DATA, M_NO_MARK, M_BLANK, M_OUT = "本版無此零件", "圖面資料不足", "無不上件標記", "空白", "不在不上件標記設定內"
 M_INSTALL = "圖面標上件，兩版 BOM 皆無"                     # P1-2 2026-12-15: an install mark is never shown like N/A
 M_OPEN = "有的那版未標不上件"                               # P1-1: 僅一版有此零件 and the side that has it is not marked
-INSTALL = ("I", "POP", "MOUNT")                             # dnp.dsn_install_values (code default, not in default.yaml): values that say "install"
+INSTALL = ("I", "POP", "MOUNT")                             # values that say "install", of a snapshot from before it kept its own list
 
 
 def dnp_of(cfg: dict) -> dict:
-    """The drawing-mark settings a compare classifies with (the defaults of loader.apply_ni), as the snapshot keeps them per side."""
-    dnp = cfg.get("dnp") or {}
-    return {"props": [str(k) for k in dnp.get("dsn_property", ["Optional"])], "values": [str(v) for v in dnp.get("dsn_values", ["NI"])],
-            "install": [str(v) for v in dnp.get("dsn_install_values", INSTALL)]}
+    """The drawing-mark settings a compare classifies with (stuffing.spec), as the snapshot keeps them per side. Optional=N/A counts as
+    installed for the engine, but stays out of "install" here: it is what our template writes on every other part, no statement about this
+    one, so the page does not turn it red (P1-2 2026-12-15)."""
+    from .stuffing import NI, ON, spec
+    sp, own = spec(cfg), (cfg.get("dnp") or {}).get("dsn_install_values")          # dsn_install_values: key of v0.5.1 in a user's own yaml
+    ins = [v for m in sp.overrides.values() for v, k in m.items() if k == ON and v != "N/A"] + [v for v, k in sp.values.items() if k == ON]
+    out = {"props": [sp.names[p] for p in sp.props], "values": [v for v, k in sp.values.items() if k == NI],
+           "install": [str(v) for v in (ins if own is None else own)]}
+    if own is None:          # a value that means something in one property only (Optional=I) is no statement in another one (Codex 2026-12-15)
+        out["by"] = {p: {v: k for v, k in m.items() if v != "N/A"} for p, m in sp.overrides.items()}
+        out["any"] = [v for v, k in sp.values.items() if k == ON]
+    return out
 
 
 def _norm_dnp(d: dict) -> tuple:
     up = lambda xs: tuple(sorted({str(v).strip().upper() for v in xs}))       # noqa: E731
-    return tuple(str(k).strip() for k in d.get("props") or ()), up(d.get("values") or ()), up(d.get("install", INSTALL))
+    return up(d.get("props") or ()), up(d.get("values") or ()), up(d.get("install", INSTALL))
+
+
+def _mark_kind(dnp: dict, prop: str, v: str) -> str:
+    """set / install / other / blank of one value, read for ITS property as the engine does (stuffing.Spec.kind). A snapshot from before
+    "by" existed knows one list for all properties."""
+    from .stuffing import NI, ON
+    up = lambda xs: {str(x).strip().upper() for x in xs}                      # noqa: E731
+    v = v.strip().upper()
+    if not v:
+        return "blank"
+    if "by" in dnp and (k := (dnp["by"].get(prop.strip().upper()) or {}).get(v)):
+        return "set" if k == NI else "install" if k == ON else "other"
+    if v in up(dnp["values"]):
+        return "set"
+    return "install" if v in up(dnp["any"] if "by" in dnp else dnp.get("install", INSTALL)) else "other"
 
 
 def dnp_changed(then: dict, now: dict) -> bool:
-    """True when the drawing-mark settings of now differ from the ones a snapshot was classified with (P1-3). Property order counts
-    (the engine reads the first one that carries a value for BOM_NI_CONFLICT); value lists are sets, case ignored. A snapshot made before
-    the install list existed is taken with the default list."""
-    return _norm_dnp(then) != _norm_dnp(now)
+    """True when the drawing-mark settings of now differ from the ones a snapshot was classified with (P1-3). All three are sets, case
+    ignored: since v0.5.2 every property is read, so their order says nothing. The SKU of the compare is its own choice, no setting. A
+    snapshot made before the install list existed is taken with the default list."""
+    return bool(dnp_diff(then, now))
 
 
 def dnp_line(d: dict, only=None) -> str:
@@ -429,7 +452,10 @@ def dnp_line(d: dict, only=None) -> str:
 def dnp_diff(then: dict, now: dict) -> list[str]:
     """Which of props / values / install differ (dnp_changed per part)."""
     a, b = _norm_dnp(then), _norm_dnp(now)
-    return [k for k, x, y in zip(("props", "values", "install"), a, b) if x != y]
+    out = [k for k, x, y in zip(("props", "values", "install"), a, b) if x != y]
+    if not out and "by" in then and "by" in now and (then["by"], set(then["any"])) != (now["by"], set(now["any"])):
+        out = ["install"]
+    return out
 
 
 def nb_class(p: dict) -> str:
@@ -446,19 +472,20 @@ def marks(p: dict, s: str, side: dict) -> list[tuple[str, str]]:
     """What the drawing of side s says about not installing the part: [(text, kind)], kind = state (no property to show), set (a value of
     dnp.dsn_values), install (a value of dnp.dsn_install_values that is not in dnp.dsn_values: the drawing says install, yet neither BOM
     has the part), other (any other value), blank (property there, value empty), note (M_OUT, once, after the other values) or warn
-    (M_INSTALL, once, after the install values)."""
+    (M_INSTALL, once, after the install values). The SKU column the compare used comes last (side["sku"], v0.5.2)."""
     if not p["in_netlist"][s]:
         return [(M_ABSENT, "state")]
     x = p["side"][s]
     if not x.get("dsn_read"):
         return [(M_NO_DATA, "state")]
-    dsn, vals = x.get("dsn") or {}, {v.strip().upper() for v in side["dnp"]["values"]}
-    ins = {str(v).strip().upper() for v in side["dnp"].get("install", INSTALL)} - vals
-    out = []
-    for k in side["dnp"]["props"]:
-        if k in dsn:
-            v = str(dsn[k]).strip()
-            out.append((f"{k}={v or M_BLANK}", "set" if v.upper() in vals else "install" if v.upper() in ins else "other" if v else "blank"))
+    dsn = x.get("dsn") or {}
+    out, at = [], {}
+    for k in dsn:                                          # property names: case and outer blanks ignored, as the engine reads them
+        at.setdefault(str(k).strip().upper(), k)
+    for k in [*side["dnp"]["props"], *([side["sku"]] if side.get("sku") else [])]:
+        if k.strip().upper() in at:
+            v = str(dsn[at[k.strip().upper()]] or "").strip()
+            out.append((f"{k}={v or M_BLANK}", _mark_kind(side["dnp"], k, v)))
     if not out:
         return [(M_NO_MARK, "state")]
     kinds = {k for _t, k in out}

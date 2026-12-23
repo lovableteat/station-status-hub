@@ -145,9 +145,9 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
   if (!pageNumber) return <p className="comparison-pdf-message" role="status">{error || locationNote || "正在定位這個版本的線路圖…"}</p>;
   return <div className="comparison-pdf-viewer">
     <div className="comparison-pdf-controls">
-      <button title="上一頁" disabled={!document || pageNumber <= 1} onClick={() => manualPage(pageNumber - 1)} aria-label={`${label} 上一頁`}><ChevronLeft /></button>
-      <label><input aria-label={`${label} PDF 頁碼`} inputMode="numeric" disabled={!document} value={pageInput} onChange={event => setPageInput(event.target.value)} onBlur={() => { if (pageInput !== String(pageNumber)) manualPage(pageInput.trim() ? Number(pageInput) : NaN); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span>／{document?.numPages ?? "—"}</span></label>
-      <button title="下一頁" disabled={!document || pageNumber >= document.numPages} onClick={() => manualPage(pageNumber + 1)} aria-label={`${label} 下一頁`}><ChevronRight /></button>
+      <button title="這份線路圖翻到上一頁" disabled={!document || pageNumber <= 1} onClick={() => manualPage(pageNumber - 1)} aria-label={`${label} 上一頁`}><ChevronLeft /></button>
+      <label><input aria-label={`${label} PDF 頁碼`} title="輸入頁碼後按 Enter 跳到那一頁" inputMode="numeric" disabled={!document} value={pageInput} onChange={event => setPageInput(event.target.value)} onBlur={() => { if (pageInput !== String(pageNumber)) manualPage(pageInput.trim() ? Number(pageInput) : NaN); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /><span>／{document?.numPages ?? "—"}</span></label>
+      <button title="這份線路圖翻到下一頁" disabled={!document || pageNumber >= document.numPages} onClick={() => manualPage(pageNumber + 1)} aria-label={`${label} 下一頁`}><ChevronRight /></button>
       <button title="回到第 1 頁的標註索引" disabled={!document} onClick={() => manualPage(1)}><List />索引</button>
       <button title="回到本筆差異的位置" aria-label={`${label} 回到定位`} disabled={!destination.current} onClick={recenter}><Crosshair />定位</button>
     </div>
@@ -167,10 +167,10 @@ export function ComparisonPdfViewer({ artifact, row, location, zoom, height, wid
       }}
       onLostPointerCapture={event => { pan.current = null; event.currentTarget.classList.remove("is-panning"); }}>
       <div className="comparison-pdf-page"><canvas ref={canvas} role="img" aria-label={`${label} PDF 第 ${pageNumber} 頁${rendered ? "（已顯示）" : "（載入中）"}`} />
-        {links.map((link, index) => <button key={index} className="comparison-pdf-link" aria-label={`${label} PDF 內部連結 ${index + 1}`} style={{ left: Math.min(link.rect[0], link.rect[2]), top: Math.min(link.rect[1], link.rect[3]), width: Math.abs(link.rect[2] - link.rect[0]), height: Math.abs(link.rect[3] - link.rect[1]) }} onClick={() => void follow(link.dest)} />)}
+        {links.map((link, index) => <button key={index} className="comparison-pdf-link" title="跳到這個連結指向的頁面" aria-label={`${label} PDF 內部連結 ${index + 1}`} style={{ left: Math.min(link.rect[0], link.rect[2]), top: Math.min(link.rect[1], link.rect[3]), width: Math.abs(link.rect[2] - link.rect[0]), height: Math.abs(link.rect[3] - link.rect[1]) }} onClick={() => void follow(link.dest)} />)}
       </div>
     </div>
-    {error ? <p role="alert" className="comparison-pdf-overlay">{error} <a href={externalUrl} target="_blank" rel="noopener noreferrer">另開 PDF</a></p> : message && <p role="status" className="comparison-pdf-overlay">{message}</p>}
+    {error ? <p role="alert" className="comparison-pdf-overlay">{error} <a href={externalUrl} target="_blank" rel="noopener noreferrer" title="這裡畫不出來時，改在瀏覽器新分頁直接開這份 PDF">另開 PDF</a></p> : message && <p role="status" className="comparison-pdf-overlay">{message}</p>}
     </div>
     <p className="comparison-pdf-caption" role="status">{locationNote || "拖曳圖面可移動位置"}</p>
   </div>;

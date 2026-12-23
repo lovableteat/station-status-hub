@@ -4,9 +4,9 @@ import struct
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from autocheck import cli, findings, pipeline, rulepool, rules_zh, tracking, wording_zh
-from autocheck.checks import diff
-from autocheck.loader import apply_ni, load_bom
+from autocheck import cli, findings, pipeline, rulepool, rules_zh, stuffing, tracking, wording_zh
+from autocheck.checks import capv, diff
+from autocheck.loader import load_bom
 from autocheck.model import Design, Part, Primitive, natkey
 from autocheck.parsers import dsn
 from autocheck.report import pdf_report, xlsx_tracker
@@ -74,7 +74,7 @@ def dsn_placed_parts(path):
     return parts
 
 
-def _dsn_design(side, label, files, cfg):
+def _dsn_design(side, label, files, cfg, sku='auto', sku_how=''):
     path = files['dsn']
     message = (f'{side} 版 DSN（{path.name}）讀不到放在圖上的零件。'
                '請確認這是 OrCAD Capture 存檔的設計原檔（.DSN），或改放 Netlist 三份。')
@@ -96,7 +96,8 @@ def _dsn_design(side, label, files, cfg):
         warnings = dsn.load_dsn(design, path)
     if 'bom' in files:
         load_bom(design, files['bom'])
-    apply_ni(design, cfg)
+    # 0.5.4: the install marks (general properties and the chosen SKU column) are read by one engine function.
+    stuffing.apply(design, cfg, sku, sku_how)
     return design, [w if w.startswith(label) else f'{label}: {w}' for w in warnings]
 
 
@@ -110,8 +111,9 @@ def _dsn_diff(a, b, cfg, stats=None):
             item.detail += '沒有 Netlist，接到哪裡沒有檢查'
         elif item.rule == 'PART_REMOVED':
             item.detail += '沒有 Netlist，原本接到哪裡沒有檢查'
-    ni_names = cfg.get('dnp', {}).get('dsn_property', ['Optional'])
-    ni_values = {str(v).strip().upper() for v in cfg.get('dnp', {}).get('dsn_values', ['NI'])}
+    ni_names = cfg.get('dnp', {}).get('dsn_property', stuffing.DEFAULT_PROPS)
+    ni_names = [ni_names] if isinstance(ni_names, str) else list(ni_names)
+    ni_values = set(stuffing.not_populated(cfg))
     for ref in sorted(a.parts.keys() & b.parts.keys(), key=natkey):
         old, new = a.parts[ref].props, b.parts[ref].props
         changes = sorted((k for k in old.keys() | new.keys() if k.casefold() not in DSN_LIBRARY_DATES
@@ -135,8 +137,8 @@ def _dsn_diff(a, b, cfg, stats=None):
 
 def dsn_compare(a, b, labels, config, **options):
     sides = dict(zip(labels, ('A', 'B')))
-    def build(label, files, cfg):
-        return _dsn_design(sides[label], label, files, cfg)
+    def build(label, files, cfg, sku='auto', sku_how=''):
+        return _dsn_design(sides[label], label, files, cfg, sku, sku_how)
 
     def empty(*args, **kwargs):
         return []
@@ -151,7 +153,8 @@ def dsn_compare(a, b, labels, config, **options):
     # run() unconditionally calls the single-board and graph stages. Supply their
     # neutral return shapes without creating graphs, calculating checks or raising skip errors.
     consistency = SimpleNamespace(classify=lambda *_: {'stats': {}}, findings=empty, covered_refdes=empty)
-    with _override(diff, _diff_connectivity=empty), _override(
+    # 0.5.4 asks every SKU rail for its voltage over the net graph; a DSN-only run has no nets, so there is no rail to ask about.
+    with _override(diff, _diff_connectivity=empty), _override(capv, sku_rails=empty), _override(
         pipeline, build_design=build, load_config=config_for_parts, diff_designs=_dsn_diff,
         cap_check=lambda *_: ([], [], []), drc=empty, short_open=empty, bom_checks=empty,
         bom_consistency=consistency, NetGraph=lambda *_: None, netrules=empty, domain_rows=empty,

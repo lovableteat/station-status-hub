@@ -228,3 +228,10 @@
   .rv-sheet .rv-match button.app-button { width: 44px; }
   .rv-sheet { height: 88dvh; }
 }
+/* A row the switches lowered to INFO (Power 件, 測試點, Coupon): a quiet mark before its text, as on the desktop review page. */
+.rv-lowered { display: inline-block; margin: 0 6px 0 0; padding: 0 6px; border: 1px solid hsl(var(--border)); border-radius: 999px; color: hsl(var(--muted-foreground)); font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; vertical-align: 1px; }
+/* The mark drops to its own line when the heading has no room (phones); the level badge never breaks. */
+.rv-current-heading { flex-wrap: wrap; row-gap: 2px; }
+.rv-current-heading .rv-level { flex: none; white-space: nowrap; }
+.rv-current-heading > b { flex: 0 1 auto; min-width: 0; }
+.rv-current-heading .rv-lowered { flex: none; margin: 0; }

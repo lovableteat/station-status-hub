@@ -449,12 +449,9 @@ def dsn_text_mpns(d: Design, r: str, cfg: dict) -> set[str]:
 
 
 def explicit_ni(d: Design, r: str, cfg: dict) -> bool:
-    """The part instance itself carries a not-installed marking (config dnp.dsn_property / dsn_values). A missing BOM
-    row is NOT a marking."""
-    dc = (cfg or {}).get("dnp") or {}
-    props = (getattr(d, "dsn_props", None) or {}).get(r) or {}
-    vals = {str(x).strip().upper() for x in dc.get("dsn_values", ["NI"])}
-    return any(str(props.get(k, "")).strip().upper() in vals for k in dc.get("dsn_property", ["Optional"]))
+    """The part instance itself carries a not-installed marking (stuffing.py, config dnp). A missing BOM row is NOT a marking."""
+    from ..stuffing import explicit_ni as marked
+    return marked(d, r, cfg)
 
 
 def unread_both_ni_same_text_mpn(a: Design, b: Design, r: str, cfg: dict, sa: dict, sb: dict) -> str:

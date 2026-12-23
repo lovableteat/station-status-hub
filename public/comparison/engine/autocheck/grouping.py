@@ -6,6 +6,8 @@
   NON_MLCC_RATIO       -> one per (stress, rated, stuffed)
 Individual items are kept as detail lines, and every RefDes stays in Finding.refdes, so the
 schematic-PDF annotator (v0.2) can still box each part.
+A finding about power parts only never shares a group with another one (v0.5.2, owner 2026-12-16: power parts are listed as INFO
+instead of left out): the groups of the other parts are the same as without them, whatever the Power switch says.
 """
 from __future__ import annotations
 
@@ -18,15 +20,18 @@ from .model import Design, natkey
 ACTIVE = re.compile(r"^(U|Q|J|CN|D)\d")
 
 
-def _group(fs: list[Finding], rule: str, keyf, build) -> list[Finding]:
+def _group(fs: list[Finding], rule: str, keyf, build, power) -> list[Finding]:
     keep, groups = [], defaultdict(list)
     for f in fs:
         if f.rule == rule:
-            groups[(keyf(f), f.verdict)].append(f)     # 2026-12-09 D04: UNKNOWN never shares a group with normal
+            groups[(keyf(f), f.verdict, power(f))].append(f)     # 2026-12-09 D04: UNKNOWN never shares a group with normal
         else:
             keep.append(f)
-    for (k, verdict), g in groups.items():
+    for (k, verdict, pw), g in groups.items():
         made = build(k, sorted(g, key=lambda x: natkey(x.refdes[0]) if x.refdes else []))
+        if pw:                                         # a key without the parts (NON_MLCC_RATIO) would be there twice
+            made.key += "|power"
+            made.finalize()
         if verdict:
             made.verdict = verdict
             for f in g:
@@ -35,7 +40,8 @@ def _group(fs: list[Finding], rule: str, keyf, build) -> list[Finding]:
     return keep
 
 
-def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
+def group_findings(fs: list[Finding], a: Design, b: Design, power=lambda f: False) -> list[Finding]:
+    """power: is this finding about power parts only (downgrade.Power.only)?"""
     def stuff(k, g):
         page, direction = k
         refs = [x for f in g for x in f.refdes]
@@ -48,7 +54,7 @@ def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
                        page=page, page_title=b.page_title(page), status="CHANGE",
                        key=f"STUFF_CHANGED|{page}|{direction}|{','.join(refs)}").finalize()
 
-    fs = _group(fs, "STUFF_CHANGED", lambda f: (f.page, f.title.split(" ", 1)[1]), stuff)
+    fs = _group(fs, "STUFF_CHANGED", lambda f: (f.page, f.title.split(" ", 1)[1]), stuff, power)
 
     def sym(k, g):
         page, sev = k
@@ -59,10 +65,10 @@ def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
                        page_title=b.page_title(page), status="CHANGE",
                        key=f"PART_SYMBOL_CHANGED|{page}|{sev}|{','.join(refs)}").finalize()
 
-    fs = _group(fs, "PART_SYMBOL_CHANGED", lambda f: (f.page, f.severity), sym)
+    fs = _group(fs, "PART_SYMBOL_CHANGED", lambda f: (f.page, f.severity), sym, power)
 
     def mlcc(k, g):
-        stress, rated, need, st, status, _weak = k
+        stress, rated, need, st, status, _weak, upper = k
         refs = [x for f in g for x in f.refdes]
         nets = sorted({n for f in g for n in f.nets})
         pages = sorted({f.page for f in g if f.page})
@@ -71,19 +77,22 @@ def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
                if any(f.evidence.get("legacy") for f in g) else [])
         why += (["a net has only capacitors (no source, see CAP_ONLY_NET)"] if any(f.evidence.get("nosrc") for f in g)
                 else [])
+        # v0.5.4 (Codex r1 #22): upper-bound stress (series-resistor trace) is grouped apart and keeps its note.
+        note = "\n以上界值計算，實際應力可能較低" if upper else ""
         return Finding(category="CAPV", rule="MLCC_DERATING", severity="ERROR" if st and not weak else "WARN",
                        title=f"{len(refs)} x {rated:g} V MLCC on {stress:g} V (required >= {need:g} V)"
                              + ("" if st else " [DNP]"),
                        detail=f"RefDes: {', '.join(refs)}\nnets: {', '.join(nets[:12])}"
                               + (" ..." if len(nets) > 12 else "") + f"\npages: {', '.join(map(str, pages))}"
-                              + "".join(f"\nWARN, not ERROR: {w}" for w in why),
+                              + "".join(f"\nWARN, not ERROR: {w}" for w in why) + note,
                        refdes=refs, nets=nets, page=pages[0] if pages else None,
                        page_title=b.page_title(pages[0]) if pages else "", status=status,
-                       evidence={"rated": rated, "stress": stress, "required": need},
+                       evidence={"rated": rated, "stress": stress, "required": need, "upper_bound": upper},
                        key=f"MLCC_DERATING|{stress}|{rated}|{st}|{status}|{','.join(refs)}").finalize()
 
     fs = _group(fs, "MLCC_DERATING", lambda f: (f.evidence["stress"], f.evidence["rated"], f.evidence["required"],
-                                                f.evidence["stuffed"], f.status, bool(f.evidence.get("weak"))), mlcc)
+                                                f.evidence["stuffed"], f.status, bool(f.evidence.get("weak")),
+                                                bool(f.evidence.get("upper_bound"))), mlcc, power)
 
     def nonm(k, g):
         stress, rated, st = k
@@ -97,7 +106,8 @@ def group_findings(fs: list[Finding], a: Design, b: Design) -> list[Finding]:
                        page_title=b.page_title(pages[0]) if pages else "", status=g[0].status,
                        key=f"NON_MLCC_RATIO|{stress}|{rated}|{st}").finalize()
 
-    fs = _group(fs, "NON_MLCC_RATIO", lambda f: (f.evidence["stress"], f.evidence["rated"], f.evidence["stuffed"]), nonm)
+    fs = _group(fs, "NON_MLCC_RATIO", lambda f: (f.evidence["stress"], f.evidence["rated"], f.evidence["stuffed"]), nonm,
+                power)
     return fs
 
 

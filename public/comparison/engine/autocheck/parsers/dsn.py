@@ -129,6 +129,21 @@ def read_part_props(path: str | Path, wanted: set[str] | None = None) -> dict[st
     return out
 
 
+_SHORT_TEXT = re.compile(rb"(?=([\x01-\x40])\x00([ -~]{1,64})\x00)")
+
+
+def short_texts(path: str | Path) -> set[str]:
+    """Every short ASCII text of the Library stream (property names and values are among them), without looking for the string table or
+    reading a page: quick on every DSN, also on one whose table cannot be found (45 s there). Empty when unreadable."""
+    import olefile
+    try:
+        with olefile.OleFileIO(str(path)) as ole:
+            lib = ole.openstream("Library").read() if ole.exists("Library") else b""
+    except Exception:  # noqa: BLE001
+        return set()
+    return {m[2].decode("ascii") for m in _SHORT_TEXT.finditer(lib) if m[1][0] == len(m[2])}
+
+
 PLACED_PART_PROP = "PCB Footprint"
 REFDES_LIKE = re.compile(r"^[A-Z]{1,4}\d{1,5}[A-Z]?$")
 

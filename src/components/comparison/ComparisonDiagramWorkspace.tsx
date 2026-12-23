@@ -40,7 +40,7 @@ export default function ComparisonDiagramWorkspace(props: DiagramEditorProps) {
   };
   const pendingQuickSource = quickSource?.sessionId === props.session?.id ? quickSource?.source : undefined;
   return <div className="comparison-diagram-workspace">
-    {selected === "quick" && <div className="diagram-engine-tools"><span>快速繪圖</span><Button variant="outline" onClick={() => { setEngine("drawio"); setConsumedSource(props.initialSource); }}>DRAWIO 完整圖形庫</Button></div>}
+    {selected === "quick" && <div className="diagram-engine-tools"><span>快速繪圖</span><Button variant="outline" title="改用 draw.io 編輯器，圖形比較多" onClick={() => { setEngine("drawio"); setConsumedSource(props.initialSource); }}>DRAWIO 完整圖形庫</Button></div>}
     {selected === "drawio" ? <DrawioDiagramEditor key={props.accountId} accountId={props.accountId} canEdit={props.canEdit}
       capturePersistence={props.capturePersistence} initialDocument={incoming ? generated : converted}
       onInitialConsumed={() => { keepSourceForQuickEditor(); setEngine("drawio"); setConverted(undefined); }}

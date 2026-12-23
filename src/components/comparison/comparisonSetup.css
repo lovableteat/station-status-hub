@@ -89,3 +89,19 @@
 @media (max-height: 580px) and (max-width: 1023px) {
   .comparison-run-actions { position: static; }
 }
+/* 2026-12-23: the empty file-row says what the file is for; 開始比對 explains what is missing instead of going grey. */
+.comparison-file-purpose { grid-column: 4 / 6; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: hsl(var(--muted-foreground)); font-size: 12px; }
+.ac-shell .comparison-slot-actions button.app-button.comparison-slot-pick[data-labelled] { width: auto; padding-inline: 8px; gap: 4px; }
+.comparison-run-actions > button[data-blocked] { border-color: hsl(var(--warning) / .75); }
+.comparison-run-status p[data-blocked] { color: hsl(var(--warning)); max-height: none; overflow: visible; }
+/* The chat launcher (56 px) floats in the bottom-right corner when someone is signed in to chat: the bar keeps that corner free so it never covers 開始比對. */
+@media (min-width: 1024px) { body:has([data-chat-launcher]) .comparison-run-actions { padding-right: 84px; } }
+@media (max-width: 1023px) { body:has([data-chat-launcher]) .comparison-run-actions { padding-right: 68px; } }
+@container (max-width: 480px) {
+  .comparison-file-purpose { grid-column: 2 / 4; }
+  .ac-shell .comparison-slot-actions button.app-button.comparison-slot-pick[data-labelled] { width: 44px; padding: 0; }
+  .comparison-slot-pick[data-labelled] span { display: none; }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .ac-shell .comparison-slot-actions button.app-button.comparison-slot-pick[data-labelled] { width: auto; min-width: 44px; }
+}

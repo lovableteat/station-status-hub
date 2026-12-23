@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, X, ChevronLeft, ChevronRight } from "lucide-react";
+import { Search, X, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { FILTER_HINTS } from "./comparisonHints";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +11,7 @@ import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { MobileRecordCard } from "@/components/layout/mobile";
 import { filterFindings, filterTrackingRows, findingRefdes, findingSeverityLabels, findingStatusLabels, readFindings, severityOptions, statusLabels, type ComparisonFilters, type FilterKey, type Finding, type ReviewMode } from "./filters";
 import type { ComparisonSession, TrackRow } from "./types";
-import { ComparisonBatchReview, ToolOriginal } from "./ComparisonReviewTools";
+import { ComparisonBatchReview, LoweredMark, ToolOriginal } from "./ComparisonReviewTools";
 import { ruleName as displayRuleName } from "./ruleNames";
 import { GpComparison } from "./GpComparison";
 import { checkTimeLabel, DISPOSITIONS, readPdfLocations, resumableKey, rootCauseView } from "./reviewTools";
@@ -36,17 +37,17 @@ const option = (value: string, label = value): Option => ({ value, label });
 type FilterControl = { short?: boolean; /** Inside the phone sheet only a modal popover can be scrolled by touch. */ modal?: boolean; label: string; value: string; onChange: (value: string) => void; options: Option[] };
 function FilterSelect({ short, label, value, onChange, options }: FilterControl) {
   const currentOptions = options.some(item => item.value === value) ? options : [...options, option(value, label === "處置篩選" ? dispositionLabel(value) : value)];
-  return <Select value={value} onValueChange={onChange}><SelectTrigger aria-label={label} title={`選擇${label}以篩選清單。`}>{short ? <span>{label.replace("線路圖", "").replace("篩選", "")}</span> : <SelectValue />}</SelectTrigger>
+  return <Select value={value} onValueChange={onChange}><SelectTrigger aria-label={label} title={FILTER_HINTS[label] ?? `只看選取的${label}`}>{short ? <span>{label.replace("線路圖", "").replace("篩選", "")}</span> : <SelectValue />}</SelectTrigger>
     <SelectContent>{currentOptions.map(item => <SelectItem className="comparison-filter-option" key={item.value} value={item.value} title={`依「${item.label}」顯示結果。`}>{item.label}</SelectItem>)}</SelectContent></Select>;
 }
 function FilterMulti({ short, modal, label, value, onChange, options }: FilterControl) {
   const emptyIsNone = label === "嚴重度" || label === "狀態";
   const selected = value === "all" ? (emptyIsNone ? options.map(item => item.value) : []) : value === "none" ? [] : value.split(",");
-  return <Popover modal={modal}><PopoverTrigger asChild><Button variant="outline" aria-label={label} title={`選擇要顯示的${label}，可以複選。`}>
-    {short ? label : value !== "all" && selected.length ? `${label} · ${selected.map(item => options.find(o => o.value === item)?.label ?? item).join("、")}` : value === "none" ? `未選取任何${label}` : `全部${label}`}
+  return <Popover modal={modal}><PopoverTrigger asChild><Button variant="outline" className="comparison-filter-multi" aria-label={label} title={FILTER_HINTS[label] ?? `只看選取的${label}，可以複選`}>
+    {short ? label : value !== "all" && selected.length ? `${label} · ${selected.map(item => options.find(o => o.value === item)?.label ?? item).join("、")}` : value === "none" ? `未選取任何${label}` : `全部${label}`}<ChevronDown aria-hidden="true" />
   </Button></PopoverTrigger><PopoverContent className="comparison-multi-filter" align="start"><strong>{label}（可多選）</strong>
-    <Button variant="ghost" size="sm" title={`清除所有${label}條件。`} onClick={() => onChange("all")}>全部清除</Button>
-    {options.map(item => <label key={item.value} title={`加入或移除「${item.label}」條件。`}><input type="checkbox" title={`切換「${item.label}」的篩選條件。`} checked={selected.includes(item.value)} onChange={event => {
+    <Button variant="ghost" size="sm" title={`清掉${label}的勾選，顯示全部${label}`} onClick={() => onChange("all")}>全部清除</Button>
+    {options.map(item => <label key={item.value} title={`勾選：清單包含「${item.label}」。取消勾選：不列出`}><input type="checkbox" title={`勾選：清單包含「${item.label}」。取消勾選：不列出`} checked={selected.includes(item.value)} onChange={event => {
       const next = event.target.checked ? [...selected, item.value] : selected.filter(value => value !== item.value);
       onChange(next.join(",") || (emptyIsNone ? "none" : "all"));
     }} />{item.label}</label>)}</PopoverContent></Popover>;
@@ -59,6 +60,7 @@ function FindingPills({ label, value, onChange, options }: FilterControl) {
     {options.map(item => {
       const pressed = picked.includes(item.value);
       return <Button key={item.value} variant={pressed ? "secondary" : "outline"} size="sm" aria-pressed={pressed}
+        title={pressed ? `目前列出「${item.label.replace(/\s*\(\d+\)$/, "")}」；按一下改成不列出` : `目前不列出「${item.label.replace(/\s*\(\d+\)$/, "")}」；按一下加回清單`}
         onClick={() => {
           const next = pressed ? picked.filter(part => part !== item.value) : [...picked, item.value];
           onChange(!next.length ? "none" : next.length === options.length ? "all" : next.join(","));
@@ -205,6 +207,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const badges = (row: typeof pageRows[number]) => [
     <Badge key="severity" className={`comparison-severity is-${row.severity.toLowerCase()}`}>{row.severity}{!review && findingSeverityLabels[row.severity] && ` ${findingSeverityLabels[row.severity]}`}</Badge>,
     <span key="status" title={row.status} className={`comparison-row-status is-${row.status.toLowerCase()}`}>{(review ? statusLabels : findingStatusLabels)[row.status] ?? row.status}</span>,
+    ...("dgReason" in row && row.dgReason ? [<LoweredMark key="lowered" row={row} />] : []),
   ];
   const tag = (row: Finding) => row.wording?.tag ? <Badge key="tag" variant="outline" className="comparison-action-tag">{row.wording.tag}</Badge> : null;
   const reviewTitle = (id: string) => `前往審查追蹤，查看發現 ${id} 的追蹤列。`;
@@ -215,24 +218,24 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const chips = !!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>;
   const context = <div className="rv-context">
     <span className="whitespace-nowrap">顯示 {visible.length}／{all.length} 筆</span>
-    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}</span>}
-    {previousRun && <details className="ac-previous"><summary>歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
+    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}{!!liveReview.lowered && <span title="P 開頭的 Power 料降為 INFO、標示「Power 件」，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「Power 料」"> · Power 件降為 INFO {liveReview.lowered} 筆</span>}</span>}
+    {previousRun && <details className="ac-previous"><summary title="展開看這份結果是什麼時候比對的">歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
   </div>;
   const notices = review && <>
     {locked && onDecide && <ReviewDecision session={session} sessions={sessions ?? []} decide={onDecide} disabled={busy || !canEdit} />}
     {session.result.engine051?.inputNotes.skuAlert && <p className="rv-alert" title={session.result.engine051.inputNotes.skuAlert}>未指定 SKU 組態，二擇一的零件都當成上件，雙上拉等檢查可能誤報。</p>}
     {(liveReview?.loading || liveReview?.error) && <p className="rv-alert" role="status">{liveReview.name}，暫時顯示比對當時的清單。</p>}
     {filters.key && all.some(row => row.key === filters.key) && !tracking.some(row => row.key === filters.key) && <p role="status" className="rv-alert">目前設定未列入這一筆，請到 Rule pool 確認規則設定。</p>}
-    {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。{liveReview.waiting && `「${liveReview.waiting}」重新比對後才會反映。`}<Button variant="link" onClick={onRerun}>重新比對</Button></div>}
+    {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。{liveReview.waiting && `「${liveReview.waiting}」重新比對後才會反映。`}<Button variant="link" title="用同一批檔案重新比對，讓目前的規則設定完整反映" onClick={onRerun}>重新比對</Button></div>}
     {pendingJump && <div className="rv-alert">#{numbers.get(pendingJump)} 被篩選隱藏。
-      <Button variant="outline" onClick={() => pick(pendingJump, true)}>清除篩選再跳轉</Button>
-      <Button variant="ghost" onClick={() => setPendingJump("")}>取消</Button></div>}
+      <Button variant="outline" title="清掉所有篩選條件，再跳到這一筆" onClick={() => pick(pendingJump, true)}>清除篩選再跳轉</Button>
+      <Button variant="ghost" title="不跳轉，保留目前的篩選" onClick={() => setPendingJump("")}>取消</Button></div>}
     {jumpError && <p className="rv-alert" role="alert">{jumpError}</p>}
   </>;
   const phone = side && compact;
-  const foldToggle = <label title="將沒有獨立框選的子項收在父項底下。"><input type="checkbox" checked={fold} onChange={event => setFoldByMode({ ...foldByMode, [foldKey]: event.target.checked })} />摺疊同根因子項</label>;
+  const foldToggle = <label title="勾選：同一個原因的子項收在父項底下，清單比較短。不勾：每一筆都列出"><input type="checkbox" title="勾選：同一個原因的子項收在父項底下，清單比較短。不勾：每一筆都列出" checked={fold} onChange={event => setFoldByMode({ ...foldByMode, [foldKey]: event.target.checked })} />摺疊同根因子項</label>;
   const filterbar = <div className="comparison-filterbar">
-      <label className="comparison-search"><Search /><Input value={filters.query} title="輸入位號、Net、規則或說明以搜尋結果。" onChange={event => update("query", event.target.value)} placeholder="搜尋 RefDes、Net、規則或說明" aria-label="搜尋比對結果" /></label>
+      <label className="comparison-search"><Search /><Input value={filters.query} title="只列出位號、Net、規則或說明含有這段字的項目" onChange={event => update("query", event.target.value)} placeholder="搜尋 RefDes、Net、規則或說明" aria-label="搜尋比對結果" /></label>
       {review ? <FilterMulti short={side} modal={phone} label="狀態" value={filters.status} onChange={v => update("status", v)} options={["NEW", "EXISTING", "CHANGE"].map(v => option(v, statusLabels[v]))} />
         : <FindingPills label="狀態" value={filters.status} onChange={v => update("status", v)} options={findingStatuses.map(v => option(v, `${findingStatusLabels[v]} ${v} (${findingCounts.status.get(v) ?? 0})`))} />}
       {review && <FilterSelect short={side} label="負責人" value={filters.owner} onChange={v => update("owner", v)} options={[option("all", "全部負責人"), option("unassigned", "未指派"), ...owners.map(v => option(v))]} />}
@@ -248,15 +251,15 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
     {!side && <>
     <div className="comparison-section-heading">
       {!review && <h2>檢查結果</h2>}
-      {review && previousRun && <details className="ac-previous"><summary>歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
+      {review && previousRun && <details className="ac-previous"><summary title="展開看這份結果是什麼時候比對的">歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。「看圖」開啟的也是這次檢查留下的標註圖。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
       <Badge variant="secondary">{visible.length} / {source.length} 筆</Badge>
-      {compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" title={`以${title}顯示結果。`} variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}
+      {compact && <div className="comparison-results-view" role="group" aria-label="結果呈現方式">{([["cards", "卡片"], ["table", "表格"]] as const).map(([key, title]) => <Button key={key} size="sm" title={key === "cards" ? "一筆一張卡片，手機上比較好讀" : "用表格一列一筆顯示，可以左右捲動看全部欄位"} variant={mobileView === key ? "secondary" : "outline"} aria-pressed={mobileView === key} onClick={() => setMobileView(key)}>{title}</Button>)}</div>}
     </div>
     </>}
     {!side && review && !session.result.artifacts.some(file => file.key === "schematic") && <p className="comparison-notice" role="status">這次比對沒有 B 版標註線路圖。仍可查看可用的 A 圖及填寫回覆。</p>}
-    {!review && <details className="comparison-finding-guide"><summary>標籤說明</summary>{FINDING_TAG_GUIDE}</details>}
+    {!review && <details className="comparison-finding-guide"><summary title="展開看 NEW、CHANGE、EXISTING 等標籤各代表什麼">標籤說明</summary>{FINDING_TAG_GUIDE}</details>}
     <div className={side ? "rv-controls" : "rv-normal"}>
-    {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽"], ["batch", "批次填寫"], ["list", "結果清單"]] as const).map(([key, title]) => <Button key={key} title={`切換至${title}。`} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}{!phone && foldToggle}</div>}
+    {review && <div className="comparison-review-modes" role="group" aria-label="審查操作方式">{([["side", "並排瀏覽", "左邊清單、右邊兩版線路圖，一次看一筆並填回覆"], ["batch", "批次填寫", "一張大表一次填很多筆的處置、負責人與備註"], ["list", "結果清單", "只看清單，不開線路圖"]] as const).map(([key, title, hint]) => <Button key={key} title={hint} variant={reviewMode === key ? "secondary" : "outline"} aria-pressed={reviewMode === key} onClick={() => setReviewMode(key)}>{title}</Button>)}{!phone && foldToggle}</div>}
     {!phone && filterbar}
     {side && !phone && <ReviewJump all={all} pick={pick} />}
     </div>
@@ -291,12 +294,12 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
         const [severity, status] = badges(row);
         if ("id" in row) return <TableRow key={row.index} data-severity={row.severity} data-current={selectedFinding?.index === row.index} onClick={() => openFinding(row)}>
           <TableCell>{tag(row) || "—"}</TableCell><TableCell>{severity}</TableCell><TableCell>{status}</TableCell><TableCell>{row.page ?? "—"}</TableCell>
-          <TableCell><button className="comparison-finding-title" type="button" aria-expanded={selectedFinding?.index === row.index}>{(row.wording ?? row).title}</button></TableCell>
+          <TableCell><button className="comparison-finding-title" type="button" title="在下方展開這筆結果的細節" aria-expanded={selectedFinding?.index === row.index}>{(row.wording ?? row).title}</button></TableCell>
           <TableCell>{findingRefdes(row.refdes) || "—"}</TableCell><TableCell title={row.rule}>{ruleName(row.rule)}</TableCell>
         </TableRow>;
         return <TableRow key={row.key} data-severity={row.severity} data-current={row.key === currentKey}>
           <TableCell>#{numbers.get(row.key)}</TableCell><TableCell>{severity}</TableCell><TableCell>{status}</TableCell>
-          <TableCell>{parentLabel(row) && <small className="comparison-rootcause">{parentLabel(row)}</small>}<strong>{(row.wording ?? row).title}</strong><small title={row.rule}>{ruleText(row.rule)}{childrenLabel(row) && ` · ${childrenLabel(row)}`}</small><p className="comparison-tool-detail">{(row.wording ?? row).detail}</p>{row.wording && <ToolOriginal row={row} />}</TableCell>
+          <TableCell>{parentLabel(row) && <small className="comparison-rootcause">{parentLabel(row)}</small>}<LoweredMark row={row} /><strong>{(row.wording ?? row).title}</strong><small title={row.rule}>{ruleText(row.rule)}{childrenLabel(row) && ` · ${childrenLabel(row)}`}</small><p className="comparison-tool-detail">{(row.wording ?? row).detail}</p>{row.wording && <ToolOriginal row={row} />}</TableCell>
           <TableCell>{row.refdes.join(", ") || "—"}<small>{row.nets.join(", ") || "—"}</small></TableCell><TableCell>{row.page ?? "—"}</TableCell>
           <TableCell>A {locationsA.get(row.key)?.page ?? "—"}<small>B {locationsB.get(row.key)?.page ?? "—"}</small></TableCell>
           <TableCell>{session.replies[row.key]?.disp || "未填"}<small>{session.replies[row.key]?.owner || "未指派"}</small></TableCell>
@@ -314,7 +317,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
       <ToolOriginal row={selectedFinding} findingId={selectedFinding.id} />
       <Button variant="outline" size="sm" title={reviewTitle(selectedFinding.id)} onClick={() => onReviewGroup(selectedFinding.id)}>審查</Button>
     </section>}
-    {review && <details className="comparison-history" hidden={side}><summary title="查看最近 200 筆逐欄儲存的修改紀錄。">全部修改紀錄（最近 200 筆）</summary>
+    {review && <details className="comparison-history" hidden={side}><summary title="展開看最近 200 筆回覆修改：什麼時候把哪一欄從什麼改成什麼">全部修改紀錄（最近 200 筆）</summary>
       {session.history.length ? <Table><TableHeader><TableRow>{["時間", "項次", "追蹤 Key", "欄位", "原值", "新值"].map(name => <TableHead key={name}>{name}</TableHead>)}</TableRow></TableHeader><TableBody>
         {session.history.slice(-200).reverse().map((change, index) => <TableRow key={`${change.at}-${index}`}><TableCell><time dateTime={change.at}>{new Date(change.at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time></TableCell><TableCell>#{numbers.get(change.key) ?? "舊項目"}</TableCell><TableCell>{change.key}</TableCell><TableCell>{fieldLabels[change.field]}</TableCell><TableCell>{change.old || "空白"}</TableCell><TableCell>{change.value || "空白"}</TableCell></TableRow>)}
       </TableBody></Table> : <p>還沒有修改紀錄</p>}</details>}

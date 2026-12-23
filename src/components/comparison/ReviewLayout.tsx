@@ -40,18 +40,18 @@ export function useReviewLayout() {
       }} />;
   };
   const settings = <details className="comparison-review-settings">
-    <summary><SlidersHorizontal />版面</summary>
+    <summary title="調整清單寬度、線路圖縮放與高度，選擇會記在這台電腦"><SlidersHorizontal />版面</summary>
     <div className="comparison-review-view-options">
-      <div className="ac-row rv-wide">清單寬度{[20, 28, 40].map(width => <Button variant="outline" key={width} aria-pressed={layout.width === width && !layout.collapsed}
+      <div className="ac-row rv-wide">清單寬度{[20, 28, 40].map(width => <Button variant="outline" key={width} aria-pressed={layout.width === width && !layout.collapsed} title={`左邊清單佔畫面寬度的 ${width}%`}
         onClick={() => change({ width, collapsed: false })}>{width}%</Button>)}</div>
-      <Button className="rv-wide" variant="outline" onClick={() => change({ collapsed: !layout.collapsed })}>{layout.collapsed ? "展開清單" : "收合清單"}</Button>
-      <label>定位縮放<select value={layout.zoom} onChange={e => change({ zoom: Number(e.target.value) })}><option value={0}>符合視窗</option>
+      <Button className="rv-wide" variant="outline" title={layout.collapsed ? "把左邊清單放回來" : "藏起左邊清單，讓線路圖更寬"} onClick={() => change({ collapsed: !layout.collapsed })}>{layout.collapsed ? "展開清單" : "收合清單"}</Button>
+      <label>定位縮放<select title="跳到一筆問題時，線路圖放大多少；符合視窗＝整頁" value={layout.zoom} onChange={e => change({ zoom: Number(e.target.value) })}><option value={0}>符合視窗</option>
         {[150, 200, 300, 400].map(value => <option key={value} value={value}>{value}%</option>)}</select></label>
-      <label>線路圖高度<select value={layout.lower} onChange={e => change({ lower: Number(e.target.value) })}>
+      <label>線路圖高度<select title="線路圖和下方回覆欄怎麼分高度" value={layout.lower} onChange={e => change({ lower: Number(e.target.value) })}>
         <option value={205}>配合螢幕</option><option value={140}>加高</option><option value={285}>降低</option>
         {![205, 140, 285].includes(layout.lower) && <option value={layout.lower}>自訂</option>}</select></label>
-      <label><input type="checkbox" checked={layout.show} onChange={e => change({ show: e.target.checked })} />顯示線路圖</label>
-      <Button variant="outline" onClick={() => change(initial)}>回到預設</Button>
+      <label><input type="checkbox" title="勾選：顯示線路圖。不勾：只看清單與回覆" checked={layout.show} onChange={e => change({ show: e.target.checked })} />顯示線路圖</label>
+      <Button variant="outline" title="把版面設定都改回預設值" onClick={() => change(initial)}>回到預設</Button>
     </div>
   </details>;
   return { layout, divider, settings };

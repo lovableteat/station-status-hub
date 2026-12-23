@@ -157,10 +157,10 @@ function Drawing({ side, data, pdf, rows, selected, request, zoom, move, movers,
   return <section className="rv-drawing" data-side={side}>
     <header><strong title={info.label}>{label} {info.label}</strong>
       <span>{info.sheet[n] && "線路圖 " + info.sheet[n] + "／" + pdf.numPages} PDF 第 {n} 頁</span>
-      <Button variant="ghost" aria-label={label + " 上一頁"} disabled={n <= 1} onClick={() => turn(side, n - 1)}><ChevronLeft /></Button>
-      <Button variant="ghost" aria-label={label + " 下一頁"} disabled={n >= pdf.numPages} onClick={() => turn(side, n + 1)}><ChevronRight /></Button>
-      <Button variant="ghost" aria-label={label + " 縮小"} onClick={() => adjust(.8)}><Minus /></Button>
-      <span>{Math.round(z * 75)}%</span><Button variant="ghost" aria-label={label + " 放大"} onClick={() => adjust(1.25)}><Plus /></Button>
+      <Button variant="ghost" aria-label={label + " 上一頁"} title={n <= 1 ? "已經是第一頁" : "這張圖翻到上一頁"} disabled={n <= 1} onClick={() => turn(side, n - 1)}><ChevronLeft /></Button>
+      <Button variant="ghost" aria-label={label + " 下一頁"} title={n >= pdf.numPages ? "已經是最後一頁" : "這張圖翻到下一頁"} disabled={n >= pdf.numPages} onClick={() => turn(side, n + 1)}><ChevronRight /></Button>
+      <Button variant="ghost" aria-label={label + " 縮小"} title="把圖縮小一級；也可以在圖上滾動滑鼠滾輪" onClick={() => adjust(.8)}><Minus /></Button>
+      <span>{Math.round(z * 75)}%</span><Button variant="ghost" aria-label={label + " 放大"} title="把圖放大一級；也可以在圖上滾動滑鼠滾輪" onClick={() => adjust(1.25)}><Plus /></Button>
     </header>
     <div className="rv-port" ref={port} onPointerDown={e => {
       if (e.button || (e.target as Element).closest("button,.rv-note")) return;
@@ -177,7 +177,7 @@ function Drawing({ side, data, pdf, rows, selected, request, zoom, move, movers,
           const first = spot.rows[0], many = spot.rows.length > 1;
           const sev = ["ERROR", "WARN", "INFO"].find(s => spot.rows.some(r => r.sev === s)) ?? "INFO";
           return <div className="rv-box" key={i} data-current={here} data-tone={tone(sev)} style={rect(spot.box)}>
-            <button type="button" className="rv-tag" data-many={many} tabIndex={here ? 0 : -1}
+            <button type="button" className="rv-tag" data-many={many} tabIndex={here ? 0 : -1} title={many ? "這個位置有好幾筆，按一下列出來選" : "切到這一筆"}
               onClick={() => many ? openNote({ side, rows: spot.rows }) : pick(first.k)}>
               {many ? (spot.rows.every(r => r.rd === first.rd) ? first.rd + " " : "") + spot.rows.length + " 筆 ▾" : "#" + first.n}
               {here && many && <b> #{selected?.n}</b>}</button>
@@ -188,8 +188,8 @@ function Drawing({ side, data, pdf, rows, selected, request, zoom, move, movers,
         {at.sections?.map(([pg, box, sec], i) => pg === n && <div key={i} className="rv-box" data-uncertain="true" style={rect(box)}><b>{sec} 腳位定位未確認</b></div>)}
       </div>
       {message && <div className="rv-drawing-message">{message}</div>}
-      {note && <section className="rv-note"><Button variant="ghost" aria-label="關閉便條" onClick={() => openNote()}><X /></Button>
-        <b>這個位置有 {note.length} 筆審查項目</b>{note.map(row => <Button variant="ghost" key={row.k} aria-pressed={selected?.k === row.k}
+      {note && <section className="rv-note"><Button variant="ghost" aria-label="關閉便條" title="收起這張清單" onClick={() => openNote()}><X /></Button>
+        <b>這個位置有 {note.length} 筆審查項目</b>{note.map(row => <Button variant="ghost" key={row.k} aria-pressed={selected?.k === row.k} title="切到這一筆"
           onClick={() => { openNote(); pick(row.k); }}>#{row.n} · {row.sev} {row.t}</Button>)}</section>}
     </div>
   </section>;

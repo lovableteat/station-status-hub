@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { groups, layout, memberOf, rdOf, topSev, tri } from "./refdesGroups";
 import { findTargets } from "./reviewBoard";
+import { LoweredMark } from "./ComparisonReviewTools";
 import type { ComparisonSession, TrackRow } from "./types";
 
 /** `done` runs after a jump that had one answer, so a sheet holding this box can close. */
@@ -19,15 +20,15 @@ export function ReviewJump({ all, pick, done }: { all: TrackRow[]; pick: (key: s
   };
   const step = (i: number) => { setIndex(i); pick(keys[i]); };
   return <form className="rv-jump" onSubmit={e => { e.preventDefault(); go(query); }}>
-    <Input aria-label="跳到項目" placeholder="#編號或 RefDes" value={query} onChange={e => { setQuery(e.target.value); setSearch(""); }} />
-    {(!search || keys.length === 1) && <Button variant="outline" type="submit">跳轉</Button>}
+    <Input aria-label="跳到項目" title="輸入項次（例如 #12）或 RefDes，按 Enter 跳過去" placeholder="#編號或 RefDes" value={query} onChange={e => { setQuery(e.target.value); setSearch(""); }} />
+    {(!search || keys.length === 1) && <Button variant="outline" type="submit" title="跳到左邊輸入的項次或 RefDes">跳轉</Button>}
     {search && keys.length !== 1 && <div className="rv-match" role="status">
-      {candidates.length ? <select aria-label="候選零件" value="" onChange={e => go(e.target.value)}>
+      {candidates.length ? <select aria-label="候選零件" title="符合的零件不只一顆，選一顆跳過去" value="" onChange={e => go(e.target.value)}>
         <option disabled value="">選擇零件（{candidates.length}）</option>{candidates.map(c => <option key={c}>{c}</option>)}</select>
-        : keys.length ? <><Button variant="ghost" type="button" aria-label="上一個符合" title="上一個符合" onClick={() => step((index + keys.length - 1) % keys.length)}><ChevronLeft /></Button>
-          {index + 1}／{keys.length}<Button type="button" variant="ghost" aria-label="下一個符合" title="下一個符合" onClick={() => step((index + 1) % keys.length)}><ChevronRight /></Button></>
+        : keys.length ? <><Button variant="ghost" type="button" aria-label="上一個符合" title="跳到前一筆符合的項目" onClick={() => step((index + keys.length - 1) % keys.length)}><ChevronLeft /></Button>
+          {index + 1}／{keys.length}<Button type="button" variant="ghost" aria-label="下一個符合" title="跳到後一筆符合的項目" onClick={() => step((index + 1) % keys.length)}><ChevronRight /></Button></>
           : "找不到"}
-      <Button type="button" aria-label="關閉跳轉結果" variant="ghost" onClick={() => setSearch("")}><X /></Button>
+      <Button type="button" aria-label="關閉跳轉結果" title="收起符合結果，回到輸入框" variant="ghost" onClick={() => setSearch("")}><X /></Button>
     </div>}
   </form>;
 }
@@ -103,12 +104,12 @@ export function ReviewList({ session, rows, numbers, checked, toggle, current, p
         };
         return <tr key={id} ref={current === id ? selected : undefined} data-current={current === id} data-kind={kind}
           onClick={() => { if (!busy) action(); }}>
-          <td onClick={e => e.stopPropagation()}><label><input type="checkbox" aria-label={"勾選" + (group ? label + " 整組" : " #" + item.n)}
+          <td onClick={e => e.stopPropagation()}><label><input type="checkbox" aria-label={"勾選" + (group ? label + " 整組" : " #" + item.n)} title="勾選兩筆以上，可以一次填同樣的回覆"
             checked={state === "all"} ref={el => { if (el) el.indeterminate = state === "some"; }} disabled={busy} onChange={() => toggle(keys)} /></label></td>
-          <td><button type="button" disabled={busy} aria-expanded={group ? open : undefined} aria-label={group ? label + " 群組" : "查看 #" + item.n}>
+          <td><button type="button" disabled={busy} aria-expanded={group ? open : undefined} aria-label={group ? label + " 群組" : "查看 #" + item.n} title={group ? (open ? "收起這顆零件的項目" : "展開這顆零件的全部項目") : "看這一筆的線路圖與回覆"}>
             {group ? open ? <ChevronDown /> : <ChevronRight /> : "#" + item.n}</button></td>
           <td><span className={"rv-level is-" + topSev(kids).toLowerCase()}>{topSev(kids)}</span></td>
-          <td title={refs}>{kind === "child" && "└ "}{refs}</td><td title={title}>{title}</td>
+          <td title={refs}>{kind === "child" && "└ "}{refs}</td><td title={title}>{!group && <LoweredMark row={item} />}{title}</td>
           <td>{group ? "" : session.replies[id]?.disp || (session.reviewState?.changed[id] ? "已變更" : "未填")}</td>
         </tr>;
       })}{gap(entries.length - to)}

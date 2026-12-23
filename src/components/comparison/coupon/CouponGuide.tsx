@@ -45,7 +45,7 @@ export default function CouponGuide({plan,edits,cells}: Props) {
         const names = cells.get(t.cell);
         const layers = t.geometry ?? [];
         return <details key={t.cell}>
-          <summary className="cp-columns" data-filled={!!names}>
+          <summary className="cp-columns" data-filled={!!names} title="展開看這一列的完整規則、線寬線距與要填的線名">
             <code>{t.cell}</code>
             <strong>{t.kind === "loss" ? "插入損耗" : "阻抗"} {t.impedance ? t.impedance+"Ω" : "待確認"}
               {t.hidden && <EyeOff aria-label="隱藏列" />}{!!t.existing && <LockKeyhole aria-label="保留原值" />}
@@ -56,7 +56,7 @@ export default function CouponGuide({plan,edits,cells}: Props) {
           </summary>
           <div className="cp-expanded">
             <div className="cp-code"><code>{t.code}</code>
-              {!!names && <button onClick={() => copy(t)}><Copy />{copied === t.cell ? "已複製" : "複製整格"}</button>}
+              {!!names && <button title="把這一格要填的線名複製起來，可以直接貼進 Excel" onClick={() => copy(t)}><Copy />{copied === t.cell ? "已複製" : "複製整格"}</button>}
             </div>
             {t.hidden && <p className="cp-warn">匯出副本會保留 Excel 的隱藏設定。</p>}
             {t.note && <p className="cp-warn">{t.note}，請先核對此列規格。</p>}

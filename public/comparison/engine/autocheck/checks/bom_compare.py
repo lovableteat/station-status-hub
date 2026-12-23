@@ -12,7 +12,7 @@ from . import passive_cmp
 SCHEMA = 1
 KEY_RULES = {"BOM_PN_CHANGED", "BOM_ALT_CHANGED", "BOM_MPN_NOT_FOUND", "BOM_VALUE_MISMATCH", "BOM_REF_NOT_IN_NETLIST",
              "BOM_NI_CONFLICT", "BOM_NETLIST_MISMATCH", "PART_SYMBOL_CHANGED", "SPEC_SOURCE_CONFLICT", "STUFF_CHANGED",
-             "PART_ADDED", "PART_REMOVED"}
+             "PART_ADDED", "PART_REMOVED", "STUFF_MARK_CONFLICT"}
 
 
 def _side(d: Design, cov: dict | None, cfg: dict) -> dict:

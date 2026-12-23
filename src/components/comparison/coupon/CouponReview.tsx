@@ -23,7 +23,7 @@ const purpose = (row: Circuit) => row.kind === "loss" ? "插入損耗" : row.kin
 function TargetPicker({targets, label, value, change, disabled, mixedLabel}: {
   targets: Target[]; label: string; value: string; change: (cell: string) => void; disabled: boolean; mixedLabel?: string;
 }) {
-  return <select aria-label={label} value={value} onChange={e => change(e.target.value)} disabled={disabled} data-assigned={!!value}>
+  return <select aria-label={label} title="選這組訊號要填進疊構 Excel 的哪一列；選「待指定」就不填" value={value} onChange={e => change(e.target.value)} disabled={disabled} data-assigned={!!value}>
     {value === "mixed" && <option value="mixed" disabled>{mixedLabel || "已分別指定"}</option>}
     <option value="">待指定 · 不填</option>
     {targets.map(t => <option key={t.cell} value={t.cell} disabled={!!t.existing}>
@@ -110,7 +110,7 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset, replace,
       <div className="cp-left">
         <section className="cp-panel">
           <div className="cp-bar"><h3>整組指定</h3>
-            <button disabled={!Object.keys(edits).length || !canEdit} onClick={() => setEdits({})}><RotateCcw />還原建議</button>
+            <button disabled={!Object.keys(edits).length || !canEdit} title={!Object.keys(edits).length ? "目前沒有手動改過的指定" : "丟掉手動改的指定，回到自動配對的建議"} onClick={() => setEdits({})}><RotateCcw />還原建議</button>
           </div>
           {groups.map(([label, group]) => {
             const example = group[0];
@@ -139,27 +139,27 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset, replace,
           {!groups.length && <p>所有訊號都需逐筆核對。</p>}
           {warnings.length > 0 && <div className="cp-alerts">
             <strong><TriangleAlert />異常 {warnings.length} 組，整組指定時略過</strong>
-            <div>{warnings.map(r => <button key={r.id} aria-pressed={row === r} onClick={() => select(r)}>
+            <div>{warnings.map(r => <button key={r.id} aria-pressed={row === r} title="在右邊打開這組訊號，逐筆核對" onClick={() => select(r)}>
               <span>{r.refs.join(" / ") || r.signals[0].name} · {r.issues[0]}</span>
               <b>{targetFor(r) || (r.spot ? "第 " + r.spot.page + " 頁" : "核對")} <Crosshair /></b>
             </button>)}</div>
           </div>}
         </section>
         <div className="cp-panel cp-browser">
-          <div className="cp-search"><label><Search /><input type="search" placeholder="搜尋線名、位號、格號" aria-label="搜尋線名、位號、格號" value={query} onChange={e => narrow(filter,e.target.value)} /></label>
-            <select value={filter} aria-label="篩選訊號" onChange={e => narrow(e.target.value, query)}>
+          <div className="cp-search"><label><Search /><input type="search" placeholder="搜尋線名、位號、格號" aria-label="搜尋線名、位號、格號" title="只列出線名、位號或格號含有這段字的訊號" value={query} onChange={e => narrow(filter,e.target.value)} /></label>
+            <select value={filter} aria-label="篩選訊號" title="只看待指定、異常或某一組的訊號" onChange={e => narrow(e.target.value, query)}>
               <option value="">全部 {rows.length} 組</option>
               <option value="todo">待指定</option><option value="issues">異常</option>
               {Array.from(new Set(rows.map(r => r.group))).map(group => <option key={group}>{group}</option>)}
             </select>
           </div>
           {(query || filter) && <div className="cp-chips">
-            {query && <button onClick={() => narrow(filter,"")}>{query}<X /></button>}
-            {filter && <button onClick={() => narrow("",query)}>{filterName}<X /></button>}
-            <button onClick={() => narrow("","")}>全部清除</button>
+            {query && <button title="清除這個搜尋條件" onClick={() => narrow(filter,"")}>{query}<X /></button>}
+            {filter && <button title="清除這個篩選條件" onClick={() => narrow("",query)}>{filterName}<X /></button>}
+            <button title="清除搜尋與篩選，顯示全部訊號" onClick={() => narrow("","")}>全部清除</button>
           </div>}
           <div className="cp-rows" ref={list}>
-            {shown.map(r => <button key={r.id} onClick={() => select(r)} aria-pressed={row === r} title={r.signals.map(s => s.name).join("\n")}>
+            {shown.map(r => <button key={r.id} onClick={() => select(r)} aria-pressed={row === r} title={"在右邊核對這組訊號：\n" + r.signals.map(s => s.name).join("\n")}>
               <span>{description(r)}<small>{r.refs.join(" / ") || r.signals[0].name} {r.spot && " · 第 " + r.spot.page + " 頁"}</small></span>
               <strong className={targetFor(r) ? "cp-done" : r.issues.length ? "cp-danger" : "cp-warn"}>{targetFor(r) || (r.issues.length ? "異常" : "待指定")}</strong>
             </button>)}
@@ -169,8 +169,8 @@ export default function CouponReview({ book, plan, pdf, canEdit, reset, replace,
       </div>
       <div ref={viewer} className="cp-panel cp-inspector">
         <div className="cp-mode" role="group" aria-label="核對方式">
-          <button aria-pressed={!drawing} onClick={() => setDrawing(false)}><TableProperties />Excel 填寫對照</button>
-          <button aria-pressed={drawing} onClick={() => setDrawing(true)}><FileText />PDF 線路對照</button>
+          <button aria-pressed={!drawing} title="看每一列疊構規則會填進哪些線名" onClick={() => setDrawing(false)}><TableProperties />Excel 填寫對照</button>
+          <button aria-pressed={drawing} title="在原理圖 PDF 上看這組訊號的位置" onClick={() => setDrawing(true)}><FileText />PDF 線路對照</button>
         </div>
         {!drawing ? <CouponGuide plan={plan} edits={edits} cells={result.cells} /> : <>
         <div className="cp-detail">

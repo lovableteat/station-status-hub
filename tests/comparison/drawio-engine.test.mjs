@@ -10,11 +10,11 @@ const fixtureRoot = new URL('fixtures/', import.meta.url);
 const nativePython = process.env.AUTOCHECK_PYTHON;
 const nativeOnly = { skip: !nativePython && 'Set AUTOCHECK_PYTHON and PYTHONPATH for the native AutoCheck draw.io regression' };
 
-test('AutoCheck 0.5.1 manifest includes both original draw.io renderers and verifies every deployed source', async () => {
+test('AutoCheck 0.5.4 manifest includes both original draw.io renderers and verifies every deployed source', async () => {
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
-  assert.equal(manifest.origin, 'AutoCheck 0.5.1 portable VERSION.txt');
-  assert.equal(manifest.revision, '2026-12-17.2');
-  assert.equal(manifest.sourceSha256, '079146ecd4e4433dd58290b35c3e20333dbd6a619284ea101014f0f8f0236855');
+  assert.equal(manifest.origin, 'AutoCheck 0.5.4 portable VERSION.txt');
+  assert.equal(manifest.revision, '2026-12-23');
+  assert.equal(manifest.sourceSha256, '07bfc458bfa9dd4ef9e9d94346dca483c08fad5a656804cecaf973ea4319dac7');
   const paths = manifest.files.map(file => file.path);
   assert.equal(new Set(paths).size, paths.length);
   for (const renderer of ['power_tree_drawio.py', 'i2c_block_drawio.py']) {

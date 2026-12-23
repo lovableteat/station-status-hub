@@ -86,10 +86,10 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     kv(5, "PDF base URL (可改)", base_url, INPUT_FILL)
     ws.cell(5, 2).comment = Comment("追蹤表 PDF 欄的連結 = 這格 + #nameddest=目的地。搬到網站後只改這格。", "AutoCheck")
     _dgs = getattr(res, "downgrade", None) or {}
-    if _dgs:                    # owner 2026-12-11: every output file says which TP / Coupon state it was written with
+    if _dgs:                    # owner 2026-12-11: every output file says which TP / Coupon / Power state it was written with
         from ..downgrade import state_line
         kv(6, "審核開關", state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True), _dgs.get("run_id", ""),
-                                 res.generated))
+                                 res.generated, _dgs.get("power")))
     r = 7
     for d in (meta_a, meta_b):
         for s in d.sources:
@@ -113,6 +113,8 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         ("父項", "同根因的根源列 #n (例：短路 NET_SHORTED 底下的 NET_SPLIT / PIN_MOVED / 單腳 net)。子項說明前加「同根因 → #n」，"
                 "PDF 上不另外框 (嚴重度高於父項者與 PIN_ISOLATED 例外)；處置各列獨立填，統計表進度不含子項。篩「父項 = 空白」只看根源列。"),
         ("嚴重度", "ERROR 疑似缺陷 / WARN 需審查 / INFO 備查 (預設可不處置)。"),
+        ("〔Power 件〕", "只涉及電源區零件 (位號 PC、PR、PL、PU、PQ 等) 的列：一律列為 INFO，不需回覆，「原 ERROR / WARN」是工具原本判的嚴重度。"
+                        "「BOM 有、線路圖沒有的位置號」例外，電源件也照原本的嚴重度。要全部照原本的嚴重度審查，到 Rule pool 打開 Power 料。"),
         ("說明開頭的標籤", "【請修改】證據充分，請改圖或說明例外；【請確認】工具無法判定，請 RD 確認後回覆；【備查】看過即可。"
                            "標籤是「要不要動作」，嚴重度是「影響多大」，兩者分開看。工具的原始英文訊息保留在 findings json。"),
     ]:
@@ -139,7 +141,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         # display wording only (owner 2026-12-03): row.title / row.detail stay untouched, see wording_zh.py
         zt, zd = wording_zh.render(row, tag=_wz[1]) if _wz[0] else (row.title, row.detail)
         title = (PARENT_PREFIX.format(n=pn) + zt) if pn else zt
-        if getattr(row, "dg_reason", ""):        # owner 2026-12-11 TP / Coupon switch off: 〔TP 開關關閉，原 WARN〕 in front
+        if getattr(row, "dg_reason", ""):        # TP / Coupon switch off: 〔TP 開關關閉，原 WARN〕 in front; power parts: 〔Power 件，原 WARN〕
             from ..downgrade import prefix as _dg_prefix
             title = _dg_prefix(row.dg_reason, getattr(row, "tool_severity", "")) + title
         vals = [n, xlsx_safe.key_text(row.key), row.gid, row.category, row.rule, row.severity, row.status, f"#{pn}" if pn else "",
@@ -178,11 +180,13 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         wsum.column_dimensions[col].width = 14
     _inp = (getattr(res, "coverage", {}) or {}).get("INPUT_NOTES") or {}
     top = 0
-    if _inp.get("sku_alert"):             # backup QA 2026-12-15: first row, every number below depends on it
-        top = 2
-        c = wsum.cell(1, 1, _inp["sku_alert"]); c.font = Font(name=FONT, bold=True, size=10, color="C00000")
+    for _b in _inp.get("boxes") or []:    # backup QA 2026-12-15: first rows, every number below depends on them
+        top += 1
+        c = wsum.cell(top, 1, f"{_b['title']}：{_b['text']}")
+        c.font = Font(name=FONT, bold=True, size=10, color="C00000" if _b["level"] == "warning" else "1F4E79")
         c.alignment = Alignment(wrap_text=True, vertical="top"); c.fill = INPUT_FILL
-        wsum.merge_cells(start_row=1, start_column=1, end_row=1, end_column=7); wsum.row_dimensions[1].height = 45
+        wsum.merge_cells(start_row=top, start_column=1, end_row=top, end_column=7); wsum.row_dimensions[top].height = 45
+    top += bool(top)
     wsum.cell(top + 1, 1, "發現數 (追蹤表列數，群組已展開)").font = Font(name=FONT, bold=True, size=12)
     _hdr(wsum, top + 2, ["類別", "ERROR", "WARN", "INFO", "小計", "NEW (ERROR+WARN)"])
     lo, hi = 2, max(last, 2)
@@ -295,17 +299,35 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
                 c = wc.cell(ri, ci, row.get(k)); c.font = BODY; c.border = BORDER
         wc.freeze_panes = "B2"; wc.auto_filter.ref = f"A1:{get_column_letter(len(fields))}{len(res.cap_rows) + 1}"
 
+    # ---- 電壓來源表 (v0.5.4 design 2.5): every ground-word / weak net and every net the NI_ rule changed ----
+    vrows = getattr(res, "volt_rows", None) or []
+    if vrows:
+        from ..checks.voltsrc import SOURCE_FIELDS
+        heads = {"net": "net", "class": "類別", "candidate": "名稱候選值 V", "voltage": "採用值 V", "upper_bound": "上界",
+                 "step": "步驟", "source": "來源 net", "path": "路徑", "unknown_reason": "不明原因",
+                 "voltage_netlist_rules": "netlist 規則採用值（不同時才填）", "differs": "候選值與採用值"}
+        wv = wb.create_sheet(f"電壓來源表 ({meta_b.label})"[:31])
+        _hdr(wv, 1, [heads[k] for k in SOURCE_FIELDS], [28, 10, 10, 9, 6, 9, 26, 60, 26, 14, 18])
+        for ri, row in enumerate(vrows, 2):
+            for ci, k in enumerate(SOURCE_FIELDS, 1):
+                c = wv.cell(ri, ci, row.get(k)); c.font = BODY; c.border = BORDER
+                c.alignment = Alignment(vertical="top", wrap_text=k == "path")
+        wv.freeze_panes = "B2"; wv.auto_filter.ref = f"A1:{get_column_letter(len(SOURCE_FIELDS))}{len(vrows) + 1}"
+
     # ---- BOM 一致性 (G0, 2026-10-22): every part whose BOM line and netlist disagree, A and B ----
     _g0_sheet(wb, [(meta_a.label, (g0.get("A") or {})), (meta_b.label, (g0.get("B") or {}))])
 
     # ---- Power tree (B1) ----
     pt = getattr(res, "power_tree", None) or {}
-    if pt.get("rows"):
+    # v0.5.4 (Codex r2 #27): a board with orphan rails only still gets the table sheet (member detail); the box
+    # diagram stays as before (rows only)
+    if pt.get("rows") or pt.get("orphans"):
         wp = wb.create_sheet(f"Power tree ({meta_b.label})")
         cols = [("level", "層級", 6), ("tree", "樹狀 (下游 rail)", 30), ("rail_in", "上游 rail", 22), ("v_in", "上游 V", 8),
                 ("conv", "轉換元件", 9), ("mpn", "料號", 20), ("kind", "類型", 18), ("built", "上件", 6),
                 ("v_out", "下游 V", 8), ("v_src", "V 來源", 9), ("en", "EN net", 26), ("pg", "PG net", 22), ("via", "經過 (電感 / FET)", 26),
-                ("page", "頁", 5), ("out_members", "下游 rail 同組 net (經 0R / fuse / 串阻)", 60)]
+                ("page", "頁", 5), ("out_members", "下游 rail 同組 net (經 0R / fuse / 串阻)", 60),
+                ("v_in_pins", "轉換器輸入腳電壓", 34), ("rail_note", "下游 rail 備註", 26)]
         wp.cell(1, 1, "從 netlist pin 名稱自動串出的 power tree (B1)。請拿線路圖裡的 power tree 圖對照；"
                       "工具認不出來源的 rail 列在最下面。").font = Font(name=FONT, bold=True, size=10)
         _hdr(wp, 2, [c[1] for c in cols], [c[2] for c in cols])
@@ -313,7 +335,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         for row in pt["rows"]:
             for j, (k, _, _) in enumerate(cols, 1):
                 c = wp.cell(r, j, row.get(k)); c.font = BODY; c.border = BORDER
-                c.alignment = Alignment(vertical="top", wrap_text=k in ("out_members", "via", "en"))
+                c.alignment = Alignment(vertical="top", wrap_text=k in ("out_members", "via", "en", "v_in_pins", "rail_note"))
                 if row.get("built") == "DNP":
                     c.font = Font(name=FONT, size=9, color="808080")
             r += 1
@@ -321,17 +343,30 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
             r += 1
             wp.cell(r, 1, "有負載但工具認不出來源的 rail (含 converter 內部 net：工具判斷欄寫 internal net 的，方框圖預設不畫)").font = Font(name=FONT, bold=True, size=10); r += 1
             ocols = [("rail", "rail"), ("voltage", "V"), ("v_src", "V 來源"), ("loads", "負載 IC (電源腳)"), ("source", "工具判斷"),
-                     ("members", "同組 net")]
+                     ("members", "同組 net"), ("rail_note", "備註")]
             _hdr(wp, r, [c[1] for c in ocols]); r += 1
             for o in pt["orphans"]:
                 for j, (k, _) in enumerate(ocols, 1):
                     c = wp.cell(r, j, o.get(k)); c.font = BODY; c.border = BORDER
                     c.alignment = Alignment(vertical="top", wrap_text=True)
                 r += 1
+        # v0.5.4 (design 2.6 iii): every rail member with its own voltage, source and upper-bound mark, not cut at 8
+        mrows = [(rn, m) for rn, info in sorted((pt.get("rails") or {}).items()) for m in info.get("member_volts") or []]
+        if mrows:
+            r += 1
+            wp.cell(r, 1, "成員電壓明細（每條 rail 的每個成員 net：採用電壓、來源、是否為經電阻追到的上界值）").font = Font(
+                name=FONT, bold=True, size=10); r += 1
+            _hdr(wp, r, ["rail", "成員 net", "V", "種類", "來源 / 路徑"]); r += 1
+            kz = {"ind": "獨立來源", "eq": "等電位傳遞", "upper": "上界", "unknown": "不明"}
+            for rn, m in mrows:
+                for j, v in enumerate([rn, m["net"], m["v"], kz.get(m["kind"], m["kind"]), m["src"]], 1):
+                    c = wp.cell(r, j, v); c.font = BODY; c.border = BORDER
+                    c.alignment = Alignment(vertical="top", wrap_text=j == 5)
+                r += 1
         wp.freeze_panes = "C3"
 
         # ---- Power tree 圖: the same data as boxes (owner request 2026-10-12) ----
-        if pt.get("edges") is not None:
+        if pt.get("rows") and pt.get("edges") is not None:
             from .power_tree_diagram import layout, render_xlsx
             pt_a = getattr(res, "power_tree_a", None) or None
             diff = "edges" in (pt_a or {})

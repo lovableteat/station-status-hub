@@ -13,7 +13,7 @@ import { exportBackup, importBackup } from "../../src/components/comparison/back
 import * as bom from "../../src/components/comparison/bomLookup.ts";
 import * as group from "../../src/components/comparison/refdesGroups.ts";
 import * as scope from "../../src/components/comparison/reviewScope.ts";
-import { defaultOptions, liveHidden, liveJudge } from "../../src/components/comparison/rulePool.ts";
+import { defaultOptions, liveHidden, liveJudge, liveMark } from "../../src/components/comparison/rulePool.ts";
 
 const python = process.env.AUTOCHECK_PYTHON;
 const native = { skip: !python && "Set AUTOCHECK_PYTHON for desktop fixtures" };
@@ -39,6 +39,8 @@ test("desktop lookup, Chinese labels, all raw rows, values, conflicts, DNP and s
     const [parts, hint] = bom.search(data, q);
     assert.deepEqual([parts.map(p => p.refdes), hint], want, q);
   }
+  const { sides: markSides, parts: markParts, marks: markWant } = expected.marks;
+  markParts.forEach((p, i) => assert.deepEqual(markSides.map(side => bom.marks(p, "A", side)), markWant[i], JSON.stringify(p.side.A.dsn)));
 });
 test("desktop RefDes grouping, selection, root causes and batch overwrite rules", native, () => {
   const e = fixture().group, rows = e.rows, grp = group.groups(rows);
@@ -56,9 +58,12 @@ test("desktop RefDes grouping, selection, root causes and batch overwrite rules"
 test("desktop live rules and downgrade decisions per row, including pre-snapshot rows", native, () => {
   const f = fixture();
   assert.deepEqual(defaultOptions, f.defaults);
+  for (const [reason, tool, mark] of f.marks_live) assert.equal(liveMark(reason, tool), mark, reason + " " + tool);
   for (const c of f.cases) {
     const judge = liveJudge(c.snapshot ?? undefined, c.switches);
-    f.rows.forEach((r, i) => assert.deepEqual([liveHidden(r, c.profile, f.result.engine051), judge(r)], c.results[i], r.key ?? r.rule));
+    // Since 0.5.4 whether Power parts are hidden depends on the stored snapshot: a run without its Power block hides them as before.
+    const info = { ...f.result.engine051, downgradeSnapshot: c.snapshot ?? undefined };
+    f.rows.forEach((r, i) => assert.deepEqual([liveHidden(r, c.profile, info), judge(r)], c.results[i], r.key ?? r.rule));
   }
 });
 test("desktop review database preview, input identity and RefDes overlap", native, () => {
@@ -135,6 +140,38 @@ test("server progress frames may split across UTF-8 bytes", async t => {
     (text, event) => { if (event) messages.push([text, event]); });
   assert.deepEqual(messages, [["報告", detail]]);
   assert.deepEqual(data, { artifacts: [] });
+});
+
+test("a page of 0.5.1 gets Power rows back at their tool severity and no Power block, and still stores the result", () => {
+  const source = readFileSync(new URL("../../public/comparison/autocheck.worker.js", import.meta.url), "utf8");
+  const row = (key, gid, severity, toolSeverity, dgReason) => ({ key, gid, severity, toolSeverity, dgReason });
+  const result = {
+    meta: {}, engine051: { runId: "r", downgradeSnapshot: { downgrade_version: 1, tp: {}, power: { regex: "", part_rules: [] } } },
+    findings: [{ id: "G1", severity: "INFO", tool_severity: "ERROR", power_part: true }, { id: "G2", severity: "INFO", tool_severity: "WARN" },
+      { id: "G3", severity: "WARN" }],
+    rows: [row("a", "G1", "INFO", "ERROR", "Power"), row("b", "G2", "INFO", "WARN", "Power"), row("c", "G2", "INFO", "WARN", "TP"),
+      row("d", "G3", "WARN", "WARN", "")],
+    heldRows: [row("e", "G3", "INFO", "WARN", "Power")],
+  };
+  const worker = query => {
+    const context = vm.createContext({ self: { location: { href: "https://site.test/comparison/autocheck.worker.js" + query } }, URL, result });
+    vm.runInContext(source, context);
+    return { before: vm.runInContext("before054", context), older: vm.runInContext("olderPage", context),
+      out: JSON.parse(vm.runInContext("JSON.stringify(withoutPower(result))", context)) };
+  };
+  const { before, older, out } = worker("?revision=2026-12-17.2&inputs=3");
+  assert.equal(before, true);
+  assert.equal(older, false);
+  assert.deepEqual(out.engine051, { runId: "r", downgradeSnapshot: { downgrade_version: 1, tp: {} } });
+  assert.deepEqual(out.rows.map(r => [r.key, r.severity, r.dgReason]), [["a", "ERROR", ""], ["b", "WARN", ""], ["c", "INFO", "TP"], ["d", "WARN", ""]]);
+  assert.deepEqual(out.heldRows.map(r => [r.key, r.severity, r.dgReason]), [["e", "WARN", ""]]);
+  // A finding whose rows went down for Power only gets its tool severity back; one that also has a TP row keeps its level.
+  assert.deepEqual(out.findings, [{ id: "G1", severity: "ERROR" }, { id: "G2", severity: "INFO", tool_severity: "WARN" }, { id: "G3", severity: "WARN" }]);
+  assert.deepEqual(result.rows[0].severity, "INFO", "the result itself is not changed");
+  const runtime = readFileSync(new URL("../../src/components/comparison/runtime.ts", import.meta.url), "utf8");
+  assert.equal(worker(/autocheck\.worker\.js(\?revision=[^`"&]+)/.exec(runtime)[1]).before, false, "this page receives the full result");
+  assert.equal(worker("").before, false);
+  assert.equal(worker("?revision=2026-12-03").before, true);
 });
 
 test("a page opened before 0.5.1 gets a result without the fields it would refuse to store", () => {

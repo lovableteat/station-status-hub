@@ -34,7 +34,10 @@ export interface BomSide {
   rows: number; rows_with_mpn: number; parts: number; netlist_parts: number; coverage_state: string;
   missing_parts: string[]; extra_parts: string[]; unverified_parts: string[]; value_not_read: string[];
   limits: { code: string; note: string }[];
-  dnp: { values: string[]; props: string[]; install?: string[] };
+  /** Engine 0.5.4 adds by (value kind per property) and any (values that say install in every property). */
+  dnp: { values: string[]; props: string[]; install?: string[]; by?: Record<string, Record<string, string>>; any?: string[] };
+  /** Engine 0.5.4: the SKU column the compare used; empty or absent = none. */
+  sku?: string;
   [field: string]: unknown;
 }
 export interface PartSide {
@@ -193,16 +196,31 @@ export function nbClass(p: BomPart) {
   if (!sides.every(s => p.side[s].dsn_read)) return "no_data";
   return ["neither", "one", "both"][sides.filter(s => p.side[s].ni).length];
 }
+/** lookup._mark_kind: one value read for its own property, as the engine does. A snapshot before engine 0.5.4 has one list for all. */
+function markKind(dnp: BomSide["dnp"], prop: string, value: string): Mark[1] {
+  const upper = (s: string) => s.trim().toUpperCase();
+  const v = upper(value);
+  if (!v) return "blank";
+  const own = dnp.by ? (Object.prototype.hasOwnProperty.call(dnp.by, upper(prop)) ? dnp.by[upper(prop)] : undefined) : undefined;
+  const kind = own && Object.prototype.hasOwnProperty.call(own, v) ? own[v] : "";
+  if (kind) return kind === "ni" ? "set" : kind === "on" ? "install" : "other";
+  if (dnp.values.map(upper).includes(v)) return "set";
+  return (dnp.by ? dnp.any ?? [] : dnp.install ?? ["I", "POP", "MOUNT"]).map(upper).includes(v) ? "install" : "other";
+}
 export function marks(p: BomPart, s: Side, side: BomSide): Mark[] {
   if (!p.in_netlist[s]) return [[M_ABSENT, "state"]];
   const x = p.side[s];
   if (!x.dsn_read) return [[M_NO_DATA, "state"]];
   const upper = (s: string) => s.trim().toUpperCase();
-  const values = side.dnp.values.map(upper), install = (side.dnp.install ?? ["I", "POP", "MOUNT"]).map(upper);
+  // Property names: case and outer blanks ignored, as the engine reads them. The SKU column of the compare comes last.
+  const at = new Map<string, string>();
+  for (const key of Object.keys(x.dsn)) if (!at.has(upper(key))) at.set(upper(key), key);
   const out: Mark[] = [];
-  for (const key of side.dnp.props) if (Object.prototype.hasOwnProperty.call(x.dsn, key)) {
-    const v = x.dsn[key].trim();
-    out.push([key + "=" + (v || M_BLANK), values.includes(upper(v)) ? "set" : install.includes(upper(v)) ? "install" : v ? "other" : "blank"]);
+  for (const key of [...side.dnp.props, ...(side.sku ? [side.sku] : [])]) {
+    const found = at.get(upper(key));
+    if (found === undefined) continue;
+    const v = String(x.dsn[found] ?? "").trim();
+    out.push([key + "=" + (v || M_BLANK), markKind(side.dnp, key, v)]);
   }
   if (!out.length) return [[M_NO_MARK, "state"]];
   if (out.some(([, k]) => k === "install")) out.push([M_INSTALL, "warn"]);

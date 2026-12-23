@@ -10,11 +10,11 @@ import CouponReview from "./CouponReview";
 import "./coupon.css";
 
 const slots = [
-  { key: "net", icon: Network, name: "Allegro Netlist", hint: "pstxnet.dat", test: /^pstxnet\.dat$/i, accept: ".dat" },
-  { key: "pdf", icon: FileText, name: "原理圖 PDF", hint: "含線名與位號", test: /\.pdf$/i, accept: ".pdf" },
-  { key: "book", icon: FileSpreadsheet, name: "疊構 Excel", hint: "含 Netlist 欄的 .xlsm 或 .xlsx", test: /\.xls[mx]$/i, accept: ".xlsx,.xlsm" },
-  { key: "parts", icon: Network, name: "零件表", hint: "pstxprt.dat", test: /^pstxprt\.dat$/i, accept: ".dat" },
-  { key: "chips", icon: Network, name: "元件定義", hint: "pstchip.dat", test: /^pstchip\.dat$/i, accept: ".dat" },
+  { key: "net", icon: Network, name: "Allegro Netlist", hint: "pstxnet.dat", test: /^pstxnet\.dat$/i, accept: ".dat", purpose: "讀出每條線的線名，用來配對測試線" },
+  { key: "pdf", icon: FileText, name: "原理圖 PDF", hint: "含線名與位號", test: /\.pdf$/i, accept: ".pdf", purpose: "核對時在線路圖上找出這條線的位置" },
+  { key: "book", icon: FileSpreadsheet, name: "疊構 Excel", hint: "含 Netlist 欄的 .xlsm 或 .xlsx", test: /\.xls[mx]$/i, accept: ".xlsx,.xlsm", purpose: "要填線名的疊構表，會另存一份填好的副本" },
+  { key: "parts", icon: Network, name: "零件表", hint: "pstxprt.dat", test: /^pstxprt\.dat$/i, accept: ".dat", purpose: "選用：用來核對位號" },
+  { key: "chips", icon: Network, name: "元件定義", hint: "pstchip.dat", test: /^pstchip\.dat$/i, accept: ".dat", purpose: "選用：用來核對接腳" },
 ] as const;
 type Slot = typeof slots[number]["key"];
 type Inputs = Partial<Record<Slot, File>>;
@@ -138,7 +138,7 @@ export default function CouponWorkspace({ canEdit }: { canEdit: boolean }) {
     }
   }
   const ready = Number(!!inputs.net) + Number(!!inputs.pdf) + Number(!!book);
-  const sheetPicker = books.length > 1 && <select className="cp-sheet-picker" aria-label="選擇疊構工作表與欄位"
+  const sheetPicker = books.length > 1 && <select className="cp-sheet-picker" aria-label="選擇疊構工作表與欄位" title="疊構 Excel 裡有好幾個可填的工作表，選要填的那一個"
     value={selected} disabled={!!progress} onChange={e => {setSelected(Number(e.target.value)); setError("");}}>
     {books.map((b,i) => <option key={i} value={i}>{i+1}/{books.length} · {b.sheetName} · {b.netCol} 欄 · {b.targets.length} 列 — {b.source.name}</option>)}
   </select>;
@@ -155,9 +155,9 @@ export default function CouponWorkspace({ canEdit }: { canEdit: boolean }) {
     <input type="file" hidden multiple accept={accept} aria-label="Coupon 來源檔案" ref={picker}
       onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) void open(Promise.resolve(files)); }} />
     {error && <div role="alert" className="cp-notice cp-danger"><TriangleAlert /><span>{error}</span>
-      <button aria-label="關閉提示" onClick={() => setError("")}><X /></button></div>}
+      <button aria-label="關閉提示" title="收起這則提示" onClick={() => setError("")}><X /></button></div>}
     {progress && <div className="cp-notice" role="status"><LoaderCircle className="animate-spin" /><span>{progress}</span>
-      <button onClick={() => {job.current?.abort(); setProgress("");}}>取消</button></div>}
+      <button title="停止讀取檔案" onClick={() => {job.current?.abort(); setProgress("");}}>取消</button></div>}
     {drag && <div className="cp-drag-message"><ArrowUpFromLine />{circuit ? "放開以更換疊構，保留 Netlist 與 PDF" : "放開以加入檔案"}</div>}
     {circuit && plan && book ?
       <CouponReview key={revision+"-"+selected} book={book} plan={plan} pdf={circuit.pdf} canEdit={canEdit && !progress}
@@ -170,20 +170,20 @@ export default function CouponWorkspace({ canEdit }: { canEdit: boolean }) {
             <ArrowUpFromLine />
             <h3>拖入檔案或資料夾</h3>
             <p>可一起加入，也支援 .7z、.zip 整包匯入</p>
-            <Button disabled={!canEdit || !!progress} onClick={() => pick()}><FolderOpen />選擇檔案</Button>
+            <Button disabled={!canEdit || !!progress} title="一次選好 Netlist、PDF 與疊構 Excel（也可選 .zip、.7z），會自動分到下面三格" onClick={() => pick()}><FolderOpen />選擇檔案</Button>
           </div>
           <div className="cp-slots">
             <div className="cp-bar"><h3>來源檔案</h3><span>已就緒 {ready} / 3</span></div>
-            {slots.map(({key, icon: Icon, name, hint, accept: ext}, i) => {
+            {slots.map(({key, icon: Icon, name, hint, accept: ext, purpose}, i) => {
               const file = key === "book" ? book?.source : inputs[key];
               if (i >= 3 && !file) return null;
               return <div className="cp-slot" key={key} data-type={key} data-ready={!!file}>
-                <button disabled={!!progress || !canEdit} aria-label={(file ? "更換" : "選擇")+name} onClick={() => pick(ext)} title={file?.name}>
+                <button disabled={!!progress || !canEdit} aria-label={(file ? "更換" : "選擇")+name} onClick={() => pick(ext)} title={(file ? `換一份${name}（目前：${file.name}）` : `選${name}（${hint}）`) + "：" + purpose}>
                   <span><Icon /></span>
                   <span><strong>{name}{file && <Check />}</strong><small>{file?.name || hint}</small></span>
                   {file ? <RefreshCw /> : <Plus />}
                 </button>
-                {file && <button disabled={!!progress || !canEdit} aria-label={"移除" + name} onClick={() => {
+                {file && <button disabled={!!progress || !canEdit} aria-label={"移除" + name} title={"移除這份" + name} onClick={() => {
                   if (key === "book") { setBooks([]); setSelected(0); }
                   else setInputs({...inputs, [key]: undefined});
                   setError("");

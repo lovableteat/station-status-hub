@@ -387,15 +387,37 @@ def load(db: Path, run_id: str) -> list[dict]:
     out = []
     for key, fp, data in rows:
         d = json.loads(data)
-        mine = next((v for f, v in rep.get(key, []) if f == fp), None)
-        for i, f in enumerate(REPLY_FIELDS):
-            d[f] = (mine[i] if mine else "") or ""
-        d[DATE_FIELD] = (mine[4] if mine else "") or ""
-        d["指紋"], d["版次"], d["舊回覆"] = fp, (mine[5] if mine else 0), (mine[6] if mine else "")
-        d["回覆來源"], d["批次編號"] = ((mine[8] or "INDIVIDUAL"), (mine[9] or "")) if mine else ("", "")
-        d["歷史"] = [dict(zip(REPLY_FIELDS + [DATE_FIELD, "版次", "舊回覆", "更新"], v), 指紋=f)
-                   for f, v in sorted(rep.get(key, []), key=lambda x: x[1][7], reverse=True) if f != fp and any(v[:4])]
+        d.update(_reply_of(rep.get(key, []), fp))
+        fp2 = (d.get(BOTH) or {}).get("指紋")
+        if fp2:                                   # v0.5.2 livestate.py: the same finding with a switch the other way has a reply of its own
+            d["另一回覆"] = _reply_of(rep.get(key, []), fp2)
         out.append(d)
+    return out
+
+
+BOTH = "另一狀態"                                  # = livestate.BOTH (no import: this module stands alone)
+
+
+def _reply_of(reps: list, fp: str) -> dict:
+    """The reply columns of one finding in one content (fp) out of every stored reply of its key."""
+    mine = next((v for f, v in reps if f == fp), None)
+    d = {f: (mine[i] if mine else "") or "" for i, f in enumerate(REPLY_FIELDS)}
+    d[DATE_FIELD] = (mine[4] if mine else "") or ""
+    d["指紋"], d["版次"], d["舊回覆"] = fp, (mine[5] if mine else 0), (mine[6] if mine else "")
+    d["回覆來源"], d["批次編號"] = ((mine[8] or "INDIVIDUAL"), (mine[9] or "")) if mine else ("", "")
+    d["歷史"] = [dict(zip(REPLY_FIELDS + [DATE_FIELD, "版次", "舊回覆", "更新"], v), 指紋=f)
+               for f, v in sorted(reps, key=lambda x: x[1][7], reverse=True) if f != fp and any(v[:4])]
+    return d
+
+
+def _fps(con, run_id: str, key: str | None = None) -> dict[str, set[str]]:
+    """key -> the fingerprints a reply to that row may carry: the one of the compare and, for a row stored in both states of a switch
+    (livestate.py), the one of the other state. Nothing else is ever accepted."""
+    out = {}
+    for k, fp, data in con.execute(f"SELECT key, fp, CASE WHEN instr(data, '\"{BOTH}\"') > 0 THEN data END FROM run_rows WHERE run_id=?"
+                                   + (" AND key=?" if key is not None else ""), (run_id,) if key is None else (run_id, key)):
+        two = (json.loads(data).get(BOTH) or {}).get("指紋") if data else None
+        out[k] = {fp, two} if two else {fp}
     return out
 
 
@@ -429,7 +451,7 @@ def save(db: Path, scope_id: str, run_id: str, key: str, fp: str, fields: dict, 
             raise Refused("run_not_in_scope")
         if r[1] not in ("complete", "legacy"):
             raise Refused("run_" + r[1])
-        if not con.execute("SELECT 1 FROM run_rows WHERE run_id=? AND key=? AND fp=?", (run_id, key, fp)).fetchone():
+        if fp not in _fps(con, run_id, key).get(key, ()):
             raise Refused("no_such_finding")
         cur = con.execute(f"SELECT {_RCOLS}, rev, legacy FROM replies WHERE scope_id=? AND key=? AND fp=?", (scope_id, key, fp)).fetchone()
         old = dict(zip(REPLY_FIELDS, cur[:4])) if cur else {f: "" for f in REPLY_FIELDS}
@@ -484,7 +506,7 @@ def save_batch(db: Path, scope_id: str, run_id: str, changes: dict[str, dict[str
             if key not in base:
                 raise Refused("no_such_finding", keys=[key])
             fp, expect = base[key]
-            if not con.execute("SELECT 1 FROM run_rows WHERE run_id=? AND key=? AND fp=?", (run_id, key, fp)).fetchone():
+            if fp not in _fps(con, run_id, key).get(key, ()):
                 raise Refused("no_such_finding", keys=[key])
             cur = con.execute(f"SELECT {_RCOLS}, rev FROM replies WHERE scope_id=? AND key=? AND fp=?", (scope_id, key, fp)).fetchone()
             rev = cur[4] if cur else 0
@@ -596,14 +618,14 @@ def candidates(db: Path, run_id: str) -> list[dict]:
 def _preview(con, run_id: str, target: str) -> dict:
     """Counted against the rows of run_id. The token also names every run that would move (all runs of run_id's scope) and the
     target's state, so anything that changed between the preview and the click makes the click a new preview."""
-    rows = dict(con.execute("SELECT key, fp FROM run_rows WHERE run_id=?", (run_id,)).fetchall())
+    rows = _fps(con, run_id)
     moving = [r[0] for r in con.execute("SELECT run_id FROM runs WHERE scope_id=(SELECT scope_id FROM runs WHERE run_id=?) ORDER BY run_id",
                                         (run_id,)).fetchall()]
     tstate = con.execute("SELECT state FROM scopes WHERE scope_id=?", (target,)).fetchone()
     carry, changed_, gone = [], [], []
     for key, fp, rev in con.execute("SELECT key, fp, rev FROM replies WHERE scope_id=? AND (disp != '' OR owner != '' OR target_rev != '' "
                                     "OR note != '') ORDER BY key, fp", (target,)).fetchall():
-        (carry if rows.get(key) == fp else changed_ if key in rows else gone).append((key, fp, rev))
+        (carry if fp in rows.get(key, ()) else changed_ if key in rows else gone).append((key, fp, rev))
     token = _sha(_canon([run_id, target, carry, changed_, gone, moving, tstate and tstate[0]]).encode())
     return {"carry": len(carry), "changed": len(changed_), "gone": len(gone), "carry_keys": [k for k, _f, _r in carry],
             "changed_keys": sorted({k for k, _f, _r in changed_}), "gone_keys": sorted({k for k, _f, _r in gone}), "token": token}
@@ -828,6 +850,21 @@ def ops_of(db: Path, kinds: tuple[str, ...]) -> list[dict]:
     with _db(db) as con:
         q = "SELECT id, at, kind, detail FROM ops WHERE kind IN (%s) ORDER BY id" % ",".join("?" * len(kinds))
         return [{"id": i, "at": at, "kind": k, "detail": json.loads(d or "{}")} for i, at, k, d in con.execute(q, kinds).fetchall()]
+
+
+def newer_in_folder(db: Path, run_id: str) -> list[dict]:
+    """{run_id, created, snapshot} of every finished compare for the output folder of this run that was made after it, newest first. Only
+    the runs made since are read. Whether its files got there: rerun.files_of_folder."""
+    with _db(db) as con:
+        me = con.execute("SELECT created, rowid, snapshot FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not me:
+            return []
+        rows = con.execute("SELECT run_id, created, snapshot FROM runs WHERE status='complete' AND (created>? OR (created=? AND rowid>?)) "
+                           "ORDER BY created DESC, rowid DESC", (me[0], me[0], me[1])).fetchall()
+    folder = lambda s: ((s.get("compare_params") or {}).get("out_dir") or "")      # noqa: E731
+    mine = folder(json.loads(me[2] or "{}")) if rows else ""
+    got = [{"run_id": rid, "created": created, "snapshot": json.loads(snap or "{}")} for rid, created, snap in rows] if mine else []
+    return [r for r in got if folder(r["snapshot"]) and norm_path(folder(r["snapshot"])) == norm_path(mine)]
 
 
 def runs_newest(db: Path) -> list[dict]:

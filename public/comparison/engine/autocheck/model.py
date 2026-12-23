@@ -101,7 +101,7 @@ class Design:
     change_history: list[tuple[str, list[str]]] = field(default_factory=list)  # (page title, lines)
     sources: list[SourceFile] = field(default_factory=list)
     # 2026-10-22: DSN part instance properties (CIS: Optional / Part Number / Component_Name ...) and the DNP decision
-    # source. ni = parts the DSN marks not installed (config dnp.dsn_property / dsn_values); used by stuffed() only when
+    # source. ni = parts the DSN marks not installed (config dnp; read by stuffing.apply); used by stuffed() only when
     # the BOM is not a company BOM (OrCAD Capture report lists every placed part, or no BOM at all).
     dsn_props: dict[str, dict[str, str]] = field(default_factory=dict)
     bom_format: str = ""                     # ERP / Agile / NVIDIA / OrCAD ("" = no BOM)
@@ -111,7 +111,20 @@ class Design:
     dsn_refs: set[str] | None = None
     dsn_error: str = ""
     dsn_unverified: set[str] = field(default_factory=set)   # RefDes-like DSN names without a PCB Footprint, not in the netlist
-    ni_applies: bool = False                 # True: DSN NI decides DNP (see dnp.apply_ni)
+    ni_applies: bool = False                 # True: DSN NI decides DNP (stuffing.apply)
+    # v0.5.2 (stuffing.py): the SKU column this side is judged with and what the marks left open
+    sku: str = ""                            # 'SKU_A'; "" = not specified
+    sku_how: str = "none"                    # auto / manual / none
+    sku_why: str = ""                        # code of stuffing.pick() when the tool was left to choose
+    sku_cols: dict = field(default_factory=dict)          # every SKU column of the board with its counts
+    sku_open: list[dict] = field(default_factory=list)    # parts without a readable mark in the chosen column: installed by default
+    marks_unknown: dict = field(default_factory=dict)     # 'POP?=DIP' -> parts; general properties, installed by default
+    mark_conflict: dict = field(default_factory=dict)     # RefDes -> (marks saying no, marks saying yes); always part of ni
+    conflict_on: frozenset = frozenset()     # contradicting parts that count as installed right now (stuffing.worst only)
+    # v0.5.4: pins whose name pstxnet wrote as '\NAME\' and the parser restored to NAME (parsers/allegro_pst.restore_pin).
+    # Read only by the input recognition summary (checks/input_notes.py), which can no longer see the backslashes. Last
+    # field, so no positional argument of Design() moves.
+    pin_unquoted: set[PinKey] = field(default_factory=set)
 
     # ---- convenience -------------------------------------------------
     def prim(self, refdes: str) -> Primitive | None:
@@ -125,8 +138,9 @@ class Design:
     def stuffed(self, refdes: str) -> bool:
         """Company rule: a part not present in the BOM is DNP / DNI / NI. With a company BOM (ERP / Agile / NVIDIA)
         the BOM alone decides (DSN NI only cross-checked, drc.bom_checks BOM_NI_CONFLICT). With an OrCAD Capture
-        BOM (lists every placed part) or no BOM, a part the DSN marks NI is DNP as well (2026-10-22, owner)."""
-        if self.ni_applies and refdes in self.ni:
+        BOM (lists every placed part) or no BOM, a part the DSN marks NI is DNP as well (2026-10-22, owner). A part whose marks
+        contradict each other is DNP here too, except while stuffing.worst looks at the other case."""
+        if self.ni_applies and refdes in self.ni and refdes not in self.conflict_on:
             return False
         if self.bom is None:
             return True
@@ -141,7 +155,8 @@ class Design:
     def base_pin_name(self, k: PinKey) -> str:
         """Pin name for ROLE matching only (v0.5.1 DC03): OrCAD's duplicate-name suffix NAME#<own pin number> cut (VIN#4,
         VCC_DDR_VDDQ#M6). Only the pin's own number is cut, case ignored, so RESET#, ALERT_N#, VDD_B1 and VDD#B12 on pin B2
-        stay as they are. Net topology, shown names and Finding keys always use pin_name."""
+        stay as they are. Net topology, shown names and Finding keys always use pin_name. A name pstxnet wrote as
+        '\\AVDDL#50\\' arrives here already restored to AVDDL#50 (v0.5.4), so its suffix is cut like any other."""
         name = self.pin_name.get(k, "")
         suf = f"#{k[1]}"
         return name[: -len(suf)] if len(name) > len(suf) and name.upper().endswith(suf.upper()) else name
@@ -187,13 +202,21 @@ def _natkey(s: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s)]
 
 
+def is_quoted_pin(name: str) -> bool:
+    r"""'\NAME\': the string as given starts AND ends with a backslash, has none in between and at least one character
+    inside. An OrCAD overbar name (R\S\T\, C\S\) is not one, nor is ' \VIN\ ' (a space outside the backslashes; pin quote
+    design v0.5 section 3). The test of the pstxnet / pstchip parser; unquote_pin strips the spaces first, as it always did."""
+    s = name or ""
+    return len(s) >= 3 and s[0] == "\\" and s[-1] == "\\" and "\\" not in s[1:-1]
+
+
 def unquote_pin(name: str) -> str:
     r"""Pin name without the netlist's own quoting: '\GND_3\' -> 'GND_3' (2026-12-14, rule fix A / B). Only a name
-    wrapped on BOTH ends is touched; an OrCAD overbar name (R\S\T\) is left alone. For pattern matching and display."""
+    wrapped on BOTH ends is touched; an OrCAD overbar name (R\S\T\) is left alone. For pattern matching and display.
+    Since v0.5.4 the parser already restores pin names this way (parsers/allegro_pst.restore_pin); calling it again
+    changes nothing."""
     s = (name or "").strip()
-    if len(s) >= 3 and s[0] == "\\" and s[-1] == "\\" and "\\" not in s[1:-1]:
-        return s[1:-1].strip()
-    return s
+    return s[1:-1].strip() if is_quoted_pin(s) else s
 
 
 def natkey(s: str):

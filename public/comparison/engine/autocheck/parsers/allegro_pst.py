@@ -13,13 +13,16 @@ Format verified against PSTWRITER 17.4.0 output (reference PDB EVT/DVT, 2026-10)
   * long property values wrap with '~' + newline (P_PATH, REUSE_INSTANCE); joined before any regex runs.
   * Page numbers of a hierarchical Concept design are UNVERIFIED (P_PATH top page vs sub-design PHYS_PAGE);
     only the top-level pageNN of P_PATH is taken, as for OrCAD.
+  * v0.5.4: some PSTWRITER outputs wrap every pin name that is not all digits / underscores in backslashes, in pstxnet
+    and pstchip alike ('\\AVDDL#50\\':CDS_PINID='\\AVDDL#50\\';). restore_pin() gives the bare name back at this
+    boundary, as '' -> ' is, so no reader of pin_name / Primitive.pins ever sees the wrapping. CDS_PINID is not read.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from ..model import Design, Part, Primitive, SourceFile
+from ..model import Design, Part, Primitive, SourceFile, is_quoted_pin, unquote_pin
 from . import read_text, sha256_of
 
 _STAMP = re.compile(r"\{\s*(?:Using PSTWRITER|Packager-XL run on)[^}]*\}")
@@ -35,17 +38,31 @@ def _stamp(text: str) -> str:
     return m.group(0).strip("{} ") if m else ""
 
 
+def restore_pin(raw: str) -> str:
+    r"""Pin name of the file without the netlister's whole-name quoting (pin quote design v0.5, plan A): '\VIN\' -> 'VIN'.
+    Only a name model.is_quoted_pin accepts as written is changed (spaces just inside the backslashes go, as unquote_pin
+    does); every other name comes back as written, spaces included (' \VIN\ ', ' VIN'). OrCAD overbar names (C\S\, O\E\)
+    stay as they are, and so does '\ \' (nothing but spaces inside: never turned into an empty name)."""
+    return unquote_pin(raw) if is_quoted_pin(raw) and raw[1:-1].strip() else raw
+
+
 # ---------------------------------------------------------------- pstchip
 _PRIM = re.compile(r"^primitive\s+'((?:[^']|'')*)';\s*$(.*?)^end_primitive;", re.M | re.S)
 _PIN = re.compile(r"^\s*'((?:[^']|'')*)':\s*\n\s*PIN_NUMBER='\(([^)]*)\)';", re.M)
 _PROP = re.compile(r"^\s*([A-Z_][A-Z0-9_]*)='((?:[^']|'')*)';", re.M)
 
 
-def parse_pstchip(text: str) -> dict[str, Primitive]:
+def parse_pstchip(text: str, warnings: list[str] | None = None) -> dict[str, Primitive]:
+    """Pin names are restored (restore_pin) unless two different names of one primitive would become the same name
+    ('VIN' and '\\VIN\\'): then only one of them takes it, the name written plain if there is one, else the first; the
+    others keep their spelling and their own pin numbers. Primitive.pins thus keeps every entry, its numbers and its
+    place in the file's order as before v0.5.4 (diff looks a pin number up in that order, gp_suffix counts the numbers);
+    warnings (optional) gets one line per such name. The same name written twice keeps its last numbers, as before."""
     out: dict[str, Primitive] = {}
     for m in _PRIM.finditer(_norm(text)):
         name, body = m.group(1).replace("''", "'"), m.group(2)
         prim = Primitive(name=name)
+        written: dict[str, list[str]] = {}              # pin numbers by the name as the file wrote it
         pin_sec, _, body_sec = body.partition("end_pin;")
         for pm in _PIN.finditer(pin_sec):
             nums = [n.strip() for n in pm.group(2).split(",") if n.strip()]
@@ -55,7 +72,20 @@ def parse_pstchip(text: str) -> dict[str, Primitive]:
                     if n != "0" and n not in seen:
                         seen.append(n)
                 nums = seen or ["0"]
-            prim.pins[pm.group(1).replace("''", "'")] = nums
+            written[pm.group(1).replace("''", "'")] = nums
+        groups: dict[str, list[str]] = {}               # restored name -> the names of the file that give it
+        for raw in written:
+            groups.setdefault(restore_pin(raw), []).append(raw)
+        owner: dict[str, str] = {}                      # restored name -> the one spelling that takes it
+        for pin, raws in groups.items():
+            owner[pin] = pin if pin in raws else raws[0]
+            if len(raws) > 1 and warnings is not None:
+                shown = " / ".join(f"'{r}'" for r in raws)
+                warnings.append(f"pstchip primitive {name}: pin names {shown} would all read as '{pin}' without the backslash "
+                                f"quoting; '{owner[pin]}' is read as '{pin}', the others keep their spelling")
+        for raw, nums in written.items():               # the file's order, every entry kept
+            pin = restore_pin(raw)
+            prim.pins[pin if owner[pin] == raw else raw] = nums
         body_sec = body_sec.split("end_body;")[0]
         for bm in _PROP.finditer(body_sec):
             prim.props[bm.group(1)] = bm.group(2).replace("''", "'")
@@ -96,7 +126,9 @@ _NET = re.compile(r"^NET_NAME\s*\n'((?:[^']|'')*)'", re.M)
 _NODE = re.compile(r"^NODE_NAME\s+(\S+)\s+(\S+)\s*\n[^\n]*\n\s*'((?:[^']|'')*)'\s*:", re.M)
 
 
-def parse_pstxnet(text: str):
+def parse_pstxnet(text: str, unquoted: set | None = None):
+    """unquoted (optional) gets the (RefDes, pin) of every pin whose name was written '\\NAME\\' and restored to NAME;
+    only the input recognition summary counts them (Design.pin_unquoted)."""
     text = _norm(text)
     nets: dict[str, list] = {}
     pin_net: dict = {}
@@ -113,7 +145,10 @@ def parse_pstxnet(text: str):
                 dup.append((key, pin_net[key], name))
             nodes.append(key)
             pin_net[key] = name
-            pin_name[key] = nm.group(3).replace("''", "'")
+            raw = nm.group(3).replace("''", "'")
+            pin_name[key] = restore_pin(raw)
+            if unquoted is not None and pin_name[key] != raw:
+                unquoted.add(key)                   # once restored, counted, whatever order a repeated pin comes in
     return nets, pin_net, pin_name, dup
 
 
@@ -125,13 +160,14 @@ def load_netlist(design: Design, pstxnet: str | Path, pstxprt: str | Path, pstch
         t = read_text(p)
         design.sources.append(SourceFile(role=role, path=str(p), sha256=sha256_of(p), stamp=_stamp(t)))
         if role == "pstxnet":
-            design.nets, design.pin_net, design.pin_name, dup = parse_pstxnet(t)
+            design.pin_unquoted = set()
+            design.nets, design.pin_net, design.pin_name, dup = parse_pstxnet(t, design.pin_unquoted)
             for key, a, b in dup:
                 warnings.append(f"pin {key[0]}.{key[1]} appears on two nets: {a} / {b}")
         elif role == "pstxprt":
             design.parts = parse_pstxprt(t)
         else:
-            design.primitives = parse_pstchip(t)
+            design.primitives = parse_pstchip(t, warnings)
 
     missing_prim = sorted({p.primitive for p in design.parts.values()} - set(design.primitives))
     for mp in missing_prim:

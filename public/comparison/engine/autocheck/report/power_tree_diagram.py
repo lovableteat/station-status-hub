@@ -85,7 +85,7 @@ def _v(v) -> str:
 def _vline(ri: dict) -> str:
     v, src = ri.get("v"), (ri.get("vsrc") or "").lstrip("≈")
     if v is None:
-        return "? V"
+        return "⚠ 電壓衝突" if src.startswith("電壓衝突") else "? V"      # v0.5.4 design 2.6 iv: conflict is the main value
     s = f"{v:.4g} V"
     if ri.get("vapprox"):
         s = f"≈{s} (diode，未扣 Vf)"
@@ -244,6 +244,8 @@ def layout(pt: dict, pt_a: dict | None = None, a_label: str = "A", b_label: str 
                    load_line(k[1])]
         b.hover = [f"{main['conv']} {main['mpn']}  {main['kind']}  上件 {'Y' if main['built'] else 'DNP'}",
                    f"上游 {k[0]} ({_v(rinfo(k[0])['v'])})"]
+        if main.get("v_in_pins"):                             # v0.5.4 design 2.6 iii: the converter's own input pins
+            b.hover.append("輸入腳電壓: " + str(main["v_in_pins"]))
         if main.get("kind") == "diode":
             b.hover.append("diode 供電 (OR / 隔離)：這個 rail 可能還有別的來源，請對線路圖確認")
         if main["en"]:

@@ -93,7 +93,7 @@ function DiagramPanel({ kind, views, sourceTools, switcher, hidden, artifact, dr
   const notes = [...new Set([...views.notes, ...(kind === "power" && bomBanner ? [bomBanner] : [])])];
   return <section hidden={hidden} className="comparison-section comparison-diagram" aria-label={heading}>
     <details className="ac-legend">
-      <summary>圖例與讀圖說明<ChevronDown /></summary>
+      <summary title="展開看圖上的顏色、線條代表什麼，以及這張圖怎麼產生">圖例與讀圖說明<ChevronDown /></summary>
     <div className="ac-legend-body">
     <div className="comparison-section-heading"><div>
       <h2>{heading}</h2>
@@ -114,12 +114,12 @@ function DiagramPanel({ kind, views, sourceTools, switcher, hidden, artifact, dr
         <Button variant="outline" size="icon" title="將這張圖縮小為目前的 1／1.25 倍。" aria-label="縮小圖表" disabled={zoom <= MIN_ZOOM} onClick={() => setZoom(value => stepZoom(value, false))}><ZoomOut /></Button>
         <span aria-label="目前倍率">{Math.round(zoom * 100)}%</span>
         <Button variant="outline" size="icon" title="將這張圖放大為目前的 1.25 倍。" aria-label="放大圖表" disabled={zoom >= MAX_ZOOM} onClick={() => setZoom(value => stepZoom(value, true))}><ZoomIn /></Button>
-        <Button variant="outline" title="將這張圖還原為原始大小。" onClick={() => setZoom(1)}>100%</Button>
+        <Button variant="outline" title="把圖還原成原始大小" onClick={() => setZoom(1)}>100%</Button>
         <Button variant="outline" title="依照可用寬度調整這張圖，最多放大至 150%。" onClick={fitWidth}>符合寬度</Button>
         {views.expanded && <Button variant="outline" aria-pressed={internal} title="切換整張圖的轉換元件內部 net。" onClick={() => { setFocusTarget(null); setExpanded(internal ? undefined : artifact); }}>顯示 converter 內部 net（{views.internalCount}）</Button>}
       </>}
-      <Button variant="outline" title={`下載${heading} 的原始 HTML 檔案。`} onClick={() => downloadLocal(artifact.bytes, artifact.name, artifact.mime)}><Download />下載 HTML</Button>
-      {drawioArtifact && <Button variant="outline" title={`下載${heading} 可編輯的 DRAWIO 檔案。`} onClick={() => downloadLocal(drawioArtifact.bytes, drawioArtifact.name, drawioArtifact.mime)}><Download />下載 DRAWIO</Button>}
+      <Button variant="outline" title={`下載 ${heading} 的原始 HTML 檔案。`} onClick={() => downloadLocal(artifact.bytes, artifact.name, artifact.mime)}><Download />下載 HTML</Button>
+      {drawioArtifact && <Button variant="outline" title={`下載 ${heading} 可編輯的 DRAWIO 檔案。`} onClick={() => downloadLocal(drawioArtifact.bytes, drawioArtifact.name, drawioArtifact.mime)}><Download />下載 DRAWIO</Button>}
       {rendered && <>
         {kind !== "i2c" && <Button variant="outline" disabled={!canEdit || !onEdit} title="在圖表編輯器開啟這一版的圖稿。" onClick={() => { if (canEdit) onEdit?.(kind === "power" ? "power" : "i2c"); }}><PencilLine />編輯此圖</Button>}
         {pdfUrl && <Button asChild variant="outline"><a href={pdfUrl} target="_blank" rel="noopener noreferrer" title="在新分頁開啟這一版的標註線路圖。"><ExternalLink />開啟標註線路圖</a></Button>}
@@ -170,8 +170,8 @@ export function ComparisonCharts({ kind, blockArtifact, drawioArtifact, schemati
   const [simple, setSimple] = useState(false);
   const showBlock = !!blockViews && (simple || !artifact);
   const switcher = kind === "i2c" && <div className="ac-chart-switch">
-    <Button variant="outline" aria-pressed={!showBlock} disabled={!artifact && !!blockViews} onClick={() => setSimple(false)}>詳細圖</Button>
-    <Button variant="outline" aria-pressed={showBlock} disabled={!blockViews} onClick={() => setSimple(true)}>陽春版</Button>
+    <Button variant="outline" aria-pressed={!showBlock} disabled={!artifact && !!blockViews} title={!artifact && !!blockViews ? "這份結果沒有詳細圖，只有陽春版" : "顯示每條匯流排、裝置與位址的完整圖"} onClick={() => setSimple(false)}>詳細圖</Button>
+    <Button variant="outline" aria-pressed={showBlock} disabled={!blockViews} title={!blockViews ? "這份結果沒有陽春版" : "只畫匯流排與裝置的簡化方塊圖，可以帶到圖表編輯器修改"} onClick={() => setSimple(true)}>陽春版</Button>
   </div>;
   return <>
     <DiagramPanel hidden={showBlock} switcher={switcher} key={kind} kind={kind} views={views} {...props} pageLimit={pageLimit} drawioArtifact={kind === "power" ? drawioArtifact : undefined} />

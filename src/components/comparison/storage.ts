@@ -181,7 +181,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     require(row.fingerprint === undefined || (text(row.fingerprint) && /^v\d+:[a-f0-9]{64}$/.test(row.fingerprint)), "追蹤列指紋");
     require(row.refdesAll === undefined || strings(row.refdesAll), "完整位號清單");
     require(row.toolSeverity === undefined || (text(row.toolSeverity) && ["ERROR", "WARN", "INFO"].includes(row.toolSeverity)), "工具嚴重度");
-    require(row.dgReason === undefined || row.dgReason === "" || row.dgReason === "TP" || row.dgReason === "Coupon", "降級原因");
+    require(row.dgReason === undefined || ["", "TP", "Coupon", "Power"].includes(row.dgReason as string), "降級原因");
     require((row.verdict === undefined || text(row.verdict)) && (row.verdict_reasons === undefined || records(row.verdict_reasons)), "判定依據");
     require(row.wording === undefined || toolWording(row.wording), "追蹤列顯示文字");
     require(row.evidence === undefined || jsonRecord(row.evidence), "追蹤列證據");
@@ -420,12 +420,16 @@ function validEngine(x: unknown): boolean {
   }
   if (!record(notes) || !keys(notes, ["lines", "alerts", "skuAlert"]) || !strings(notes.lines)
       || !strings(notes.alerts) || !text(notes.skuAlert)) return false;
-  if (!record(snap) || !keys(snap, [], ["tp", "coupon", "switches", "downgrade_version"])) return false;
+  if (!record(snap) || !keys(snap, [], ["tp", "coupon", "switches", "downgrade_version", "power"])) return false;
   if (snap.downgrade_version !== undefined && (snap.downgrade_version !== 1 || !record(snap.switches)
       || typeof snap.switches.tp_review !== "boolean" || typeof snap.switches.coupon_review !== "boolean"
       || !record(snap.tp) || !strings(snap.tp.refdes) || !text(snap.tp.regex))) return false;
   if (snap.coupon !== undefined && (!record(snap.coupon) || !strings(snap.coupon.excludable)
       || !strings(snap.coupon.a) || !strings(snap.coupon.b))) return false;
+  // Engine 0.5.4: the Power block is optional; results saved by earlier engines have none.
+  if (snap.power !== undefined && (!record(snap.power) || typeof snap.power.regex !== "string" || !strings(snap.power.part_rules)
+      || (snap.power.keep !== undefined && !strings(snap.power.keep))
+      || (snap.power.protected !== undefined && !(record(snap.power.protected) && Object.values(snap.power.protected).every(v => typeof v === "string"))))) return false;
   if (settings !== null && (!record(settings) || !text(settings.profile_id, true) || !text(settings.name, true)
       || !nonnegativeInt(settings.revision) || !strings(settings.disabled_rule_ids) || !record(settings.options)
       || ![1, 2].includes(settings.schema_version as number) || (settings.force_on !== undefined && !strings(settings.force_on)))) return false;
@@ -444,6 +448,9 @@ function validLookup(x: unknown): x is Record<string, unknown> {
     const side = x.sides[s], raw = x.bom[s];
     if (!record(side) || !text(side.label) || !text(side.bom_file) || /[\\/:]/.test(side.bom_file)
       || !record(side.dnp) || !strings(side.dnp.props) || !strings(side.dnp.values) || !strings(side.dnp.install)
+      // Engine 0.5.4: per-property value kinds, the install list of every property and the SKU column (all optional).
+      || (side.dnp.by !== undefined && !(record(side.dnp.by) && Object.values(side.dnp.by).every(m => record(m) && Object.values(m).every(v => typeof v === "string"))))
+      || (side.dnp.any !== undefined && !strings(side.dnp.any)) || (side.sku !== undefined && !text(side.sku))
       || !record(raw) || !keys(raw, ["header", "names", "rows"]) || !strings(raw.header) || !jsonRecord(raw.names)
       || !Object.values(raw.names).every(nonnegativeInt) || !record(raw.rows)
       || !Object.entries(raw.rows).every(([key, cells]) => /^\d+$/.test(key) && strings(cells))) return false;

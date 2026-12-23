@@ -29,6 +29,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.pdfgen import canvas
 
 from .. import wording_zh as _W
+from ..downgrade import power_mark
 from ..tracking import TrackRow, box_severity, child_boxed
 from .pdf_report import _FONT, _setup_font
 
@@ -633,6 +634,7 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
             c.drawString(cols[3][0], y, _W.STATUS_SHORT.get(r.status, r.status))
             c.drawString(cols[4][0], y, str(r.page or ""))
             c.drawString(cols[5][0], y, _fit(c, ", ".join(r.refdes), font, 7, cols[6][0] - cols[5][0] - 4))
+            title = power_mark(r) + title
             if r.parent and r.parent in rowno:          # B-full: consequence of a root-cause row
                 title = f"-> #{rowno[r.parent]}  {title}"
             c.drawString(cols[6][0], y, _fit(c, title.replace("\n", " ") + ("" if found else "（圖上找不到）"), font, 7, cols[6][2]))
@@ -809,7 +811,7 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
             if zh:
                 tag, zt, _zd = _W.display(g, cfg)
                 first = (zt.splitlines() or [g.key])[0]
-                lines.append(f"#{rowno[g.key]} {_W.SEV_SHORT.get(g.severity, g.severity)}｜" + (f"【{tag}】" if tag else "") + first + tail(g))
+                lines.append(f"#{rowno[g.key]} {_W.SEV_SHORT.get(g.severity, g.severity)}｜" + power_mark(g) + (f"【{tag}】" if tag else "") + first + tail(g))
             else:
                 lines.append(f"#{rowno[g.key]} {g.severity} {g.key}: {g.title}" + tail(g))
         head = f"這個位置共 {len(group)} 筆審查項目（細節請看審查回覆頁或追蹤表的同一個編號）" if zh else f"{len(group)} findings on this spot"
@@ -845,7 +847,7 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                 ann[NameObject("/BS")] = DictionaryObject({NameObject("/W"): NumberObject(0)})
                 if zh:      # 2026-12-03 round 2: RD wording first, the tool key last (for the maintainer)
                     tag, zt, zd = _W.display(r, cfg)
-                    body = (f"#{rowno[r.key]} " + (f"【{tag}】" if tag else "") + f"{zt}\n"
+                    body = (f"#{rowno[r.key]} " + power_mark(r) + (f"【{tag}】" if tag else "") + f"{zt}\n"
                             f"{_W.SEV_SHORT.get(r.severity, r.severity)}｜{_W.STATUS_SHORT.get(r.status, r.status)}\n{zd}"
                             f"\n（工具代碼 {r.key}）")
                 else:

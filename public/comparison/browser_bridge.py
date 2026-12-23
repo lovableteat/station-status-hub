@@ -326,8 +326,9 @@ def _validated_designs(sides):
     """Validate the design produced by the engine's parser before it enters any check."""
     original = pipeline.build_design
 
-    def build(label, files, cfg):
-        design, warnings = original(label, files, cfg)
+    def build(label, files, cfg, *args, **kwargs):
+        # 0.5.4 passes the SKU column of each side (stuffing.apply) after the config.
+        design, warnings = original(label, files, cfg, *args, **kwargs)
         _check_parsed_netlist(design, files, sides[label])
         return design, warnings
 
@@ -891,7 +892,7 @@ def _run(payload, root, progress):
         review.store_xlsx(root / 'review.db', output['runId'], path)
     expected = {'pdf': f'AutoCheck_{a_label}_vs_{b_label}.pdf', 'xlsx': f'AutoCheck_tracker_{a_label}_vs_{b_label}.xlsx',
                 'json': f'findings_{a_label}_vs_{b_label}.json', 'caps': f'cap_table_{b_label}.csv',
-                'todo': 'rail_map_todo.csv', 'domains': f'rail_domain_{b_label}.csv',
+                'todo': 'rail_map_todo.csv', 'volt_src': f'volt_source_{b_label}.csv', 'domains': f'rail_domain_{b_label}.csv',
                 'circuit_b': f'circuit_{b_label}.txt', 'circuit_a': f'circuit_{a_label}.txt',
                 'ptree_html': f'power_tree_{b_label}.html', 'i2c_csv': f'i2c_map_{b_label}.csv',
                 'i2c_html': f'i2c_map_{b_label}.html', 'i2c_block_html': f'i2c_block_{b_label}.html',
@@ -916,7 +917,7 @@ def _run(payload, root, progress):
         if failed_schematic and path == failed_schematic.with_suffix('.annotations.json'):
             continue
         key = known.get(str(path), path.stem)
-        if scope and key in ('caps', 'todo', 'domains', 'circuit_a', 'circuit_b', 'i2c_html'):
+        if scope and key in ('caps', 'todo', 'volt_src', 'domains', 'circuit_a', 'circuit_b', 'i2c_html'):
             continue
         unique, n = key, 2
         while unique in used:
@@ -1017,8 +1018,15 @@ def _tracker(payload, root):
         if type(tp) is not bool or type(cp) is not bool:
             raise ValueError('請指定測試點和 Coupon 開關。')
         info = payload.get('engine051') or {}
-        judge = downgrade.LiveJudge(info.get('downgradeSnapshot'), tp, cp, load_config(None), rulepool.PROTECTED_RULES)
-        state = downgrade.state_line(tp, cp, info.get('runId', ''), payload.get('generated', ''))
+        snap = info.get('downgradeSnapshot') or {}
+        # 0.5.4: the Power switches act on the download too (two booleans: part / BOM rows, wiring / voltage rows). A page that
+        # does not send them gets the rows as the compare listed them; a run before 0.5.2 has no Power block and stays as it was.
+        power = switches.get('power')
+        power = tuple(power) if isinstance(power, list) and len(power) == 2 and all(type(x) is bool for x in power) else None
+        scope = switches.get('scope') if switches.get('scope') in ('default', 'custom') else None
+        judge = downgrade.LiveJudge(snap, tp, cp, load_config(None), rulepool.PROTECTED_RULES, power, scope)
+        then = downgrade.output_power(snap)
+        state = downgrade.state_line(tp, cp, info.get('runId', ''), payload.get('generated', ''), (power or then) if then else None)
         error = review.relevel_sheet(workbook, _review_rows(payload['rows']), judge, state)
         if error:
             raise ValueError(error)
@@ -1236,7 +1244,8 @@ def _bom_export(payload, root):
         cfg['compare']['power_parts'] = info['powerParts']
     profile = _profile(payload.get('ruleProfile'), payload.get('isAdmin') is True)
     rows = _review_rows(payload['rows'])
-    snap = {'rule_pool': info.get('rulePool')}
+    # The stored snapshot: since 0.5.2 its "power" block lists Power parts as INFO instead of hiding them (rulepool.live_hidden).
+    snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'))
     hidden = {d['追蹤 Key']: rulepool.live_hidden(d, profile, cfg, snap) for d in rows}
     view = lookup.view(data, rows, lambda d: hidden[d['追蹤 Key']])
     per = Counter(d['規則'] for d in rows if hidden[d['追蹤 Key']] == 'rule')

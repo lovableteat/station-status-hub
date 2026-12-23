@@ -32,7 +32,7 @@ REASON_ZH = {
     "SOURCE_CONFLICT_OPEN": "資料來源互相不符，無法定案",
 }
 # claim classes (spec D03 3.1): which side's netlist must be complete for the finding to hold
-AB = {"GROUND_ISLAND", "SINGLE_PIN_NET", "FLOATING_AFTER_DNP", "CAP_ONLY_NET", "CAP_UNRESOLVED", "OD_NO_PULLUP",
+AB = {"GROUND_ISLAND", "SINGLE_PIN_NET", "FLOATING_AFTER_DNP", "CAP_ONLY_NET", "CAP_UNRESOLVED", "RAIL_VOLT_SKU", "OD_NO_PULLUP",
       "OD_PULLUP_OFFBOARD", "OD_PULLUP_UNKNOWN", "CTRL_PULL_NONE", "DECOUPLE_MISSING", "DECOUPLE_NO_SMALL",
       "PULLUP_BACKPOWER", "FET_GATE_LEVEL", "I2C_NO_PULLUP", "I2C_SDA_SPLIT", "I2C_ADDR_PIN_FLOAT",
       "I2C_ADDR_UNRESOLVED", "I2C_DECLARED_MISMATCH", "I2C_UNDECLARED_DEVICE"}          # absence on B (own side)
@@ -42,7 +42,7 @@ BOTH = {"PIN_MOVED"}
 P_OLD = {"PART_ADDED"}                                                                  # RefDes in M(A)
 P_NEW = {"PART_REMOVED", "BOM_REF_NOT_IN_NETLIST"}                                      # RefDes in M(B)
 L_VOLT = {"PULLUP_DOUBLE", "STRAP_PU_PD_BOTH", "PULLUP_OVERVOLT", "TIE_BETWEEN_RAILS", "MLCC_DERATING",
-          "NON_MLCC_RATIO", "OD_PULLUP_STRONG"}                # seen locally; holds only on name / rail_map voltages
+          "NON_MLCC_RATIO", "OD_PULLUP_STRONG", "GND_WORD_NONZERO", "TIE_VOLT_MISMATCH", "VOLT_TRACE_CONFLICT"}                # seen locally; holds only on name / rail_map voltages
 DSN_BASED = {"BOM_NI_CONFLICT", "SPEC_SOURCE_CONFLICT"}        # + FLOATING_AFTER_DNP / STUFF_CHANGED when DSN NI decides
 CLAIMED = AB | DA | DP | BOTH | P_OLD | P_NEW | L_VOLT | DSN_BASED | {"I2C_ADDR_CONFLICT", "STUFF_CHANGED"}
 

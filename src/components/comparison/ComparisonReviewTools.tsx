@@ -9,19 +9,29 @@ import { ExternalLink } from "lucide-react";
 import { DISPOSITIONS, EMPTY_REPLY, pdfTarget, savedCellsMessage, type PdfLocation, type ReplyPatch, type ReplyPatches } from "./reviewTools";
 import { reviewVersions, ReviewConflict, type SaveReview } from "./reviewBoard";
 import { ConflictDialog } from "./ReviewDecisions";
+import { dispositionHint } from "./comparisonHints";
+import { liveMark } from "./rulePool";
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
 
 export function ReviewReplyFields({ value, onChange, disabled, prefix }: { value: ReviewReply; onChange: (field: keyof ReplyPatch, value: string) => void; disabled: boolean; prefix: string }) {
   return <div className="comparison-review-fields-inline">
-    <label>處置<select aria-label="處置" value={value.disp} disabled={disabled} onChange={event => onChange("disp", event.target.value)}><option value="">{prefix === "checked-reply" ? "不改" : "未填"}</option>{[...new Set([...DISPOSITIONS, value.disp].filter(Boolean))].map(item => <option key={item}>{item}</option>)}</select></label>
-    <label>負責人<Input id={`${prefix}-owner`} value={value.owner} disabled={disabled} onChange={event => onChange("owner", event.target.value)} /></label>
-    <label>預計版次<Input id={`${prefix}-target`} value={value.target_rev} disabled={disabled} onChange={event => onChange("target_rev", event.target.value)} /></label>
-    <label className="comparison-review-note">備註<Textarea placeholder={prefix === "checked-reply" ? "備註（空白不改）" : "備註"} id={`${prefix}-note`} value={value.note} disabled={disabled} onChange={event => onChange("note", event.target.value)} /></label>
+    <label>處置<select aria-label="處置" title={dispositionHint(prefix === "checked-reply" ? "不改＝保留各筆原本的處置" : "未填＝還沒決定")} value={value.disp} disabled={disabled} onChange={event => onChange("disp", event.target.value)}><option value="">{prefix === "checked-reply" ? "不改" : "未填"}</option>{[...new Set([...DISPOSITIONS, value.disp].filter(Boolean))].map(item => <option key={item}>{item}</option>)}</select></label>
+    <label>負責人<Input id={`${prefix}-owner`} title="誰負責處理這一筆，填名字或部門" value={value.owner} disabled={disabled} onChange={event => onChange("owner", event.target.value)} /></label>
+    <label>預計版次<Input id={`${prefix}-target`} title="預計在哪一版改好，例如 DVT、PVT" value={value.target_rev} disabled={disabled} onChange={event => onChange("target_rev", event.target.value)} /></label>
+    <label className="comparison-review-note">備註<Textarea title="補充說明，例如改法、討論結果或參考文件" placeholder={prefix === "checked-reply" ? "備註（空白不改）" : "備註"} id={`${prefix}-note`} value={value.note} disabled={disabled} onChange={event => onChange("note", event.target.value)} /></label>
   </div>;
 }
 
+/** A row the switches lowered to INFO says so where it is read, as the desktop review page does (downgrade.live_mark). */
+export function LoweredMark({ row, full }: { row: Pick<TrackRow, "dgReason" | "toolSeverity">; full?: boolean }) {
+  const mark = liveMark(row.dgReason, row.toolSeverity);
+  if (!mark) return null;
+  const [name, option] = row.dgReason === "Power" ? ["Power 件", "Power 料"] : row.dgReason === "TP" ? ["測試點", "測試點（TP）"] : ["Coupon", "Coupon"];
+  return <span className="rv-lowered" title={`這一筆降為 INFO，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「${option}」`}>{full ? mark : name}</span>;
+}
+
 export function ToolOriginal({ row, findingId }: { row: Pick<TrackRow, "rule" | "title" | "detail">; findingId?: string }) {
-  return <details className="comparison-tool-original"><summary>工具原文</summary>
+  return <details className="comparison-tool-original"><summary title="展開看工具輸出的原始說明與細節，以及這一筆的 ID 與規則代號">工具原文</summary>
     {findingId && <p>ID {findingId} · 規則 {row.rule}</p>}
     <dl><dt>說明原文</dt><dd>{row.title || "—"}</dd><dt>細節原文</dt><dd>{row.detail || "—"}</dd></dl>
   </details>;
@@ -37,7 +47,7 @@ export function PdfFrame({ row, url, label, location, zoom, height, side, artifa
   }, []);
   const src = url ? (location?.page === null ? url : pdfTarget(url, row, location, zoom, width, height || 360)) : "";
   return <section className="comparison-pdf-pane" data-side={side} ref={container}>
-    <header><b data-side={side}>{side.toUpperCase()}</b><strong title={label}>{label}</strong>{src && <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`另開 ${side.toUpperCase()} 線路圖`} title="另開線路圖"><ExternalLink aria-hidden="true" /><span>另開</span></a>}</header>
+    <header><b data-side={side}>{side.toUpperCase()}</b><strong title={label}>{label}</strong>{src && <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`另開 ${side.toUpperCase()} 線路圖`} title="在新分頁開這張線路圖，停在這一筆的位置"><ExternalLink aria-hidden="true" /><span>另開</span></a>}</header>
     {!artifact || !url ? <p className="comparison-pdf-message">{missing || "此版本沒有標註線路圖 PDF。"}</p>
       : <ComparisonPdfViewer artifact={artifact} row={row} location={location} zoom={zoom} height={height} width={width} label={`${side.toUpperCase()} · ${label}`} externalUrl={src} />}
   </section>;
@@ -113,8 +123,8 @@ export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdi
         setConflict(undefined); setMessage("已保留目前存著的回覆");
       }} />}
     {conflict && Object.keys(conflict.changes).length > 1 && <div role="alert">{conflict.error.message}
-      <Button onClick={() => { versions.current.clear(); setConflict(undefined); }}>已確認最新資料，保留草稿</Button></div>}
-    <div className="comparison-review-view-options"><label>表格高度<select value={height} onChange={event => setHeight(Number(event.target.value))}><option value={460}>筆電 · 460 px</option><option value={740}>桌機 · 740 px</option><option value={1090}>大螢幕 · 1090 px</option></select></label><span role="status">{draftError ? `${draftError}。草稿已保留，可重新儲存。` : message || "選擇處置後立即儲存。文字欄位在離開時儲存。"}</span><Button disabled={!canEdit || busy || saving || !Object.keys(patches).length} onClick={() => save(patches)}>儲存全部草稿（{Object.keys(patches).length}）</Button></div>
+      <Button title="已看過別人剛存的資料，草稿留著，可以再按儲存" onClick={() => { versions.current.clear(); setConflict(undefined); }}>已確認最新資料，保留草稿</Button></div>}
+    <div className="comparison-review-view-options"><label>表格高度<select title="表格最多顯示多高，超過的列在表格裡捲動" value={height} onChange={event => setHeight(Number(event.target.value))}><option value={460}>筆電 · 460 px</option><option value={740}>桌機 · 740 px</option><option value={1090}>大螢幕 · 1090 px</option></select></label><span role="status">{draftError ? `${draftError}。草稿已保留，可重新儲存。` : message || "選擇處置後立即儲存。文字欄位在離開時儲存。"}</span><Button disabled={!canEdit || busy || saving || !Object.keys(patches).length} title={!Object.keys(patches).length ? "目前沒有未儲存的草稿" : "把表格裡所有還沒存的修改一次存起來"} onClick={() => save(patches)}>儲存全部草稿（{Object.keys(patches).length}）</Button></div>
     <div className="comparison-batch-scroll" style={{ maxHeight: height }}><table className="comparison-batch-table"><thead><tr>{["項次", "嚴重度", "規則", "父項", "頁", "RefDes", "說明（工具）", "看圖", "處置", "負責人", "預計版次", "備註", "填寫日期", "Net", "狀態", "細節（工具）", "追蹤 Key"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{rows.slice(currentPage * 50, (currentPage + 1) * 50).map(row => {
       const hiddenChildren = folded ? row.children?.filter(key => (!matchKeys || matchKeys.has(key)) && !visibleKeys.has(key)) ?? [] : [];
       const reply = session.replies[row.key] ?? EMPTY_REPLY;
@@ -132,8 +142,8 @@ export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdi
       return <tr key={row.key}><td>#{numbers.get(row.key)}</td><td>{row.severity}</td><td><small title={row.rule}>{ruleName(row.rule, session.result.ruleNames)}</small></td>
         <td>{row.parent ? `#${numbers.get(row.parent) ?? "?"}` : "—"}</td><td>{row.page ?? "—"}</td><td>{row.refdes.join(", ") || "—"}</td><td>{(row.wording ?? row).title}{hiddenChildren.length > 0 && `（含 ${hiddenChildren.length} 筆摺起的子項 ${hiddenChildren.map(key => "#" + numbers.get(key)).join(" ")}）`}{row.wording && <ToolOriginal row={row} />}</td>
         <td><Button variant="outline" title="切換到並排瀏覽，查看這筆項目的線路圖與回覆。" onClick={() => onOpen(row)}>看圖</Button></td>
-        <td><select aria-label={`#${numbers.get(row.key)} 處置`} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{(row.wording ?? row).detail || "—"}</td><td>{row.key}</td></tr>;
+        <td><select aria-label={`#${numbers.get(row.key)} 處置`} title={dispositionHint("選了立刻儲存")} disabled={!canEdit || busy} value={draft.disp?.value ?? reply.disp} onChange={event => commit("disp", edit("disp", event.target.value))}><option value="">未填</option>{[...new Set([...DISPOSITIONS, reply.disp].filter(Boolean))].map(value => <option key={value}>{value}</option>)}</select></td>{(["owner", "target_rev", "note"] as const).map(field => <td key={field}><Input aria-label={`#${numbers.get(row.key)} ${{ owner: "負責人", target_rev: "預計版次", note: "備註" }[field]}`} title={{ owner: "誰負責處理這一筆；離開欄位時儲存", target_rev: "預計在哪一版改好；離開欄位時儲存", note: "補充說明；離開欄位時儲存" }[field]} value={draft[field]?.value ?? reply[field]} disabled={!canEdit || busy} onChange={event => edit(field, event.target.value)} onBlur={() => commit(field)} /></td>)}<td>{reply.filled || "—"}</td><td>{row.nets.join(", ") || "—"}</td><td>{statusLabels[row.status] ?? row.status}</td><td>{(row.wording ?? row).detail || "—"}</td><td>{row.key}</td></tr>;
     })}{!rows.length && <tr><td colSpan={17} className="comparison-empty-result">目前篩選條件沒有符合的比對結果</td></tr>}</tbody></table></div>
-    <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1}／{pages} 頁 · 草稿不因篩選或翻頁遺失</span><div><Button variant="outline" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一頁</Button><Button variant="outline" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一頁</Button></div></footer>
+    <footer className="comparison-results-footer"><span>每頁 50 筆 · 第 {currentPage + 1}／{pages} 頁 · 草稿不因篩選或翻頁遺失</span><div><Button variant="outline" disabled={!currentPage} title={!currentPage ? "已經是第一頁" : "看前 50 筆；草稿不會遺失"} onClick={() => setPage(currentPage - 1)}>上一頁</Button><Button variant="outline" disabled={currentPage + 1 >= pages} title={currentPage + 1 >= pages ? "已經是最後一頁" : "看後 50 筆；草稿不會遺失"} onClick={() => setPage(currentPage + 1)}>下一頁</Button></div></footer>
   </section>;
 }

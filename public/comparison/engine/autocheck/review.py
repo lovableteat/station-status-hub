@@ -10,10 +10,11 @@ Reply fields = the yellow Excel columns: 處置 / 負責人 / 預計版次 / 備
 from __future__ import annotations
 
 import datetime as _dt
-from . import review_store as rs
+from . import livestate, review_store as rs
 from . import wording_zh
 import io
 import os
+import re
 from copy import copy, deepcopy
 from pathlib import Path
 
@@ -118,10 +119,11 @@ def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None,
 
 
 def _dg_original(row):
-    """比對時降級 of one row: a TP / Coupon downgrade of this compare (owner 2026-12-11, same field and fingerprint rule as -GP:
-    the reply fingerprint stays the one of the row at its tool severity), else the -GP D+ record, else None."""
+    """比對時降級 of one row: a TP / Coupon / Power downgrade of this compare (owner 2026-12-11, same field and fingerprint rule as -GP:
+    the reply fingerprint stays the one of the row at its tool severity), else the -GP D+ record, else None. A power row that was INFO
+    already has nothing to record (the page works its mark out again), so its -GP record stays."""
     why = getattr(row, "dg_reason", "")
-    if why and getattr(row, "tool_severity", ""):
+    if why and getattr(row, "tool_severity", "") in ("ERROR", "WARN"):
         return {"原嚴重度": row.tool_severity, "原細節原文": row.detail, "原因": why}
     return _gp_original(row.severity, row.detail, row.rule)
 
@@ -136,16 +138,19 @@ def sync_run(db: Path, run: str, a_label: str, b_label: str, rows: list, pdf_pag
              centres_a: dict | None = None, boxed: dict | None = None, sheets: dict | None = None,
              sheets_a: dict | None = None, *, manifest: dict | None = None, input_changed: list | None = None,
              refdes_a=(), refdes_b=(), run_id: str | None = None, files: dict | None = None, finish: bool = True,
-             snapshot: dict | None = None, lookup: tuple[int, str] | None = None) -> dict:
+             snapshot: dict | None = None, lookup: tuple[int, str] | None = None, other: dict | None = None) -> dict:
     """Store one compare as a NEW run (run = the compare name "<A>_vs_<B>"); nothing of an earlier run is touched.
     manifest = review_store.manifest() of the input files: only identical input continues an existing review by itself, anything else
     waits for the reader's decision on the review page. finish=False: the caller still has files to write and calls finish() itself.
+    other = livestate.py: switch -> {"on", "rows"} of the second run with that switch the other way, merged into the stored rows.
     Returns {run_id, scope_id, state, reason}."""
     pa, ce, cea, bx = pdf_pages_a or {}, centres or {}, centres_a or {}, boxed or {}
     sh, sha = sheets or {}, sheets_a or {}
     rowno = {r.key: n for n, r in enumerate(rows, 1)}
     data = [row_dict(r, n, pdf_pages.get(r.key), pa.get(r.key), ce.get(r.key), cea.get(r.key), rowno, bx.get(r.key), sh.get(r.key),
                      sha.get(r.key)) for n, r in enumerate(rows, 1)]
+    if other:
+        livestate.merge(data, {sw: {"on": o["on"], "rows": [row_dict(r, 0, None) for r in o["rows"]]} for sw, o in other.items()}, rs.fingerprint)
     got = rs.register_run(store(db), run, a_label, b_label, data, manifest or {}, input_changed=input_changed or None,
                           refdes_a=refdes_a, refdes_b=refdes_b, run_id=run_id, snapshot=snapshot, lookup=lookup)
     if finish:
@@ -229,6 +234,18 @@ def _replies_of(rows: list[dict]) -> dict[str, dict]:
     return {d["追蹤 Key"]: {f: d[f] for f in REPLY_FIELDS + [DATE_FIELD, "回覆來源", "批次編號"]} for d in rows if d["版次"]}
 
 
+def _blank(d: dict) -> bool:
+    """A row that shows the other content of a switch and has no reply for it: the sheet still holds the reply of the content it was
+    written with, which must not stand beside this one."""
+    return bool(d.get(livestate.TWO)) and not d["版次"]
+
+
+def reply_for(raw: dict, fp: str) -> dict | None:
+    """The stored reply (REPLY_FIELDS + 版次) of ONE content of a row of load(): the compare's own or the other state of a switch.
+    None = the row has no such content."""
+    return next((d for d in (raw, raw.get("另一回覆") or {}) if d.get("指紋") == fp), None)
+
+
 def new_batch_id() -> str:
     import uuid
     return "B" + _dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
@@ -292,8 +309,9 @@ def history(db: Path, run: str, limit: int = 200) -> list[dict]:
 
 def export_xlsx(db: Path, run: str, judge=None, state: str = "") -> tuple[str, bytes] | None:
     """The tracker workbook THIS run wrote, with the current replies filled into the yellow columns. judge = the review page's
-    downgrade.LiveJudge (owner 2026-12-11 TP / Coupon switches): the copy that is downloaded follows the CURRENT switches (嚴重度,
-    its colour and the 〔TP / Coupon 開關關閉，原 X〕 mark; Excel recalculates every formula on open); the stored blob never changes.
+    livestate.LiveView (or its downgrade.LiveJudge alone): the copy that is downloaded follows the CURRENT settings (嚴重度, its colour,
+    說明 / 細節 and the 〔TP / Coupon 開關關閉，原 X〕 mark; a row that is not on the page's list today stays in the sheet as 「不適用」;
+    Excel recalculates every formula on open); the stored blob never changes.
     A sheet whose keys do not map one to one onto the run's rows is not rewritten, and its 版本資訊 says so.
     v0.5.0: called from Streamlit's download thread, which has no session_state: run, judge and state come with the call
     (tracker_download). Rows and replies are read once, in one read transaction (review_store.load) on a connection of this
@@ -310,18 +328,36 @@ def export_xlsx(db: Path, run: str, judge=None, state: str = "") -> tuple[str, b
         why = relevel_sheet(wb, rows, judge, state)
         if why:
             raise ExportRefused(why)
-    fill_replies(wb["追蹤表"], _replies_of(rows))
+    today = rows if judge is None else list(_today(rows, judge).values())      # each reply beside the content it was typed for
+    fill_replies(wb["追蹤表"], {**{d["追蹤 Key"]: EMPTY for d in today if _blank(d)}, **_replies_of(today)})
     if "版本資訊" in wb.sheetnames:
         ws0 = wb["版本資訊"]
         n = ws0.max_row + 1
         ws0.cell(n, 1, DOWNLOAD_NOTE)
-        ws0.cell(n, 2, f"匯出時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}；嚴重度依下載鈕畫出時的 TP / Coupon 開關，回覆依匯出當時")
+        ws0.cell(n, 2, f"匯出時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}；嚴重度依下載鈕畫出時的 Rule pool 設定，回覆依匯出當時")
     buf = io.BytesIO()
     xlsx_safe.save(wb, buf)
     return name, buf.getvalue()
 
 
 DOWNLOAD_NOTE = "下載說明"
+SWITCHED = ("群組 ID", "狀態", "頁", "頁名", "RefDes", "Pin", "Net")       # columns of the sheet that the other state of a switch may change
+_COUNT = re.compile(r"^=(COUNTIFS|COUNTIF|COUNTA)\((.*追蹤表!.*)\)$")
+_ROWS = re.compile(r"追蹤表!\$[A-Z]+\$(\d+):\$[A-Z]+\$(\d+)")
+
+
+def _count_applicable(wb, letter: str) -> None:
+    """Every count over the 追蹤表 that does not look at 嚴重度 (處置進度, 總列數, 子項, 本次筆數 per rule) leaves the rows marked 不適用 out. The ones
+    that do look at it count ERROR / WARN / INFO and never see such a row. letter = the column of 嚴重度."""
+    for name in ("統計", "規則說明"):
+        for row in wb[name].iter_rows() if name in wb.sheetnames else ():
+            for c in row:
+                m = _COUNT.match(c.value) if isinstance(c.value, str) else None
+                if not m or f"追蹤表!${letter}$" in c.value:
+                    continue
+                lo, hi = _ROWS.search(c.value).groups()
+                body = m[2] + (',"<>"' if m[1] == "COUNTA" else "")
+                c.value = f'=COUNTIFS({body},追蹤表!${letter}${lo}:${letter}${hi},"<>{NOT_VALID}")'
 
 
 def tracker_download(db: Path, run: str, judge, state: str):
@@ -337,7 +373,36 @@ def tracker_download(db: Path, run: str, judge, state: str):
 
 
 class ExportRefused(Exception):
-    """The downloaded Excel could not follow the current TP / Coupon switches; str(e) = why, for the page."""
+    """The downloaded Excel could not follow the current settings; str(e) = why, for the page."""
+
+
+NOT_VALID, VALID_COL = "不適用", "目前設定適用"       # 嚴重度 of a row that is not on today's list; the column the downloaded copy gets for it
+
+
+def _today(rows: list[dict], judge) -> dict[str, dict]:
+    """tracking key -> the row as the review page has it today (livestate.LiveView.rows). A bare LiveJudge changes the severity only."""
+    from . import downgrade as dg
+    if hasattr(judge, "rows"):
+        return {d["追蹤 Key"]: d for d in judge.rows(rows)}
+    out = {}
+    for d in rows:
+        sev, why = judge(d)
+        out[d["追蹤 Key"]] = {**d, "嚴重度": sev, "降級": why, "工具嚴重度": dg.base_severity(d), livestate.OFF: ""}
+    return out
+
+
+def sheet_line(rows: list[dict]) -> str:
+    """How the Excel of a compare and today's list differ in rows, for the page and for 版本資訊. rows = LiveView.rows(...)."""
+    sheet = [d for d in rows if not d.get("比對時隱藏")]
+    off, more = sum(1 for d in sheet if d[livestate.OFF]), sum(1 for d in rows if d.get("比對時隱藏") and not d[livestate.OFF])
+    if not off and not more:
+        return ""
+    return (f"Excel 的列數跟比對當時一樣（{len(sheet)} 列）"
+            + (f"，其中 {off} 列目前設定下不適用，嚴重度寫「{NOT_VALID}」，不算進統計" if off else "")
+            + (f"；審查頁另有 {more} 筆不在這份 Excel，重跑比對後才會有" if more else "") + "。")
+
+
+PDF_LINE = "輸出資料夾的標註 PDF 不會跟著開關改，框色、說明和索引頁都是比對當時的設定；要一致請重跑比對。"
 
 
 def relevel_check(db: Path, run: str, judge) -> str:
@@ -349,9 +414,15 @@ def relevel_check(db: Path, run: str, judge) -> str:
     return relevel_sheet(load_workbook(io.BytesIO(got[1])), load(db, run), judge, "")
 
 
+_TAG = re.compile(f"^【(?:{wording_zh.FIX}|{wording_zh.ASK}|{wording_zh.FYI})】")        # the action tag only; other 【】 is content
+
+
 def relevel_sheet(wb, rows: list[dict], judge, state: str) -> str:
-    """Rewrite 嚴重度 / 說明 (工具) of the 追蹤表 copy by the current switches. "" = done, else why nothing was changed (the
+    """Rewrite 嚴重度 / 說明 (工具) / 細節 (工具) of the 追蹤表 copy by the current settings and add the column 目前設定適用. The number of rows
+    stays: numbers and links of the sheet point at the drawings of the compare. "" = done, else why nothing was changed (the
     design's abort rules: header missing, a key twice in the sheet, a sheet key the run does not have)."""
+    from copy import copy
+    from openpyxl.utils import get_column_letter, range_boundaries
     from . import downgrade as dg
     from .report.xlsx_safe import key_text
     from .report.xlsx_tracker import SEV_FILL
@@ -373,21 +444,48 @@ def relevel_sheet(wb, rows: list[dict], judge, state: str) -> str:
     for k in seen:
         if dg.base_severity(byk[k]) not in dg.SEV_RANK:
             return f"追蹤 Key {k} 沒有工具嚴重度"
+    now = {key_text(k): d for k, d in _today(rows, judge).items()}
+    live = hasattr(judge, "rows")
+    vcol = ws.max_column + 1 if live else 0
+    if live:
+        h, like = ws.cell(1, vcol, VALID_COL), ws.cell(1, col["嚴重度"])
+        h.font, h.fill, h.border, h.alignment = copy(like.font), copy(like.fill), copy(like.border), copy(like.alignment)
+        ws.column_dimensions[get_column_letter(vcol)].width = 12
+        if ws.auto_filter.ref:
+            ws.auto_filter.ref = f"A1:{get_column_letter(vcol)}{range_boundaries(ws.auto_filter.ref)[3]}"
+        _count_applicable(wb, get_column_letter(col["嚴重度"]))
     for k, i in seen.items():
-        sev, why = judge(byk[k])
+        was, d = byk[k], now[k]
         c = ws.cell(i, col["說明 (工具)"])
         text = dg.strip_prefix(str(c.value or ""))
-        if why:
-            text = dg.prefix(why, dg.base_severity(byk[k])) + text
+        if any(d.get(h) != was.get(h) for h in ("說明原文", "細節原文", *SWITCHED)):                  # the other state of a switch (livestate.py)
+            raw = text == was.get("說明原文") != was.get("說明 (工具)")                                # config wording.mode raw
+            bare = text == _TAG.sub("", was.get("說明 (工具)") or "") != was.get("說明 (工具)")         # config wording.tag false
+            text = d["說明原文"] if raw else d.get("說明 (無標記)") or ""
+            text = _TAG.sub("", text) if bare else text
+            if "細節 (工具)" in col:
+                ws.cell(i, col["細節 (工具)"]).value = d["細節原文"] if raw else d["細節 (工具)"]
+            for h in SWITCHED:
+                if h in col:
+                    ws.cell(i, col[h]).value = d.get(h) or ""
+        if d["降級"]:
+            text = dg.prefix(d["降級"], d["工具嚴重度"]) + text
         c.value = text
-        s = ws.cell(i, col["嚴重度"])
+        s, sev = ws.cell(i, col["嚴重度"]), NOT_VALID if d[livestate.OFF] else d["嚴重度"]
         s.value = sev
         s.fill = SEV_FILL.get(sev, SEV_FILL["INFO"])
+        if live:
+            v = ws.cell(i, vcol, "否" if d[livestate.OFF] else "是")
+            v.font, v.border, v.alignment = copy(s.font), copy(s.border), copy(s.alignment)
     wb.calculation.fullCalcOnLoad = True
     if state:
         ws0 = wb["版本資訊"]
         ws0.cell(6, 1, "審核開關")
-        ws0.cell(6, 2, f"{state}；下載時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}（下載時依目前開關重寫）")
+        ws0.cell(6, 2, f"{state}；下載時間 {_dt.datetime.now():%Y-%m-%d %H:%M:%S}（下載時依目前設定重寫）")
+        if live:
+            n = ws0.max_row + 1
+            ws0.cell(n, 1, VALID_COL)
+            ws0.cell(n, 2, (sheet_line(list(now.values())) or "每一列在目前設定下都適用。") + PDF_LINE)
     return ""
 
 
@@ -482,7 +580,7 @@ def fill_replies(ws, rep: dict[str, dict]) -> int:
             continue
         r = rep.get(k)
         src_ = (r or {}).get("回覆來源") or ""
-        ws.cell(i, col["回覆來源"]).value = SOURCE_ZH.get(src_ or "INDIVIDUAL") if r else None
+        ws.cell(i, col["回覆來源"]).value = SOURCE_ZH.get(src_ or "INDIVIDUAL") if r and r is not EMPTY else None
         ws.cell(i, col["批次編號"]).value = ((r or {}).get("批次編號") or None) if src_ == "BATCH" else None
         if not r:
             continue
@@ -492,6 +590,7 @@ def fill_replies(ws, rep: dict[str, dict]) -> int:
     return n
 
 
+EMPTY = {f: "" for f in REPLY_FIELDS + [DATE_FIELD]}       # fill_replies: empty the yellow cells of this row
 SOURCE_COLS = ("回覆來源", "批次編號")
 SOURCE_ZH = {"INDIVIDUAL": "個別", "BATCH": "批次"}
 

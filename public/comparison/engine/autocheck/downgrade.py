@@ -1,4 +1,4 @@
-"""TP and Coupon review switches (owner 2026-12-11, Coupon switch design v2 r10).
+"""TP, Coupon and Power review switches (owner 2026-12-11, Coupon switch design v2 r10; Power: owner 2026-12-16).
 
 A switch that is OFF no longer hides anything: a review row whose RefDes list is non-empty and lies wholly inside the excludable set
 is shown as INFO ("不作為審核依據", no reply needed). The tool severity is never changed; the effective severity is worked out per
@@ -13,7 +13,12 @@ Sets:
       this compare (cross_design.test_points.refdes_regex, else the built-in one).
 Both sets are written to the run snapshot ("coupon", "tp", "downgrade_version"); the review page uses only the snapshot for a run
 that has downgrade_version, never the netlist, BOM or config file of today.
-"""
+
+Power parts (owner 2026-12-16 「位號 P 開頭的都扔到 INFORM，獨立標示是 Power 件」, v0.5.2): until v0.5.1 a row wholly on power-section parts
+was left out of the compare. Now it stays, is INFO while the Power switch is off (the default, also without a Rule pool profile, so
+the command line and the main page give the same list) and carries its own mark, also when it was INFO already. Class Power below is
+the one test; its settings are the snapshot block "power". A row of mixed parts, a row without parts and a row of a protected rule
+(other than BOM_NI_CONFLICT, which the Power filter has always covered) keep their severity. So does a rule of POWER_KEEP."""
 from __future__ import annotations
 
 import re
@@ -23,15 +28,46 @@ from .findings import scope_refs
 COUPON_REGEX_DEFAULT = r"(?i)(?<![A-Z0-9])COUPON(?![A-Z0-9])"
 BOM_RATIO_DEFAULT = 0.9
 DOWNGRADE_VERSION = 1
-REASONS = ("TP", "Coupon")
+REASONS = ("TP", "Coupon", "Power")
 SEV_RANK = {"INFO": 0, "WARN": 1, "ERROR": 2}
-PREFIX_RX = re.compile(r"^〔(?:TP|Coupon) 開關關閉，原 (?:ERROR|WARN)〕")
+PREFIX_RX = re.compile(r"^〔(?:(?:TP|Coupon) 開關關閉，原 (?:ERROR|WARN)|Power 件(?:，原 (?:ERROR|WARN))?)〕")
 _RD = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]*$")
+# The letters that only power-section parts carry (owner 2026-12-16, after a scan of 197 real DSN files): the whole letter group must
+# be one of them, so connectors (PJ), PCIe slots (PCIE), CPU sockets (P0 / P1), PLD, PLED, PWRBTN and ground pads (PAD) are not power
+# parts. Neither is PB: a power bead on one board we have, a push button on others. Some boards put the rail in front of the letter
+# (P33R10, PADC8, PVTTU1): the same parts. Same text as config/default.yaml compare.power_parts.refdes_regex (tests/test_power_info.py).
+POWER_REGEX = r"^P(?:AD|VTT|\d{2})?(?:C|CE|R|L|U|Q|D|EC|FB|F|TC|G|JP|SP)\d"
+# A part the BOM buys and the schematic does not have is a mismatch of the two inputs, not a misread voltage: an inductor missing there
+# is a rail that does not come up (owner 2026-12-16, after QA and GPT advice). Judged like any other part, no Power mark.
+POWER_KEEP = ("BOM_REF_NOT_IN_NETLIST",)
+POWER_REGEX_OLD = r"^P[A-Z]{1,3}\d"          # the built-in pattern until v0.5.1: what a compare of that time left out
 
 
 def prefix(reason: str, tool_sev: str) -> str:
     """The Excel 說明 marker of a downgraded row."""
+    if reason == "Power":                   # also on a row that was INFO already: the owner wants them told apart
+        return f"〔Power 件，原 {tool_sev}〕" if tool_sev in ("ERROR", "WARN") else "〔Power 件〕"
     return f"〔{reason} 開關關閉，原 {tool_sev}〕" if reason in REASONS else ""
+
+
+def live_mark(reason: str, tool_sev: str) -> str:
+    """The same marker on the review page, where the switches act at once."""
+    if reason == "Power":
+        return "〔Power 件，不用回覆" + (f"；原 {tool_sev}" if tool_sev in ("ERROR", "WARN") else "") + "〕"
+    return f"〔{reason} 開關關閉，不用回覆；原 {tool_sev}〕" if reason in REASONS else ""
+
+
+POWER_LISTS = {s: live_mark("Power", s).strip("〔〕") for s in ("ERROR", "WARN")}     # the filter text behind each number of the review page
+
+
+def is_power_list(q: str) -> bool:
+    """The list filter holds the text of one of those numbers: the list is then exactly the rows that were counted."""
+    return (q or "").strip().upper() in {t.upper() for t in POWER_LISTS.values()}
+
+
+def power_mark(o) -> str:
+    """The Power marker of a TrackRow / Finding, "" for any other: what the drawings' notes and the PDF report put in front of the text."""
+    return prefix("Power", getattr(o, "tool_severity", "")) if getattr(o, "dg_reason", "") == "Power" else ""
 
 
 def strip_prefix(text: str) -> str:
@@ -159,10 +195,77 @@ def tp_block(cfg: dict, a, b, row_refs) -> dict:
     return {"schema": 1, "regex": text, "refdes": sorted(r for r in pool if rx.match(r))}
 
 
+# ---------------------------------------------------------------- power parts (owner 2026-12-16)
+def power_block(cfg: dict, shipped: dict, include: bool, part_on: bool = True, net_on: bool = True) -> dict:
+    """The snapshot "power" block: the pattern, which rules count as part / BOM rules, the pattern per protected rule, the rules that are
+    never lowered, the two switches as they act (the master switch off turns both off)."""
+    from .rulepool import PROTECTED_RULES, power_regex_for, power_scope
+    pc, sp = (((c.get("compare") or {}).get("power_parts") or {}) for c in (cfg or {}, shipped or {}))
+    rules = set(pc.get("rules") or [])
+    if "PART_SYMBOL_CHANGED" in rules:
+        rules.add("SPEC_SOURCE_CONFLICT")          # same family (2026-12-08); kept out of default.yaml
+    names = sorted(rules & PROTECTED_RULES & set(sp.get("rules") or []))
+    prot = {r: power_regex_for(r, cfg, shipped) for r in names}
+    both = {s: {r: power_regex_for(r, dict(cfg or {}, rule_pool={"protected_power_scope": s}), shipped) for r in names} for s in ("default", "custom")}
+    return {"schema": 1, "regex": str(pc.get("refdes_regex") or ""), "part_rules": sorted(rules), "protected": prot, "keep": sorted(POWER_KEEP),
+            "part_review": bool(include and part_on), "net_review": bool(include and net_on),
+            # v0.5.2: the advanced switch acts at once too. Groups and root causes of the compare stay as "protected" made them
+            "scope": power_scope(cfg or {}), "protected_by_scope": both}
+
+
+class Power:
+    """The power-part test of ONE run, from its "power" block. switches = (part / BOM changes, net / voltage checks) listed for review?
+    None = the state of the compare itself. ok False = the block cannot be read: nothing is a power part then.
+    scope = the advanced switch of today (protected_power_scope); None, or a block that holds one pattern only = as the compare had it."""
+
+    def __init__(self, block, protected, switches: tuple[bool, bool] | None = None, scope: str | None = None):
+        b = block if isinstance(block, dict) else {}
+        by = b.get("protected_by_scope")
+        if scope and isinstance(by, dict) and isinstance(by.get(scope), dict):       # not a section (damaged) = as the compare had it
+            b = dict(b, protected=by[scope])
+        self.part_on, self.net_on = switches or (bool(b.get("part_review")), bool(b.get("net_review")))
+        self.protected, self.ok, self.rx, self.prot = protected, False, None, {}
+        self.part_rules, self.keep = frozenset(), frozenset()
+        try:
+            self.part_rules, self.keep = frozenset(b["part_rules"]), frozenset(b.get("keep") or ())
+            self.rx = re.compile(b["regex"]) if b["regex"] else None
+            self.prot = {r: re.compile(t) for r, t in (b.get("protected") or {}).items() if t}
+            self.ok = True
+        except (KeyError, TypeError, AttributeError, re.error):
+            self.rx, self.prot = None, {}
+
+    def only(self, rule: str, refs) -> bool:
+        """A row of this rule that speaks about power parts and nothing else, whatever the switches say."""
+        if rule in self.keep:
+            return False
+        rx = self.prot.get(rule) if rule in self.protected else self.rx
+        refs = [r for r in (refs or []) if r]
+        return bool(refs) and rx is not None and all(rx.match(r) for r in refs)
+
+    def __call__(self, rule: str, refs) -> bool:
+        """Does this row go to INFO as a power part?"""
+        return not (self.part_on if rule in self.part_rules else self.net_on) and self.only(rule, refs)
+
+
+def power_switches(opts: dict) -> tuple[bool, bool]:
+    """(part / BOM changes, net / voltage checks) of rulepool.options_of() as they act."""
+    return bool(opts["include_power"] and opts["power_part_review"]), bool(opts["include_power"] and opts["power_net_review"])
+
+
+def power_text(sw: tuple[bool, bool]) -> str:
+    part, net = sw
+    if part == net:
+        return "列入審查" if part else "降為 INFO"
+    return f"零件/BOM {'列入審查' if part else '降為 INFO'}、接線/電壓 {'列入審查' if net else '降為 INFO'}"
+
+
 # ---------------------------------------------------------------- the one judge
-def judge(tool_sev: str, rule: str, refs, e_t, e_c, protected) -> tuple[str, str]:
-    """(effective severity, reason "TP" / "Coupon" / ""). Only an ERROR / WARN row of a rule that is not protected, whose RefDes
+def judge(tool_sev: str, rule: str, refs, e_t, e_c, protected, power: Power | None = None) -> tuple[str, str]:
+    """(effective severity, reason "Power" / "TP" / "Coupon" / ""). Power parts first (class Power), never together with the other two:
+    a row of power parts and test points keeps its severity. Then only an ERROR / WARN row of a rule that is not protected, whose RefDes
     list is non-empty and wholly inside E_T | E_C, goes down to INFO; any RefDes in E_C makes the reason Coupon."""
+    if power is not None and tool_sev in SEV_RANK and power(rule, refs):
+        return "INFO", "Power"
     refs = [r for r in (refs or []) if r]
     if not refs or rule in protected or tool_sev not in ("ERROR", "WARN"):
         return tool_sev, ""
@@ -194,18 +297,21 @@ def max_sev(sevs) -> str | None:
 
 
 # ---------------------------------------------------------------- compare time
-def apply_rows(rows, e_t, e_c, protected) -> dict:
+def apply_rows(rows, e_t, e_c, protected, power: Power | None = None) -> dict:
     """Judge every (not held) review row in place: row.severity -> effective, row.tool_severity / row.dg_reason set.
-    Returns {"TP": n, "Coupon": n}."""
-    n = {"TP": 0, "Coupon": 0}
+    Returns {"TP": n, "Coupon": n, "Power": n} and, with power rows, "Power_from": {tool severity: n}."""
+    n = {"TP": 0, "Coupon": 0, "Power": 0}
+    was = {}
     for r in rows:
         r.tool_severity = r.severity
-        sev, why = judge(r.severity, r.rule, scope_refs(r), e_t, e_c, protected)
+        sev, why = judge(r.severity, r.rule, scope_refs(r), e_t, e_c, protected, power)
         r.dg_reason = why
         if why:
+            if why == "Power":
+                was[r.severity] = was.get(r.severity, 0) + 1
             r.severity = sev
             n[why] += 1
-    return n
+    return dict(n, Power_from=was) if was else n
 
 
 def apply_findings(findings, rows) -> None:
@@ -218,6 +324,8 @@ def apply_findings(findings, rows) -> None:
         rs = by_gid.get(f.id)
         if not rs or not any(getattr(r, "dg_reason", "") for r in rs):
             continue
+        if all(getattr(r, "dg_reason", "") == "Power" for r in rs):      # the mark of the PDF report, also when nothing went down
+            f.dg_reason, f.tool_severity = "Power", f.severity
         eff = max_sev(r.severity for r in rs)
         if eff and eff != f.severity and SEV_RANK.get(eff, 9) < SEV_RANK.get(f.severity, -1):
             f.tool_severity = f.severity
@@ -230,12 +338,23 @@ def run_lines(n: dict, tp_on: bool, coupon_on: bool) -> list[str]:
         out.append(f"TP 開關關閉：{n['TP']} 列只涉及測試點的結果降為 INFO，不需回覆。")
     if not coupon_on and n.get("Coupon"):
         out.append(f"Coupon 開關關閉：{n['Coupon']} 列只涉及 Coupon（或 Coupon 加測試點）的結果降為 INFO，不需回覆。")
+    if n.get("Power"):
+        was = n.get("Power_from") or {}
+        out.append(f"Power 件：{n['Power']} 列只涉及電源區零件（位號 PC、PR、PL、PU、PQ 等）的結果列為 INFO，標「Power 件」，不需回覆。"
+                   f"原本是 ERROR {was.get('ERROR', 0)} 列、WARN {was.get('WARN', 0)} 列、INFO {was.get('INFO', 0)} 列。"
+                   "「BOM 有、線路圖沒有的位置號」不在內，電源件也照原本的嚴重度。"
+                   "要照原本的嚴重度審查：Rule pool 打開「Power 料」，或命令列加 --include-power。")
     return out
 
 
-def state_line(tp_on: bool, coupon_on: bool, run_id: str = "", when: str = "") -> str:
-    """The line every output file carries (design 3.6 point 8)."""
+def state_line(tp_on: bool, coupon_on: bool, run_id: str = "", when: str = "", power: tuple[bool, bool] | None = None, more: str = "") -> str:
+    """The line every output file carries (design 3.6 point 8). power None = a run before v0.5.2 (its power parts were left out).
+    more = livestate.switch_text: the -GP and PC capacitor switches (downloaded copy only)."""
     s = f"TP：{'列入審查' if tp_on else '降為 INFO'}；Coupon：{'列入審查' if coupon_on else '降為 INFO'}"
+    if power is not None:
+        s += f"；Power 件：{power_text(power)}"
+    if more:
+        s += f"；{more}"
     if run_id:
         s += f"；比對識別碼 {run_id[:8]}"
     if when:
@@ -245,7 +364,7 @@ def state_line(tp_on: bool, coupon_on: bool, run_id: str = "", when: str = "") -
 
 # ---------------------------------------------------------------- review page
 def base_severity(d: dict) -> str:
-    """The judge input of a stored row: the original severity when the compare itself downgraded it for TP / Coupon, else the
+    """The judge input of a stored row: the original severity when the compare itself downgraded it for TP / Coupon / Power, else the
     stored one (a -GP downgrade is a rule decision of the compare and stays)."""
     dg = d.get("比對時降級")
     if isinstance(dg, dict) and dg.get("原因") in REASONS and dg.get("原嚴重度"):
@@ -272,11 +391,17 @@ def refs_of(d: dict) -> list[str]:
 class LiveJudge:
     """Review page: the effective severity of every stored row of ONE run under the current switches, from that run's snapshot."""
 
-    def __init__(self, snap: dict | None, tp_on: bool, coupon_on: bool, cfg: dict, protected):
+    def __init__(self, snap: dict | None, tp_on: bool, coupon_on: bool, cfg: dict, protected, power: tuple[bool, bool] | None = None,
+                 scope: str | None = None):
+        """power = power_switches() of the current settings; None = as the compare had them. A run before v0.5.2 has no "power" block:
+        its power parts stay hidden or shown as they were (rulepool.live_hidden), nothing is lowered or marked."""
         self.tp_on, self.coupon_on, self.protected = tp_on, coupon_on, protected
         snap = snap or {}
         self.new = "downgrade_version" in snap
         self.notes: list[str] = []
+        self.power = Power(snap["power"], protected, power, scope) if self.new and "power" in snap else None
+        if self.power is not None and not self.power.ok:
+            self.notes.append("這次比對的 Power 件設定讀不到，Power 件照原本的嚴重度列出；要重新比對一次開關才會生效。")
         self.tp_rx = None
         if self.new:
             tp_list = valid_list(snap.get("tp"), "refdes")
@@ -304,7 +429,7 @@ class LiveJudge:
         e_t = self.e_t
         if self.tp_rx is not None:
             e_t = frozenset(r for r in refs if self.tp_rx.match(r))
-        return judge(tool, d.get("規則") or "", refs, e_t, self.e_c, self.protected)
+        return judge(tool, d.get("規則") or "", refs, e_t, self.e_c, self.protected, self.power)
 
     def coupon_line(self) -> str:
         """Design 3.6 point 7: shown above the list while the Coupon switch is off."""
@@ -330,3 +455,34 @@ def output_switches(snap: dict | None) -> tuple[bool, bool]:
     if isinstance(sw, dict):
         return bool(sw.get("tp_review", True)), bool(sw.get("coupon_review", True))
     return True, True
+
+
+def output_scope(snap: dict | None, scope: str) -> bool:
+    """Were the output files written with another pattern for the protected rules than today's advanced switch gives? False when both
+    states have the same pattern (no pattern of their own in the config: the usual case) or the run stored only one."""
+    b = (snap or {}).get("power")
+    by = b.get("protected_by_scope") if isinstance(b, dict) else None
+    return isinstance(by, dict) and by.get(scope) != b.get("protected")
+
+
+def scope_gone(snap: dict | None, scope: str, cfg: dict) -> bool:
+    """A run that stored ONE pattern per protected rule (before 2026-12-16): does today's advanced switch ask for another one? Then the page
+    cannot follow it and says so. False when the run stored both, or the patterns are the same (the usual case)."""
+    from .config import load_config
+    from .rulepool import power_regex_for
+    b = (snap or {}).get("power")
+    if not isinstance(b, dict) or not isinstance(b.get("protected"), dict):
+        return False
+    by = b.get("protected_by_scope")
+    if isinstance(by, dict) and isinstance(by.get(scope), dict):
+        return False
+    shipped, now = load_config(None), dict(cfg or {}, rule_pool={"protected_power_scope": scope})
+    if isinstance(b.get("regex"), str):          # the run's own pattern (its config file), not the one of the page's config
+        now["compare"] = dict(now.get("compare") or {}, power_parts={"refdes_regex": b["regex"]})
+    return any(power_regex_for(r, now, shipped) != t for r, t in b["protected"].items())
+
+
+def output_power(snap: dict | None) -> tuple[bool, bool] | None:
+    """The Power switches the output files of a run were written with; None = a run before v0.5.2."""
+    b = (snap or {}).get("power")
+    return (bool(b.get("part_review")), bool(b.get("net_review"))) if isinstance(b, dict) else None

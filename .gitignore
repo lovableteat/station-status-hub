@@ -15,10 +15,14 @@ dist-ssr
 !.env.example
 supabase/.temp/
 __pycache__/
+.pytest_cache/
 *.py[cod]
 
 # Generated QA and model-conversion output
 .playwright-cli/
+.playwright-mcp/
+# Board archives dropped into the project folder for local testing never belong in the repository.
+/*.7z
 output/
 tmp/codex-*/
 tmp/autocheck-runtime/

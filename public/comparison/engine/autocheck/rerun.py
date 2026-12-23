@@ -2,7 +2,7 @@
 
 When the TP or Coupon switch of the Rule pool profile is saved with another value, the newest compare that stored its compare
 parameters is run again through the SAME path as the main page's 開始檢查 (pipeline.run + cli.write_outputs), so the Excel, both
-annotated PDFs and the summary report in its output folder follow the new switches. About two minutes on a sample board.
+annotated PDFs and the summary report in its output folder follow the new switches. About two minutes on board X.
 
 Rules (design CP44..CP57):
 - the target is fixed at the click (run id + the saved profile); after the lock is taken it is checked again: the run still exists,
@@ -81,16 +81,43 @@ def target(db: Path) -> dict | None:
     return None
 
 
+def newer_files(db: Path, run_id: str) -> dict | None:
+    """The compare made after this one whose files are in their output folder now (review_store.newer_in_folder); None = the files are still
+    this run's. A staged compare counts once its swap is done: until then, or when a file was open, the folder keeps the older files."""
+    new = rs.newer_in_folder(db, run_id)
+    if not new:
+        return None
+    done = {o["detail"].get("new_run") for o in rs.ops_of(db, (DONE, MAIN_DONE))}
+    return next((r for r in new if r["run_id"] in done or not (r["snapshot"].get("staged") or r["snapshot"].get("rerun_of"))), None)
+
+
+def in_folder(db: Path, t: dict) -> dict | None:
+    """The run whose files are in t's output folder now: t or the newest earlier run for that folder whose files got there (a staged
+    compare counts once its swap is done, as in newer_files). None = none of them."""
+    done = {o["detail"].get("new_run") for o in rs.ops_of(db, (DONE, MAIN_DONE))}
+    out, seen = _norm(((t.get("snapshot") or {}).get("compare_params") or {}).get("out_dir", "")), False
+    for r in rs.runs_newest(db):
+        seen = seen or r["run_id"] == t["run_id"]
+        sn = r["snapshot"] or {}
+        if seen and _norm((sn.get("compare_params") or {}).get("out_dir", "")) == out and (
+                r["run_id"] in done or not (sn.get("staged") or sn.get("rerun_of"))):
+            return r
+    return None
+
+
 def describe(t: dict) -> str:
     p = t["params"]
     return f"{p.get('a_label') or t['a_label']} vs {p.get('b_label') or t['b_label']}，{t['created'][:16]}，輸出到 {p['out_dir']}"
 
 
 def switches_changed(old: dict | None, new: dict | None) -> bool:
-    """Did the TP or Coupon switch change between two profiles (None = built-in all on)?"""
+    """Did a switch that the output files are written with change between two profiles (None = the built-in one): TP, Coupon, Power, -GP, PC
+    capacitors, the advanced Power scope? Power as it acts: a sub switch under a master switch that is off changes nothing."""
+    from .downgrade import power_switches
     from .rulepool import options_of
     a, b = options_of(old), options_of(new)
-    return (a["tp_review"], a["coupon_review"]) != (b["tp_review"], b["coupon_review"])
+    keys = ("tp_review", "coupon_review", "gp_keep_warn", "pc_decouple", "protected_power_scope")
+    return [a[k] for k in keys] + [power_switches(a)] != [b[k] for k in keys] + [power_switches(b)]
 
 
 def _shipped(p: dict) -> tuple[str, ...]:
@@ -127,10 +154,16 @@ def why_not(db: Path, run_id: str, newer: bool = False) -> str:
     if not (p.get("a_files") and p.get("b_files") and p.get("out_dir")):
         return "那一次比對是舊版本跑的，沒有存比對參數"
     out = _norm(p["out_dir"])
+    done = None
     for r in runs:
         if r["run_id"] == run_id:
             break
-        if _norm(((r["snapshot"] or {}).get("compare_params") or {}).get("out_dir", "")) == out:
+        sn = r["snapshot"] or {}
+        if _norm((sn.get("compare_params") or {}).get("out_dir", "")) == out:
+            if sn.get("staged") or sn.get("rerun_of"):        # a staged compare wrote there only once its swap was done (newer_files)
+                done = done if done is not None else {o["detail"].get("new_run") for o in rs.ops_of(db, (DONE, MAIN_DONE))}
+                if r["run_id"] not in done:
+                    continue
             return "之後已經有別的比對寫到同一個輸出資料夾"
     try:
         now = rs.manifest(p["a_files"], p["b_files"])
@@ -149,6 +182,29 @@ def why_not(db: Path, run_id: str, newer: bool = False) -> str:
     if moved:
         return ("設定檔或其他輸入檔跟那次比對時不一樣：" + "、".join(moved)
                 + "；重跑會連帶改掉其他規則的結果，請回主頁重新比對")
+    return ""
+
+
+def _many_more(t: dict, p: dict, profile: dict | None) -> str:
+    """The profile brings a "not installed" list (v0.5.2) that marks many more parts than the built-in one, and the old compare did not
+    run with that list: the main page asks before such a compare, a re-run cannot ask. "" = nothing in the way."""
+    from . import stuffing
+    from .config import load_config
+    from .rulepool import options_of
+    own = options_of(profile)["not_populated"]
+    if not own:
+        return ""
+    try:
+        cfg = stuffing.with_list(load_config(p.get("config") or None), own)
+        notes = (t.get("snapshot") or {}).get("input_notes") or {}
+        for s in "AB":
+            then = (notes.get(s) or {}).get("growth") or {}
+            g = stuffing.to_confirm(p[f"{s.lower()}_files"], cfg, p.get(f"sku_{s.lower()}", "auto"))
+            if g and (g["added"], g["removed"]) != (then.get("added"), then.get("removed")):
+                return (f"設定組的不上件寫法清單改過，{s} 版標不上件的零件會從 {g['default']} 顆變成 {g['now']} 顆，要先確認；"
+                        "請回主頁按開始檢查，那裡會列出是哪幾顆")
+    except Exception as e:  # noqa: BLE001  (a list or a config that cannot be used: the run would stop on it)
+        return f"上件標記設定不能用（{type(e).__name__}: {e}）"
     return ""
 
 
@@ -263,6 +319,9 @@ def execute(db: Path, run_id: str, profile: dict | None, port=None, say=lambda t
             return {"ok": False, "why": why, "started": False}
         t = next(r for r in rs.runs_newest(db) if r["run_id"] == run_id)
         p = t["snapshot"]["compare_params"]
+        why = _many_more(t, p, profile)
+        if why:
+            return {"ok": False, "why": why, "started": False}
         want_fp = _wanted_fp(p, newer)
         out = Path(p["out_dir"])
         la, lb = p.get("a_label") or "A", p.get("b_label") or "B"
@@ -291,7 +350,11 @@ def execute(db: Path, run_id: str, profile: dict | None, port=None, say=lambda t
                       p.get("a_label") or "A", p.get("b_label") or "B", p.get("config") or None, p.get("rail_map") or None,
                       p.get("rail_domain") or None, p.get("i2c_declared") or None,
                       datasheets_dir=p.get("datasheets_dir") or None, include_power=o["include_power"], rule_profile=profile,
-                      pair_test_points=o["pair_test_points"])
+                      pair_test_points=o["pair_test_points"],
+                      # the SKU choice of the old compare, also when the tool made it (v0.5.2). A compare from before that knew no SKU:
+                      # recognised now for the first time, as for any new input
+                      sku_a=p.get("sku_a", "auto"), sku_b=p.get("sku_b", "auto"), sku_how_a=p.get("sku_how_a", ""),
+                      sku_how_b=p.get("sku_how_b", ""))
             ran = {k: v for k, v in want_fp.items() if k != "schematic_pdf"}      # pipeline.run does not read the drawing
             moved = fp_diff(ran, (res.compare_params or {}).get("inputs_fp") or {}) or fp_diff(want_fp, inputs_fp(p))
             if moved:                   # read while the compare ran: its result is not the compare that was asked for
@@ -419,7 +482,7 @@ def compare(want: dict, port=None, job=None) -> dict:
             if job:
                 job.begin(want["a_files"], want["b_files"], db)
             from .pipeline import run
-            more = {"pair_test_points": want["pair_test_points"]} if "pair_test_points" in want else {}
+            more = {k: want[k] for k in ("pair_test_points", "sku_a", "sku_b", "sku_how_a", "sku_how_b") if k in want}
             res = run(dict(want["a_files"]), dict(want["b_files"]), la, lb, want.get("config") or None, want.get("rail_map") or None,
                       want.get("rail_domain") or None, want.get("i2c_declared") or None, datasheets_dir=want.get("datasheets_dir") or None,
                       include_power=want["include_power"], rule_profile=want.get("rule_profile"), **more)

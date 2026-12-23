@@ -163,7 +163,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-12-17.2" and body["engine"]["files"] == 71
+    assert body["engine"]["revision"] == "2026-12-23" and body["engine"]["files"] == 75
     assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
@@ -545,8 +545,8 @@ def test_1203_desktop_and_api_agree_on_every_finding_row_sheet_and_diagram(clien
 def _index_header(data):
     from pypdf import PdfReader
     index = PdfReader(io.BytesIO(data)).pages[0].extract_text()
-    # 0.5.1 inserts switch state and run identity before the same seven column names.
-    assert "【備查】看過就好。" in index and "TP：列入審查；Coupon：列入審查；比對識別碼" in index
+    # 0.5.1 inserts switch state and run identity before the same seven column names; 0.5.4 adds the Power switch to that line.
+    assert "【備查】看過就好。" in index and "TP：列入審查；Coupon：列入審查；Power 件：" in index and "；比對識別碼" in index
     return index, index[index.index("\n#\n"):].split()[:7]
 
 

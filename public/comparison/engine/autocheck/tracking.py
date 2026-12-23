@@ -21,7 +21,7 @@ from .findings import Finding
 # rule -> tracking level. Rules not listed are part level.
 RULE_LEVEL = {
     "GROUND_ISLAND": "net", "SINGLE_PIN_NET": "net", "AUTO_NET_NAME": "net", "SIMILAR_NET_NAMES": "net",
-    "CAP_UNRESOLVED": "net", "NET_RENAMED": "net", "NET_SPLIT": "net", "NET_MERGED": "net",
+    "CAP_UNRESOLVED": "net", "RAIL_VOLT_SKU": "net", "NET_RENAMED": "net", "NET_SPLIT": "net", "NET_MERGED": "net",
     "PIN_MOVED": "pin", "PIN_DISCONNECTED": "pin", "PIN_CONNECTED": "pin",
     "STRAP_PU_PD_BOTH": "net", "OD_NO_PULLUP": "net", "OD_PULLUP_OFFBOARD": "net", "OD_PULLUP_STRONG": "net", "OD_PULLUP_UNKNOWN": "net",
     "PULLUP_OVERVOLT": "net", "PULLUP_BACKPOWER": "net",
@@ -32,6 +32,7 @@ RULE_LEVEL = {
 }
 _PIN_KEYED_NET_RULES = ("NET_SPLIT", "NET_MERGED", "AUTO_NET_NAME")
 _KEY_AS_IS_RULES = ("FET_GATE_LEVEL", "NET_SHORTED")   # NET_SHORTED|<old net>,<old net> (2026-10-22)          # part-level rules whose Finding.key already carries the pin
+_JOINT_PART_RULES = ("I2C_ADDR_CONFLICT", "I2C_DECLARED_MISMATCH")   # one row per part, but ONE fact about all of them (others = groups)
 _AUTO_NET = re.compile(r"^N\d+$")
 
 
@@ -120,7 +121,8 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
             tail = ",".join(sorted(pins)) if by_pins else (named[0] if named else ",".join(sorted(f.refdes)))
             # parts to box: pins' parts first, else every member part
             refs = sorted({_rd(p) for p in pins}) or list(f.refdes)
-            full = getattr(f, "refdes_all", None) or []
+            full = getattr(f, "refdes_all", None) or (f.refdes if set(f.refdes) - set(refs) else [])    # Codex round 4: the pins name
+            # the ICs only, the parts next to them (capacitors, pull-ups) still count when a switch asks what the row is about
             rows.append(TrackRow(key=f"{f.rule}|{tail}", refdes=refs, pins=pins, nets=list(f.nets),
                                  refdes_all=list(dict.fromkeys([*refs, *full])) if full else [], detail=f.detail, evidence=dict(f.evidence or {}), **base))
         elif level == "pin":
@@ -140,18 +142,29 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
                                  **{**base, "page": pg, "page_title": pt}))
         else:
             refs = f.refdes or [""]
+            joint = list(f.refdes) if len(f.refdes) > 1 and f.rule in _JOINT_PART_RULES else []
             for r in refs:
                 pins = [p for p in f.pins if _rd(p) == r]
                 nets = list(f.nets)
                 detail = _detail_for(r, f.detail) if len(refs) > 1 else f.detail
                 if f.category == "CAPV" and r in cap and f.rule != "CAP_RATING_CONFLICT":
                     c = cap[r]
+                    # "required X V" is the slot wording_zh._cap_row reads. Other CAPV rows keep the suggested common
+                    # rating there (their text and replies stay put); an MLCC_DERATING row puts the real requirement
+                    # (the title's number) there and the suggestion after it. An upper-bound stress keeps its note and
+                    # the resistor path (Codex r2 #24/#25, r3 #6/#7)
+                    ev = f.evidence or {}
+                    need = ev.get("required") if f.rule == "MLCC_DERATING" else None
+                    req = (f"required {need:g} V (suggested {c.get('required') or '?'} V)" if isinstance(need, (int, float))
+                           else f"required {c.get('required') or '?'} V")
+                    ups = [s for s in (c.get("src1"), c.get("src2")) if s and "上界" in str(s)]
                     detail = (f"{c['value']} | {c['net1']} {c['v1'] or '?'} V / {c['net2']} {c['v2'] or '?'} V | "
-                              f"rated {c['rated']} V, stress {c['stress'] or '?'} V, required {c.get('required') or '?'} V"
-                              f" | {c['verdict']}")
+                              f"rated {c['rated']} V, stress {c['stress'] or '?'} V, {req}"
+                              f" | {c['verdict']}"
+                              + (f" | 以上界值計算，實際應力可能較低（{'; '.join(ups)}）" if ev.get("upper_bound") else ""))
                     nets = [c["net1"], c["net2"]]
                 pg, pt = page_of(r, f.page, f.page_title)
-                rows.append(TrackRow(key=f"{f.rule}|{r}", refdes=[r] if r else [], pins=pins, nets=nets,
+                rows.append(TrackRow(key=f"{f.rule}|{r}", refdes=[r] if r else [], pins=pins, nets=nets, refdes_all=joint,
                                      detail=detail, evidence=dict(f.evidence or {}),
                                      **{**base, "page": pg, "page_title": pt}))
     # keys must be unique: a part can legitimately hit the same rule twice only via different findings
@@ -213,8 +226,10 @@ def _is_child_of(parent: TrackRow, child: TrackRow) -> bool:
     return False                                  # a parent rule listed in config but not handled here never matches
 
 
-def link_root_causes(rows: list[TrackRow], cfg: dict | None = None) -> int:
+def link_root_causes(rows: list[TrackRow], cfg: dict | None = None, power=lambda r: False) -> int:
     """Set TrackRow.parent / children in place (rows already sorted by expand_rows, so "first parent" = lowest #n).
+    power(row): about power parts only (downgrade.Power.only). Such a row and any other are never parent and child (v0.5.2): a WARN
+    under an INFO parent would be folded away and left out of the rows to reply to.
     A child has one parent; a parent-rule row is never a child. Deterministic: row order is a total order on the key.
     Returns the number of child rows."""
     rc = ((cfg or {}).get("rootcause") or {})
@@ -227,12 +242,14 @@ def link_root_causes(rows: list[TrackRow], cfg: dict | None = None) -> int:
     if not parents:
         return 0
     parent_rules = set(parents_cfg)
+    of_power = {id(p): power(p) for p in parents}
     n = 0
     for c in rows:
         if c.rule in parent_rules or c.verdict:      # an UNKNOWN row is neither parent nor child (D04 4.4): the valid
             continue                                 # children of an UNKNOWN parent simply stay top-level
+        pw = power(c)
         for p in parents:
-            if c.rule in (parents_cfg.get(p.rule) or []) and _is_child_of(p, c):
+            if of_power[id(p)] == pw and c.rule in (parents_cfg.get(p.rule) or []) and _is_child_of(p, c):
                 c.parent = p.key
                 p.children.append(c.key)
                 n += 1
@@ -241,7 +258,7 @@ def link_root_causes(rows: list[TrackRow], cfg: dict | None = None) -> int:
 
 
 def box_severity(row: TrackRow) -> str:
-    """The severity that decides whether a row gets a box on the drawing (annotate.box_severities). A row the TP / Coupon switch
+    """The severity that decides whether a row gets a box on the drawing (annotate.box_severities). A row the TP / Coupon / Power switch
     took down to INFO (dg_reason set) is boxed by its TOOL severity, so it keeps its box and is drawn the INFO way (blue, thin):
     Coupon switch design v2 3.4 point 2 / 3a (owner-approved mockups), coordinator 2026-12-12. Every other row: its own severity."""
     if getattr(row, "dg_reason", "") and getattr(row, "tool_severity", ""):

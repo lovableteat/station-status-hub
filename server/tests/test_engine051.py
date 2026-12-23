@@ -217,8 +217,9 @@ def test_a_known_value_change_is_never_lowered(app, cross, ref, old, new, change
         assert [severity for severity, _ in rows[1]] in (["INFO"], [])
 
 
-def test_the_built_in_set_lists_no_power_part(app, tmp_path):
-    """2026-12-17: its Power switch is off, yet wiring and voltage rows of Power parts were listed."""
+def test_the_built_in_set_lists_power_parts_as_info(app, tmp_path):
+    """2026-12-17: the built-in set left wiring and voltage rows of Power parts out of the list. Since 0.5.4 (upstream v0.5.2)
+    they are listed for every profile, lowered to INFO and marked Power, and Rule pool "Power 料" keeps their own severity."""
     from autocheck import rulepool
     for side in "ab":
         build(tmp_path / side, side == "b", extended=False)
@@ -230,18 +231,54 @@ def test_the_built_in_set_lists_no_power_part(app, tmp_path):
     payload, parts = inputs(tmp_path)
 
     def power(rows):
-        return {r["rule"] for r in rows if r["refdes"] and all(x.startswith("PU") for x in r["refdes"])}
+        return {r["rule"]: r for r in rows if r["refdes"] and all(x.startswith("PU") for x in r["refdes"])}
 
     built_in = app.state.engine.run("run", payload, parts)
-    assert not power(built_in["rows"])
-    assert {"PART_ADDED", "SINGLE_PIN_NET"} <= power(built_in["heldRows"])
+    shown = power(built_in["rows"])
+    assert {"PART_ADDED", "SINGLE_PIN_NET"} <= set(shown) and not power(built_in["heldRows"])
+    assert all(r["severity"] == "INFO" and r["dgReason"] == "Power" for r in shown.values())
+    assert any(r["toolSeverity"] != "INFO" for r in shown.values()), "the tool severity is kept for the switch"
+    snapshot = built_in["engine051"]["downgradeSnapshot"]
+    assert "power" in snapshot
     payload["options"]["ruleProfile"] = rulepool.new_profile("測試", options={"include_power": True})
-    listed = app.state.engine.run("run", payload, parts)
-    assert power(listed["rows"]) == power(built_in["heldRows"]) and not power(listed["heldRows"])
+    listed = power(app.state.engine.run("run", payload, parts)["rows"])
+    assert set(listed) == set(shown)
+    assert all(r["severity"] == r["toolSeverity"] and r["dgReason"] == "" for r in listed.values())
     cfg = {"compare": {"power_parts": built_in["engine051"]["powerParts"]}}
-    for row in built_in["heldRows"]:
+    for row in shown.values():
         stored = {"規則": row["rule"], "RefDes": ", ".join(row["refdes"]), "判定位置號": row["refdesAll"]}
-        assert rulepool.live_hidden(stored, None, cfg) == "power", "the review page agrees with the run"
+        assert rulepool.live_hidden(stored, None, cfg, snapshot) == "", "a run that lists Power parts hides none of them"
+        assert rulepool.live_hidden(stored, None, cfg) == "power", "a run before 0.5.2 keeps them hidden as it did"
+    # The Excel download follows the page's Power switches; without them it keeps the rows as the compare listed them.
+    data = dict(rows=built_in["rows"], engine051=built_in["engine051"], template=dict(part="t"))
+    for power_switch, want in [(None, "INFO"), ([True, True], "tool")]:
+        switches = dict(tp_review=True, coupon_review=True, **({"power": power_switch} if power_switch else {}))
+        tracker = app.state.engine.run("tracker", dict(data, switches=switches), {"t": binary(built_in, "xlsx")})
+        book = load_workbook(io.BytesIO(base64.b64decode(tracker["bytes"])))
+        assert "Power 件：" + ("列入審查" if power_switch else "降為 INFO") in book["版本資訊"]["B6"].value
+        lines = book["追蹤表"].values
+        names = list(next(lines))
+        actual = {line[names.index("追蹤 Key")]: line[names.index("嚴重度")] for line in lines}
+        assert all(actual[r["key"]] == ("INFO" if want == "INFO" else r["toolSeverity"]) for r in shown.values())
+
+
+def test_the_voltage_source_table_reaches_the_result(app, tmp_path):
+    """0.5.4: ground-word and weak nets are listed in an Excel sheet and in volt_source_<B>.csv (synthetic nets only)."""
+    import csv
+    for side in "ab":
+        build(tmp_path / side, side == "b")
+    for name, text in [("chip", "primitive 'TEST_IC';\npin\n  'A':\n    PIN_NUMBER='(1)';\n  'B':\n    PIN_NUMBER='(2)';\nend_pin;\nbody\nVALUE='TEST_IC';\nend_body;\nend_primitive;\n"),
+                       ("xprt", "PART_NAME\nU901 'TEST_IC':;\nP_PATH=':page1_POWER';\n"),
+                       ("xnet", "NET_NAME\n'AGND_TEST'\nNODE_NAME U901 1\n\n 'A':;\nNET_NAME\n'VIN_TEST'\nNODE_NAME U901 2\n\n 'B':;\n")]:
+        with (tmp_path / "b" / ("pst" + name + ".dat")).open("a") as stream:
+            stream.write(text)
+    result = app.state.engine.run("run", *inputs(tmp_path))
+    names = {a["key"]: a["name"] for a in result["artifacts"]}
+    assert names["volt_src"] == "volt_source_DVT.csv" and len(set(names.values())) == len(names)
+    rows = list(csv.DictReader(io.StringIO(binary(result, "volt_src").decode("utf-8-sig"))))
+    assert {r["net"]: r["class"] for r in rows} == {"AGND_TEST": "地字", "VIN_TEST": "弱名稱"}
+    sheet = load_workbook(io.BytesIO(binary(result, "xlsx")))["電壓來源表 (DVT)"]
+    assert [sheet.cell(i, 1).value for i in range(2, sheet.max_row + 1)] == ["AGND_TEST", "VIN_TEST"]
 
 
 @pytest.mark.parametrize("missing", ["a", "b", "bom"])

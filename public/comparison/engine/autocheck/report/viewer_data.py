@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 from .. import wording_zh
+from ..downgrade import power_mark
 from .pdf_annotate import normalize_pdf
 
 VERSION = 2                                        # 2 = pin placement per section (step 3)
@@ -57,7 +58,7 @@ def build(rows: list, sides: dict[str, tuple[str, str, dict]], run: str, run_id:
         except Exception:  # noqa: BLE001  (display text only)
             tag, zt = "", r.title
         first = (zt.splitlines() or [""])[0]
-        d = {"k": r.key, "n": n, "sev": r.severity, "rd": ", ".join(r.refdes), "t": (f"【{tag}】" if tag else "") + first}
+        d = {"k": r.key, "n": n, "sev": r.severity, "rd": ", ".join(r.refdes), "t": power_mark(r) + (f"【{tag}】" if tag else "") + first}
         for s, (_label, _name, sc) in sides.items():
             i = (sc.get("rows") or {}).get(r.key) or {}
             if i.get("pdf_page"):

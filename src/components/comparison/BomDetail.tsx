@@ -36,7 +36,7 @@ export function BomItems({ items, onReview, detail }: ReviewProps) {
   if (!items.length) return detail ? <p className="ac-muted">沒有相關審查項次，仍請核對零件資料。</p> : null;
   return <div className={detail ? "bom-related" : "bom-links"}>{items.map(item => <div key={item.key}>
     {item.hidden ? <span className="ac-muted">#{item.n}（設定隱藏）</span> :
-      <Button variant="link" title={item.title} aria-label={"查看審查項次 #" + item.n} onClick={e => {
+      <Button variant="link" title={"到審查追蹤看這一筆：" + item.title} aria-label={"查看審查項次 #" + item.n} onClick={e => {
         e.stopPropagation(); onReview(item.key);
       }}>#{item.n}</Button>}
     {detail && <span>{item.title}</span>}
@@ -126,9 +126,9 @@ export function BomDetail({ model, part: p, missing, onOpen, onReview, urls, sid
       {missing ? <span className="bom-tag" data-tone={["one", "neither"].includes(missing.cls) || missing.open ? "warning" : ""}>{clsText(missing)}</span> :
         <BomTags tags={p.results} />}
       <span className="ac-muted">{KIND_ZH[p.kind]}</span>
-      {missing ? <Button variant="outline" onClick={onOpen}>到 BOM 對照看這顆<ArrowRight /></Button> :
-        drawing && (first ? <Button variant="outline" onClick={() => onReview(first.key)}>看線路圖</Button> :
-          <Button variant="outline" asChild><a href={drawing + "#search=" + encodeURIComponent(p.refdes)} target="_blank" rel="noopener noreferrer">看線路圖<ExternalLink /></a></Button>)}
+      {missing ? <Button variant="outline" title="到 BOM 對照看這顆零件的完整資料" onClick={onOpen}>到 BOM 對照看這顆<ArrowRight /></Button> :
+        drawing && (first ? <Button variant="outline" title="到審查追蹤，開這顆零件相關的第一筆並看線路圖" onClick={() => onReview(first.key)}>看線路圖</Button> :
+          <Button variant="outline" asChild><a href={drawing + "#search=" + encodeURIComponent(p.refdes)} target="_blank" rel="noopener noreferrer" title="在新分頁開線路圖並搜尋這顆零件">看線路圖<ExternalLink /></a></Button>)}
     </header>
     {why.length > 0 && <p className="ac-muted">{why.join("；")}</p>}
     {missing && <>

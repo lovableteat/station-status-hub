@@ -22,16 +22,19 @@ def meta(res) -> dict:
 
 def write_json(res, path: Path) -> None:
     payload = {"meta": meta(res), "findings": [_fd(f) for f in res.findings]}
-    if getattr(res, "downgrade", None):           # owner 2026-12-11 TP / Coupon switches of this compare
+    if getattr(res, "downgrade", None):           # owner 2026-12-11 TP / Coupon / Power switches of this compare
         payload["meta"]["downgrade"] = res.downgrade
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _fd(f) -> dict:
-    """to_dict + the tool severity of a grouped finding whose rows ALL went down for TP / Coupon (no key when nothing changed)."""
+    """to_dict + the tool severity of a grouped finding whose rows ALL went down for TP / Coupon / Power (no key when nothing changed),
+    + power_part for a finding about power parts only that the Power switch lists as INFO."""
     d = f.to_dict()
     if getattr(f, "tool_severity", "") and f.tool_severity != f.severity:
         d["tool_severity"] = f.tool_severity
+    if getattr(f, "dg_reason", "") == "Power":
+        d["power_part"] = True
     return d
 
 

@@ -14,6 +14,14 @@ export interface DowngradeSnapshot {
   switches?: ReviewSwitches;
   tp?: { schema: number; regex: string; refdes: string[] };
   coupon?: { schema: number; excludable: string[]; a: string[]; b: string[]; [field: string]: unknown };
+  /** Since engine 0.5.4 (desktop v0.5.2): Power parts are listed as INFO with the mark Power. Absent in older runs. */
+  power?: PowerSnapshot;
+}
+/** downgrade.power_block: the pattern, the part / BOM rules, the pattern per protected rule and the switches of the compare. */
+export interface PowerSnapshot {
+  schema?: number; regex: string; part_rules: string[]; protected?: Record<string, string>; keep?: string[];
+  part_review?: boolean; net_review?: boolean; scope?: string;
+  protected_by_scope?: Record<string, Record<string, string>>;
 }
 export interface RulePoolSummary {
   profile: { id: string; name: string; revision: number; sha256: string };
@@ -71,7 +79,7 @@ export interface RevisionInventory {
 export interface TrackRow {
   /** Severity before the TP or Coupon switch, and the reason for any change. */
   toolSeverity?: string;
-  dgReason?: "" | "TP" | "Coupon";
+  dgReason?: "" | "TP" | "Coupon" | "Power";
   /** Complete component list for rules with truncated display evidence. */
   refdesAll?: string[];
   /** review_store.fingerprint of the original engineering statement. */

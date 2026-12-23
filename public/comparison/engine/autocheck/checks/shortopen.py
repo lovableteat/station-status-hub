@@ -22,8 +22,8 @@ from collections import Counter, defaultdict
 
 from ..findings import Finding
 from ..model import Design, natkey
-from ..values import net_voltage_from_name, parse_res
-from .capv import _legacy_prefix_volt
+from ..values import parse_res
+from . import pinswap, voltsrc
 from .drc import on_board, present, tie_edges
 
 
@@ -46,20 +46,17 @@ class _UF:
             self.p[rb] = ra
 
 
-def _volt(net: str, cfg: dict, bl: set[str]) -> float | None:
-    v = net_voltage_from_name(net, bl)
-    return v if v is not None else _legacy_prefix_volt(net, bl, cfg)
+def _volts(d: Design, cfg: dict, rail_map: dict | None = None) -> dict:
+    """v0.5.4: the shared resolution (legacy names on), as every other reader; it used to read the names only."""
+    return voltsrc.resolve(d, cfg, rail_map, legacy=True).volts
 
 
-def _verified(net: str, bl: set[str]) -> bool:
-    return net_voltage_from_name(net, bl) is not None
-
-
-def super_nets(d: Design, cfg: dict, allow: set[str] | None = None) -> tuple[dict[str, str], set[str]]:
+def super_nets(d: Design, cfg: dict, allow: set[str] | None = None,
+               volts: dict | None = None) -> tuple[dict[str, str], set[str]]:
     """(net -> super-net representative, parts that joined). allow: only these parts may join (B side uses A's
     joiners, so a 0R newly stuffed in B is a build option, not a short)."""
     gnd = re.compile(cfg["ground"]["regex"])
-    bl = {x.upper() for x in cfg["net_voltage"]["blacklist"]}
+    volts = _volts(d, cfg) if volts is None else volts
     smax = float((cfg.get("netrules", {}) or {}).get("series_max_ohm", 100))
     uf = _UF()
     for n in d.nets:
@@ -79,7 +76,7 @@ def super_nets(d: Design, cfg: dict, allow: set[str] | None = None) -> tuple[dic
         n1, n2 = d.pin_net[ks[0]], d.pin_net[ks[1]]
         if n1 == n2 or gnd.fullmatch(n1) or gnd.fullmatch(n2):
             continue
-        if _volt(n1, cfg, bl) is not None or _volt(n2, cfg, bl) is not None:
+        if n1 in volts or n2 in volts:
             continue
         ohm = parse_res(d.value(r))
         if ohm is not None and ohm <= smax:
@@ -88,15 +85,14 @@ def super_nets(d: Design, cfg: dict, allow: set[str] | None = None) -> tuple[dic
     return {n: uf.find(n) for n in d.nets}, used
 
 
-def _kind(nets: set[str], cfg: dict) -> tuple[str, float | None, bool]:
+def _kind(nets: set[str], cfg: dict, volts: dict) -> tuple[str, float | None, bool]:
     """(ground / rail / signal, voltage, voltage from a legacy VDD_ / VCC_ name only = unverified)."""
     gnd = re.compile(cfg["ground"]["regex"])
-    bl = {x.upper() for x in cfg["net_voltage"]["blacklist"]}
     if any(gnd.fullmatch(n) for n in nets):
         return "ground", 0.0, False
-    vs = sorted({v for v in (_volt(n, cfg, bl) for n in nets) if v is not None})
+    vs = sorted({volts[n][0] for n in nets if n in volts})
     if vs:
-        return "rail", vs[0], not any(_verified(n, bl) for n in nets)
+        return "rail", vs[0], not any(voltsrc.LEGACY_SRC not in volts[n][1] for n in nets if n in volts)
     return "signal", None, False
 
 
@@ -104,12 +100,17 @@ def _pin(k) -> str:
     return f"{k[0]}.{k[1]}"
 
 
-def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = None) -> list[Finding]:
+def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = None,
+               rail_map: dict | None = None) -> list[Finding]:
     active = {p.upper() for p in cfg["parts"]["active_prefixes"]}
     nc_net = re.compile(cfg["drc"]["intentional_nc_net_regex"], re.I)
     nc_pin = re.compile(cfg["drc"]["nc_pin_name_regex"], re.I)
-    sa, joiners = super_nets(a, cfg)
-    sb, _ = super_nets(b, cfg, allow=joiners)
+    # v0.5.4 (design v1.0 section 3): a 2-pin part whose pins 1 / 2 only swapped nets is drawn the new way in the old
+    # revision before anything is counted; the result equals the same wiring change without the swap
+    va = _volts(a, cfg, rail_map)
+    a = pinswap.flipped(a, pinswap.swapped_parts(a, b, cfg))
+    sa, joiners = super_nets(a, cfg, volts=va)
+    sb, _ = super_nets(b, cfg, allow=joiners, volts=_volts(b, cfg, rail_map))
     a_root_pins: dict[str, list] = defaultdict(list)
     for n, ps in a.nets.items():
         a_root_pins[sa[n]].extend(ps)
@@ -162,7 +163,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
             nets = {n for n in a.nets if sa[n] == root}
             ks = [k for k in a_members[root] if sb[b.pin_net[k]] == h]
             act = [k for k in ks if px(k[0]) in active and on_board(b, k[0], cfg)]
-            groups.append((root, nets, ks, act, *_kind(nets, cfg)))
+            groups.append((root, nets, ks, act, *_kind(nets, cfg, va)))
         kinds = {g[4] for g in groups}
         if kinds == {"ground"}:
             sev = "INFO"

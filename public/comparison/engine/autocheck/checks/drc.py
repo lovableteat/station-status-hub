@@ -10,6 +10,7 @@ from collections import defaultdict
 
 from ..findings import Finding
 from ..model import Design, natkey, unquote_pin
+from ..stuffing import EACH
 from ..values import close, parse_cap, parse_res
 
 
@@ -152,6 +153,30 @@ def tie_edges(d: Design, cfg: dict) -> list[tuple[str, str, str]]:
     return edges
 
 
+def option_note(d: Design, r: str, gone: list[str], cfg: dict, net: str = "") -> tuple[str, str, dict]:
+    """(severity, sentence, evidence) of a pin of part r on `net` that floats because the parts `gone` are not installed (spec DC06 / DC10,
+    owner 2026-12-15). When every one of them is a resistor that another SKU in use installs, and one of those SKUs really connects the pin
+    through them, a connector pin is INFO (an option that is not fitted) and an IC pin stays WARN with the note. One part that no SKU
+    installs, anything but a resistor, or no SKU that completes the path: plain WARN."""
+    from .. import stuffing
+    from . import passive_cmp
+    opt = {}
+    for g in gone:
+        skus = stuffing.other_skus(d, g, cfg) if passive_cmp.kind_of(g, cfg) == "res" else []
+        if not skus:
+            return "WARN", "", {}
+        opt[g] = skus
+    no_end = lambda x: passive_cmp.kind_of(x, cfg) == "res" or is_bare_test_pad(d, x, cfg)      # noqa: E731
+    if not opt or not any(stuffing.connects(d, net, r, c, cfg, no_end) for c in sorted({c for s in opt.values() for c in s})):
+        return "WARN", "", {}
+    nr = cfg.get("netrules") or {}                # the connector list of the netlist rules (NetGraph.is_offboard)
+    conn = _prefix(r) in set(nr.get("offboard_prefixes") or ["J", "CN", "CON"]) or bool(
+        nr.get("offboard_refdes_regex") and re.fullmatch(nr["offboard_refdes_regex"], r))
+    txt = "; ".join(f"{g} is installed in {'/'.join(s)}" for g, s in opt.items())
+    return ("INFO" if conn else "WARN"), f" SKU option, not fitted in {d.sku}: {txt}.", {"sku_option": opt, "sku": d.sku,
+                                                                                      "sku_option_pin": "connector" if conn else "ic"}
+
+
 def drc(d: Design, cfg: dict) -> list[Finding]:
     out: list[Finding] = []
     active = set(cfg["parts"]["active_prefixes"])
@@ -173,16 +198,26 @@ def drc(d: Design, cfg: dict) -> list[Finding]:
                           refdes=[k[0]], nets=[net], pins=[f"{k[0]}.{k[1]}"]))
         elif cfg["drc"]["floating_after_dnp"] and (d.bom is not None or (d.ni_applies and d.ni)):
             stuffed = [p for p in pins if on_board(d, p[0], cfg)]
-            if (len(stuffed) == 1 and _prefix(stuffed[0][0]) in active and not gnd_re.fullmatch(net)
-                    and not nc_pin.match(d.base_pin_name(stuffed[0]))):
-                k = stuffed[0]
-                dnp = sorted({p[0] for p in pins if not on_board(d, p[0], cfg)}, key=natkey)
-                out.append(_f(d, category="DRC", rule="FLOATING_AFTER_DNP", severity="WARN",
+            alone = stuffed if len(stuffed) == 1 else []
+            each = False
+            if not stuffed and d.ni_applies and not d.conflict_on and len(d.mark_conflict) > EACH:
+                # parts whose marks contradict each other (R8): the pin looked at counts as installed, all the others as missing.
+                # Up to EACH such parts stuffing.worst tries exactly that state for every rule.
+                alone, each = [p for p in pins if p[0] in d.mark_conflict], True
+            for k in alone:
+                if _prefix(k[0]) not in active or gnd_re.fullmatch(net) or nc_pin.match(d.base_pin_name(k)):
+                    continue
+                dnp = sorted({p[0] for p in pins if p[0] != k[0] and not on_board(d, p[0], cfg)}, key=natkey)
+                if not dnp:
+                    continue
+                sev, note, ev = option_note(d, k[0], dnp, cfg, net)
+                ev = dict(ev, assumed_on=[k[0]]) if each else ev
+                out.append(_f(d, category="DRC", rule="FLOATING_AFTER_DNP", severity=sev,
                               title=f"{k[0]}.{k[1]}{d.pin_paren(k)} floats in this build: "
                                     f"every other part on {net} is DNP",
                               detail=f"DNP on this net: {', '.join(dnp)}. Confirm the pin may be left open "
-                                     f"(datasheet: internal pull / NC allowed).",
-                              refdes=[k[0]], nets=[net], pins=[f"{k[0]}.{k[1]}"]))
+                                     f"(datasheet: internal pull / NC allowed).{note}",
+                              refdes=[k[0]], nets=[net], pins=[f"{k[0]}.{k[1]}"], **({"evidence": ev} if ev else {})))
         caps = [p for p in pins if re.match(r"C\d", p[0])]
         if len(pins) >= 2 and len(caps) == len(pins) and not gnd_re.fullmatch(net) and not nc_net.search(net):
             # every pin on the net is a capacitor pin: nothing drives or uses the node (2026-10-22, B)
@@ -290,25 +325,34 @@ def bom_checks(d: Design, cfg: dict) -> list[Finding]:
                           key=f"BOM_REF_UNRESOLVED|{ln['token']}|{ln['pn']}"))
     # company BOM vs DSN NI (2026-10-22): the BOM decides DNP, a disagreement with the schematic marking is reported
     if d.dsn_props and not d.ni_applies:
-        dc = cfg.get("dnp", {}) or {}
-        props = list(dc.get("dsn_property") or ["Optional"])
-        sev = dc.get("conflict_severity", "WARN")
+        from .. import stuffing as st_
+        sp = st_.spec(cfg)
+        used = set(st_.in_use(d.sku_cols))
+        sev = (cfg.get("dnp") or {}).get("conflict_severity", "WARN")
         for r in sorted(d.dsn_props, key=natkey):
             if mech.match(r) or always_built(d, r, cfg) or is_nettie(d, r, cfg):
                 continue
-            # first configured property that carries a value (Optional on our designs, POP? on the NVIDIA reference)
-            prop, val = props[0], ""
-            for k in props:
-                v = str(d.dsn_props[r].get(k, "")).strip()
-                if v:
-                    prop, val = k, v
-                    break
-            if r in d.ni and r in d.bom:
+            # every general property (Optional on our designs, POP? on the NVIDIA reference ...) and the chosen SKU column, each
+            # against the BOM; one row per part, named after the first mark that disagrees with it
+            gen = st_.general(d.dsn_props[r], sp)
+            sku = st_.sku_mark(d.dsn_props[r], d.sku, sp) if d.sku else None
+            said = [m for m in (*gen, *([sku] if sku else [])) if m[2] == st_.NI]
+            prop, val = said[0][:2] if said else next(((n, v) for n, v, _k in gen if v), ("", ""))
+            if not said and val and sp.kind(prop, val) == st_.NO_BOM:
+                val = ""                                  # "no BOM row wanted": its absence is what the drawing asks for
+            if sku and not val and r not in d.bom and (sku[2] == st_.ON or sku[2] == st_.BLANK and d.sku in used):
+                prop, val = d.sku, sku[1] or "(blank)"    # the chosen SKU installs it (blank = installed, owner 2026-12-15)
+            elif said and r not in d.bom:
+                # the BOM agrees with the "not installed" mark; a mark that says installed still disagrees with it (Codex round 2)
+                on = next((m for m in (*gen, *([sku] if sku else [])) if m[2] == st_.ON), None)
+                if on:
+                    said, (prop, val) = [], on[:2]
+            if said and r in d.bom:
                 out.append(_f(d, category="BOMCHK", rule="BOM_NI_CONFLICT", severity=sev,
                               title=f"{r} marked {prop}={val} on the schematic but listed in the BOM ({d.bom[r].pn})",
                               refdes=[r], detail=f"BOM row {d.bom[r].row}: {d.bom[r].desc}. The BOM decides: counted as stuffed.",
                               key=f"BOM_NI_CONFLICT|{r}"))
-            elif val and r not in d.ni and r not in d.bom:
+            elif val and not said and r not in d.bom:
                 out.append(_f(d, category="BOMCHK", rule="BOM_NI_CONFLICT", severity=sev,
                               title=f"{r} not in the BOM but the schematic marks it {prop}={val} (not NI)",
                               refdes=[r], detail="The BOM decides: counted as DNP. Either the BOM misses it or the "

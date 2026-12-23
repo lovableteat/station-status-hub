@@ -23,6 +23,7 @@ from reportlab.platypus import (Flowable, KeepTogether, PageBreak, Paragraph, Si
 
 from ..checks.drc import present
 from .. import wording_zh as _W
+from ..downgrade import power_mark
 from ..findings import CATEGORIES, RULE_HELP, SEVERITIES
 from ..rules_zh import RULES as _RULES_ZH
 
@@ -137,8 +138,8 @@ def _zh(res) -> bool:
 
 
 def _ft(f, zh: bool) -> str:
-    """Finding title for display: 【標籤】說明 in zh mode, the tool's own title otherwise."""
-    return _W.render(f)[0] if zh else f.title
+    """Finding title for display: 【標籤】說明 in zh mode, the tool's own title otherwise; a power part carries its mark in front."""
+    return power_mark(f) + (_W.render(f)[0] if zh else f.title)
 
 
 def build_fallback_pdf(res, out: Path, error: str) -> None:
@@ -187,10 +188,10 @@ def build_pdf(res, out: Path) -> None:
               Paragraph(_t(f"Generated {res.generated} | tool {res.tool_version} | rules "
                            f"{res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}"), S["small"])]
     _dgs = getattr(res, "downgrade", None) or {}
-    if _dgs:                    # owner 2026-12-11: which TP / Coupon state this report was written with
+    if _dgs:                    # owner 2026-12-11: which TP / Coupon / Power state this report was written with
         from ..downgrade import state_line
         story.append(Paragraph(_t(state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True),
-                                             _dgs.get("run_id", ""), res.generated)), S["small"]))
+                                             _dgs.get("run_id", ""), res.generated, _dgs.get("power"))), S["small"]))
     story.append(Spacer(1, 4))
     errs = [m for lv, m in res.input_issues if lv == "ERROR"]
     warns = [m for lv, m in res.input_issues if lv != "ERROR"]
@@ -202,6 +203,7 @@ def build_pdf(res, out: Path) -> None:
                                ("LEFTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 5),
                                ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
         story += [t, Spacer(1, 6)]
+    story += _install_boxes(res, S)
     story += _input_quality(res, unknown, S)
     if not _FONT["cjk"]:
         story.append(Paragraph("Note: no CJK TrueType font found on this machine; non-Latin text shown as '?'.",
@@ -371,6 +373,23 @@ def build_pdf(res, out: Path) -> None:
     if _SHORTENED:        # after the build: the note goes to the CLI / UI, never into the report or the findings
         res.warnings.append(f"PDF 報告：{len(_SHORTENED)} 個過長欄位只列前段（{', '.join(_SHORTENED[:5])}"
                             f"{' ...' if len(_SHORTENED) > 5 else ''}）；完整內容在 Excel 追蹤表與 findings json。")
+
+
+def _install_boxes(res, S) -> list:
+    """What the install state (SKU, install marks) of this compare rests on: the same boxes as the review page (v0.5.2)."""
+    n = (getattr(res, "coverage", None) or {}).get("INPUT_NOTES") or {}
+    out = []
+    for b in n.get("boxes") or []:
+        warn = b["level"] == "warning"
+        t = Table([[Paragraph(f"<b>{_t(b['title'])}</b><br/>{_t(b['text'])}", S["b"])]], colWidths=[landscape(A4)[0] - 24 * mm])
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF3CD" if warn else "#E7F1FB")),
+                               ("BOX", (0, 0), (-1, -1), 0.6, SEV_COLOR["WARN"] if warn else SEV_COLOR["INFO"]),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 6), ("TOPPADDING", (0, 0), (-1, -1), 5),
+                               ("BOTTOMPADDING", (0, 0), (-1, -1), 5)]))
+        out += [t, Spacer(1, 6)]
+    from ..checks.input_notes import option_line
+    line = option_line(n) if n.get("B") else ""
+    return out + ([Paragraph(_t(line), S["b"]), Spacer(1, 4)] if line else [])
 
 
 def _input_quality(res, unknown: list, S) -> list:

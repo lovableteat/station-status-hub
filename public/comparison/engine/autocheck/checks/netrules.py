@@ -26,7 +26,7 @@ from pathlib import Path
 from ..findings import Finding
 from ..model import Design, natkey
 from ..values import parse_cap, parse_res_loose
-from .capv import resolve_voltages
+from . import voltsrc
 from .drc import _prefix, always_built, is_tie, on_board, present
 
 _AUTO = re.compile(r"^N\d+$")
@@ -92,7 +92,8 @@ class NetGraph:
         rx = nr.get("offboard_refdes_regex") or ""
         self.off_rx = re.compile(rx) if rx else None
         self.gnd_re = re.compile(cfg["ground"]["regex"])
-        self.volts, _ = resolve_voltages(d, cfg, rail_map or {})
+        rv = voltsrc.resolve(d, cfg, rail_map or {})          # v0.5.4: the one resolution (same as resolve_voltages)
+        self.volts, self.upper = rv.volts, rv.upper
         self.pin_roles = {k: self.roles.of(d, k) for k in d.pin_net}
         # rails powering a built IC (a DNP IC's VCC pin does not make its net a rail)
         self.supply_nets = {d.pin_net[k] for k, rl in self.pin_roles.items()
@@ -129,10 +130,14 @@ class NetGraph:
             return True
         return net in self.supply_nets
 
-    def voltage(self, net: str) -> float | None:
+    def voltage(self, net: str, upper: bool = True) -> float | None:
+        """upper=False: a value found through a series resistor (an upper bound, voltsrc step c) counts as unknown;
+        for the rules that need a voltage to be high enough (v0.5.4 design 2(c)(iii))."""
         if self.gnd_re.fullmatch(net):
             return 0.0
         if net in self.signal_nets:
+            return None
+        if not upper and net in self.upper:
             return None
         v = self.volts.get(net)
         return v[0] if v else None
@@ -259,7 +264,9 @@ class NetGraph:
         rails = every rail the network reaches (the pull-up sources, direct or through series R)."""
         if hasattr(self, "_dc"):
             return self._dc
-        src = {n: self.voltage(n) for n in self.d.nets if self.is_rail(n)}
+        # v0.5.4 (Codex 2026-12-21 #12): a rail known only as an upper bound (voltsrc step c) is a rail of unknown
+        # voltage here, so no level resting on it is taken as reached
+        src = {n: self.voltage(n, upper=False) for n in self.d.nets if self.is_rail(n)}
         adj = defaultdict(list)
         for _, a, b, ohm in self.res_edges:
             adj[a].append((b, ohm))
@@ -646,6 +653,8 @@ def rule_pullup_domain(g: NetGraph, domains: dict[str, dict]) -> list[Finding]:
         for k, sup in recv:
             if "reg_en" in g.pin_roles.get(k, set()):
                 continue
+            # the supply is a ceiling: an upper-bound supply still proves an over-voltage above it (Codex 2026-12-21 #13);
+            # the level itself never rests on an upper bound (dc() treats those rails as unknown)
             vs = [g.voltage(s) for s in sup if g.voltage(s) is not None]
             if lvl is not None and vs and lvl > max(vs) + margin:
                 over.append((k, sup, max(vs)))

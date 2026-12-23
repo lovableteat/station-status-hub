@@ -36,13 +36,24 @@ test("live preview counts findings separately from visible, held and downgraded 
     heldRows: [row("PIN_MOVED", "TP1"), row("PIN_MOVED", "PU1")] };
   const preview = ruleImpact(result, draft);
   assert.equal(preview.counts.get("PART_ADDED"), 1);
-  assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, TP: 1, Coupon: 0 });
+  assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, TP: 1, Coupon: 0, Power: 0 });
   assert.equal(preview.visible, 1);
   assert.equal(preview.total, 4);
   assert.equal(ruleImpact(result, null).visible, 3, "the built-in set has the Power switch off as well");
   assert.deepEqual(projectReview({ ...result, heldRows: [...result.heldRows, { ...row("NET_SHORTED", "PU2"), severity: "ERROR" }] }, null).power, { rows: 2, errors: 1 });
   assert.equal(ruleImpact(result, profile).visible, 3);
   assert.equal(ruleImpact(result, { ...profile, options: { include_power: true, power_net_review: true } }).visible, 4);
+  // Engine 0.5.4 stores a Power block: Power parts are listed as INFO with the mark Power instead of being left out.
+  const power = { schema: 1, regex: "^P(?:AD|VTT|\\d{2})?(?:C|CE|R|L|U|Q|D|EC|FB|F|TC|G|JP|SP)\\d", part_rules: ["PART_ADDED"], protected: {}, keep: [],
+    part_review: false, net_review: false };
+  const engine051 = { downgradeSnapshot: { downgrade_version: 1, switches: { tp_review: true, coupon_review: true }, tp: { schema: 1, regex: "", refdes: ["TP1"] }, power },
+    rulePool: {}, powerParts: { refdes_regex: power.regex, rules: ["PART_ADDED"] } };
+  const now = { ...result, engine051 };
+  assert.deepEqual(ruleImpact(now, null).reasons, { rule: 0, power: 0, yaml_off: 0, TP: 0, Coupon: 0, Power: 1 });
+  assert.equal(ruleImpact(now, null).visible, 4);
+  assert.deepEqual(ruleImpact(now, { ...profile, options: { include_power: true } }).reasons.Power, 0);
+  assert.deepEqual(projectReview(now, null).result.rows.map(r => [r.refdes[0], r.severity, r.dgReason]),
+    [["R1", "WARN", ""], ["R2", "WARN", ""], ["TP1", "WARN", ""], ["PU1", "INFO", "Power"]]);
 });
 
 test("hook rechecks coverage, blocks a bad read, then drops the old account immediately", async () => {

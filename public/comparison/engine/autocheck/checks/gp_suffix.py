@@ -276,16 +276,13 @@ def explain(p: dict) -> str:
     return ("兩版 BOM 料號相同，但" + txt if p["tier"] == "T1" else txt) + "。"
 
 
-def summary_line(n_a: int, n_b: int, hidden: int, hidden_power_only: bool) -> str:
-    tail = ""
-    if hidden:
-        tail = (f"另有電源區 {hidden} 筆因電源區排除設定未顯示。" if hidden_power_only
-                else f"另有 {hidden} 筆因電源區或規則池設定未顯示。")
+def summary_line(n_a: int, n_b: int, hidden: int) -> str:
+    tail = f"另有 {hidden} 筆因規則池設定未顯示。" if hidden else ""
     return (f"-GP 符號名變更降為 INFO 共 {n_a + n_b} 筆：甲級 {n_a} 筆（符合降級確認條件）、乙級 {n_b} 筆（有疑點，待核實）。"
             + tail + "請勾選 INFO 篩選項目查看。")
 
 
-def run_record(st: dict, kept: list, cfg: dict, group_fn, a, b) -> dict:
+def run_record(st: dict, kept: list, group_fn, a, b) -> dict:
     """Summary line + change log of one run (design r11 sections 7 and 8). kept = findings after every display filter,
     before grouping. The change log compares, inside THIS run, the grouping without D+ against the grouping with D+, so
     nothing else that changed between two runs is counted as D+. Replies are kept per tracking row (RULE|RefDes); owner
@@ -298,9 +295,8 @@ def run_record(st: dict, kept: list, cfg: dict, group_fn, a, b) -> dict:
     sym = [f for f in kept if f.rule == "PART_SYMBOL_CHANGED"]
     shown = {r for f in sym for r in f.refdes if r in down}
     hidden = sorted(down - shown)
-    prx = re.compile((((cfg.get("compare") or {}).get("power_parts") or {}).get("refdes_regex")) or r"^P[A-Z]{1,3}\d")
     n_a = sum(1 for r in shown if parts[r]["grade"] == "A")
-    line = summary_line(n_a, len(shown) - n_a, len(hidden), bool(hidden) and all(prx.match(r) for r in hidden))
+    line = summary_line(n_a, len(shown) - n_a, len(hidden))
 
     after = copy.deepcopy(sym)
     before = copy.deepcopy(sym)

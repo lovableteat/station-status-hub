@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import re
 
-_MULT = {"P": 1e-12, "N": 1e-9, "U": 1e-6, "µ": 1e-6, "M": 1e-3, "": 1.0}
-_CAP = re.compile(r"([\d.]+)\s*([PNUµM]?)F\b", re.I)
+# "µ" (micro sign) and "μ" (Greek mu) both upper-case to "Μ" (Greek capital mu): without that key a µH / µF value
+# raised KeyError (Codex 2026-12-21, v0.5.4 review)
+_MULT = {"P": 1e-12, "N": 1e-9, "U": 1e-6, "µ": 1e-6, "Μ": 1e-6, "M": 1e-3, "": 1.0}
+_CAP = re.compile(r"([\d.]+)\s*([PNUµMμ]?)F\b", re.I)
 _VOLT = re.compile(r"([\d.]+)\s*V\b", re.I)
-_CAPV = re.compile(r"([\d.]+)\s*([PNUµ])F\s*/\s*([\d.]+)\s*V", re.I)
+_CAPV = re.compile(r"([\d.]+)\s*([PNUµμ])F\s*/\s*([\d.]+)\s*V", re.I)
 
 
 def parse_cap(text: str) -> tuple[float | None, float | None]:
@@ -57,7 +59,7 @@ def rated_volt(text: str, pat=None) -> float | None:
 # else in the text counts, and a text with a usage word is not read at all. A part number is never decoded.
 _V_TXT = r"(?P<v>\d+(?:\.\d+)?)\s*(?P<k>K?)V(?:DC)?(?![\dA-Z])|(?P<a>\d+)V(?P<b>\d)(?![\dA-Z])"
 _V_ONLY = re.compile(_V_TXT, re.I)
-_CAP_V = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+)?\s*[PNUµ]F?|\d{3}[PJKMZ]?)\s*[/ ]\s*(?:" + _V_TXT + ")", re.I)
+_CAP_V = re.compile(r"(?<![\w.])(?:\d+(?:\.\d+)?\s*[PNUµμ]F?|\d{3}[PJKMZ]?)\s*[/ ]\s*(?:" + _V_TXT + ")", re.I)
 _V_USAGE = re.compile(r"以下|工作|\bT?max\b|\brated\s+for\b|\b(?:under|below|up\s+to|operating|application)\b", re.I)
 
 
@@ -86,12 +88,12 @@ def parse_res(text: str) -> float | None:
     if not m:
         return None
     unit = m.group(2) or ""
-    mult = {"": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "m": 1e-3}[unit]
+    mult = {"": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "g": 1e9, "m": 1e-3}[unit]   # 'g': '1gohm' raised KeyError
     # 'M' is ambiguous (mega vs milli). Lowercase m = milli; uppercase M = mega.
     return float(m.group(1)) * mult
 
 
-_IND = re.compile(r"(?<![\w.\-])([\d.]+)\s*([PNUµM])H(?![A-Za-z])", re.I)   # '10uH8.6A' OK; unit prefix required
+_IND = re.compile(r"(?<![\w.\-])([\d.]+)\s*([PNUµMμ])H(?![A-Za-z])", re.I)   # '10uH8.6A' OK; unit prefix required
 #                                                                         (board inductors; 'SOT23-6H' is no inductance)
 
 

@@ -55,6 +55,7 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
         "json": out / f"findings_{tag}.json",
         "caps": out / f"cap_table_{res.b.label}.csv",
         "todo": out / "rail_map_todo.csv",
+        "volt_src": out / f"volt_source_{res.b.label}.csv",
         "domains": out / f"rail_domain_{res.b.label}.csv",
         "circuit_b": out / f"circuit_{res.b.label}.txt",
         "circuit_a": out / f"circuit_{res.a.label}.txt",
@@ -75,12 +76,13 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
     rows = expand_rows(res.findings, res.cap_rows, res.b)
     # B-full (2026-10-27): mark consequence rows of a root cause (NET_SHORTED / CAP_ONLY_NET) as children; rows keep their
     # key / severity / title, the Excel gets a 父項 column, the web page folds them, the PDF boxes only the parent
-    n_child = link_root_causes(rows, res.cfg)
+    n_child = link_root_causes(rows, res.cfg, _is_power(res))
     res.rootcause = {"children": n_child, "parents": sum(1 for r in rows if r.children)}
     _seen = {r.key for r in rows}
     rows_h = [r for r in expand_rows(getattr(res, "held", None) or [], [], res.b) if r.key not in _seen]
     for r in rows_h:
         r.held = True                   # owner 2026-12-10: stored for the live filter, not in the Excel / PDF of this compare
+    other = _other_rows(res, expand_rows)
     # owner 2026-12-11 TP / Coupon switches: judged per review row AFTER the rows are expanded (keys and groups never depend on a
     # switch), BEFORE every output (summary report, Excel, annotated PDFs, viewer data, review DB), so they all show one result.
     dg_snap = _downgrade(res, rows, rows_h, run_id)
@@ -92,7 +94,9 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
         _writable(paths["bom_compare"]).write_text(_json.dumps(res.bom_compare, ensure_ascii=False, indent=1),
                                                    encoding="utf-8")
     write_csv(res.cap_rows, paths["caps"])
-    write_csv(res.rail_todo, paths["todo"], ["net", "voltage", "note"])
+    write_csv(res.rail_todo, paths["todo"], ["net", "voltage", "note", "candidate", "unknown_reason"])
+    from .checks.voltsrc import SOURCE_FIELDS
+    write_csv(getattr(res, "volt_rows", None) or [], paths["volt_src"], SOURCE_FIELDS)
     from .checks.netrules import DOMAIN_FIELDS
     write_csv(res.rail_domain, paths["domains"], DOMAIN_FIELDS)
     paths["circuit_b"].write_text(circuit_text(res.b, res.cfg), encoding="utf-8")
@@ -217,11 +221,12 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
         review.sync_run(db, tag, res.a.label, res.b.label, rows + rows_h, side(sidecar, "pdf_page"), url, side(sidecar_a, "pdf_page"), url_a,
                         side(sidecar, "centre_top"), side(sidecar_a, "centre_top"), side(sidecar, "boxed"),
                         review.sheet_pages(sidecar), review.sheet_pages(sidecar_a), manifest=man0, input_changed=moved,
-                        refdes_a=list(res.a.parts), refdes_b=list(res.b.parts), run_id=run_id, finish=False,
+                        refdes_a=list(res.a.parts), refdes_b=list(res.b.parts), run_id=run_id, finish=False, other=other,
                         lookup=(lookup.FORMAT, lookup.LEVEL) if publish else None,
                         snapshot=dict({k: v for k, v in (("rule_pool", (res.coverage or {}).get("RULE_POOL")),
                                                            ("gp_suffix", _gp_snap(res.coverage)),
-                                                           ("input_notes", (res.coverage or {}).get("INPUT_NOTES"))) if v}, live_filter=1,
+                                                           ("input_notes", (res.coverage or {}).get("INPUT_NOTES")),
+                                                           ("live_state", getattr(res, "live_state", None))) if v}, live_filter=1,
                                       **dg_snap, **_compare_params(res, final_out or out), outputs_locked=_locked_names(out),
                                       **({"rerun_of": rerun_of} if rerun_of else {"staged": 1} if final_out else {})))
         registered = True
@@ -243,6 +248,19 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
     res.run_id = run_id
     return paths
 
+
+
+def _other_rows(res, expand) -> dict:
+    """Review rows of the other -GP / PC capacitor state (livestate.py), for the review database only: no output file shows them."""
+    from . import livestate
+    out = {}
+    for sw, o in (getattr(res, "other", None) or {}).items():
+        try:
+            out[sw] = {"on": o["on"], "rows": expand(o["findings"], [], res.b)}
+        except Exception as e:  # noqa: BLE001
+            res.live_state[sw].update(ok=False, why=f"{type(e).__name__}: {e}")
+            res.warnings.append(f"{livestate.NAME[sw]} 的另一種設定沒有存下來（{type(e).__name__}: {e}）：審查頁切這個開關要重新比對才會生效。")
+    return out
 
 
 def _store_lookup(res, rows: list, rows_h: list, db, run_id: str, tag: str, dest: Path) -> None:
@@ -535,22 +553,35 @@ def _build_report(res, pdf: Path, build) -> bool:
         return False
 
 
+def _is_power(res):
+    """row -> is it about power parts only, by the power-part test of this compare (pipeline.run, coverage DOWNGRADE.power)."""
+    from .downgrade import Power
+    from .findings import scope_refs
+    from .rulepool import PROTECTED_RULES
+    pw = Power(((getattr(res, "coverage", None) or {}).get("DOWNGRADE") or {}).get("power"), PROTECTED_RULES)
+    return lambda r: pw.only(r.rule, scope_refs(r))
+
+
 def _downgrade(res, rows, rows_h, run_id: str) -> dict:
-    """TP / Coupon switches (owner 2026-12-11, design v2 r10): judge the review rows in place, lift the grouped findings to the
-    highest effective severity of their rows, add the run lines; returns the snapshot blocks ("tp", "coupon", "downgrade_version").
+    """TP / Coupon / Power switches (owner 2026-12-11, design v2 r10; Power 2026-12-16): judge the review rows in place, lift the grouped
+    findings to the highest effective severity of their rows, add the run lines; returns the snapshot blocks ("tp", "coupon", "power",
+    "downgrade_version").
     A failure leaves every row at its tool severity and says so (the snapshot then has no downgrade_version: the review page treats
     the run like an old one)."""
     from . import downgrade as _dg
     from .rulepool import PROTECTED_RULES
     dgc = (res.coverage or {}).get("DOWNGRADE") or {}
     tp_on, cp_on = bool(dgc.get("tp_review", True)), bool(dgc.get("coupon_review", True))
-    res.downgrade = {"tp_review": tp_on, "coupon_review": cp_on, "run_id": run_id, "rows": {"TP": 0, "Coupon": 0}}
+    pwb = dgc.get("power")
+    res.downgrade = {"tp_review": tp_on, "coupon_review": cp_on, "run_id": run_id, "rows": {"TP": 0, "Coupon": 0, "Power": 0}}
+    if isinstance(pwb, dict):
+        res.downgrade["power"] = [pwb["part_review"], pwb["net_review"]]
     try:
         tpb = _dg.tp_block(res.cfg, res.a, res.b, [r for x in list(rows) + list(rows_h) for r in (x.refdes or [])])
         cpb = dgc.get("coupon")
         e_t = frozenset() if tp_on else frozenset(tpb["refdes"])
         e_c = frozenset() if (cp_on or not isinstance(cpb, dict)) else frozenset(cpb.get("excludable") or [])
-        n = _dg.apply_rows(rows, e_t, e_c, PROTECTED_RULES)
+        n = _dg.apply_rows(rows, e_t, e_c, PROTECTED_RULES, _dg.Power(pwb, PROTECTED_RULES) if isinstance(pwb, dict) else None)
         _dg.apply_findings(res.findings, rows)
         res.warnings.extend(_dg.run_lines(n, tp_on, cp_on))
         res.downgrade["rows"] = n
@@ -558,12 +589,14 @@ def _downgrade(res, rows, rows_h, run_id: str) -> dict:
                 "switches": {"tp_review": tp_on, "coupon_review": cp_on}}       # the state the output files were written with
         if isinstance(cpb, dict):
             snap["coupon"] = cpb
+        if isinstance(pwb, dict):
+            snap["power"] = pwb
         return snap
     except Exception as e:  # noqa: BLE001
         for r in rows:
             if getattr(r, "dg_reason", "") and getattr(r, "tool_severity", ""):
                 r.severity, r.dg_reason = r.tool_severity, ""
-        res.warnings.append(f"TP / Coupon switch not applied ({type(e).__name__}: {e}): every row keeps its tool severity")
+        res.warnings.append(f"TP / Coupon / Power switch not applied ({type(e).__name__}: {e}): every row keeps its tool severity")
         return {}
 
 
@@ -583,10 +616,10 @@ def _draw_a(res, rows, pdf, out_pdf: Path) -> dict:
 
 
 def _a_rows(rows, a_num: dict) -> list:
-    """Rows for A's drawing: B's schematic page number swapped for A's (matched by page title). The TP / Coupon switch marks
+    """Rows for A's drawing: B's schematic page number swapped for A's (matched by page title). The TP / Coupon / Power switch marks
     (dg_reason / tool_severity, plain attributes that downgrade.apply_rows sets) go along with each row: dataclasses.replace
     copies fields only, and without them A's drawing dropped the box of every downgraded row (design v2 3.4 point 2: drawn
-    the INFO way on both drawings; found on a sample board 2026-12-12)."""
+    the INFO way on both drawings; found on board X 2026-12-12)."""
     import dataclasses
     out = []
     for r in rows:
@@ -604,7 +637,13 @@ def _state(res) -> str:
     if not d:
         return ""
     from .downgrade import state_line
-    return state_line(d.get("tp_review", True), d.get("coupon_review", True), d.get("run_id", ""), res.generated)
+    return state_line(d.get("tp_review", True), d.get("coupon_review", True), d.get("run_id", ""), res.generated, d.get("power"))
+
+
+def _sku_arg(args, name: str) -> str:
+    """--sku-a / --sku-b, else --sku, else "auto"; "none" = not specified."""
+    v = next((x for x in (getattr(args, name, None), getattr(args, "sku", None)) if x is not None), "auto")
+    return "" if v.strip().lower() in ("", "none") else v.strip()
 
 
 def _compare_params(res, out: Path) -> dict:
@@ -626,7 +665,8 @@ def output_names(a_label: str, b_label: str) -> set[str]:
     real compare against this list."""
     tag = f"{a_label}_vs_{b_label}"
     names = {f"AutoCheck_{tag}.pdf", f"AutoCheck_tracker_{tag}.xlsx", f"findings_{tag}.json", f"bom_compare_{tag}.json",
-             f"cap_table_{b_label}.csv", "rail_map_todo.csv", f"rail_domain_{b_label}.csv", f"circuit_{b_label}.txt",
+             f"cap_table_{b_label}.csv", "rail_map_todo.csv", f"volt_source_{b_label}.csv", f"rail_domain_{b_label}.csv",
+             f"circuit_{b_label}.txt",
              f"circuit_{a_label}.txt", REPORT_ERROR_LOG, f"power_tree_{b_label}.html", f"power_tree_{b_label}.drawio",
              f"i2c_map_{b_label}.csv", f"i2c_map_{b_label}.html", f"i2c_block_{b_label}.html", f"i2c_block_{b_label}.drawio"}
     for x in (b_label, a_label):                    # annotated drawing, its sidecar, the dual viewer's clean copy
@@ -704,9 +744,15 @@ def _compare(args) -> int:
             for g in gp:
                 print(f"  - {g['gap']}（{'、'.join(g['rules'])}）")
             return 2
-    res = run(a, b, args.a_label, args.b_label, args.config, args.rail_map, args.rail_domain,
-              getattr(args, "i2c_declared", None), getattr(args, "datasheets", None),
-              include_power=True if getattr(args, "include_power", False) else None, rule_profile=prof)
+    from .stuffing import StuffingError
+    try:
+        res = run(a, b, args.a_label, args.b_label, args.config, args.rail_map, args.rail_domain,
+                  getattr(args, "i2c_declared", None), getattr(args, "datasheets", None),
+                  include_power=True if getattr(args, "include_power", False) else None, rule_profile=prof,
+                  sku_a=_sku_arg(args, "sku_a"), sku_b=_sku_arg(args, "sku_b"))
+    except StuffingError as e:
+        print(f"STOP: {e}")
+        return 2
     # v0.5.0 (design P1b): the command line never looks at a port, so it can meet a running AutoCheck on the same output folder. It still
     # writes straight into the folder, but only while nobody else does, and after a swap that was cut off there has been put back.
     from .outlock import FolderBusy, FolderLock
@@ -818,8 +864,13 @@ def write_single(res, out: Path, publish: bool = True) -> dict[str, Path]:
 def _diagram(args) -> int:
     from .pipeline import run_single
 
-    res = run_single(classify(files_in(args.src)), args.label, args.config, args.rail_map,
-                     getattr(args, "i2c_declared", None), getattr(args, "datasheets", None))
+    from .stuffing import StuffingError
+    try:
+        res = run_single(classify(files_in(args.src)), args.label, args.config, args.rail_map,
+                         getattr(args, "i2c_declared", None), getattr(args, "datasheets", None), sku=_sku_arg(args, "sku"))
+    except StuffingError as e:
+        print(f"STOP: {e}")
+        return 2
     paths = write_single(res, Path(args.out), publish=not args.no_publish)
     pt, im = res.power_tree or {}, res.i2c_map or {}
     print(f"{res.label}: power tree {len(pt.get('rows', []))} converters / {len(pt.get('rails', {}))} rails | "
@@ -943,11 +994,16 @@ def main(argv=None) -> int:
     c.add_argument("--i2c-declared", help="transcribed I2C block diagram csv (default: i2c_map_declared*.csv in B's folder)")
     c.add_argument("--datasheets", help="I2C datasheet PDF folder (default: config i2c.datasheets_dir = AutoCheck/datasheets)")
     c.add_argument("--include-power", action="store_true",
-                   help="also compare power-section parts (RefDes P + letters); default: left out, config compare.power_parts")
+                   help="power-section parts (RefDes PC / PR / PL / PU / PQ ...) keep their severity; default: listed as INFO, "
+                        "config compare.power_parts")
     c.add_argument("--profile", help="Rule pool profile (.json): the rules it lists are left out of this compare; "
                                      "default: nothing hidden")
     c.add_argument("--confirm-gaps", action="store_true",
                    help="with --profile: I have read the coverage gaps this profile leaves and accept them")
+    c.add_argument("--sku", help="SKU column of the DSN that says what is installed, both sides, e.g. SKU_A; none = not specified; "
+                                 "default: picked only when a single column carries all the marks")
+    c.add_argument("--sku-a", help="the same for A only")
+    c.add_argument("--sku-b", help="the same for B only")
     c.add_argument("--out", default="out")
     c.add_argument("--pdf", help="B schematic PDF to annotate (default: the .pdf found in B's folder)")
     c.add_argument("--base-url", help="http base for Excel links (default: config publish.base_url)")
@@ -960,6 +1016,7 @@ def main(argv=None) -> int:
     g.add_argument("--rail-map")
     g.add_argument("--i2c-declared", help="transcribed I2C block diagram csv (default: i2c_map_declared*.csv in the folder)")
     g.add_argument("--datasheets", help="I2C datasheet PDF folder (default: config i2c.datasheets_dir)")
+    g.add_argument("--sku", help="SKU column of the DSN that says what is installed, e.g. SKU_A; none = not specified")
     g.add_argument("--out", default="out")
     g.add_argument("--no-publish", action="store_true", help="do not copy the diagrams under static/")
     g.set_defaults(func=_diagram)

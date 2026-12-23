@@ -37,6 +37,8 @@ review_rows = []
 for i, x in enumerate(rows, 1):
     r = TrackRow(**{k: v for k, v in x.items() if k in TrackRow.__dataclass_fields__})
     r.refdes_all = x["refdesAll"]
+    # As the bridge stores them (_review_rows): a row the compare lowered keeps its tool severity for the live judge.
+    r.dg_reason, r.tool_severity = x.get("dgReason", ""), x.get("toolSeverity", r.severity)
     review_rows.append(review.row_dict(r, i, None))
 view = lk.view(data, review_rows, lambda d: "")
 v = asdict(view)
@@ -52,7 +54,16 @@ for q in ["", "U5", " c1 ", "CTRL", "0R0", "2k2", "2.2k", "1μF", "1000nF", "1u"
     parts, hint = lk.search(indexed, q)
     searches[q] = [[p["refdes"] for p in parts], hint]
 constants = {k: v for k, v in vars(lk).items() if k.endswith("_ZH") or k.startswith(("M_", "H_")) or k in ("NB_SHORT", "NB_ORDER")}
-bom = dict(view=v, stats=lk.stats(data), details=details, searches=searches, constants=constants, nb=nb, counts=lk.no_bom_counts(nb))
+# 0.5.4 reads every drawing mark for its own property (Optional=I installs, POP?=I says nothing) and adds the SKU column of the compare.
+dnp_now = lk.dnp_of(load_config())
+mark_sides = [dict(dnp=dnp_now, sku="SKU_A"), dict(dnp=dnp_now), dict(dnp={k: dnp_now[k] for k in ("props", "values", "install")})]
+mark_parts = [dict(in_netlist=dict(A=True), side=dict(A=dict(dsn_read=True, dsn=props))) for props in [
+    {"Optional": "NI"}, {"optional ": "N/A"}, {"Optional": "I"}, {"POP?": "I"}, {"POP?": "pop"}, {"DNP": ""}, {"SKU_A": "NI"},
+    {"sku_a": "X1"}, {"Assembly Option": "nostuff", "Optional": "N/A"}, {"Part Number": "P1"}]]
+mark_parts.append(dict(in_netlist=dict(A=False), side=dict(A=dict(dsn_read=False, dsn={}))))
+mark_cases = dict(sides=mark_sides, parts=mark_parts, marks=[[lk.marks(p, "A", sd) for sd in mark_sides] for p in mark_parts])
+bom = dict(view=v, stats=lk.stats(data), details=details, searches=searches, constants=constants, nb=nb, counts=lk.no_bom_counts(nb),
+           marks=mark_cases)
 
 group_rows, ds = [], []
 for i, refs in enumerate([["R2"], ["R1"], ["R2"], ["R2"], ["R2"], ["R2", "R3"], []], 1):
@@ -86,15 +97,19 @@ for rule, refs, full in [("PART_ADDED", ["TP101"], []), ("PART_ADDED", ["X101", 
     review_rows.append(d)
 for p in profiles:
     for live in (snap, None):
-        for tp, cp in [(False, False), (True, True), (False, True)]:
-            judge = dg.LiveJudge(live, tp, cp, cfg, rp.PROTECTED_RULES)
-            cases.append(dict(profile=p, snapshot=live, switches=dict(tp_review=tp, coupon_review=cp),
-                              results=[[rp.live_hidden(d, p, cfg, {"rule_pool": info["rulePool"]}), judge(d)] for d in review_rows]))
+        # 0.5.4: the Power switches and the protected Power scope act on stored rows too; None = as the compare had them.
+        for tp, cp, power, scope in [(False, False, None, None), (True, True, None, None), (False, True, None, None),
+                                     (True, True, (True, True), None), (False, True, (False, True), "custom"),
+                                     (True, True, (True, False), "default"), (True, True, (False, False), None)]:
+            judge = dg.LiveJudge(live, tp, cp, cfg, rp.PROTECTED_RULES, power, scope)
+            switches = dict(tp_review=tp, coupon_review=cp, **({"power": list(power)} if power else {}), **({"scope": scope} if scope else {}))
+            cases.append(dict(profile=p, snapshot=live, switches=switches,
+                              results=[[rp.live_hidden(d, p, cfg, dict(live or {}, rule_pool=info["rulePool"])), judge(d)] for d in review_rows]))
 
 con = sqlite3.connect(":memory:")
 con.executescript("""
 CREATE TABLE replies(scope_id,key,fp,rev,disp,owner,target_rev,note);
-CREATE TABLE run_rows(run_id,key,fp);
+CREATE TABLE run_rows(run_id,key,fp,data);
 CREATE TABLE scopes(scope_id,state);
 CREATE TABLE runs(run_id,scope_id);
 """)
@@ -103,7 +118,8 @@ current = [*previous[:2], dict(previous[2], fingerprint="new")]
 for row in previous:
     con.execute("INSERT INTO replies VALUES('old',?,?,1,'OK','','','')", (row["key"], row["fingerprint"]))
 for row in current:
-    con.execute("INSERT INTO run_rows VALUES('new',?,?)", (row["key"], row["fingerprint"]))
+    # 0.5.4 reads run_rows.data for rows stored in both states of a switch; the site stores none of those.
+    con.execute("INSERT INTO run_rows VALUES('new',?,?,'{}')", (row["key"], row["fingerprint"]))
 preview = rs._preview(con, "new", "old")
 del preview["token"]
 m = info["manifest"]
@@ -111,5 +127,6 @@ empty = dict(a=dict(files={}), b=dict(files={}))
 scope = dict(previous=previous, current=current, preview=preview,
              same=[rs.same_input(m, m), rs.same_input(m, empty), rs.same_input(empty, empty)],
              overlap=[rs.jaccard(*info["refdes"].values()), rs.jaccard([], [])])
-print(json.dumps(dict(result=result, bom=bom, group=group, cases=cases, rows=rows, defaults=rp.OPTIONS_DEFAULT,
+marks_live = [[r, t, dg.live_mark(r, t)] for r in ("", "TP", "Coupon", "Power") for t in ("ERROR", "WARN", "INFO")]
+print(json.dumps(dict(result=result, bom=bom, group=group, cases=cases, rows=rows, defaults=rp.OPTIONS_DEFAULT, marks_live=marks_live,
                       profile=profile, sha=rp.content_sha(profile), scope=scope), ensure_ascii=False))

@@ -28,10 +28,10 @@ export function BomReviewLink({ session, model, commit, filters }: Context & { f
   if (!parts.length) return null;
   if (from || parts.length === 1) {
     const p = from ?? parts[0];
-    return <Button className="bom-return" variant="outline" title={"到 BOM 對照看 " + p.refdes} onClick={() => open(p)}><PackageSearch />BOM <span>{p.refdes}</span></Button>;
+    return <Button className="bom-return" variant="outline" title={"到 BOM 對照看 " + p.refdes + " 兩版的料號與規格"} onClick={() => open(p)}><PackageSearch />BOM <span>{p.refdes}</span></Button>;
   }
-  return <Popover><PopoverTrigger asChild><Button className="bom-return" variant="outline"><PackageSearch />查 BOM</Button></PopoverTrigger>
-    <PopoverContent className="ac-menu ac-exports">{parts.map(p => <Button key={p.refdes} variant="ghost" onClick={() => open(p)}>{p.refdes}</Button>)}</PopoverContent></Popover>;
+  return <Popover><PopoverTrigger asChild><Button className="bom-return" variant="outline" title="這一筆牽涉好幾顆零件，選一顆到 BOM 對照看它的料號與規格"><PackageSearch />查 BOM</Button></PopoverTrigger>
+    <PopoverContent className="ac-menu ac-exports">{parts.map(p => <Button key={p.refdes} variant="ghost" title={`到 BOM 對照看 ${p.refdes}`} onClick={() => open(p)}>{p.refdes}</Button>)}</PopoverContent></Popover>;
 }
 
 type Props = Context & { tab: BomTab; config?: File; busy: boolean; compact: boolean; error?: string;
@@ -56,6 +56,7 @@ function Metrics({ model, nb, category, choose }: { model: BomModel; nb: boolean
       const text = <><span>{label}</span><b>{n}{!nb && key && <ChevronRight />}</b></>;
       return key === undefined ? <div key={label}>{text}</div> :
         <Button variant="ghost" key={label} data-class={key} aria-pressed={nb ? key === category : undefined}
+          title={nb ? (key ? `只看「${label}」的零件` : "顯示全部分類的零件") : "到「兩版 BOM 都沒有」看這些零件"}
           onClick={() => choose(key)}>{text}</Button>;
     })}
   </div>;
@@ -129,7 +130,7 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
     missing={nb ? model.missingByRef.get(current.refdes) : undefined} onOpen={() => open(current, model.missingByRef.get(current.refdes)?.side)}
     onReview={reviewPart(current)} urls={urls} />;
   if (list.invalid) return <section className="comparison-section comparison-start-empty">
-    <h2>找不到此零件或比對紀錄</h2><p>請確認連結中的比對、版本和位號。</p><Button onClick={() => modify({})}>解除定位</Button></section>;
+    <h2>找不到此零件或比對紀錄</h2><p>請確認連結中的比對、版本和位號。</p><Button title="忽略連結裡的零件，回到一般清單" onClick={() => modify({})}>解除定位</Button></section>;
   const searchKey = nb ? "noBomSearch" : "bomSearch";
   const searching = !nb && !!query.trim();
   const choose = (value: string) => nb ? modify({ noBomClass: value }) : commit(bomUrl(session, "nobom"), true);
@@ -152,41 +153,41 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
   return <section className="bom-page" data-missing={nb} aria-label={nb ? TAG_ZH.NO_BOM : "BOM 對照"}>
     {nb && <div className="comparison-notice" data-tone="info"><Info /><div>
       這些零件在圖上有，但兩版 BOM 都沒列，請確認是不是刻意的。未列入 BOM 不代表已確認不上件。
-        <details><summary>圖面分類依比對當時的設定</summary>{data.generated} · 屬性 {dnp.props.join("、")} · 不上件 {dnp.values.join("、")} · 上件 {(dnp.install ?? defaultMarks.install).join("、")}</details>
+        <details><summary title="展開看比對時用哪些屬性與字樣判斷上件、不上件">圖面分類依比對當時的設定</summary>{data.generated} · 屬性 {dnp.props.join("、")} · 不上件 {dnp.values.join("、")} · 上件 {(dnp.install ?? defaultMarks.install).join("、")}</details>
     </div></div>}
     {(model.changed || (nb && warning)) && <div role="status" className="comparison-notice" data-tone="warning"><TriangleAlert /><div>
       {model.changed && "設定組已變更。審查項次與異常數依目前設定顯示，零件判定仍依比對當時的設定。"}{nb && warning}
-    </div><Button variant="outline" onClick={onSetup} disabled={busy}>重新比對</Button></div>}
+    </div><Button variant="outline" onClick={onSetup} disabled={busy} title="回到比對檢查重新比對，零件判定改用目前的設定">重新比對</Button></div>}
     {data.cross_design && <p className="ac-warning">跨設計比對依位號對照，兩版的零件功能可能不同。</p>}
     <div className="bom-overview">
       <Metrics model={model} nb={nb} category={category} choose={choose} />
       <Button variant="outline" disabled={busy} onClick={onExport} title={"含全部 " + totals.all + " 顆，不受篩選影響。摘要、異常零件、全部零件、兩版 BOM 都沒有、BOM 原文。"}><Download />匯出 Excel</Button>
     </div>
     {target && <div className="bom-location"><span>已定位 {target.refdes}（{side} 版）{away && "，目前篩選未列出這顆零件"}</span>
-      {away && <Button onClick={() => modify(nb ? { noBomSearch: "", noBomClass: "", noBomPrefix: [] } :
+      {away && <Button title="清掉會藏住這顆零件的篩選條件" onClick={() => modify(nb ? { noBomSearch: "", noBomClass: "", noBomPrefix: [] } :
         { bomOdd: "all", bomKind: target.kind ? "passive" : "active", bomSearch: "" }, true)}>顯示此零件</Button>}
-      <Button variant="outline" onClick={() => modify({})}>解除定位</Button></div>}
+      <Button variant="outline" title="不再固定顯示這顆零件，回到一般清單" onClick={() => modify({})}>解除定位</Button></div>}
     <div className="bom-filters">
-      <label><Search /><Input type="search" aria-label={placeholder} placeholder={placeholder} value={query}
+      <label><Search /><Input type="search" aria-label={placeholder} title={nb ? "只列出位號或值含有這段字的零件" : "在全部零件裡找位號、料號、MPN 或值；搜尋時類別與異常篩選暫停"} placeholder={placeholder} value={query}
         onChange={e => modify({ [searchKey]: e.target.value })} /></label>
       {nb ? <>
-        {!compact && ["", ...NB_ORDER].map(k => <Button key={k} variant="outline" aria-pressed={k === category} onClick={() => choose(k)}>{NB_SHORT[k] || "全部"}</Button>)}
-        <select aria-label="位號字首" value="" onChange={e => togglePrefix(e.target.value)}>
+        {!compact && ["", ...NB_ORDER].map(k => <Button key={k} variant="outline" aria-pressed={k === category} title={k ? `只看「${NB_ZH[k]}」的零件` : "顯示全部分類的零件"} onClick={() => choose(k)}>{NB_SHORT[k] || "全部"}</Button>)}
+        <select aria-label="位號字首" title="只看某種位號字首的零件（例如 R、C），可以選好幾個；再選一次取消" value="" onChange={e => togglePrefix(e.target.value)}>
           <option disabled value="">位號字首</option>
           {[...prefixes].sort(([a, n], [b, m]) => m - n || a.localeCompare(b)).map(([key, n]) =>
             <option key={key} value={key}>{pres.includes(key) ? "✓ " : ""}{key}（{n}）</option>)}
         </select>
       </> : <>
         <div className="bom-kinds">{(["active", "passive"] as const).map(k => <Button key={k} variant="outline" disabled={searching}
-          aria-pressed={mode === k} onClick={() => modify({ bomKind: k })}>
+          aria-pressed={mode === k} title={searching ? "搜尋時不分類別；清掉搜尋才能用" : k === "active" ? "只看 IC、連接器等主動件與其他零件，比對 MPN" : "只看電阻、電感、電容，比對值、尺寸與耐壓"} onClick={() => modify({ bomKind: k })}>
           {k === "active" ? compact ? "主動件與其他" : "主動件與其他（比 MPN）" : "被動件 R／L／C"} {totals[k]}</Button>)}</div>
-        <Button variant="outline" disabled={searching} aria-pressed={!searching && abnormal} onClick={() => modify({ bomOdd: abnormal ? "all" : "odd" })}>只列異常零件</Button>
+        <Button variant="outline" disabled={searching} aria-pressed={!searching && abnormal} title={searching ? "搜尋時不能用；清掉搜尋才能用" : abnormal ? "目前只列異常零件；按一下列出全部" : "只列兩版料號或規格不一致等異常的零件"} onClick={() => modify({ bomOdd: abnormal ? "all" : "odd" })}>只列異常零件</Button>
         {!compact && <BomTags tags={Object.keys(TAG_ZH).filter(k => totals.tags[k] && !["NO_BOM", "ONLY_A", "ONLY_B"].includes(k))} counts={totals.tags} />}
       </>}
     </div>
     <div className="bom-conditions">
-      {chips.map(([text, remove]) => <Button key={text} variant="outline" aria-label={"清除" + text} onClick={remove}><span>{text}</span><X /></Button>)}
-      {!!chips.length && <Button variant="ghost" onClick={reset}>全部清除</Button>}
+      {chips.map(([text, remove]) => <Button key={text} variant="outline" aria-label={"清除" + text} title="清除這個條件" onClick={remove}><span>{text}</span><X /></Button>)}
+      {!!chips.length && <Button variant="ghost" title="清除搜尋與篩選條件，顯示全部零件" onClick={reset}>全部清除</Button>}
       <span role="status">{searching && "搜尋全部零件 · "}{parts.length}／{total} 顆{hint && " · " + hint}
         {nb && "，其中 " + parts.filter(p => model.review.odd.has(p.refdes)).length + " 顆也是異常零件"}</span>
     </div>
@@ -195,7 +196,7 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
       {parts.map(p => {
         const row = nb && model.missingByRef.get(p.refdes);
         return <div className="bom-card" key={p.refdes} ref={current === p ? card : undefined}>
-          <Button variant="ghost" aria-expanded={current === p} onClick={() => pick(p)}>
+          <Button variant="ghost" aria-expanded={current === p} title={current === p ? "收起這顆零件的詳情" : "展開這顆零件的兩版對照"} onClick={() => pick(p)}>
             <span><b>{p.refdes}</b>{row ? NB_SHORT[row.cls] + " · " + CAT_ZH[row.cat] : <BomTags tags={p.results} />}<ChevronRight /></span>
             {sides.map(s => <span key={s}>{s} {row ? <><DrawingMarks side={s} row={row} short /> {row.value[s]}</> : summary(p, s) || "—"}</span>)}
             {row && <span>其他異常 {row.odd ? "有" : "無"}</span>}
@@ -209,7 +210,7 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
           <tbody>{!parts.length && <tr><td className="bom-empty" colSpan={headers.length}>{empty}</td></tr>}
             {parts.map(p => <tr key={p.refdes} aria-selected={current === p} ref={current === p ? selected : undefined}
               onClick={() => { pick(p); table.current?.focus({ preventScroll: true }); }}>
-              <td><Button variant="ghost" tabIndex={current === p ? 0 : -1}>{p.refdes}</Button></td>
+              <td><Button variant="ghost" tabIndex={current === p ? 0 : -1} title="在右邊顯示這顆零件的兩版對照">{p.refdes}</Button></td>
               {nb ? <MissingCells row={model.missingByRef.get(p.refdes)} /> : <>
                 {mode === "all" && <td>{p.kind ? "被動件" : "主動件與其他"}</td>}
                 {mode === "passive" ? fields.flatMap(f => sides.map(s => <td key={s + f}>{specOf(p, s, f) || "—"}</td>)) :

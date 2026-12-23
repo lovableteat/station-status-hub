@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from ..findings import Finding
 from ..model import Design, natkey, unquote_pin
 from ..values import close, parse_cap, parse_res
-from . import gp_suffix, passive_cmp
+from . import gp_suffix, passive_cmp, pinswap
 
 _GP_PASSIVE = re.compile(r"^P?[RCL]\d")
 
@@ -648,7 +648,13 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
                     continue
                 swapped |= {k1, k2}
                 pr = b.prim(r)
-                equiv = _prefix(r) in sym and pr is not None and len(pr.all_pin_numbers()) == 2
+                why = ""
+                if cfg is None:                    # no config (old callers): the plain prefix list, as before v0.5.4
+                    equiv = _prefix(r) in sym and pr is not None and len(pr.all_pin_numbers()) == 2
+                else:                              # v0.5.4: the one equivalence test the short count uses too
+                    equiv, why = pinswap.equivalent(a, b, r, cfg)
+                    if not why.startswith(("料別", "the two revisions")):
+                        why = ""                   # other reasons: the WARN text stays as before
                 pins = sorted([k1, k2], key=lambda k: natkey(k[1]))
                 x1, y1 = a.pin_net[pins[0]], a.pin_net[pins[1]]     # title follows pin order, not set iteration order
                 desc = ", ".join(f"{_pin(k)}{b.pin_paren(k)} {a.pin_net[k]} -> {b.pin_net[k]}" for k in pins)
@@ -656,7 +662,8 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
                               severity="INFO" if equiv else "WARN",
                               title=(f"{r} pins swapped between {x1} / {y1} (electrically equivalent)" if equiv
                                      else f"{r} pins {pins[0][1]} and {pins[1][1]} swapped nets ({x1} <-> {y1})"),
-                              detail=("2-pin non-polarized part; connection unchanged electrically. " if equiv else "")
+                              detail=("2-pin non-polarized part; connection unchanged electrically. " if equiv else
+                                      f"2-pin part, not taken as equivalent: {why}. " if why else "")
                                      + desc,
                               refdes=[r], nets=sorted([x1, y1]), pins=[_pin(k) for k in pins]))
                 break

@@ -87,6 +87,15 @@ def _floating_after_dnp(r):
     ref, num, name, net = m.groups()
     d = re.match(r"DNP on this net: (.*?)\. Confirm", r.detail)
     dnp = d.group(1).replace(", ", "、") if d else ""
+    o = re.search(r" SKU option, not fitted in (\S+): (.*)\.$", r.detail)
+    if o:            # v0.5.2 (spec DC06 / DC10): every part left out is a resistor that another SKU installs
+        opts = "；".join(f"{m.group(1)} 在 {m.group(2).replace('/', '、')} 上件" for m in re.finditer(r"(\S+) is installed in ([^;]+)", o.group(2)))
+        head = f"{_pin(f'{ref}.{num}', name)}線有拉，但這條線上其他零件在 {o.group(1)} 都不上件（選配未上件）。"
+        if r.severity == "INFO":
+            return (FYI, head, f"這支連接器腳所在的 {net} 上，其他零件都是選配電阻：{opts}。{o.group(1)} 沒有選這個功能，所以這支腳在這個組態沒有接到任何零件，"
+                    "列出來供參考。請順手確認這個組態本來就不用這支腳。")
+        return (ASK, head, f"這支腳所在的 {net} 上，其他零件都是選配電阻：{opts}。所以在 {o.group(1)} 這支腳沒有接到任何零件。"
+                "請查 datasheet 這支腳能不能這樣不接（有些腳有內部上下拉）；不能的話，這個組態也要有對應的上下拉。")
     return (ASK, f"{_pin(f'{ref}.{num}', name)}線有拉，但這條線上其他零件都不上件。",
             f"這支腳所在的 {net} 上，其他零件" + (f"（{dnp}）" if dnp else "") + "在這個 build 都不上件，所以線路圖上看得到線，板子上這支腳卻沒有接到任何零件。"
             "請查 datasheet 這支腳能不能這樣不接（有些腳有內部上下拉）；不能的話，外部的上下拉電阻要改成上件。")
@@ -207,15 +216,30 @@ def _bom_ref_not_in_netlist(r):
 
 
 def _bom_ni_conflict(r):
-    m = re.fullmatch(r"(\S+) marked (\S+?)=(\S+) on the schematic but listed in the BOM \((.+)\)", r.title)
+    m = re.fullmatch(r"(\S+) marked ([^=]+)=(.+) on the schematic but listed in the BOM \((.+)\)", r.title)
     if m:
-        return (ASK, f"{m.group(1)} 線路圖上標不上件（{m.group(3)}），但 BOM 有列這顆（{m.group(4)}）。",
+        col = f"{m.group(2)} 欄寫 " if m.group(2).startswith("SKU_") else ""
+        return (ASK, f"{m.group(1)} 線路圖上標不上件（{col}{m.group(3)}），但 BOM 有列這顆（{m.group(4)}）。",
                 "兩份文件對要不要上件說法不同。工具目前以 BOM 為準當作上件。請確認這次組裝實際要不要上件，並修正其中一份。")
-    m = re.fullmatch(r"(\S+) not in the BOM but the schematic marks it (\S+?)=(\S+) \(not NI\)", r.title)
+    m = re.fullmatch(r"(\S+) not in the BOM but the schematic marks it ([^=]+)=(.+) \(not NI\)", r.title)
+    if m and m.group(2).startswith("SKU_"):
+        what = "空白，等於上件" if m.group(3) == "(blank)" else f"寫 {m.group(3)}"
+        return (ASK, f"{m.group(1)} 不在 BOM 裡，但線路圖的 {m.group(2)} 欄{what}。",
+                "兩份文件對要不要上件說法不同。工具目前以 BOM 為準當作不上件。請確認選的 SKU 跟這份 BOM 是同一個組態；是的話，再確認是 BOM 漏列，還是線路圖漏標不上件。")
     if m:
         return (ASK, f"{m.group(1)} 不在 BOM 裡，但線路圖沒有標不上件（標的是 {m.group(3)}）。",
                 "兩份文件對要不要上件說法不同。工具目前以 BOM 為準當作不上件。請確認是 BOM 漏列，還是線路圖應該標 NI。")
     return None
+
+
+def _stuff_mark_conflict(r):
+    m = re.fullmatch(r"(\S+) install marks contradict each other: (.+) against (.+)", r.title)
+    if not m:
+        return None
+    return (ASK, f"{m.group(1)} 線路圖的上件標示互相矛盾：{m.group(2).replace(', ', '、')} 說不上件，{m.group(3).replace(', ', '、')} 說上件。",
+            "沒有公司 BOM 可以判斷要聽哪一邊，所以每條規則各取最壞的情況：檢查這顆零件本身時當成上件，拿它來證明別處沒問題時當成不上件。"
+            + ("矛盾的零件太多，沒有逐一試過每一種上件組合，可能還有沒列出來的問題。" if "not every combination" in r.detail else "")
+            + "這次結果不是正式審查結論。請確認實際要不要上件，把寫錯的欄位改正後重跑。")
 
 
 def _tie_between_rails(r):
@@ -247,10 +271,12 @@ def _mlcc_derating(r):
     weak = r.severity != "ERROR" or "未驗證" in r.detail or "legacy" in r.detail
     return (ASK if weak or dnp else FIX,
             f"{ref} 是 {rated}V 的 MLCC，兩端壓差 {stress}V，不符合降額規則（規則要 {need}V 以上）" + ("，這顆不上件。" if dnp else "。"),
-            f"依 AutoCheck 規則 A（owner 2026-10-08 定案：額定約為工作電壓 2 倍，取常用規格），{stress}V 要用 {need}V 以上的料。"
+            f"依 AutoCheck 規則 A（v0.5.4 起：額定至少為工作電壓的設定倍數，預設 1.2 倍，直接比額定、不先進位到常用規格），{stress}V 要用 {need}V 以上的料。"
             "這是降額不足，不是已經超過額定電壓。" + where
             + (f"同樣情況共 {n} 顆。" if n else "")
             + ("工作電壓是從 net 名推出來的或這條線沒有電源來源，尚未驗證，請先確認兩端實際壓差。" if weak else "")
+            + ("壓差是經串聯電阻追到的上界值，實際應力可能較低。"
+               if (getattr(r, "evidence", None) or {}).get("upper_bound") or "以上界值計算" in r.detail else "")
             + f"確實是 {stress}V 的話，請換成 {need}V 以上的料。")
 
 
@@ -299,6 +325,18 @@ def _cap_unresolved(r):
                 "請到 rail_map_todo.csv 填上這條線的最高電壓後重跑。訊號線也可能需要耐壓檢查；"
                 "確定電壓很低、電容耐壓明顯足夠時才可以不填。")
     return None
+
+
+def _rail_volt_sku(r):
+    m = re.fullmatch(r"(\S+): voltage cannot be derived with (\S+)", r.title)
+    d = re.match(r"Without an SKU the tool reads (\S+) V through (.*?) from (\S+); .*? (\d+) capacitor\(s\)", r.detail, re.S)
+    if not m or not d:
+        return None
+    parts = d.group(2).replace(", ", "、")
+    return (ASK, f"選定 {m.group(2)} 下，{m.group(1)} 的電壓無法推出，請在 rail_map 填電壓。",
+            f"不指定 SKU 時工具是經 {parts} 從 {d.group(3)} 推成 {d.group(1)} V，但 {parts} 在 {m.group(2)} 不上件，那個電壓不能用。"
+            f"這條電源上 {d.group(4)} 顆電容的耐壓，還有上拉、power tree 等要用到這個電壓的檢查都沒有做，不是通過。"
+            "請先確認這個 SKU 實際由誰供電，必要時在 rail_map.csv 指定電壓後重跑。")
 
 
 def _conn_txt(s: str) -> str:
@@ -855,8 +893,9 @@ HANDLERS = {
     "GROUND_ISLAND": _ground_island, "BOM_NETLIST_MISMATCH": _bom_netlist_mismatch,
     "BOM_MPN_NOT_FOUND": _bom_mpn_not_found, "BOM_VALUE_MISMATCH": _bom_value_mismatch,
     "BOM_REF_NOT_IN_NETLIST": _bom_ref_not_in_netlist, "BOM_NI_CONFLICT": _bom_ni_conflict,
+    "STUFF_MARK_CONFLICT": _stuff_mark_conflict,
     "TIE_BETWEEN_RAILS": _tie_between_rails, "MLCC_DERATING": _mlcc_derating, "NON_MLCC_RATIO": _non_mlcc_ratio,
-    "CAP_NO_RATING": _cap_no_rating, "CAP_RATING_CONFLICT": _cap_rating_conflict, "CAP_UNRESOLVED": _cap_unresolved, "PART_REMOVED": _part_removed,
+    "CAP_NO_RATING": _cap_no_rating, "CAP_RATING_CONFLICT": _cap_rating_conflict, "CAP_UNRESOLVED": _cap_unresolved, "RAIL_VOLT_SKU": _rail_volt_sku, "PART_REMOVED": _part_removed,
     "PART_ADDED": _part_added, "STUFF_CHANGED": _stuff_changed, "PART_SYMBOL_CHANGED": _part_symbol_changed,
     "SPEC_SOURCE_CONFLICT": _spec_source_conflict,
     "BOM_PN_CHANGED": _bom_pn_changed, "BOM_ALT_CHANGED": _bom_alt_changed, "NET_RENAMED": _net_renamed,
@@ -887,8 +926,25 @@ def unquote(text: str) -> str:
 
 def parts(row) -> tuple[str, str, str]:
     """(標籤, 說明 without the tag, 細節). Tag "" when the row is not recognised (text = the tool's own); never raises."""
+    row, given = _given(row)
     t, zt, zd = _parts(row)
-    return t, unquote(zt), unquote(zd)
+    return t, unquote(zt), unquote(zd) + given
+
+
+def _given(row) -> tuple[object, str]:
+    """(row without the last detail line of stuffing._assume, that line in Chinese): the finding holds only for one state of parts whose
+    install marks contradict each other."""
+    from .stuffing import ASSUMED
+    detail = getattr(row, "detail", "") or ""
+    head, sep, tail = detail.rpartition(ASSUMED)
+    if not sep or (head and not head.endswith("\n")) or "\n" in tail:
+        return row, ""
+    import copy
+    out = copy.copy(row)
+    out.detail = head[:-1]
+    txt = "、".join(re.sub(r" on (.+)$", r"（\1）", x.removesuffix(" not installed").removesuffix(" installed"))
+                   + (" 不上件" if x.endswith(" not installed") else " 上件" if x.endswith(" installed") else "") for x in tail.rstrip(".").split(", "))
+    return out, ("\n" if out.detail else "") + f"這筆的前提：{txt}。這幾顆的上件標示互相矛盾，請先確認實際組態。"
 
 
 def _parts(row) -> tuple[str, str, str]:

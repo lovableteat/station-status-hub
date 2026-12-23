@@ -78,6 +78,8 @@
 .comparison-report-list > div > div { min-width: 0; flex: 1; }
 .comparison-report-list strong { display: block; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }
 .comparison-report-list small { display: block; color: hsl(var(--muted-foreground)); margin-top: 4px; }
+/* The size sits at the end of the button row, so the line under the name is only what the file is for. */
+.comparison-report-list small.comparison-report-size { flex: none; margin: 0 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .comparison-reports > details { margin-top: 14px; font-size: 12px; line-height: 1.7; }
 .comparison-reports > details p { margin-top: 8px; overflow-wrap: anywhere; }
 .comparison-result-table .comparison-rootcause { display: block; margin-bottom: 2px; color: hsl(var(--warning)); font-weight: 600; }

@@ -31,19 +31,26 @@ RULE_HELP = {
     "TWO_PIN_SHORTED": "Both pins on one net: the part does nothing. Usually a wrong net label on one side.",
     "SIMILAR_NET_NAMES": "Names that differ only by case or separator are separate nets to the netlister.",
     "TIE_BETWEEN_RAILS": "A stuffed 0R / bead / fuse shorts two different voltages.",
-    "MLCC_DERATING": "Owner rule A: MLCC rating ~2 x working voltage, rounded to a common rating "
-                     "(3.3V->6.3V, 5V->10V, 12V->25V, 48V->100V). Working voltage = |V(net1)-V(net2)|.",
+    "GND_WORD_NONZERO": "A net named as a ground takes a non-zero voltage through its ties.",
+    "TIE_VOLT_MISMATCH": "The two ends of a stuffed tie were resolved to different voltages.",
+    "VOLT_TRACE_CONFLICT": "Series resistors lead a weak-name net to two different voltages; none taken.",
+    "MLCC_DERATING": "Owner rule A (v0.5.4): MLCC rated voltage >= factor x working voltage x (1 - tolerance), "
+                     "compared directly, not rounded up (built-in 1.2 x, 0: 5V passes with 6V). Working voltage = "
+                     "|V(net1)-V(net2)|. Column Req = the suggested common rating. A value found through a series "
+                     "resistor is an upper bound: judged only against 0 V.",
     "NON_MLCC_RATIO": "No derating rule defined for polymer / electrolytic / tantalum yet: ratio for review.",
     "CAP_NO_RATING": "Working voltage is known but no rated voltage was read from the BOM value text or the symbol "
                      "value: not checked. A usage remark is never taken as the rating.",
     "CAP_RATING_CONFLICT": "BOM, netlist VALUE and DSN properties give different rated voltages. With a BOM its value is used; "
                            "without one the rating is undetermined and the derating is NOT checked.",
+    "RAIL_VOLT_SKU": "The part that brought this rail its voltage is not installed in the chosen SKU. Enter the voltage in rail_map.csv.",
     "CAP_UNRESOLVED": "Net voltage could not be derived from the name. Fill rail_map_todo.csv and re-run.",
     "CAP_ONLY_NET": "Every pin on the net belongs to a capacitor: nothing drives or uses it. Usually a wrong rail label.",
     "NET_SHORTED": "Two nets that were separate in the old revision are now one (through 0R / bead / series R). "
                    "One root cause behind the split / moved / single-pin findings listed in the detail.",
     "PIN_ISOLATED": "A pin that had connections in the old revision is now alone on its net (open).",
-    "BOM_NI_CONFLICT": "Company BOM and the schematic NI marking (DSN Optional) disagree; the BOM decides DNP.",
+    "BOM_NI_CONFLICT": "Company BOM and the schematic NI marking (DSN Optional, chosen SKU column) disagree; the BOM decides DNP.",
+    "STUFF_MARK_CONFLICT": "Two install marks of the drawing contradict each other and no company BOM settles it. Correct the wrong one.",
     "NET_RENAMED": "Pure rename is harmless unless the new name is tool-generated or breaks a naming rule.",
     "NET_SPLIT": "Pins left the net they shared in the old revision. Typical cause: deleted wire / lost label.",
     "NET_MERGED": "Two nets became one. Check for an accidental short via label or wire.",

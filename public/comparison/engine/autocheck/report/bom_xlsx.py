@@ -260,6 +260,7 @@ def _summary(out: _Out, ws, d: dict) -> None:
         line(f"其中圖面標上件（{lookup.M_INSTALL}；另計，不相加）", nb["install"], NUM)
         for s in "AB":
             line(f"{s} 版圖面標示依據", f"{lookup.dnp_line(sides[s].get('dnp') or {})}；"
+                                   + (f"上件組合 {sides[s]['sku']}；" if sides[s].get("sku") else "")
                                    + ("有線路圖 DSN" if sides[s].get("dsn_given") else "沒有線路圖 DSN") + "（比對當時的設定與引擎的讀法）")
     head("各結果標籤（顆；一顆可以有多個標籤，不相加）")
     for t, zh in lookup.TAG_ZH.items():

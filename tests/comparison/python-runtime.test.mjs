@@ -184,10 +184,10 @@ with tempfile.TemporaryDirectory() as temporary:
 
 test('Public engine manifest includes only original Python source and safe config', async () => {
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
-  assert.equal(manifest.version, '0.5.1');
-  assert.equal(manifest.origin, 'AutoCheck 0.5.1 portable VERSION.txt');
-  assert.equal(manifest.revision, '2026-12-17.2');
-  assert.equal(manifest.files.length, 71);
+  assert.equal(manifest.version, '0.5.4');
+  assert.equal(manifest.origin, 'AutoCheck 0.5.4 portable VERSION.txt');
+  assert.equal(manifest.revision, '2026-12-23');
+  assert.equal(manifest.files.length, 75);
   assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
   for (const name of ['wording_zh.py', 'ui_results.py']) assert.ok(manifest.files.some(file => file.path === 'autocheck/' + name));
   for (const { path, sha256 } of manifest.files) {
@@ -534,7 +534,9 @@ assert "AutoCheck 改版檢查報告" in report and "no CJK TrueType font" not i
 assert "??" not in report, "Chinese text replaced by ? in the PDF report"
 index = PdfReader("/fixture/schematic-1203.pdf").pages[0].extract_text()
 assert "AutoCheck 檢查結果" in index, index[:300]
-header = index.split("【備查】看過就好。", 1)[-1].split()[:7]
+# 0.5.4 writes the Power switch into the switch line under the legend ("Power 件：降為 INFO"), so the columns are found by their own "#" line.
+assert "【備查】看過就好。" in index and "TP：列入審查；Coupon：列入審查；Power 件：" in index, index[:400]
+header = index[index.index("\\n#\\n"):].split()[:7]
 assert header == ["#", "標籤", "嚴重度", "狀態", "頁", "RefDes", "說明"], index
 assert "?" not in index, "Chinese text replaced by ? on the annotated index page"
 True`), true);

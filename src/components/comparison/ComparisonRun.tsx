@@ -29,7 +29,7 @@ export function ComparisonRun({ name, single, progress, started, cancel, hidden 
   if (hidden) return null;
   return <section className="comparison-section ac-running">
     <div className="ac-row"><h2>{single ? "正在檢查單板" : "正在比對"} {name}</h2>
-      <Button variant="outline" onClick={cancel}><Square />取消</Button></div>
+      <Button variant="outline" title="停止這次比對；已選的檔案會留著，可以再開始" onClick={cancel}><Square />取消</Button></div>
     <div className="ac-row"><progress max={100} value={detail?.percent} aria-label="總進度" />{detail && <b>{detail.percent}%</b>}</div>
     <div className="ac-row ac-muted"><span>已用 {clock(elapsed)}</span>
       {detail && detail.percent < 100 && <span>{elapsed > estimate ? "超過原預估，仍在處理中" : "預估共約 " + clock(estimate)}</span>}</div>

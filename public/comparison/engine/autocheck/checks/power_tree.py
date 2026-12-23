@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 from ..model import Design, natkey
 from ..values import SUPPLY_WORDS, net_voltage_from_name, parse_res_loose
+from . import voltsrc
 from .drc import _prefix, is_tie, present
 from .netrules import SIGNAL_ROLES, NetGraph, Roles, fet_groups
 
@@ -97,7 +98,7 @@ class TreeCtx:
     def tie(self, r: str) -> bool:
         if is_tie(self.d, r, self.cfg):
             return True
-        if _prefix(r) == self.px(r) or not self.d.stuffed(r):
+        if _prefix(r) == self.px(r) or not voltsrc.built(self.d, r, self.cfg):
             return False                         # no alias: is_tie already answered
         pr = self.d.prim(r)
         if pr is None or len(pr.all_pin_numbers()) != 2:
@@ -108,6 +109,7 @@ class TreeCtx:
         return o is not None and o <= float(self.cfg["ground"]["tie_max_ohm"])
 
     def name_volt(self, net: str) -> float | None:
+        """Voltage written in a name. Used as is for IC / connector PIN names; for a NET use net_name_volt."""
         v = net_voltage_from_name(net, self.bl)
         if v is not None:
             return v
@@ -116,11 +118,17 @@ class TreeCtx:
             return net_voltage_from_name("_".join(toks[1:]), self.bl)
         return None
 
+    def net_name_volt(self, net: str) -> float | None:
+        """v0.5.4 (design 2.1): a ground-word or weak net name gives no voltage, in this tree-only reading too."""
+        if voltsrc.classify(net, self.cfg, self.g.gnd_re, self.bl) in ("ground_word", "weak"):
+            return None
+        return self.name_volt(net)
+
     def volt(self, net: str) -> float | None:
         if net in self.signal:
             return None
         v = self.g.voltage(net)
-        return v if v is not None else self.name_volt(net)
+        return v if v is not None else self.net_name_volt(net)
 
 
 @dataclass
@@ -154,7 +162,7 @@ class RailGroups:
         vset = {n: ({g.voltage(n)} if g.voltage(n) is not None else set()) for n in d.nets}   # per root
         for r in sorted(d.parts, key=natkey):
             ns = sorted({d.pin_net[k] for k in d.pins_of(r)})
-            if len(ns) < 2 or not present(d, r, cfg):
+            if len(ns) < 2 or not voltsrc.built_present(d, r, cfg):     # v0.5.4: + NI_ value on a board without BOM
                 continue
             ohm = ctx.ohm(r)
             if len(ns) == 2 and (ctx.tie(r) or (ohm is not None and ohm <= g.series_max)):
@@ -171,7 +179,7 @@ class RailGroups:
                 a, b = find(ns[0]), find(n)
                 if a == b:
                     continue
-                if vset[a] and vset[b] and max(abs(x - y) for x in vset[a] for y in vset[b]) > 0.05:
+                if vset[a] and vset[b] and max(abs(x - y) for x in vset[a] for y in vset[b]) > 0.05:   # as v0.5.3: the source-conflict check after it has no margin either (r3 #5)
                     continue
                 parent[b] = a
                 vset[a] |= vset[b]
@@ -179,11 +187,12 @@ class RailGroups:
         for n in d.nets:
             members[find(n)].append(n)
         self.name, self.members, self.volt, self.vnote, self.vsrc = {}, {}, {}, {}, {}
+        self.vupper, self.vconflict, self.mvolts, self.warn = {}, {}, {}, []
         for _, ns in members.items():
             def score(n):
                 v = g.volts.get(n)
                 named_v = (v is not None and not v[1].startswith("via")) or (
-                    n not in ctx.signal and ctx.name_volt(n) is not None)
+                    n not in ctx.signal and ctx.net_name_volt(n) is not None)
                 # the net on the regulator output / input pin names the rail (VCC_PMIC_3V3 over PFR_SPI_3V3)
                 # then a net on an IC supply pin / board connector (VCC_RTC_HPM over the ADC tap BMC_ADC15)
                 tier = 0 if n in ctx.anchor_out else (1 if n in ctx.anchor_pwr else 2)
@@ -192,15 +201,45 @@ class RailGroups:
             for n in ns:
                 self.name[n] = best
             self.members[best] = sorted(ns)
-            v = g.voltage(best)
-            if v is None:                # tree-only: one voltage named by the members (VCC_BMC_0V8, VCC_12V)
-                vs = {ctx.volt(n) for n in ns} - {None}
-                if len(vs) == 1:
-                    v = vs.pop()
-                elif len(vs) > 1:
-                    self.vnote[best] = "同組 net 名稱電壓不一致: " + ", ".join(
-                        f"{n} {ctx.volt(n):g} V" for n in sorted(ns) if ctx.volt(n) is not None)
+            v = self._rail_volt(best, ns, g, ctx)
             self.volt[best] = v
+
+    def _rail_volt(self, best: str, ns: list, g: NetGraph, ctx: TreeCtx) -> float | None:
+        """v0.5.4 (design 2.6 ii-iv): the net-voltage cell of one rail from the shared resolution (+ the tree-only
+        supply-word-first name on ordinary nets). Members keep their own value, kind and source (member detail);
+        independent and equipotential values come before upper bounds; two independent values > 0.05 V apart = voltage
+        conflict, no value chosen; any spread > 0.05 V = a rail warning."""
+        mv = []
+        for n in sorted(ns):
+            if n in ctx.signal:
+                continue
+            x = g.volts.get(n)
+            if x is not None:
+                k = "upper" if n in g.upper else ("ind" if not x[1].startswith("via") else "eq")
+                mv.append({"net": n, "v": x[0], "kind": k, "src": x[1]})
+            elif (y := ctx.net_name_volt(n)) is not None:
+                mv.append({"net": n, "v": y, "kind": "ind", "src": "net name (supply word first)"})
+            else:                                   # unknown members stay listed (Codex 2026-12-21 #24)
+                mv.append({"net": n, "v": None, "kind": "unknown", "src": ""})
+        self.mvolts[best] = mv
+        self.vupper[best] = [m["net"] for m in mv if m["kind"] == "upper"]
+        vals = [m["v"] for m in mv if m["v"] is not None]
+        if vals and max(vals) - min(vals) > voltsrc.TOL + voltsrc.EPS:
+            txt = ", ".join(f"{m['net']} {m['v']:g} V ({m['src']})" for m in mv if m["v"] is not None)
+            self.vnote[best] = "同組 net 電壓不一致: " + txt
+            self.warn.append(f"power tree: rail {best} has members at different voltages: {txt}")
+        ind = [m["v"] for m in mv if m["kind"] == "ind"]
+        if ind and max(ind) - min(ind) > voltsrc.TOL + voltsrc.EPS:
+            self.vconflict[best] = "電壓衝突: " + " / ".join(
+                f"{m['net']} {m['v']:g} V" for m in mv if m["kind"] == "ind")
+            return None
+        own = next((m for m in mv if m["net"] == best and m["kind"] in ("ind", "eq")), None)   # never unknown (Codex r2 #3)
+        pick = own or next((m for k in ("ind", "eq", "upper") for m in mv if m["kind"] == k), None)
+        if pick is None:
+            return None
+        if pick["kind"] == "upper":
+            self.vsrc[best] = "上界"
+        return pick["v"]
 
     def of(self, net: str) -> str:
         return self.name.get(net, net)
@@ -250,7 +289,7 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
             kind = "buck / switcher"
             sw = d.pin_net[k]
             for (r, p), n in sorted(d.pin_net.items()):
-                if n == sw and px(r) in ind_px and present(d, r, cfg):
+                if n == sw and px(r) in ind_px and voltsrc.built_present(d, r, cfg):
                     for k2 in d.pins_of(r):
                         if d.pin_net[k2] != sw:
                             outs[rg.of(d.pin_net[k2])].add(r)
@@ -303,7 +342,12 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
                         continue
                     if not paired and ri in chan_only:
                         continue         # no own VIN for this channel: still never another channel's VIN
-                edges.append(Edge(conv=u, mpn=d.value(u), kind=kind, built=present(d, u, cfg), rail_in=ri,
+                # board without BOM (design: NI_ rule): the edge is not built when no pass part on the way is installed
+                # (Codex r1 #18, r2 #4 parallel parts, r3 #3 installed = built_present). A board with a BOM keeps
+                # v0.5.3 (pass parts not judged here)
+                built = voltsrc.built_present(d, u, cfg) and (
+                    d.bom is not None or not via or any(voltsrc.built_present(d, q, cfg) for q in via))
+                edges.append(Edge(conv=u, mpn=d.value(u), kind=kind, built=built, rail_in=ri,
                                   rail_out=ro, via=sorted(via, key=natkey), en=en, pg=pg, page=d.page_of(u)))
 
     # discrete parts (2026-10-13, QA 2026-10-13): only into a rail with a BUILT load that no built converter feeds,
@@ -340,7 +384,7 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
 
     used_q = {v for e in edges for v in e.via}
     for q in sorted((r for r in d.parts if px(r) in fet_px and r not in used_q), key=natkey):
-        if not present(d, q, cfg):
+        if not voltsrc.built_present(d, q, cfg):
             continue
         gates = [k for k in d.pins_of(q) if "fet_gate" in pin_roles.get(k, ())]
         if len(gates) != 1:
@@ -360,7 +404,7 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
         fed_now.add(b)
     oriented = []
     for r in sorted((x for x in d.parts if px(x) == "D"), key=natkey):
-        if not present(d, r, cfg):
+        if not voltsrc.built_present(d, r, cfg):
             continue
         ks = d.pins_of(r)
         if len(ks) != 2:
@@ -388,7 +432,7 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
         vwarn = list(load_power_parts(cfg).get("warnings", []))
     except Exception as e:  # noqa: BLE001  (net-name voltages stay; the tree itself must never be lost)
         vinfo, vwarn = {}, [f"power tree voltage sources skipped ({type(e).__name__}: {e})"]
-    vwarn = warn + vwarn
+    vwarn = warn + rg.warn + vwarn
 
     # tree order: roots = rails that feed something and are fed by nothing built
     fed = {e.rail_out for e in edges if e.built}
@@ -472,8 +516,41 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
                  "vconflict": vinfo.get(r, {}).get("conflict", ""), "vapprox": bool(vinfo.get(r, {}).get("approx")),
                  "members": list(rg.members.get(r, [r])),
                  "loads": sorted(by_rail.get(r, ()), key=natkey), "conns": sorted(off_by_rail.get(r, ()), key=natkey),
-                 "vnote": rg.vnote.get(r, "")}
+                 "vnote": rg.vnote.get(r, ""),
+                 # v0.5.4 design 2.6 (iii): every member with its own value, source and upper-bound mark (not cut at 8)
+                 "member_volts": [dict(m) for m in rg.mvolts.get(r, [])], "upper_members": list(rg.vupper.get(r, []))}
              for r in sorted(rail_names)}
+    # v0.5.4: a converter's input voltage from the nets its own input pins sit on (direct and upper bound listed apart)
+    vin_pins: dict[tuple, str] = {}
+    for e in edges:
+        if px(e.conv) not in ic_px:
+            continue
+        items = []
+        for k in d.pins_of(e.conv):
+            if "reg_in" not in pin_roles.get(k, ()) or rg.of(d.pin_net[k]) != e.rail_in:
+                continue
+            n = d.pin_net[k]
+            x = g.volts.get(n)
+            items.append(f"{k[0]}.{ctx.base_name(k)} 接 {n}: " + ("不明" if x is None else f"{x[0]:g} V"
+                         + ("（上界）" if n in g.upper else "")))
+        vin_pins[(e.conv, e.rail_in)] = "；".join(items)
+
+    def rail_note(r: str) -> str:
+        t = []
+        if rg.vconflict.get(r):
+            t.append(rg.vconflict[r])
+        if rg.vupper.get(r):
+            t.append(f"含上界成員 {len(rg.vupper[r])} 條")
+        return "；".join(t)
+    for row in rows:
+        row["v_in_pins"] = vin_pins.get((row["conv"], row["rail_in"]), "") if row["conv"] else ""
+        row["rail_note"] = rail_note(row["rail_out"])
+        if row["rail_out"] in rg.vconflict:
+            row["v_out"] = "電壓衝突"
+        if row["rail_in"] in rg.vconflict:
+            row["v_in"] = "電壓衝突"
+    for o in orphan:
+        o["rail_note"] = rail_note(o["rail"])
     for o in orphan:
         o["parent_ic"] = parent_ic.get(o["rail"], "")
         o["adjacent"] = _adjacent(d, cfg, g, rg, o["rail"], rail_names, ctx)
@@ -483,7 +560,8 @@ def power_tree(d: Design, cfg: dict, g: NetGraph | None = None) -> dict:
         # points at: the diagram hides it by default
         o["internal"] = bool(o["parent_ic"]) and o["rail"] not in feeds and o["rail"] not in pointed
     edge_rows = [{"conv": e.conv, "mpn": e.mpn, "kind": e.kind, "built": e.built, "rail_in": e.rail_in,
-                  "rail_out": e.rail_out, "via": list(e.via), "en": list(e.en), "pg": list(e.pg), "page": e.page}
+                  "rail_out": e.rail_out, "via": list(e.via), "en": list(e.en), "pg": list(e.pg), "page": e.page,
+                  "v_in_pins": vin_pins.get((e.conv, e.rail_in), "")}      # the box hover reads it (Codex r2 #28)
                  for e in edges]
     return {"rows": rows, "orphans": orphan, "edges": edge_rows, "rails": rails, "warnings": vwarn}
 
@@ -608,7 +686,7 @@ def resolve_volts(d: Design, cfg: dict, g: NetGraph, ctx: TreeCtx, rg: RailGroup
         for n, v in rm:
             add(r, "rail_map", v, f"rail_map.csv {n}")
         if not rm and rg.volt.get(r) is not None:
-            add(r, "名稱", rg.volt[r], "net 名稱")
+            add(r, "名稱", rg.volt[r], "net 電壓" + ("（經電阻，上界）" if rg.vsrc.get(r) == "上界" else ""))
 
     # ground-like nets for the FB lower resistor: ground, or tied to ground by a built 0R (remote-sense RGND)
     gnd_like = {n for n in d.nets if gnd.fullmatch(n)}
@@ -727,6 +805,9 @@ def resolve_volts(d: Design, cfg: dict, g: NetGraph, ctx: TreeCtx, rg: RailGroup
     def choose(r: str) -> dict | None:              # acyclic now: plain memoised recursion
         if r in chosen:
             return chosen[r]
+        if r in rg.vconflict:                        # v0.5.4: no value is chosen for it, and none is passed on
+            chosen[r] = None
+            return None
         cs = list(cands.get(r, []))
         for e, how in sorted(feeds_in.get(r, []), key=lambda t: natkey(t[0].conv)):
             up = choose(e.rail_in)
@@ -754,8 +835,14 @@ def resolve_volts(d: Design, cfg: dict, g: NetGraph, ctx: TreeCtx, rg: RailGroup
         choose(r)
     chosen = {r: i for r, i in chosen.items() if i}
     for r, info in chosen.items():
+        up = info["src"] == "名稱" and rg.vsrc.get(r) == "上界"
         rg.volt[r] = round(info["v"], 3)
-        rg.vsrc[r] = ("≈" if info["approx"] else "") + info["src"]
+        rg.vsrc[r] = ("≈" if info["approx"] else "") + info["src"] + ("（上界）" if up else "")
+    for r in rg.vconflict:
+        if r in rails:
+            rg.volt[r] = None
+            rg.vsrc[r] = "電壓衝突"
+            chosen.setdefault(r, {"v": None, "src": "電壓衝突", "approx": False, "cands": [], "conflict": rg.vconflict[r]})
     return chosen
 
 

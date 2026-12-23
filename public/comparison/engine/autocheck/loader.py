@@ -160,16 +160,9 @@ def files_in(folder: str | Path) -> list[Path]:
     return sorted(p for p in Path(folder).rglob("*") if p.is_file())
 
 
-def apply_ni(d: Design, cfg: dict) -> None:
-    """DSN NI -> Design.ni; ni_applies when the BOM is not a company BOM (config dnp, owner 2026-10-22)."""
-    dc = cfg.get("dnp", {}) or {}
-    names = list(dc.get("dsn_property", ["Optional"]))
-    vals = {str(v).strip().upper() for v in dc.get("dsn_values", ["NI"])}
-    d.ni = {r for r, p in d.dsn_props.items() if any(str(p.get(k, "")).strip().upper() in vals for k in names)}
-    d.ni_applies = d.bom is None or d.bom_format not in set(dc.get("company_bom_formats", ["ERP", "Agile", "NVIDIA"]))
-
-
-def build_design(label: str, files: dict[str, Path], cfg: dict | None = None) -> tuple[Design, list[str]]:
+def build_design(label: str, files: dict[str, Path], cfg: dict | None = None, sku: str | None = "auto",
+                 sku_how: str = "") -> tuple[Design, list[str]]:
+    """sku / sku_how: the SKU column that says what is installed (stuffing.apply)."""
     d = Design(label=label)
     warnings: list[str] = []
     need = [k for k in ("pstxnet", "pstxprt", "pstchip") if k not in files]
@@ -185,8 +178,9 @@ def build_design(label: str, files: dict[str, Path], cfg: dict | None = None) ->
     if cfg is None:
         from .config import load_config
         cfg = load_config()
-    apply_ni(d, cfg)
+    from .stuffing import apply as apply_marks
+    apply_marks(d, cfg, sku, sku_how)
     if d.ni_applies and d.ni:
         src = f"{d.bom_format} BOM lists every placed part" if d.bom is not None else "no BOM"
-        warnings.append(f"{label}: DNP from DSN NI ({src}): {len(d.ni)} part(s) treated as not stuffed")
+        warnings.append(f"{label}: DNP from DSN NI ({src}{', ' + d.sku if d.sku else ''}): {len(d.ni)} part(s) treated as not stuffed")
     return d, [f"{label}: {w}" if not w.startswith(label) else w for w in warnings]

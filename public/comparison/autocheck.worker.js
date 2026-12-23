@@ -9,6 +9,33 @@ let queue = Promise.resolve();
 // address. It refuses to store fields it does not know, so it gets the result in the form it was built for (2026-12-16).
 const pageRevision = new URL(self.location.href).searchParams.get('revision');
 const olderPage = pageRevision !== null && pageRevision < '2026-12-15';
+// Pages of engine 0.5.1 (revisions up to 2026-12-17.2) know neither the snapshot's Power block nor the Power mark of a row (engine
+// 0.5.4 lists Power parts as INFO instead of leaving them out). They get those rows back at their tool severity without the mark, so
+// their own Power setting hides or lists them as it did with 0.5.1 (2026-12-23).
+const before054 = pageRevision !== null && pageRevision < '2026-12-23';
+function withoutPower(result) {
+  const power = new Set(), other = new Set();
+  const restore = row => {
+    if (row.dgReason === 'Power') power.add(row.gid);
+    else if (row.dgReason) other.add(row.gid);
+    return row.dgReason === 'Power' ? { ...row, severity: row.toolSeverity || row.severity, dgReason: '' } : row;
+  };
+  const rows = result.rows.map(restore);
+  const heldRows = result.heldRows && result.heldRows.map(restore);
+  const findings = result.findings.map(({ power_part, ...finding }) => {
+    const id = String(finding.id);
+    if (!finding.tool_severity || !power.has(id) || other.has(id)) return finding;
+    const { tool_severity, ...rest } = finding;
+    return { ...rest, severity: tool_severity };
+  });
+  const out = { ...result, rows, findings, ...(heldRows ? { heldRows } : {}) };
+  const snapshot = result.engine051 && result.engine051.downgradeSnapshot;
+  if (snapshot && 'power' in snapshot) {
+    const { power: _block, ...rest } = snapshot;
+    out.engine051 = { ...result.engine051, downgradeSnapshot: rest };
+  }
+  return out;
+}
 function forOlderPage({ engine051, heldRows, bomLookup, ...result }) {
   const { input_gate, ...meta } = result.meta;
   return {
@@ -199,7 +226,8 @@ async function execute({ id, type, payload }) {
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
     pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
     const full = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
-    const result = olderPage && (type === 'run' || type === 'single') ? forOlderPage(full) : full;
+    const compared = before054 && (type === 'run' || type === 'single') ? withoutPower(full) : full;
+    const result = olderPage && (type === 'run' || type === 'single') ? forOlderPage(compared) : compared;
     const transfers = [];
     const artifact = ({ path, ...rest }) => {
       const bytes = pyodide.FS.readFile(path).slice().buffer;

@@ -75,13 +75,13 @@ export default function CouponDrawing({ pdf, row }: { pdf: PDFDocumentProxy; row
   }
   return <div className="cp-pdf">
     <div className="cp-tools">
-      <button aria-label="上一頁" disabled={page <= 1} onClick={() => navigate(page-1)}><ChevronLeft /></button>
+      <button aria-label="上一頁" title="翻到上一頁" disabled={page <= 1} onClick={() => navigate(page-1)}><ChevronLeft /></button>
       <strong>第 {page} / {pdf.numPages} 頁</strong>
-      <button aria-label="下一頁" disabled={page >= pdf.numPages} onClick={() => navigate(page+1)}><ChevronRight /></button>
-      <button aria-label="縮小" disabled={zoom === 1} onClick={() => setZoom(Math.max(1,(zoom || effective.current)/1.5))}><Minus /></button>
-      <button aria-label="放大" disabled={zoom >= 48} onClick={() => setZoom(Math.min(48,(zoom || effective.current)*1.5))}><Plus /></button>
-      <button title="顯示整頁" aria-label="顯示整頁" onClick={() => navigate(page)}><Maximize2 /></button>
-      <button disabled={!spot} onClick={recenter}><Crosshair />定位</button>
+      <button aria-label="下一頁" title="翻到下一頁" disabled={page >= pdf.numPages} onClick={() => navigate(page+1)}><ChevronRight /></button>
+      <button aria-label="縮小" title="把圖縮小一級" disabled={zoom === 1} onClick={() => setZoom(Math.max(1,(zoom || effective.current)/1.5))}><Minus /></button>
+      <button aria-label="放大" title="把圖放大一級" disabled={zoom >= 48} onClick={() => setZoom(Math.min(48,(zoom || effective.current)*1.5))}><Plus /></button>
+      <button title="縮到看得到這一頁全部" aria-label="顯示整頁" onClick={() => navigate(page)}><Maximize2 /></button>
+      <button disabled={!spot} title={!spot ? "這組訊號在 PDF 上找不到位置" : "回到這組訊號在 PDF 上的位置"} onClick={recenter}><Crosshair />定位</button>
     </div>
     <div ref={host} className="cp-tile" data-alert={!!row.issues.length} role="img" aria-label={"PDF 第 " + page + " 頁，" + row.refs.join("、") + "，可拖動畫面"}
       onPointerDown={e => {
