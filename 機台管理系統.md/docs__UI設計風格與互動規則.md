@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/UI設計風格與互動規則.md`；程式參考基準：`04ab45c99d673539ff6657a7fa5062fa0de773fc`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/UI設計風格與互動規則.md`；程式參考基準：`3787f72ca5b1c327ac1334b9dc544244cf818496`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # UI 設計風格與互動規則
 
@@ -194,6 +194,8 @@ AutoCheck 的作業失敗不可把引擎的原始錯誤（Python traceback）直
 
 AutoCheck「比對檢查」的輸入區是一張可照著做的清單（2026-11-09）。桌面版標題、引擎版本、分頁與工具（使用說明、意見收集、匯出／匯入備份、處理位置、新比對）共用一排；1560px 以下次要工具收成帶 `title` 的圖示，仍維持一排。模式切換、選填的比對名稱、① 舊版 A／② 新版 B 的進度與「開始比對」共用下一排，第一個未完成的步驟標為下一步，並用一句話說明還缺什麼。比對名稱留空時顯示並採用「A 名稱 → B 名稱」，單板使用板名。版本名稱最多 80 字，A、B 留空分別採用 A、B。每版只需要同資料夾的三份 netlist，強烈建議提供 BOM。每一格檔案（三份 netlist、BOM、DSN、線路圖 PDF、I²C 圖對照 CSV）都有自己的「選擇檔案」，只開啟該格可用的副檔名；放錯格要說明原因且不變更。「選擇資料夾」與拖入資料夾代表整版更換，「加入檔案」、各格選檔與拖入零散檔案則累加並保留已選內容。瀏覽器在背景依桌面規則選檔，伺服器模式由使用者按各版的按鈕才送出候選檔。分類以候選檔原始大小檢查上限，PDF、DSN 與 I²C 對照只傳路徑。正式比對以實際使用的輸入檢查上限。每個角色維持一列，與檔名並列顯示修改時間、大小和選檔依據，過長理由在 title 提供全文。手動指定優先。混選不同資料夾的 netlist 時顯示提醒。A、B 選到同一份 Netlist 要在執行前警告；檔案拖到面板外不得讓瀏覽器開檔離開頁面。1023px 以下各區塊直向堆疊，桌面用的 flex-basis 不可套到直向排列。
 
+AutoCheck 每一版的檔案表正下方是「上件組合（SKU）」（2026-12-23，照桌面版 `ui_sku.py`，單板檢查也有）：DSN 有 SKU 欄才出現，讀 DSN 時只顯示一行「正在讀 DSN 的 SKU 欄…」。下拉選單有標籤與滑鼠說明，處理中停用時說明照常顯示（比對一開始，整個輸入區會換成進度畫面）；下方說明行沿用輸入區的註腳與警告樣式，未確認上件的零件收在可展開的清單。手機版（767px 以下）選單滿寬、至少 44px 高，說明行換行，不能橫向溢出。兩版選的欄不同時，兩版下方加一行一般說明（不是警告）。
+
 比對系統的提示與主要按鈕（2026-12-23）。
 - 每個控制都有 `title`：寫它做什麼、這個欄位用來填什麼，或現在為什麼不能按、怎麼才能按；不可只重複按鈕上的字。頁面用途集中在 `comparisonNav.ts`，其他提示集中在 `comparisonHints.ts`。
 - 主要動作（開始比對）缺檔時不做成按不下去的灰色按鈕：仍可按，按了寫出還缺什麼，並把畫面移到缺檔的那一版。只有帳號不能編輯時才停用。
@@ -324,6 +326,8 @@ AI 回答與請求必須有 loading／進度／取消或錯誤回饋，來源選
 | 登入驗證中 | 顯示「正在驗證安全工作階段」等明確 loading，驗證完成前不短暫露出受保護內容 |
 | 未登入 | 進入登入頁；登入後依真實授權建立入口，不沿用上一個人的資料 |
 | 無權限 | 保留合法導覽，明確表達檢視／管理限制；伺服器也必須拒絕未授權操作 |
+| 首頁讀不到權限 | 不顯示「0 個入口」的空清單；用一張說明面板講清楚發生什麼事（讀不到這個帳號的權限）、常見原因（登入過期、網路中斷）與下一步，主要按鈕「再試一次」（背景重讀、按下後顯示讀取中、不會登出），次要按鈕「重新登入」。讀不到期間所有工作區維持關閉 |
+| 首頁沒有可進入的工作區 | 與「讀不到」分開說：權限讀到了但沒有開放任何工作區（或帳號未啟用），請管理員開啟後按「重新讀取」；只開放後台管理時主要按鈕改為「前往後台管理」。兩種情況都顯示目前登入的帳號名稱 |
 | 初次空白 | 說明尚未建立／上傳的資料與合理下一步；唯讀使用者不顯示可執行的建立承諾 |
 | 空篩選結果 | 保留表頭／欄位骨架與 active chips，提供清除；機台使用精確契約文字 |
 | 載入中 | 保留布局線索，`aria-busy`／`aria-live`；不要把上一份資料誤標成新查詢結果 |
@@ -416,7 +420,7 @@ AI 回答與請求必須有 loading／進度／取消或錯誤回饋，來源選
 | 必要篩選與 PCB 契約 | `AGENTS.md` |
 | token、最後覆寫、mobile、安全區、動效 | `src/index.css`、`tailwind.config.ts` |
 | 共用控制 | `src/components/ui/button.tsx`、`input.tsx`、`textarea.tsx`、`select.tsx`、`dialog.tsx`、`dropdown-menu.tsx`、`card.tsx`、`table.tsx` |
-| 工作區入口與權限衍生 | `src/pages/Index.tsx`、`src/lib/workspacePermissions.ts` |
+| 工作區入口與權限衍生 | `src/pages/Index.tsx`、`src/lib/workspacePermissions.ts`；首頁沒有入口時的說明在 `src/components/layout/WorkspaceAccessNotice.tsx`、`workspaceAccessCopy.ts`，讀取失敗的狀態是 `usePermissions` 的 `loadFailed` |
 | 首頁與導覽 | `src/components/layout/WorkspaceEntrance.tsx`、`WorkspacePreview.tsx`、`MainWorkspaceHeader.tsx`、`MobileWorkspaceDock.tsx` |
 | 維修標題與 loading | `src/components/maintenance/MaintenancePageHeader.tsx`、`MaintenanceLoading.tsx` |
 | 檔案庫 | `src/components/test-plan/TestPlanWorkspace.tsx`、`useFileLibraryFilters.ts`、`test-plan.css` |
