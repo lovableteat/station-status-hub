@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/file-library-drag-download.md`；程式參考基準：`67725eb945c007292aefac70a78eac9366befab5`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/file-library-drag-download.md`；程式參考基準：`de867be23d2c939bae04ecd08f9e4ac21be1bfed`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # 檔案上傳頁：拖到桌面的下載怎麼送出
 

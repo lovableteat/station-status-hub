@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-08-test-plan-lower-workspace-design.md`；程式參考基準：`67725eb945c007292aefac70a78eac9366befab5`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-08-test-plan-lower-workspace-design.md`；程式參考基準：`de867be23d2c939bae04ecd08f9e4ac21be1bfed`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Test Plan Lower Workspace Design
 
