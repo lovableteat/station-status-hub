@@ -2,8 +2,8 @@
 //
 // usage: node scripts/circuit-eval/sweep/diff.mjs <old folder> <new folder> [--show <n>] [--only <text in the PDF's name>]
 // Both folders come from read.mjs. Prints, per page that differs: parts only one build read, parts whose pin numbers
-// differ, pins that moved to a line with other company (the wiring read differently), line names gained or lost, and
-// the reading problems that changed. Ends with the totals over every page.
+// differ, pins that moved to a line with other company (the wiring read differently), line names gained or lost, line
+// names given to other lines, and the reading problems that changed. Ends with the totals over every page.
 import path from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 
@@ -32,10 +32,19 @@ const company = (page, common) => {
   for (const list of lines.values()) { const label = list.sort().join(" "); for (const key of list) of.set(key, label); }
   return of;
 };
+// The pins on the lines each name is given to, among the pins both builds read: a name that went from one line to another
+// is on the page in both builds, and only shows here.
+const holders = (page, common) => {
+  const onLine = new Map();
+  for (const [ref, pins] of Object.entries(page.parts)) for (const [pin, net] of pins) { const key = `${ref}.${pin}`; if (common.has(key)) onLine.set(net, [...(onLine.get(net) ?? []), key]); }
+  const of = new Map();
+  for (const [net, names] of page.names) for (const name of names) of.set(name, [...(of.get(name) ?? []), ...(onLine.get(net) ?? [])].sort());
+  return of;
+};
 const pinKeys = page => new Set(Object.entries(page.parts).flatMap(([ref, pins]) => pins.map(([pin]) => `${ref}.${pin}`)));
 const nameSet = page => new Set(page.names.flatMap(([, names]) => names));
 
-const totals = { pdfs: 0, pages: 0, differ: 0, partsLost: 0, partsGained: 0, pinsLost: 0, pinsGained: 0, rewired: 0, namesLost: 0, namesGained: 0, problemsBefore: 0, problemsAfter: 0, failed: 0 };
+const totals = { pdfs: 0, pages: 0, differ: 0, partsLost: 0, partsGained: 0, pinsLost: 0, pinsGained: 0, rewired: 0, namesLost: 0, namesGained: 0, namesMoved: 0, problemsBefore: 0, problemsAfter: 0, failed: 0 };
 for (const [name, old] of before) {
   const now = after.get(name);
   if (!now) { console.log(`${name}: only in the old folder`); continue; }
@@ -65,6 +74,10 @@ for (const [name, old] of before) {
     totals.namesLost += namesLost.length; totals.namesGained += namesGained.length;
     if (namesLost.length) lines.push(`  line names only in the old: ${few(namesLost)}`);
     if (namesGained.length) lines.push(`  line names only in the new: ${few(namesGained)}`);
+    const wasOn = holders(a, common), isOn = holders(b, common);
+    const namesMoved = [...oldNames].filter(word => newNames.has(word) && wasOn.get(word).join(" ") !== isOn.get(word).join(" "));
+    totals.namesMoved += namesMoved.length;
+    if (namesMoved.length) lines.push(`  line names on other lines: ${few(namesMoved.map(word => `${word} [${wasOn.get(word).join(" ") || "no pin"}] → [${isOn.get(word).join(" ") || "no pin"}]`))}`);
     totals.problemsBefore += a.problems.length; totals.problemsAfter += b.problems.length;
     if (JSON.stringify(a.problems) !== JSON.stringify(b.problems)) lines.push(`  reading problems: ${JSON.stringify(a.problems).slice(0, 300)} → ${JSON.stringify(b.problems).slice(0, 300)}`);
     if (a.stats.unnamedParts !== b.stats.unnamedParts || a.stats.unnumberedPins !== b.stats.unnumberedPins) lines.push(`  parts without a number ${a.stats.unnamedParts} → ${b.stats.unnamedParts}; pins without a number ${a.stats.unnumberedPins} → ${b.stats.unnumberedPins}`);

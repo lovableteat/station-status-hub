@@ -1083,8 +1083,13 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     });
   };
   // (Lines set tight run into each other a little: 10uF starts 1.3 above the foot of the number over it, left edge on left edge.)
+  // Two words that only come near each other end to end, the upper one sitting on a line, are not one part's words,
+  // though the line is the part's own: a line's name of 16 letters ran up to 2.8 pt short of the number of the resistor
+  // the line goes into, printed under the line beside the resistor's pin, and was taken for the resistor's word; the
+  // line had no name (the benchmark on the user's riser board, 2026-12-24; no sheet read here prints one so: case 97).
   const stacked = (upper: CircuitVectorText, lower: CircuitVectorText, symbol?: PartSymbol) => !upper.rotated && !lower.rotated && lower.y0 >= upper.y1 - (Math.abs(lower.x0 - upper.x0) <= 1 ? Math.max(1, upper.size * 0.4) : 1) && lower.y0 - upper.y1 <= Math.max(2, upper.size * 0.9)
-    && Math.min(upper.x1, lower.x1) - Math.max(upper.x0, lower.x0) > -Math.max(2, upper.size) && !parted(upper, lower, symbol) && !onForeignWire(lower, symbol);
+    && Math.min(upper.x1, lower.x1) - Math.max(upper.x0, lower.x0) > -Math.max(2, upper.size) && !parted(upper, lower, symbol) && !onForeignWire(lower, symbol)
+    && !(Math.min(upper.x1, lower.x1) < Math.max(upper.x0, lower.x0) && onForeignWire(upper, undefined));
   const besideRef = (ref: CircuitVectorText, text: CircuitVectorText) => !ref.rotated && !text.rotated && Math.abs(ref.y1 - text.y1) <= Math.max(1, ref.size * 0.3)
     && Math.max(text.x0 - ref.x1, ref.x0 - text.x1) >= -0.5 && Math.max(text.x0 - ref.x1, ref.x0 - text.x1) <= Math.max(3, ref.size * 1.5);
   // Of several words under one another the one lined up best is the column's (left edges, middles or right edges), and a
@@ -1563,7 +1568,13 @@ function nameTarget(text: CircuitVectorText, structure: PageStructure, how?: { e
     const inLine = endOptions(beside ? NAME_END : NAME_IN_LINE).filter(option => {
       const end = freeEnds[option.at], s = wires[option.wire], horizontal = Math.abs(s.y1 - s.y2) < 0.05;
       if (horizontal === text.rotated) return false;
-      const off = horizontal ? Math.abs(end.y - cy) : Math.abs(end.x - cx);
+      // (Level with the middle of the letters themselves as well: capitals stand 0.7 of the font's height on the baseline,
+      // and the word's box is the font's whole height, so its middle is above theirs. An off-page name set a little
+      // higher against its line than its neighbours — the line through the lower half of its letters, 1.1 pt under the
+      // middle of the box — was not in line with its own end, went to the end of the next line but one, 0.2 pt nearer,
+      // and its own line had no name: one revision of the user's own board, 2026-12-24.)
+      const letters = (horizontal ? text.y1 : text.x1) - 0.35 * text.size;
+      const off = Math.min(horizontal ? Math.abs(end.y - cy) : Math.abs(end.x - cx), Math.abs((horizontal ? end.y : end.x) - letters));
       // Past the end, on the side the line does not come from. A name printed along its own line right by the line's start
       // is level with the line above it too (names 5.7 pt tall on lines 4.8 pt apart): taken for past that line's end, every
       // name of a stack went one line up, on the reference CPU module's strap sheets and its controller (2026-12-17).
@@ -2726,14 +2737,55 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     return mine.length >= 2 && mine.length === theirs.size && mine.every(key => theirs.has(key));
   };
   const partners = (net: SideNet | undefined, self: string, refs: ReadonlySet<string>) => net ? [...net.pins].filter(key => key !== self && refs.has(key.split(".")[0])).sort() : [];
+  // The pins each drawing has on one piece of line as it is drawn, before lines of one name are joined; the checked
+  // drawing's by the pin each was compared with (a part turned round: its other pin). `at`: that piece, by pin.
+  let together: { base: Map<string, SidePin[]>; work: Map<string, SidePin[]>; at: Map<string, string> } | null = null;
+  const drawnTogether = () => {
+    if (together) return together;
+    together = { base: new Map(), work: new Map(), at: new Map() };
+    const ofPart = new Map<string, SidePin[]>();
+    for (const other of work.pins.values()) ofPart.set(other.ref, [...(ofPart.get(other.ref) ?? []), other]);
+    for (const pin of shared) {
+      const w = workOf(pin), own = work.pins.get(pin.key)!, there = own.root === w ? own : ofPart.get(pin.ref)!.find(other => other.root === w) ?? own;
+      together.at.set(pin.key, there.piece);
+      together.base.set(pin.piece, [...(together.base.get(pin.piece) ?? []), pin]);
+      together.work.set(there.piece, [...(together.work.get(there.piece) ?? []), pin]);
+    }
+    return together;
+  };
+  /**
+   * Drawn onto one piece of line with a pin of another line of the other drawing, and this drawing's line carries that
+   * other line's name as well as the pin's own: two named lines joined into one, or one line cut in two, by the lines
+   * themselves, both names left standing. Not lines that are one only by a name they both carry: a name whose own line
+   * was taken away is read onto the line beside it, and says nothing true about either. Nor a line whose other name is
+   * gone: that is a line renamed into another, said by its name (the user's riser revisions made one supply of two, and
+   * every pin drawn with the other supply's would have been listed on top of that).
+   */
+  const tied = (pin: SidePin, w: string, baseNet: SideNet, workNet: SideNet) => {
+    const { base: inBase, work: inWork, at } = drawnTogether();
+    const shares = (names: ReadonlySet<string> | undefined, line: SideNet) => [...names ?? []].some(name => line.names.has(name));
+    return (inWork.get(at.get(pin.key)!) ?? []).some(other => other.root !== pin.root && shares(base.nets.get(other.root)?.names, workNet))
+      || (inBase.get(pin.piece) ?? []).some(other => workOf(other) !== w && shares(work.nets.get(workOf(other))?.names, baseNet));
+  };
+  // A line with no name and nothing but this pin on it: the pin goes nowhere. (`cut`: the pins listed for that.)
+  const bare = (net: SideNet | undefined) => !net || (!net.names.size && net.pins.size <= 1), cut = new Set<string>();
   for (const pin of shared) {
     const w = workOf(pin);
-    if (match.get(pin.root) === w) { agree(pin); continue; }
-    const workPin = work.pins.get(pin.key)!;
     const baseNet = base.nets.get(pin.root), workNet = work.nets.get(w);
+    // On a line with a name in one drawing, and going nowhere in the other: the name was all that joined the pin to
+    // anything (the rest of the line is on other sheets), so the two are not one line for having the same pin on them. The
+    // lines were matched by that one pin, the pin passed as joined the same, and a pin cut off from its line went unsaid
+    // (the wire from a pin to its off-page mark taken away: 15 of 114 such changes of the benchmark, 2026-12-24).
+    const cutOff = Boolean(baseNet && workNet) && ((baseNet!.names.size > 0 && bare(workNet)) || (workNet!.names.size > 0 && bare(baseNet)));
+    if (match.get(pin.root) === w && !cutOff) { agree(pin); continue; }
+    const workPin = work.pins.get(pin.key)!;
     // A name first, as the netlist check does (AutoCheck, 2026-12-17): two lines carrying one name are one line, whatever
     // else each drawing was read to join to it. (A supply split over two pieces in one drawing, one piece named.)
-    if (baseNet && workNet && [...baseNet.names].some(name => workNet.names.has(name))) { agree(pin); continue; }
+    // Not a pin drawn onto one piece of line with a pin of another line whose name this line carries too (`tied`): there
+    // the lines themselves were joined, or one was cut in two, and each pin still has its own name on its line.
+    // (2026-12-24: a wire's end taken to the neighbouring line with both names left standing, two lines shorted together,
+    // agreed pin by pin and the page read as nothing changed: 2 of 108 such changes of the benchmark.)
+    if (baseNet && workNet && [...baseNet.names].some(name => workNet.names.has(name)) && !tied(pin, w, baseNet, workNet)) { agree(pin); continue; }
     // A line one drawing was read to give no name, drawn to the very same pins: the same line, and the name is what differs.
     if (baseNet && workNet && !baseNet.names.size !== !workNet.names.size && drawnAlike(pin, w === workPin.root ? workPin : [...work.pins.values()].find(other => other.ref === pin.ref && other.root === w) ?? workPin)) { agree(pin); continue; }
     // A part turned round has its other pin on this line in the checked drawing: that pin is this one, not a neighbour.
@@ -2744,8 +2796,16 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     // Turned round, the checked drawing's pin on the compared line is the part's other pin: that one is boxed (ChatGPT review 2026-12-02).
     const shown = turned ? shared.map(other => work.pins.get(other.key)!).find(other => other.ref === pin.ref && other.key !== pin.key && other.root === w) ?? workPin : workPin;
     const known = (names: Iterable<string> | undefined, side: ReturnType<typeof joinSide>) => [...names ?? []].some(name => side.byName.has(name));
-    // From one line to another that both drawings have: each matched with a line of the other drawing, or of a name both print.
-    const moved = (match.has(pin.root) || known(baseNet?.names, work)) && (taken.has(w) || known(workNet?.names, base));
+    // From one line to another, both of them lines for certain: matched with a line of the other drawing, carrying a name
+    // the other drawing prints, or carrying a name and holding another pin as well. (The last since 2026-12-24. A line
+    // renamed to the name of another line is joined to it, and its own name is then nowhere in the checked drawing: where
+    // it held only resistors and capacitors the change was left to the line that says their wires may not have been read
+    // — 11 of 102 such renamings of the benchmark, none of them listed as must-fix. A name on a line of this one pin is
+    // not enough: a pin whose wire was not read takes a word near it for a name.) Never a pin that now goes nowhere: that
+    // is not a move to another line, and for a resistor or capacitor it may be a wire that was not read.
+    const certain = (net: SideNet | undefined) => Boolean(net && net.names.size > 0 && net.pins.size > 1);
+    const moved = !cutOff && (match.has(pin.root) || known(baseNet?.names, work) || certain(baseNet)) && (taken.has(w) || known(workNet?.names, base) || certain(workNet));
+    if (cutOff) cut.add(pin.key);
     differences.push({ ref: pin.ref, pin: pin.pin, ...(pin.guessed || workPin.guessed ? { guessed: true } : {}), ...(moved ? { moved: true } : {}),
       base: { names: [...(baseNet?.names ?? [])].sort(), with: baseWith, page: pin.page, box: pin.box },
       work: { names: [...(workNet?.names ?? [])].sort(), with: workWith, page: shown.page, box: shown.box, ...(shown !== workPin ? { pin: shown.pin } : {}) } });
@@ -2794,7 +2854,10 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     if (!baseOnly.size || !workOnly.size) continue;
     const common = shared.filter(pin => pin.root === b && workOf(pin) === w);
     // Only a part read the same on both sides vouches for a line's names (R9 and R10 swapped read as a P line named N).
-    if (!common.some(pin => !differences.some(entry => entry.ref === pin.ref))) continue;
+    // One with pins that go nowhere in one drawing still is: a connector whose spare pins were wired up in a later
+    // revision is the same connector, and the lines its other pins are on were renamed all the same (nine such lines of
+    // the user's riser revisions lost their finding when the pins were first listed, 2026-12-24).
+    if (!common.some(pin => !differences.some(entry => entry.ref === pin.ref && !cut.has(`${entry.ref}.${entry.pin}`)))) continue;
     // Where the line is in each drawing: a pin of it in both. A part turned round has its other pin on this line in the
     // checked drawing, so that one is taken (ChatGPT review 2026-12-02: R1's same number boxed another line).
     const anchor = common.find(pin => work.pins.get(pin.key)!.root === w) ?? common[0];

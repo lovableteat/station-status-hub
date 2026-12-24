@@ -1352,3 +1352,121 @@ test("missed before: long part numbers, most parts gone, a chip's type, a line n
   const both = page([], { base: poor, work: poor });
   assert.equal(both.wiringUnread, true); assert.notEqual(both.passed, true);
 });
+
+test("a pin on a line with a name in one drawing and joined to nothing in the other is said: the name was all that joined it (2026-12-24)", () => {
+  // A benchmark of single changes: the wire from a pin to its off-page mark taken away went unsaid in 15 of 114 cases.
+  // The line with the name and the bare pin were matched by that one pin, and the pin passed as joined the same. On the
+  // user's own revisions the same hid spare connector pins wired up later: a no-connect cross in one, a named line in the other.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const rest = [{ names: ["P3V3"], pins: ["J1.1", "U2.1", "R5.2"] }, { names: ["GND"], pins: ["J1.2", "U2.2"] }];
+  const base = [...rest, { names: ["QA_CLK"], pins: ["J1.6"] }, { names: [], pins: ["J1.7"] }, { names: ["QA_PULL"], pins: ["R5.1"] }];
+  const work = [...rest, { names: [], pins: ["J1.6"] }, { names: ["QA_DATA"], pins: ["J1.7"] }, { names: [], pins: ["R5.1"] }];
+  const pair = pagePair(k, 4, base, work);
+  assert.deepEqual(plain(pair.pins.differences.map(entry => [`${entry.ref}.${entry.pin}`, entry.base.names, entry.work.names, Boolean(entry.moved)])),
+    [["J1.6", ["QA_CLK"], [], false], ["J1.7", [], ["QA_DATA"], false], ["R5.1", ["QA_PULL"], [], false]]);
+  const findings = local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, null).findings, titles = findings.map(finding => finding.title);
+  const own = findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding));
+  assert.deepEqual(own.map(finding => [finding.title, finding.priority]), [["J1 第 6、7 腳接的地方不一樣", "high"]], titles.join(" | "));
+  assert.match(own[0].officialEvidence, /第 6 腳只接到線名 QA_CLK/); assert.match(own[0].workingEvidence, /第 6 腳沒有接到別的零件/);
+  assert.match(own[0].officialEvidence, /第 7 腳沒有接到別的零件/); assert.match(own[0].workingEvidence, /第 7 腳只接到線名 QA_DATA/);
+  // The resistor's end is not judged (its wire may not have been read): one line for reference, never a finding of its own.
+  assert.equal(findings.filter(finding => QUIET.test(finding.title)).length, 1, titles.join(" | "));
+  assert.ok(!titles.some(title => /^R5 /.test(title)), titles.join(" | "));
+  // The same lines in both drawings: nothing.
+  assert.deepEqual(plain(pagePair(k, 4, base).pins.differences), []);
+  // A line that lost its name but still joins two pins is the same line as before.
+  const kept = pagePair(k, 4, [...rest, { names: ["QA_CLK"], pins: ["J1.6", "U2.6"] }], [...rest, { names: [], pins: ["J1.6", "U2.6"] }]);
+  assert.deepEqual(plain(kept.pins.differences), []);
+});
+
+test("a connector with spare pins wired up in the checked drawing still vouches for the lines its other pins are on: a line renamed there is still said (2026-12-24)", () => {
+  // Nine renamed lines of the user's riser revisions lost their finding when the spare pins were first listed: a part with
+  // a pin difference vouched for no line name, and the connector was the only part on those lines.
+  const k = service();
+  const power = { names: ["P3V3"], pins: ["J1.1", "U2.1"] };
+  const base = [{ names: ["QA_OLD_CLK"], pins: ["J1.5"] }, { names: ["QA_OLD_DAT"], pins: ["J1.6"] }, { names: [], pins: ["J1.9"] }, power];
+  const work = [{ names: ["QA_NEW_CLK"], pins: ["J1.5"] }, { names: ["QA_NEW_DAT"], pins: ["J1.6"] }, { names: ["QA_SPARE"], pins: ["J1.9"] }, power];
+  const pair = pagePair(k, 4, base, work);
+  assert.deepEqual(plain(pair.pins.differences.map(entry => `${entry.ref}.${entry.pin}`)), ["J1.9"]);
+  assert.deepEqual(plain(pair.pins.pairs.map(entry => [entry.base, entry.work])), [[["QA_OLD_CLK"], ["QA_NEW_CLK"]], [["QA_OLD_DAT"], ["QA_NEW_DAT"]]]);
+  // A part whose pin sits on another line is still no witness (two parts exchanged read as a line renamed).
+  const turned = pagePair(k, 4, [{ names: ["QA_OLD_CLK"], pins: ["J1.5"] }, { names: ["QA_OLD_DAT"], pins: ["J1.6"] }, { names: ["NET_X"], pins: ["J1.9", "U2.3", "U3.3"] }, { names: ["NET_Y"], pins: ["U2.4", "U3.4"] }, power],
+    [{ names: ["QA_NEW_CLK"], pins: ["J1.5"] }, { names: ["QA_NEW_DAT"], pins: ["J1.6"] }, { names: ["NET_X"], pins: ["U2.3", "U3.3"] }, { names: ["NET_Y"], pins: ["J1.9", "U2.4", "U3.4"] }, power]);
+  assert.deepEqual(plain(turned.pins.differences.map(entry => `${entry.ref}.${entry.pin}`)), ["J1.9"]);
+  assert.deepEqual(plain(turned.pins.pairs), []);
+});
+
+test("a resistor's end on a line renamed to another line's name is on that other line now: said, not left to the line for wires that may not have been read (2026-12-24)", () => {
+  // A benchmark of single changes: a line's name rewritten to the name of another line joins the two. Where the renamed
+  // line held only resistors and capacitors, its own name was nowhere in the checked drawing any more, so the ends were
+  // not "from one line both drawings have to another": 11 of 102 such changes, none of them listed as must-fix.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const lines = busLines([{ names: ["P3V3"], pins: ["R5.2", "R6.2", "U1.1"] }]).map(line => line.names.includes("NET_B") ? { ...line, pins: [...line.pins, "U1.4", "U4.4"] } : line);
+  const base = [...lines, { names: ["QA_STRAP"], pins: ["R5.1", "R6.1"] }];
+  // QA_STRAP's label now reads NET_B: its two resistors are on NET_B, with the four pins that line had.
+  const work = lines.map(line => line.names.includes("NET_B") ? { ...line, pins: [...line.pins, "R5.1", "R6.1"] } : line);
+  const pair = pagePair(k, 14, base, work);
+  assert.deepEqual(plain(pair.pins.differences.map(entry => [`${entry.ref}.${entry.pin}`, entry.base.names, entry.work.names, Boolean(entry.moved)])),
+    [["R5.1", ["QA_STRAP"], ["NET_B"], true], ["R6.1", ["QA_STRAP"], ["NET_B"], true]]);
+  const findings = local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, null).findings, titles = findings.map(finding => finding.title);
+  const own = findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding));
+  assert.deepEqual(own.map(finding => [finding.title, finding.priority]), [["R5 有一端接到別條線：基準版 QA_STRAP，比對版 NET_B", "high"], ["R6 有一端接到別條線：基準版 QA_STRAP，比對版 NET_B", "high"]], titles.join(" | "));
+  assert.ok(!titles.some(title => QUIET.test(title)), titles.join(" | "));
+  // An end alone on a line with a name only one drawing prints is still not judged: a pin whose wire was not read takes a
+  // word near it for a name.
+  const alone = busLines([{ names: ["P3V3"], pins: ["R5.2", "U1.1"] }]);
+  const lone = pagePair(k, 14, alone.map((line, index) => index === 0 ? { ...line, pins: [...line.pins, "R5.1"] } : line), [...alone, { names: ["QA_STRAY"], pins: ["R5.1"] }]);
+  assert.deepEqual(plain(lone.pins.differences.map(entry => [`${entry.ref}.${entry.pin}`, Boolean(entry.moved)])), [["R5.1", false]]);
+  const quiet = local.summarizeCircuitLocalDiff(pageDiff(lone), null, 40, null).findings;
+  assert.equal(quiet.filter(finding => QUIET.test(finding.title)).length, 1, quiet.map(finding => finding.title).join(" | "));
+});
+
+test("two lines of the reference drawn into one line in the checked drawing, both names left standing, are said: each pin still has its own name on its line (2026-12-24)", () => {
+  // A benchmark of single changes: a wire's end taken from its own line to the neighbouring one, the label of the old
+  // line left where it was. The checked drawing then has one line carrying both names, and two lines carrying one name
+  // counted as one line whatever else was on them: every pin agreed by its own name, and two lines shorted together
+  // were passed without a word (2 of 108 such changes; the page read as nothing changed).
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const rest = [{ names: ["P3V3"], pins: ["U1.1", "U2.1", "R5.2"] }, { names: ["GND"], pins: ["U1.8", "U2.8"] }];
+  const base = [...rest, { names: ["QA_CLK"], pins: ["U1.3"] }, { names: ["QA_DATA"], pins: ["U1.2", "U2.2", "U3.2"] }];
+  const work = [...rest, { names: ["QA_CLK", "QA_DATA"], pins: ["U1.3", "U1.2", "U2.2", "U3.2"] }];
+  const pair = pagePair(k, 6, base, work);
+  assert.deepEqual(plain(pair.pins.differences.map(entry => [`${entry.ref}.${entry.pin}`, entry.base.names, entry.work.names, entry.base.with, entry.work.with])),
+    [["U1.3", ["QA_CLK"], ["QA_CLK", "QA_DATA"], [], ["U1.2", "U2.2", "U3.2"]]]);
+  const findings = local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, null).findings;
+  const own = findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding));
+  assert.deepEqual(own.map(finding => [finding.title, finding.priority]), [["U1 第 3 腳接的地方不一樣", "high"]], findings.map(finding => finding.title).join(" | "));
+  // One pin on each line: whichever of the two the lines were matched by, the other one is said.
+  const tie = pagePair(k, 6, [...rest, { names: ["QA_CLK"], pins: ["U1.3"] }, { names: ["QA_DATA"], pins: ["U1.2"] }], [...rest, { names: ["QA_CLK", "QA_DATA"], pins: ["U1.3", "U1.2"] }]);
+  assert.equal(tie.pins.differences.length, 1, JSON.stringify(tie.pins.differences));
+  assert.deepEqual(plain(tie.pins.differences[0].work.names), ["QA_CLK", "QA_DATA"]);
+  // The other way round: one line of the reference cut into two in the checked drawing, each piece keeping one name.
+  const cut = pagePair(k, 6, work, base);
+  assert.deepEqual(plain(cut.pins.differences.map(entry => [`${entry.ref}.${entry.pin}`, entry.base.names, entry.work.names])), [["U1.3", ["QA_CLK", "QA_DATA"], ["QA_CLK"]]]);
+  // A resistor's end on the line that was joined on: from one line both drawings have to another, said as that.
+  const strap = pagePair(k, 6, [...rest, { names: ["QA_CLK"], pins: ["U1.3", "R5.1"] }, { names: ["QA_DATA"], pins: ["U1.2", "U2.2", "U3.2"] }],
+    [...rest, { names: ["QA_CLK", "QA_DATA"], pins: ["U1.3", "R5.1", "U1.2", "U2.2", "U3.2"] }]);
+  const strapTitles = local.summarizeCircuitLocalDiff(pageDiff(strap), null, 40, null).findings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding)).map(finding => finding.title);
+  assert.deepEqual(strapTitles, ["R5 有一端接到別條線：基準版 QA_CLK，比對版 QA_CLK、QA_DATA", "U1 第 3 腳接的地方不一樣"]);
+  // Two lines one only by a name both carry, not drawn together, are not said as joined. (A name whose own line was
+  // taken away is read onto the line beside it: six changes of the benchmark each had a line shorted to another, or to
+  // ground, that way, in red.) The resistor that lost its line stays with the line for wires that may not have been read.
+  const loose = pagePair(k, 6, [...rest, { names: ["QA_CLK"], pins: ["U1.3", "R7.1"] }, { names: ["QA_DATA"], pins: ["U1.2", "U2.2", "U3.2"] }],
+    [...rest, { names: ["QA_CLK"], pins: ["U1.3"] }, { names: ["QA_DATA", "QA_CLK"], pins: ["U1.2", "U2.2", "U3.2"] }, { names: [], pins: ["R7.1"] }]);
+  assert.deepEqual(plain(loose.pins.differences.map(entry => `${entry.ref}.${entry.pin}`)), ["R7.1"]);
+  const looseFindings = local.summarizeCircuitLocalDiff(pageDiff(loose), null, 40, null).findings;
+  assert.deepEqual(looseFindings.filter(finding => finding.category === "connectivity" && !local.isCircuitReferenceFinding(finding)).map(finding => finding.title), []);
+  assert.equal(looseFindings.filter(finding => QUIET.test(finding.title)).length, 1, looseFindings.map(finding => finding.title).join(" | "));
+  // Two supplies made one under the name of one of them: the other name is gone, and that is said by the line's name.
+  // The pins drawn with it are not each listed on top (the user's riser revisions).
+  const railA = { names: ["RAIL_BP"], pins: ["J1.1", "J1.2", "R5.2"] }, railB = { names: ["RAIL_MB"], pins: ["J2.1", "J2.2", "J2.3", "J2.4", "U1.1"] };
+  const merged = pagePair(k, 6, [railA, railB, { names: ["GND"], pins: ["U1.8", "U2.8"] }], [{ names: ["RAIL_BP"], pins: [...railA.pins, ...railB.pins] }, { names: ["GND"], pins: ["U1.8", "U2.8"] }]);
+  assert.deepEqual(plain(merged.pins.differences), []);
+  assert.deepEqual(plain(merged.pins.pairs.map(entry => [entry.base, entry.work])), [[["RAIL_MB"], ["RAIL_BP"]]]);
+  // A second name only the checked drawing prints joins nothing: the same line with one more label.
+  assert.deepEqual(plain(pagePair(k, 6, base, base.map(line => line.names.includes("QA_CLK") ? { ...line, names: ["QA_CLK", "QA_CLK_R"] } : line)).pins.differences), []);
+  // And a supply drawn in two pieces in one drawing, one piece named, is still one line by its name.
+  const whole = [{ names: ["P3V3"], pins: ["U1.1", "U2.1", "U3.1", "U4.1"] }, { names: ["GND"], pins: ["U1.8", "U2.8"] }];
+  const pieces = [{ names: ["P3V3"], pins: ["U1.1"] }, { names: [], pins: ["U2.1", "U3.1", "U4.1"] }, { names: ["GND"], pins: ["U1.8", "U2.8"] }];
+  assert.deepEqual(plain(pagePair(k, 6, whole, pieces).pins.differences), []);
+});

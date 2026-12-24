@@ -1844,3 +1844,87 @@ test("案例 94 線名印在哪裡要跟著記下來：線名有問題時框的�
   const twice = loader()("src/components/circuit-changes/circuitPdfNetlist.ts").readCircuitPageNetlist(scaled(s.page, 2), 3, ROLES), twiceEntry = twice.names.find(item => item.names.includes("QA_CLK"));
   assert.ok(near(plain(twiceEntry.at[twiceEntry.names.indexOf("QA_CLK")]), 210, u["1"][1] - 1, 3.6, 6), "twice the size, the same place on the page");
 });
+
+test("案例 95 線名後面緊接著印要去的頁碼，文字層把兩個黏成一個字（線名長到碰到頁碼）：線名和頁碼各是各的字，線才有名字", async () => {
+  // 2026-12-24, two revisions of one of the user's own boards: a line name long enough to reach the sheet number printed
+  // behind it came out of the text layer as one string, "name 6". A word with a space in it is no line name, so the line
+  // had none in those two revisions only, and pins joined the same way in every revision read as joined to nothing
+  // there. The page draws the number as a piece of its own: by a command of its own, or after a gap in the name's.
+  globalThis.DOMMatrix ??= class DOMMatrix { constructor() { Object.assign(this, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }); } };
+  globalThis.Path2D ??= class Path2D {};
+  const reader = loader()("src/components/circuit-changes/circuitPdfNetlistReader.ts");
+  const { OPS } = await import("pdfjs-dist");
+  const glyphs = (text, kernAfter = {}) => [...text].flatMap((unicode, index) => [{ unicode, width: 600 }, ...(index < text.length - 1 ? [-(kernAfter[index] ?? 20)] : [])]);
+  // What n letters take along the line at 4 pt: 2.4 a letter and 0.08 between two.
+  const wide = n => n * 2.4 + (n - 1) * 0.08;
+  const fnArray = [OPS.beginText, OPS.setFont], argsArray = [[], ["f1", 4]];
+  const draw = (x, y, list) => { fnArray.push(OPS.setTextMatrix, OPS.showSpacedText); argsArray.push([1, 0, 0, 1, x, y], [list]); };
+  // Row 1: the name and the number, each by a command of its own, half a point apart.
+  draw(10, 80, glyphs("QA_BUS_SSIF_CLK")); draw(10 + wide(15) + 0.5, 80, glyphs("6"));
+  // Row 2: one command for both, a quarter of a letter height left between them.
+  draw(10, 70, glyphs("QA_BUS_SSIF_DAT6", { 14: 250 }));
+  // Row 3: a note the page itself writes with a space. Row 4: a plain word and a number, two commands.
+  draw(10, 60, glyphs("QA_MODE 3"));
+  draw(10, 50, glyphs("SLOT")); draw(10 + wide(4) + 0.5, 50, glyphs("3"));
+  const item = (str, x, y, width) => ({ str, transform: [4, 0, 0, 4, x, y], width, height: 4 });
+  const page = {
+    getViewport: () => ({ width: 200, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
+    getOperatorList: async () => ({ fnArray, argsArray }),
+    getTextContent: async () => ({ items: [item("QA_BUS_SSIF_CLK 6", 10, 80, wide(15) + 0.5 + 2.4), item("QA_BUS_SSIF_DAT 6", 10, 70, wide(15) + 1 + 2.4), item("QA_MODE 3", 10, 60, wide(9)), item("SLOT 3", 10, 50, wide(4) + 0.5 + 2.4)] }),
+  };
+  const read = await reader.readCircuitVectorPage({ getPage: async () => page }, 1);
+  assert.deepEqual(plain(read.texts.map(text => text.str)), ["QA_BUS_SSIF_CLK", "6", "QA_BUS_SSIF_DAT", "6", "QA_MODE 3", "SLOT 3"]);
+  // Each where it is drawn.
+  const close = (value, wanted) => Math.abs(value - wanted) < 0.01;
+  const [clk, afterClk, dat, afterDat] = read.texts;
+  assert.ok(close(clk.x0, 10) && close(clk.x1, 10 + wide(15)) && close(afterClk.x0, 10 + wide(15) + 0.5) && close(afterClk.x1, 10 + wide(15) + 0.5 + 2.4), JSON.stringify([clk, afterClk]));
+  assert.ok(close(dat.x0, 10) && close(dat.x1, 10 + wide(15)) && close(afterDat.x0, 10 + wide(15) + 1) && close(afterDat.x1, 10 + wide(15) + 1 + 2.4), JSON.stringify([dat, afterDat]));
+  // On a sheet: the name alone names its line; with the number in the same word it named nothing.
+  const k = netlist();
+  const named = glued => {
+    const s = sheet(), u = s.chip("U1", 300, 100, ["1"]);
+    s.wire([200, u["1"][1]], u["1"]);
+    if (glued) s.word("6 QA_BUS_SSIF_CLK", 200 - 11 - 17 * 4.4 * 0.6, u["1"][1] + 1.5, OWN.name);
+    else { s.word("QA_BUS_SSIF_CLK", 200 - 11 - 15 * 4.4 * 0.6, u["1"][1] + 1.5, OWN.name); s.word("6", 200 - 11 - 17 * 4.4 * 0.6, u["1"][1] + 1.5, OWN.name); }
+    return namesOf(k.readCircuitPageNetlist(s.page, 4, ROLES), "U1.1");
+  };
+  assert.deepEqual(named(false), ["QA_BUS_SSIF_CLK"]);
+  assert.deepEqual(named(true), []);
+});
+
+test("案例 96 換頁符號旁的線名印得比隔壁高一點（線穿過字母的下半截）：還是它那條線線尾的名字，不能變成隔兩排那條線的第二個名字", () => {
+  // 2026-12-24, five revisions of one of the user's own boards: an off-page name whose line ran through the lower half of
+  // its letters (1.1 pt under the middle of the word's box, the box being the font's whole height) was not taken as in
+  // line with the end of its own line, 11 pt away. The end of the line two rows down was 0.2 pt nearer and took it: that
+  // line had two names, the name's own line none. Seven revisions of another board lost a name the same way.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U1", 300, 100, ["7", "8", "9", "10"], { pitch: 5 });
+  s.wire([226, u["7"][1]], u["7"]); s.wire([226, u["8"][1]], u["8"]); s.wire([221, u["10"][1]], u["10"]);
+  const name = (str, endX, baseline) => s.word(str, endX - 11 - str.length * 4.4 * 0.6, baseline, OWN.name);
+  name("QA_BUS2_CLK", 226, u["7"][1] + 1.5);   // the usual place: the line through the middle of the box
+  name("QA_BUS2_DAT", 226, u["8"][1] + 1.1);   // set 0.4 pt higher against its line
+  s.word("QA_LAMP_L", 240, u["10"][1] - 1, OWN.name, 3.6);   // the line two rows down is named along itself
+  const read = k.readCircuitPageNetlist(s.page, 3, ROLES);
+  assert.deepEqual(namesOf(read, "U1.7"), ["QA_BUS2_CLK"]);
+  assert.deepEqual(namesOf(read, "U1.8"), ["QA_BUS2_DAT"], "the name level with the end of its own line");
+  assert.deepEqual(namesOf(read, "U1.10"), ["QA_LAMP_L"], "and not a second name of the line two rows down");
+});
+
+test("案例 97 線名很長、字尾一路印到電阻位號前面（位號印在線下面、腳的旁邊）：還是這條線的線名，不是電阻自己的字", () => {
+  // 2026-12-24, the benchmark on one of the user's own boards: a line's name of 16 letters ended 2.8 pt short of the
+  // number of the resistor the line runs into, which is printed under the line beside the resistor's pin. The two words
+  // only come near each other end to end, one on the line and one under it; but the line is the resistor's own, so it
+  // did not part them, and the name was taken for one of the resistor's words. The line had no name, and the same line
+  // called by another line's name in the checked drawing read as joined the same. Two letters shorter it was read.
+  const k = netlist(), s = sheet(), roles = { ...ROLES, name: OWN.text };
+  const r6 = s.resistor("R6", 170, 150), r5 = s.resistor("R5", 260, 150, { refAt: [252.7, 154] });
+  s.wire(r6.right, r5.left);
+  s.word("4.7K", 252.7, 159.1);
+  const name = "QA_LONG_NAME_ONE";   // ends at 249.9, 2.8 pt before the number
+  s.word(name, 249.9 - name.length * 4.4 * 0.6, 148.4);
+  const read = k.readCircuitPageNetlist(s.page, 3, roles);
+  assert.deepEqual(namesOfPart(read, "R5"), [name]);
+  assert.deepEqual(namesOfPart(read, "R6"), [name]);
+  assert.ok(read.partWords?.includes("4.7K"), "the value under the number is still the resistor's");
+  assert.ok(!read.partWords?.includes(name), "and the line's name is not one of its words");
+});

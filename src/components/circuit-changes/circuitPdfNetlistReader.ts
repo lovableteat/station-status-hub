@@ -18,16 +18,28 @@ function toSegment(px: number, py: number, s: { x1: number; y1: number; x2: numb
   return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
 }
 
+/** A word as the page draws it: from where to where along its baseline, in points of the displayed page. */
+type DrawnWord = { x1: number; y1: number; x2: number; y2: number; text: string };
+
+/** A gap inside one drawing command this wide, in letter heights, sets two words apart (the text layer writes a space from a tenth on). */
+const WORD_GAP = 0.2;
+
 /**
  * The text layer joins words drawn one by one along a line into one string ("C54_A1B1 C59_A1B1 C64_A1B1" over five
  * columns of capacitors, on the user's reference CPU module, 2026-12-17): one string, its middle by the third column, so none
  * of the five parts had a number. Each is put back where it was drawn, when every word of the string is shaped like a Ref
- * Des and is a drawing command of its own, in order.
+ * Des and is a drawing command of its own (or a piece of one, set apart by a gap), in order.
  */
-function splitByDrawing(text: CircuitVectorText, runs: ReadonlyArray<{ x1: number; y1: number; x2: number; y2: number; text: string }>): CircuitVectorText[] | null {
+function splitByDrawing(text: CircuitVectorText, runs: ReadonlyArray<DrawnWord & { words?: readonly DrawnWord[] }>): CircuitVectorText[] | null {
   const words = text.str.split(/\s+/);
-  if (words.length < 2 || text.rotated || !words.every(word => /^[A-Z]{1,4}\d{1,5}[A-Z]?(?:_[A-Z0-9]+)*$/.test(word))) return null;
-  const own = runs.filter(run => Math.abs(run.y1 - text.y1) <= text.size * 0.6 && run.x1 >= text.x0 - 1 && run.x2 <= text.x1 + 1 && run.x2 > run.x1).sort((a, b) => a.x1 - b.x1);
+  // The same for a line's name with the sheet it goes to printed right behind it ("QA_BUS_CLK 6", "QA_BUS_CLK 3,4"): a
+  // name long enough to reach the number is joined with it, is no name any more, and its line had none — on two revisions
+  // of the user's riser only, so pins joined the same way in every revision read as going nowhere in those (2026-12-24).
+  // A line name is words joined by _ (or carries # or +); the number is drawn as a piece of its own, by a command of its
+  // own or after a gap in the name's.
+  const paged = words.length === 2 && /^[A-Za-z0-9][A-Za-z0-9_+\-#./]{2,}$/.test(words[0]) && /[_#+]/.test(words[0]) && /^\d{1,3}(?:,\d{1,3})*$/.test(words[1]);
+  if (words.length < 2 || text.rotated || !(paged || words.every(word => /^[A-Z]{1,4}\d{1,5}[A-Z]?(?:_[A-Z0-9]+)*$/.test(word)))) return null;
+  const own = runs.flatMap(run => run.words ?? [run]).filter(run => Math.abs(run.y1 - text.y1) <= text.size * 0.6 && run.x1 >= text.x0 - 1 && run.x2 <= text.x1 + 1 && run.x2 > run.x1).sort((a, b) => a.x1 - b.x1);
   const found: typeof own = [];
   for (const run of own) if (found.length < words.length && run.text === words[found.length]) found.push(run);
   return found.length !== words.length ? null : found.map(run => ({ ...text, str: run.text, x0: run.x1, x1: run.x2 }));
@@ -41,7 +53,7 @@ function splitByDrawing(text: CircuitVectorText, runs: ReadonlyArray<{ x1: numbe
 export function circuitWordAsDrawn(str: string, origin: readonly [number, number], runs: ReadonlyArray<{ x1: number; y1: number; text: string; kern: number }>): string {
   if (!/\s/.test(str)) return str;
   const letters = str.replace(/\s+/g, "");
-  return runs.find(run => run.kern < 0.2 && run.text !== str && Math.hypot(run.x1 - origin[0], run.y1 - origin[1]) <= 1 && run.text.replace(/\s+/g, "") === letters)?.text ?? str;
+  return runs.find(run => run.kern < WORD_GAP && run.text !== str && Math.hypot(run.x1 - origin[0], run.y1 - origin[1]) <= 1 && run.text.replace(/\s+/g, "") === letters)?.text ?? str;
 }
 
 /** The strokes, dots and coloured text of one page, in points from the top left of the displayed page. */
@@ -54,7 +66,8 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
   signal?.throwIfAborted();
   const segments: CircuitVectorSegment[] = [], dots: CircuitVectorDot[] = [], rings: CircuitVectorDot[] = [], drawn = new Set<string>();
   // (`kern`: the most room the command leaves between two of its letters, in letter heights.)
-  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number; text: string; kern: number }> = [];
+  // (`words`: the pieces of a command that leaves a gap between two of them, each where it is drawn.)
+  const runs: Array<DrawnWord & { colour: string; kern: number; words?: DrawnWord[] }> = [];
   type State = { ctm: Matrix; stroke: string; fill: string; width: number; dashed: boolean };
   let state: State = { ctm: identity, stroke: "#000000", fill: "#000000", width: 1, dashed: false };
   const stack: State[] = [];
@@ -91,16 +104,24 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     else if (textOps.has(fn)) {
       if (fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) { lineMatrix = multiply(lineMatrix, [1, 0, 0, 1, 0, -leading]); textMatrix = [...lineMatrix] as Matrix; }
       const glyphs: unknown[] = fn === OPS.nextLineSetSpacingShowText ? args[2] ?? [] : args[0] ?? [];
-      let advance = 0, text = "", kern = 0;
+      let advance = 0, text = "", kern = 0, from = 0, piece = "";
+      const pieces: Array<{ from: number; to: number; text: string }> = [];
+      const close = () => { if (piece.trim()) pieces.push({ from, to: advance, text: piece.trim() }); piece = ""; };
       for (const glyph of glyphs) {
-        if (typeof glyph === "number") { advance -= glyph * fontSize / 1000; if (text) kern = Math.max(kern, -glyph / 1000); }
-        else if (glyph && typeof glyph === "object") { const g = glyph as { unicode?: string; width?: number }; text += g.unicode ?? ""; advance += (g.width ?? 0) * fontSize / 1000; }
+        if (typeof glyph === "number") { if (-glyph / 1000 >= WORD_GAP) close(); advance -= glyph * fontSize / 1000; if (text) kern = Math.max(kern, -glyph / 1000); }
+        else if (glyph && typeof glyph === "object") {
+          const g = glyph as { unicode?: string; width?: number };
+          if (!piece) from = advance;
+          text += g.unicode ?? ""; piece += g.unicode ?? ""; advance += (g.width ?? 0) * fontSize / 1000;
+        }
       }
+      close();
       // One drawing command can hold several strings; it only tells the colour of the text along its baseline.
       if (text.trim()) {
-        const m = multiply(state.ctm, textMatrix);
-        const [x1, y1] = apply(view, ...apply(m, 0, 0)), [x2, y2] = apply(view, ...apply(m, advance, 0));
-        runs.push({ colour: state.fill, x1, y1, x2, y2, text: text.trim(), kern });
+        const m = multiply(state.ctm, textMatrix), at = (along: number) => apply(view, ...apply(m, along, 0));
+        const [x1, y1] = at(0), [x2, y2] = at(advance);
+        const words = pieces.length > 1 ? pieces.map(part => { const [px1, py1] = at(part.from), [px2, py2] = at(part.to); return { x1: px1, y1: py1, x2: px2, y2: py2, text: part.text }; }) : undefined;
+        runs.push({ colour: state.fill, x1, y1, x2, y2, text: text.trim(), kern, ...(words ? { words } : {}) });
       }
       textMatrix = multiply(textMatrix, [1, 0, 0, 1, advance, 0]);
     } else if (fn === OPS.constructPath) {

@@ -52,10 +52,16 @@ const tally = (map, key) => { map[key] = (map[key] ?? 0) + 1; return map; };
 function expected(mutation) {
   const { kind, truth } = mutation, detail = truth.detail ?? {};
   if (kind === 'a') return { level: 'critical', rule: 'C1 位號改了' };
-  if (kind === 'b') return detail.equivalent ? { level: 'judge', rule: 'C1 同一位置的標示互換（兩顆接同樣的線、同樣的數值，接法比不出不同）' } : { level: 'critical', rule: 'C3 整顆零件接法都不同（位號對調）；只列「標示互換」時是需要判斷' };
+  if (kind === 'b') return detail.equivalent ? { level: 'judge', rule: 'C1 同一位置的標示互換（兩顆接同樣的線、同樣的數值，接法比不出不同）' }
+    // Two parts on the same lines with different values: the wiring is the same, each number now stands by the other value.
+    : detail.sameLines ? { level: 'check', rule: 'V1 零件數值（兩顆接同樣的線，位號互換後只有數值跟著換）' }
+      : { level: 'critical', rule: 'C3 整顆零件接法都不同（位號對調）；只列「標示互換」時是需要判斷' };
   if (kind === 'c') return detail.notFitted ? { level: 'judge', rule: 'V1 零件數值（兩版都不上件：需要判斷）' } : { level: 'check', rule: 'V1 零件數值' };
   if (kind === 'd') return detail.crossPage ? { level: 'critical', rule: 'C2 全部頁面一起比：別頁同名的線不再和這一頁相連' } : { level: 'reference', rule: 'N1 線名改名（接法相同，只列參考）' };
   if (kind === 'e') return { level: 'critical', rule: 'N2 線名接到別條線（兩條線被接成一條）' };
+  // Two names printed on this page only, exchanged: every pin is on the line it was on, the two lines are only called by
+  // each other's name. Nothing to fix by the wiring; someone has to judge it.
+  if (kind === 'f' && detail.crossPage === false) return { level: 'judge', rule: 'C1 同一位置的標示互換（兩個線名都只在這一頁，互換後接法相同）' };
   if (kind === 'f') return { level: 'critical', rule: detail.pair === '相鄰' ? 'N2 線名接到別條線' : 'N3 匯流排與差動對對調' };
   if (kind === 'g') {
     if (detail.readerAfter && detail.readerAfter !== '腳還在、變成沒接') return { level: 'reference', rule: `C4 只有一版讀到的腳（拿掉線以後${detail.readerAfter}）：規範只列一行參考` };

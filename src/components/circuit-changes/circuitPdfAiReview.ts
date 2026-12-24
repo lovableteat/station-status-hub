@@ -328,16 +328,23 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * names no line. A part drawn without pin numbers is no longer 「位號改了：Q7 → Q7」, a page with renumbered parts and more
  * than 40 items is stored instead of failing, and a sheet whose parts could not be numbered says so. Older reports
  * compared none of those pins and carried those false lines, so every page is compared again.
+ * 35 (the same day, owner: 「判斷問題有問題」; measured with single changes put into real sheets): a pin whose line was cut
+ * from its name or its off-page mark is listed (the named line and the bare pin had counted as one line), a resistor's
+ * or capacitor's end on a line renamed into another line is said as an end on another line, two lines drawn into one
+ * with both names left standing are no longer agreed pin by pin, a line name printed against its sheet number is read
+ * without the number, and an off-page name names the line it stands level with. Older reports passed those wiring
+ * changes without a word, so every page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 34;
+export const CIRCUIT_LOCAL_METHOD = 35;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.
  * 27: no earlier method compared a part the two drawings number differently.
  * 34: no earlier method read the pins numbered in letters or the parts numbered in words (a quarter of the pins of a real
  * schematic), and each listed a part without pin numbers as renumbered to its own number, in red.
+ * 35: no earlier method listed a pin cut from the line its name was on, or two named lines joined into one.
  */
-const CIRCUIT_LOCAL_RELIST_BELOW = 34;
+const CIRCUIT_LOCAL_RELIST_BELOW = 35;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&

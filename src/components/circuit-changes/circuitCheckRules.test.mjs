@@ -309,7 +309,7 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
   assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
   for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
-  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.6（2026-12-24）");
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.7（2026-12-24）");
 });
 
 test("one rule says what is to be fixed (red): 必須馬上修正 not judged 只是資訊, or anything but reference judged 有問題 (2026-12-04)", () => {

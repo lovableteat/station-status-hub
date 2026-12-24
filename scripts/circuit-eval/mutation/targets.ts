@@ -175,7 +175,7 @@ function planB(context: PageContext): Array<() => Made> {
     used.add(part.ref); used.add(other.ref);
     return { spec: { ...emptySpec(), textEdits: [{ item: one.index, str: other.ref }, { item: two.index, str: part.ref }] },
       truth: { what: `${part.ref} 和旁邊的 ${other.ref} 位號互換（兩顆零件本身沒動）`, boxes: [editedBox(context.raw, one, other.ref), editedBox(context.raw, two, part.ref)], baseBoxes: [one.box, two.box], refs: [part.ref, other.ref], names: [part.ref, other.ref],
-        detail: { equivalent: chosen.same, distance: Number(chosen.distance.toFixed(4)), pins: part.pins.length, values: [value(part), value(other)] } } };
+        detail: { equivalent: chosen.same, sameLines: lines(other) === lines(part), distance: Number(chosen.distance.toFixed(4)), pins: part.pins.length, values: [value(part), value(other)] } } };
   });
 }
 
@@ -214,9 +214,14 @@ interface LineLabel { net: number; name: string; item: RawItem; pins: string[]; 
 const POWER_NAME = /^(?:[APD]?GND\w*|VSS\w*|VCC\w*|VDD\w*|VBAT\w*|[+-]?P?\d+V\w*|P\d+V\w*|V\d\w*)$/i;
 function lineLabels(context: PageContext): LineLabel[] {
   const round = new Set((context.netlist.roundPower ?? []).map(mark => plain(mark.name)));
-  return context.netlist.names.flatMap(entry => entry.names.flatMap(name => {
+  return context.netlist.names.flatMap(entry => entry.names.flatMap((name, index) => {
     const text = plain(name), item = onlyItem(context, text), pins = context.wiring.pins.get(entry.net) ?? [];
-    return item && pins.length && circuitTokenType(text) === "net" ? [{ net: entry.net, name: text, item, pins, power: round.has(text) || POWER_NAME.test(text) }] : [];
+    // The word the reading itself took for this line's name, where it stands (names[].at). A line called by its symbol
+    // (GND by its ground bars) has no word, and the only "GND" of the page is then a pin's name inside a chip: rewriting
+    // that changes no line, and 39 such changes of the first benchmark were counted as line names the check got wrong.
+    const at = entry.at?.[index];
+    if (item && pins.length && circuitTokenType(text) === "net" && !(at && within(middle(item.box), at, 0.002))) no("線名不是讀圖程式從這個字讀到的（由符號命名，或那個字是別的東西）");
+    return item && at && within(middle(item.box), at, 0.002) && pins.length && circuitTokenType(text) === "net" ? [{ net: entry.net, name: text, item, pins, power: round.has(text) || POWER_NAME.test(text) }] : [];
   }));
 }
 const elsewhere = (context: PageContext, name: string) => (context.doc.namePages.get(name) ?? []).filter(page => page !== context.page);
