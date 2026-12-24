@@ -72,12 +72,14 @@ async function checkMobileGeometry(page) {
   let server, browser;
   const sessions = [], report = {checks:[],mobile:[],result:'running'};
   try {
+    // No file watching (watch: null): nothing is edited while this runs, and the watcher's first scan of a project folder that
+    // also holds other checkouts and working files kept the first page from loading in the time allowed.
     server = await createServer({configFile:false,root:process.cwd(),cacheDir:path.join(evidence,'vite-cache'),resolve:{alias:[
       {find:/^@\/(components\/auth\/UserContext|hooks\/usePermissions|components\/test-projects\/TestProjectProvider)$/,replacement:materialMock},
       {find:'@/integrations/supabase/client',replacement:supabaseMock},
       {find:/^\.\/(materialBomStorage|useMaterialBomPresence|materialRequestAudit)$/,replacement:materialMock},
       {find:'@',replacement:path.resolve('src')},
-    ]},worker:{format:'es'},optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'],include:['react/jsx-dev-runtime','exceljs','pdfjs-dist']},server:{host:'127.0.0.1',port:0,fs:{allow:[process.cwd(),fs.realpathSync('node_modules')]}},plugins:[
+    ]},worker:{format:'es'},optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'],include:['react/jsx-dev-runtime','exceljs','pdfjs-dist']},server:{host:'127.0.0.1',port:0,watch:null,fs:{allow:[process.cwd(),fs.realpathSync('node_modules')]}},plugins:[
       {name:'circuit-repository-fixture',enforce:'pre',resolveId(source,importer){const own=importer?.replaceAll('\\','/').includes('/circuit-changes/');if(own&&source === './storage')return storageMock;if(own&&source === './pdfStorage')return pdfStorageMock;if(own&&source === './officialPdfStorage')return path.resolve('tests/support/circuitPdfOfficialMock.js');}},
       {name:'circuit-http-fixture',configureServer(vite){vite.middlewares.use(fixture.middleware);vite.middlewares.use((req,res,next)=>{
         if(req.url?.split('?')[0] !== '/')return next();

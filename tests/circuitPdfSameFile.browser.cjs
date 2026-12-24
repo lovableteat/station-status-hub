@@ -1,7 +1,8 @@
 // One PDF file listed twice (as 官方版本 and as an own version) in the real workspace: every sheet pairs with itself, the
 // file is read once, what was read is kept on this computer for the same build, and the checked drawing is on screen while
-// the reference is still on its way. Another file with the same sheets pairs its title-only sheets by their place; a
-// title-only sheet whose words changed waits for a person. Isolated persistence; the PDFs are made here.
+// the reference is still on its way. Another file with the same sheets pairs its title-only sheets by their place. A
+// title-only sheet whose words changed is paired by its page number, and said to be, when both drawings have as many sheets
+// (2026-12-17); in a drawing with one sheet fewer it waits for a person. Isolated persistence; the PDFs are made here.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,11 +16,14 @@ const panel = page => page.getByTestId('circuit-pdf-panel');
 const PAGES = 24, BARE = [3, 9, 10, 17, 22];
 const DATABASE = 'work-platform:circuit-sheet-evidence:v1';
 
-/** A drawing whose sheets 3, 9, 10, 17 and 22 carry a title and a sheet number only: nothing in their words tells them apart. */
-function schematic(note, reworded = []) {
+/**
+ * A drawing whose sheets 3, 9, 10, 17 and 22 carry a title and a sheet number only: nothing in their words tells them apart.
+ * `sheets` below 24 leaves the last ones out with every title block as it was (a page taken out of the PDF).
+ */
+function schematic(note, reworded = [], sheets = PAGES) {
   const pdf = new jsPDF({ unit: 'pt', format: [1190, 842], orientation: 'landscape' });
   pdf.setProperties({ subject: note });
-  for (let page = 1; page <= PAGES; page++) {
+  for (let page = 1; page <= sheets; page++) {
     if (page > 1) pdf.addPage([1190, 842], 'landscape');
     pdf.setFontSize(11);
     if (BARE.includes(page)) { pdf.text('MECHANICAL NOTES', 900, 800); pdf.text(`Sheet ${page} of ${PAGES}`, 1060, 800); if (reworded.includes(page)) pdf.text('REWORKED', 900, 780); continue; }
@@ -39,7 +43,9 @@ async function eventually(read, message, timeout = 15000) {
 const rendered = page => page.waitForFunction(() => { const pages = [...document.querySelectorAll('.circuit-pdf-surface')]; return pages.length > 0 && pages.every(node => node.dataset.rendering === 'false'); });
 const cells = page => panel(page).locator('.circuit-pdf-strip').evaluate(node => [...node.querySelectorAll('[data-strip-page]')].map(cell => cell.dataset.ai || ''));
 const waiting = page => cells(page).then(list => list.map((state, index) => state === 'new' ? index + 1 : 0).filter(Boolean));
-const paired = page => page.waitForFunction(() => document.querySelector('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]'), null, { timeout: 30000 });
+// The reference sheet is beside the checked one and the pairing is finished. While it is being worked out, two drawings of as
+// many sheets are already shown page by page (對齊中, 2026-12-17): the reference sheet alone no longer says the sheets were read.
+const paired = page => page.waitForFunction(() => Boolean(document.querySelector('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]')) && !document.querySelector('.circuit-pdf-align[data-kind="busy"]'), null, { timeout: 30000 });
 const kept = page => page.evaluate(name => new Promise(resolve => {
   const opening = indexedDB.open(name);
   opening.onerror = () => resolve(null);
@@ -65,6 +71,7 @@ async function goTo(page, number) {
   fs.mkdirSync(evidence, { recursive: true });
   const REWORDED = [9, 17];
   const same = schematic('one file'), saved = schematic('the same sheets saved again'), reworded = schematic('two title-only sheets carry one more word', REWORDED);
+  const shorter = schematic('the reworded drawing without its last sheet', REWORDED, PAGES - 1);
   assert.notEqual(Buffer.compare(same, saved), 0, 'the second drawing is another file with the same words');
   const upload = (name, buffer) => ({ name, mimeType: 'application/pdf', buffer });
   const fixture = createCircuitChangesServer(), report = { result: 'running', checks: [], numbers: {} };
@@ -196,14 +203,15 @@ async function goTo(page, number) {
 
     // 5. Another file with the same sheets (saved again): a title-only sheet that reads the same as the reference sheet at its
     //    place, between paired sheets, is paired by that place.
-    const add = async (name, buffer, count) => {
+    const add = async (name, buffer, count, at = 0) => {
       await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click(); await rendered(page);
       await panel(page).locator('input[aria-label="選擇原理圖 PDF"]').setInputFiles(upload(name, buffer));
       await eventually(() => registry().documents.length === count, `${name} is listed`);
       await rendered(page);
+      // A drawing opens on the page last read; `at` names a sheet that has its reference sheet in this drawing as well.
+      if (at) { await goTo(page, at); await rendered(page); }
       await dialog(page).getByRole('tab', { name: /^AI 比對/ }).click();
       await paired(page); await rendered(page);
-      await page.waitForFunction(() => !document.querySelector('.circuit-pdf-align[data-kind="busy"]'), null, { timeout: 30000 });
     };
     await add('Saved_20261006.pdf', saved, 3);
     assert.deepEqual(await waiting(page), [], 'another file with the same sheets: no title-only sheet is left waiting');
@@ -214,15 +222,38 @@ async function goTo(page, number) {
     await panel(page).locator('.circuit-pair-preview summary').click();
     report.checks.push('another file with the same sheets: its title-only sheets are paired by their place, and the pairing says so');
 
-    //    Two of those sheets carry one more word in a third file: exactly those two wait for a person.
+    //    Two of those sheets carry one more word in a third file of as many sheets. Their words no longer say which sheet they
+    //    are, but every sheet that can be told is at its own number: they are paired by their page number, said as what it is
+    //    and marked for a look (2026-12-17). The unchanged one beside them is still paired by its words.
+    const preview = panel(page).locator('.circuit-pair-preview'), mark = panel(page).locator('.circuit-pdf-page[data-pane="compare"] .circuit-pdf-align');
     await add('Reworded_20261007.pdf', reworded, 4);
-    await eventually(async () => (await waiting(page)).length > 0, 'a title-only sheet whose words changed is not paired by its place');
+    assert.deepEqual(await waiting(page), [], 'as many sheets as the reference: no sheet is left waiting');
+    await goTo(page, REWORDED[0]); await referencePage(page, REWORDED[0], 'the title-only sheet whose words changed is paired with the sheet at its number'); await rendered(page);
+    await eventually(async () => (await mark.innerText().catch(() => '')).trim() === '已配對 · 圖名待核', 'a pairing by page number is marked as one to look at (已配對 · 圖名待核)');
+    assert.match(await mark.getAttribute('title'), /請看一下是不是同一頁$/, 'the mark says what to look at');
+    await preview.locator('summary').click();
+    await preview.getByText('依頁碼推定：兩份圖頁數相同，認得出來的頁都是同一個頁碼，這一頁的內容本身不足以確認').waitFor();
+    await page.screenshot({ path: path.join(evidence, 'reworded-title-only-sheets-1440.png') });
+    await preview.locator('summary').click();
+    await goTo(page, 10); await referencePage(page, 10, 'the unchanged title-only sheet beside it keeps its place'); await rendered(page);
+    await preview.locator('summary').click();
+    await preview.getByText('這一頁的字與基準版同一位置的頁完全相同，前後的頁也都已配對').waitFor();
+    await preview.locator('summary').click();
+    report.checks.push('as many sheets as the reference: a title-only sheet with one more word is paired by its page number, said as 依頁碼推定 and marked 圖名待核; the unchanged one beside it is paired by its words');
+
+    //    The same drawing with its last sheet left out has one sheet fewer than the reference. There a page number proves
+    //    nothing, and exactly those two sheets wait for a person.
+    await add('Shorter_20261008.pdf', shorter, 5, 4);
+    await eventually(async () => (await waiting(page)).length > 0, 'with one sheet fewer, a title-only sheet whose words changed is not paired by its page number');
     assert.deepEqual(await waiting(page), REWORDED, 'exactly the title-only sheets whose words changed');
     await goTo(page, REWORDED[0]);
     await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').getByText('這一頁需要確認對應頁碼').waitFor();
     await goTo(page, 10); await referencePage(page, 10, 'the unchanged title-only sheet beside it keeps its place'); await rendered(page);
-    await page.screenshot({ path: path.join(evidence, 'reworded-title-only-sheets-1440.png') });
-    report.checks.push('a title-only sheet with one more word stays 基準版頁碼待確認; the unchanged one beside it is paired');
+    await page.screenshot({ path: path.join(evidence, 'shorter-drawing-reworded-sheets-1440.png') });
+    // The phone below opens this drawing on the page last read, which has to be one with its reference sheet.
+    const shorterId = registry().documents.find(row => row.name === 'Shorter_20261008.pdf').id;
+    await eventually(() => Object.values(registry().positions || {}).some(position => position.documentId === shorterId && position.page === 10), 'the page being read is recorded');
+    report.checks.push('one sheet fewer than the reference: a title-only sheet with one more word stays 基準版頁碼待確認; the unchanged one beside it is paired');
 
     // 6. Phone: the same pair, the same answer.
     await page.close(); page = await open('build-b', 390);

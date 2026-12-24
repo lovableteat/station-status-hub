@@ -19,12 +19,14 @@ const state = async origin => (await fetch(origin + '/__circuit/state')).json();
   const supabaseMock = path.resolve('tests/support/circuitChangesSupabaseMock.js');
   let server, browser, context, page;
   try {
+    // No file watching (watch: null): nothing is edited while this runs, and the watcher's first scan of a project folder that
+    // also holds other checkouts and working files kept the first page from loading in the time allowed.
     server = await createServer({configFile:false, root:process.cwd(), cacheDir:path.join(evidence,'vite-cache'), resolve:{alias:[
       {find:/^@\/(components\/auth\/UserContext|hooks\/usePermissions|components\/test-projects\/TestProjectProvider)$/, replacement:materialMock},
       {find:'@/integrations/supabase/client', replacement:supabaseMock},
       {find:/^\.\/(materialBomStorage|useMaterialBomPresence|materialRequestAudit)$/, replacement:materialMock},
       {find:'@', replacement:path.resolve('src')},
-    ]}, worker:{format:'es'}, optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'], include:['react/jsx-dev-runtime','exceljs']}, server:{host:'127.0.0.1',port:0}, plugins:[
+    ]}, worker:{format:'es'}, optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'], include:['react/jsx-dev-runtime','exceljs']}, server:{host:'127.0.0.1',port:0,watch:null}, plugins:[
       {name:'circuit-onboarding-storage', enforce:'pre', resolveId(source, importer){const own = importer?.replaceAll('\\','/').includes('/circuit-changes/'); if(own && source === './storage') return storageMock; if(own && source === './pdfStorage') return pdfStorageMock; if(own && source === './officialPdfStorage') return path.resolve('tests/support/circuitPdfOfficialMock.js');}},
       {name:'circuit-onboarding-http', configureServer(vite){vite.middlewares.use(fixture.middleware); vite.middlewares.use((req,res,next) => {
         if(req.url?.split('?')[0] !== '/') return next();

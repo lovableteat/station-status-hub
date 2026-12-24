@@ -14,12 +14,17 @@ const strokeCount = (page, pane = 'active') => inkLayer(page, pane).locator('[da
 const strokeRows = (fixture, doc, page = 1) => fixture.state.inkRows.get(`circuit-pdf-ink:series:qa:${doc}:${page}`)?.column_order?.strokes || [];
 const activeRows = (...args) => strokeRows(...args).filter(row => !row.removedAt);
 
+// Two versions of one drawing. Every sheet has a heading, parts and line names of its own, the same in both versions: the
+// workspace pairs two drawings sheet by sheet by what is on the sheets (2026-11-30), and three sheets that read alike stay
+// 待指定頁碼 with no reference drawing beside them. Only the small version mark differs.
 function schematic(label) {
   const pdf = new jsPDF({ unit:'pt', format:[1190,842], orientation:'landscape' });
   for (let page = 1; page <= 3; page++) {
     if (page > 1) pdf.addPage([1190,842], 'landscape');
-    pdf.setFontSize(24); pdf.text(`${label} - sheet ${page}`, 50, 60);
-    pdf.setFontSize(13); pdf.rect(190,210,130,60); pdf.text('U2',210,235); pdf.line(320,240,750,240); pdf.text('P12V_EN',500,225);
+    pdf.setFontSize(24); pdf.text(`QA INK STAGE ${page}`, 50, 60);
+    pdf.setFontSize(13); pdf.text(label, 1040, 60); pdf.rect(190,210,130,60); pdf.text('U2',210,235); pdf.line(320,240,750,240); pdf.text('P12V_EN',500,225);
+    for (let row = 0; row < 6; row++) { const y = 330 + row * 70; pdf.rect(190, y, 90, 40); pdf.text(`R${page * 100 + row}`, 200, y + 25); pdf.line(280, y + 20, 520, y + 20); pdf.text(`QA_NET_${page}_${row}`, 330, y + 12); }
+    pdf.text(`Sheet ${page} of 3`, 1060, 800);
   }
   return Buffer.from(pdf.output('arraybuffer'));
 }
@@ -28,10 +33,30 @@ async function eventually(read, message, timeout = 12000) {
   while (Date.now() < end) { if (await read()) return; await new Promise(resolve=>setTimeout(resolve,100)); }
   throw Error(message);
 }
+// A new size or page starts being drawn a moment after the click, and the strokes are taken off the sheet while it is drawn
+// (measured after 縮小: 12 ms of the finished old drawing, 5 ms of drawing without strokes, then the new one). One look that
+// finds the drawings finished can be that first moment, so they count as finished once they have stayed so for a while.
 async function rendered(page) {
-  await page.waitForFunction(()=>{ const surfaces=[...document.querySelectorAll('.circuit-pdf-surface')]; return surfaces.length>0 && surfaces.every(node=>node.dataset.rendering==='false'); });
-  await inkLayer(page).waitFor();
-  await page.waitForFunction(()=>!document.querySelector('.circuit-pdf-ink-status')?.textContent.includes('載入'));
+  for (let attempt = 0; ; attempt++) {
+    await page.waitForFunction(()=>{ const surfaces=[...document.querySelectorAll('.circuit-pdf-surface')]; return surfaces.length>0 && surfaces.every(node=>node.dataset.rendering==='false'); });
+    await inkLayer(page).waitFor();
+    await page.waitForFunction(()=>!document.querySelector('.circuit-pdf-ink-status')?.textContent.includes('載入'));
+    const stayed = await page.evaluate(()=>new Promise(resolve=>{
+      const surfaces=[...document.querySelectorAll('.circuit-pdf-surface')]; let drawn=false;
+      const observer=new MutationObserver(()=>{ drawn=true; }); for(const node of surfaces) observer.observe(node,{attributes:true,attributeFilter:['data-rendering']});
+      setTimeout(()=>{ observer.disconnect(); const now=[...document.querySelectorAll('.circuit-pdf-surface')];
+        resolve(!drawn && now.length===surfaces.length && now.every((node,index)=>node===surfaces[index] && node.dataset.rendering==='false') && !document.querySelector('.circuit-pdf-ink-status')?.textContent.includes('載入')); },80);
+    }));
+    if (stayed) return;
+    assert.ok(attempt<100,'The drawings keep being drawn again');
+  }
+}
+/** Both drawings side by side with their sheets paired. While the pairing is worked out, two drawings of as many sheets are
+ *  already shown page by page (對齊中, 2026-12-17): two drawings on screen alone do not say that the pairing held. */
+async function sideBySide(page) {
+  await page.waitForFunction(()=>document.querySelectorAll('.circuit-pdf-surface').length===2&&!document.querySelector('.circuit-pdf-align[data-kind="busy"]'))
+    .catch(()=>assert.fail('The two drawings are not side by side with their sheets paired'));
+  await rendered(page);
 }
 async function tool(page, name) { await panel(page).getByRole('button',{name,exact:true}).click(); }
 async function gotoPage(page, value) {
@@ -110,11 +135,13 @@ async function managerFits(page) {
   const {createServer}=await import('vite');const materialMock=path.resolve('tests/support/materialWorkspaceMock.js');let server,browser;const contexts=[];
   const check=name=>{report.checks.push(name);console.log('✓',name);};
   try{
+    // No file watching (watch:null): nothing is edited while this runs, and the watcher's first scan of a project folder that
+    // also holds other checkouts and working files kept the first page from loading within the 25 s allowed.
     server=await createServer({configFile:false,root:process.cwd(),cacheDir:path.join(evidence,'vite-cache'),resolve:{alias:[
       {find:/^@\/(components\/auth\/UserContext|hooks\/usePermissions|components\/test-projects\/TestProjectProvider)$/,replacement:materialMock},
       {find:'@/integrations/supabase/client',replacement:path.resolve('tests/support/circuitChangesSupabaseMock.js')},
       {find:/^\.\/(materialBomStorage|useMaterialBomPresence|materialRequestAudit)$/,replacement:materialMock},{find:'@',replacement:path.resolve('src')},
-    ]},worker:{format:'es'},optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'],include:['react/jsx-dev-runtime','exceljs','pdfjs-dist']},server:{host:'127.0.0.1',port:0,fs:{allow:[process.cwd(),evidence,fs.realpathSync('node_modules')]}},plugins:[
+    ]},worker:{format:'es'},optimizeDeps:{entries:['tests/support/circuitChangesFixture.jsx'],include:['react/jsx-dev-runtime','exceljs','pdfjs-dist']},server:{host:'127.0.0.1',port:0,watch:null,fs:{allow:[process.cwd(),evidence,fs.realpathSync('node_modules')]}},plugins:[
       {name:'ink-fixture-storage',enforce:'pre',resolveId(source,importer){if(!importer?.replaceAll('\\','/').includes('/circuit-changes/'))return;if(source==='./storage')return path.resolve('tests/support/circuitChangesStorageMock.js');if(source==='./pdfStorage')return path.resolve('tests/support/circuitChangesPdfStorageMock.js');if(source==='./officialPdfStorage')return path.resolve('tests/support/circuitPdfOfficialMock.js');}},
       {name:'ink-fixture-http',configureServer(vite){vite.middlewares.use(fixture.middleware);vite.middlewares.use((req,res,next)=>{if(req.url?.split('?')[0]!=='/')return next();res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><html lang="zh-Hant"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/tests/support/circuitChangesFixture.jsx"></script></html>');});}},
     ]});await server.listen();const origin='http://127.0.0.1:'+server.httpServer.address().port;
@@ -126,7 +153,7 @@ async function managerFits(page) {
       if(width<1024){await page.waitForFunction(()=>{const list=document.querySelector('[data-testid="circuit-changes-dialog"] .circuit-item-list');return list&&list.getAttribute('aria-busy')!=='true';});await page.waitForTimeout(300);await dialog(page).getByRole('button',{name:'看圖面',exact:true}).filter({visible:true}).first().click();}
       const official=fixture.state.pdfOfficials.get('series:qa')?.documentId;
       // The two drawings sit side by side only in AI 比對; narrower screens stay in 線路 Review with one drawing.
-      if(official&&width>=1440){await dialog(page).getByRole('tab',{name:/^AI 比對/}).click();await page.waitForFunction(()=>document.querySelectorAll('.circuit-pdf-surface').length===2);await rendered(page);}
+      if(official&&width>=1440){await dialog(page).getByRole('tab',{name:/^AI 比對/}).click();await sideBySide(page);}
     };
     const open=async(width,account='A')=>{const context=await browser.newContext({viewport:{width,height:884},hasTouch:width<1024,isMobile:width<1024,reducedMotion:'reduce',locale:'zh-TW',timezoneId:'Asia/Taipei'});contexts.push(context);await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());const page=await context.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(25000);await reopen(page,width,account);return{page,errors,context};};
     const desktop=await open(1543),p=desktop.page;
@@ -142,14 +169,15 @@ async function managerFits(page) {
         await dialog(p).getByRole('tab', { name: /^線路 Review/ }).click();
         await eventually(()=>fixture.state.pdfOfficials.size===1,'Official pointer saves');await rendered(p);}
     }
-    await dialog(p).getByRole('tab',{name:/^AI 比對/}).click();await p.waitForFunction(()=>document.querySelectorAll('.circuit-pdf-surface').length===2);await rendered(p);
+    await dialog(p).getByRole('tab',{name:/^AI 比對/}).click();await sideBySide(p);
+    assert.equal(await panel(p).getByLabel('基準版頁碼',{exact:true}).inputValue(),'1','The two versions are paired sheet by sheet by what is drawn on them');
     const registry=fixture.state.pdfRegistries.get('series:qa'),officialId=fixture.state.pdfOfficials.get('series:qa').documentId,workingId=registry.documents.find(row=>row.name==='Working_20261110.pdf').id;
     report.geometry.push({width:1543,...await toolbarFits(p,1543)});
     await dialog(p).getByRole('tab',{name:/^線路 Review/}).click();await rendered(p);await managerFits(p);
     const hints=await dialog(p).getByRole('textbox',{name:'標題',exact:true}).evaluate(node=>({hint:getComputedStyle(node,'::placeholder').color,value:getComputedStyle(node).color}));
     assert.notEqual(hints.hint,hints.value);const tone=color=>{const n=color.match(/[0-9.]+/g).map(Number);return (n[0]+n[1]+n[2])/3*(n.length>3?n[3]:1);};assert.ok(tone(hints.hint)<tone(hints.value),'placeholders are lighter (dimmer) than typed text: '+JSON.stringify(hints));report.placeholder=hints;
     await dialog(p).getByRole('textbox',{name:'標題',exact:true}).fill('電源訊號調整');await eventually(()=>fixture.state.items.size===1,'The entered title still saves');
-    await dialog(p).getByRole('tab',{name:/^AI 比對/}).click();await p.waitForFunction(()=>document.querySelectorAll('.circuit-pdf-surface').length===2);await rendered(p);
+    await dialog(p).getByRole('tab',{name:/^AI 比對/}).click();await sideBySide(p);
     check('1543px one-row compact toolbar, dim hints, version manager visible and upload button opens a real picker');
 
     const writes=fixture.state.inkWrites;
