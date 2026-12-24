@@ -13,6 +13,7 @@ const local = { source: "local", local: { method: 14 } }, merged = { source: "ai
 // Every kind of title the local comparison writes (circuitPdfLocalDiff.ts), with the rule and level it is filed under.
 const TITLES = [
   ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
+  ["判讀有問題：比對版 88 支腳的零件讀不到編號（共 120 支）", "connectivity", "unclear", "P2", "judge"],
   ["參考：兩版這一頁都一樣讀不出零件腳位（6 個零件編號對不到零件（共 6 個）），接線沒有用腳位比", "connectivity", "unclear", "P2", "reference"],
   ["U1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
   ["4 顆零件接在同一條線上，這條線兩版不一樣：基準版 RAIL_A，比對版 RAIL_B（C1、C2、R3、U4）", "connectivity", "suspected", "C2", "critical"],
@@ -308,7 +309,7 @@ test("the three answers have one name each, are offered in the owner's order, an
   assert.match(docs, /每一項的判定：有問題、只是資訊、待判定，點圖上的框就能直接選/);
   assert.match(docs, /判定「只是資訊」的項目在圖上變成綠色（已看過）/);
   for (const text of [docs, ...k.CIRCUIT_CHECK_STEPS, ...k.CIRCUIT_REPORT_COLUMNS.map(column => column.meaning)]) assert.doesNotMatch(text, /確認要改|判定「不是錯誤」|待查/);
-  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.5（2026-12-17）");
+  assert.equal(k.CIRCUIT_CHECK_RULES_VERSION, "1.6（2026-12-24）");
 });
 
 test("one rule says what is to be fixed (red): 必須馬上修正 not judged 只是資訊, or anything but reference judged 有問題 (2026-12-04)", () => {

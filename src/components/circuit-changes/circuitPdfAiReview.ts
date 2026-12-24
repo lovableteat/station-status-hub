@@ -321,14 +321,23 @@ export const isCircuitReportIdentical = (report: CircuitPdfAiReviewReport) => re
  * another sheet is found there; a sheet of capacitors on one line takes the line's name from its heading.
  * 33 (the same day): parts numbered LED1001, pins of one number, the type of a chip, line names by the title block and notes
  * typed onto the PDF are compared; a page whose lines could not be told by their pins no longer reads 內容相同.
+ * 34 (2026-12-24, owner: 「準確率過低，圈出來的東西也不夠準確」; measured against the netlist of a real 56-sheet schematic,
+ * 72.6 % of its pins were read, 99.4 % now): pin numbers written in letters are read (a connector's mounting and power pins
+ * in a series, a transistor's G D S, a diode's A K), a part numbered with a name of its own or with a long connector name
+ * has its number, the word the text layer split after a wide letter is whole again, and a part's type under its corner
+ * names no line. A part drawn without pin numbers is no longer 「位號改了：Q7 → Q7」, a page with renumbered parts and more
+ * than 40 items is stored instead of failing, and a sheet whose parts could not be numbered says so. Older reports
+ * compared none of those pins and carried those false lines, so every page is compared again.
  */
-export const CIRCUIT_LOCAL_METHOD = 33;
+export const CIRCUIT_LOCAL_METHOD = 34;
 /**
  * Local reports of a method older than this are compared again (a method that only adds detail can stay above it).
  * 26: no earlier method looked for a Ref Des given to two parts, which is to fix at once.
  * 27: no earlier method compared a part the two drawings number differently.
+ * 34: no earlier method read the pins numbered in letters or the parts numbered in words (a quarter of the pins of a real
+ * schematic), and each listed a part without pin numbers as renumbered to its own number, in red.
  */
-const CIRCUIT_LOCAL_RELIST_BELOW = 27;
+const CIRCUIT_LOCAL_RELIST_BELOW = 34;
 /** Keep human decisions in history and make stale local evidence visible, including old identical and hybrid reports. */
 export const hasOldCircuitLocalEvidence = (report: CircuitPdfAiReviewReport) => (report.source === "local" || Boolean(report.local))
   && ((report.local?.method ?? 1) < CIRCUIT_LOCAL_RELIST_BELOW || ((report.local?.method ?? 1) < CIRCUIT_LOCAL_METHOD &&

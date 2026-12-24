@@ -33,6 +33,17 @@ function splitByDrawing(text: CircuitVectorText, runs: ReadonlyArray<{ x1: numbe
   return found.length !== words.length ? null : found.map(run => ({ ...text, str: run.text, x0: run.x1, x1: run.x2 }));
 }
 
+/**
+ * A string of the text layer as the page draws it: the drawing command that starts where the string starts, when it has
+ * the same letters and nowhere leaves a fifth of the letter height between two of them (`kern`, in letter heights). Its
+ * own spaces are the real ones; any other the text layer made up.
+ */
+export function circuitWordAsDrawn(str: string, origin: readonly [number, number], runs: ReadonlyArray<{ x1: number; y1: number; text: string; kern: number }>): string {
+  if (!/\s/.test(str)) return str;
+  const letters = str.replace(/\s+/g, "");
+  return runs.find(run => run.kern < 0.2 && run.text !== str && Math.hypot(run.x1 - origin[0], run.y1 - origin[1]) <= 1 && run.text.replace(/\s+/g, "") === letters)?.text ?? str;
+}
+
 /** The strokes, dots and coloured text of one page, in points from the top left of the displayed page. */
 export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: number, signal?: AbortSignal): Promise<CircuitVectorPage> {
   const [{ OPS }, page] = await Promise.all([import("pdfjs-dist"), pdf.getPage(pageNumber)]);
@@ -42,7 +53,8 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
   const list = await page.getOperatorList();
   signal?.throwIfAborted();
   const segments: CircuitVectorSegment[] = [], dots: CircuitVectorDot[] = [], rings: CircuitVectorDot[] = [], drawn = new Set<string>();
-  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number; text: string }> = [];
+  // (`kern`: the most room the command leaves between two of its letters, in letter heights.)
+  const runs: Array<{ colour: string; x1: number; y1: number; x2: number; y2: number; text: string; kern: number }> = [];
   type State = { ctm: Matrix; stroke: string; fill: string; width: number; dashed: boolean };
   let state: State = { ctm: identity, stroke: "#000000", fill: "#000000", width: 1, dashed: false };
   const stack: State[] = [];
@@ -79,16 +91,16 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     else if (textOps.has(fn)) {
       if (fn === OPS.nextLineShowText || fn === OPS.nextLineSetSpacingShowText) { lineMatrix = multiply(lineMatrix, [1, 0, 0, 1, 0, -leading]); textMatrix = [...lineMatrix] as Matrix; }
       const glyphs: unknown[] = fn === OPS.nextLineSetSpacingShowText ? args[2] ?? [] : args[0] ?? [];
-      let advance = 0, text = "";
+      let advance = 0, text = "", kern = 0;
       for (const glyph of glyphs) {
-        if (typeof glyph === "number") advance -= glyph * fontSize / 1000;
+        if (typeof glyph === "number") { advance -= glyph * fontSize / 1000; if (text) kern = Math.max(kern, -glyph / 1000); }
         else if (glyph && typeof glyph === "object") { const g = glyph as { unicode?: string; width?: number }; text += g.unicode ?? ""; advance += (g.width ?? 0) * fontSize / 1000; }
       }
       // One drawing command can hold several strings; it only tells the colour of the text along its baseline.
       if (text.trim()) {
         const m = multiply(state.ctm, textMatrix);
         const [x1, y1] = apply(view, ...apply(m, 0, 0)), [x2, y2] = apply(view, ...apply(m, advance, 0));
-        runs.push({ colour: state.fill, x1, y1, x2, y2, text: text.trim() });
+        runs.push({ colour: state.fill, x1, y1, x2, y2, text: text.trim(), kern });
       }
       textMatrix = multiply(textMatrix, [1, 0, 0, 1, advance, 0]);
     } else if (fn === OPS.constructPath) {
@@ -164,10 +176,16 @@ export async function readCircuitVectorPage(pdf: PDFDocumentProxy, pageNumber: n
     let colour = "#000000", nearest = 2.5;
     for (const run of runs) { const gap = toSegment(origin[0], origin[1], run); if (gap < nearest) { nearest = gap; colour = run.colour; } }
     const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
-    const spot = `${item.str.trim()}@${Math.min(...xs).toFixed(1)},${Math.min(...ys).toFixed(1)},${Math.max(...xs).toFixed(1)},${Math.max(...ys).toFixed(1)}`;
+    // The text layer writes a space wherever the drawing leaves a little room between two letters, and a tenth of the
+    // letter height is enough: one font's W is followed by just that, so a part numbered SWD0 came out as "SW D0", was no
+    // Ref Des, and the part had no number and none of its pins was compared (the user's own boards, 2026-12-24). The
+    // drawing command spells the word as it is drawn: when the one that starts where the string starts has the same
+    // letters and never leaves a fifth of the letter height between two of them, its own spaces are the real ones.
+    const str = circuitWordAsDrawn(item.str.trim(), origin, runs);
+    const spot = `${str}@${Math.min(...xs).toFixed(1)},${Math.min(...ys).toFixed(1)},${Math.max(...xs).toFixed(1)},${Math.max(...ys).toFixed(1)}`;
     if (printed.has(spot)) continue;
     printed.add(spot);
-    const word: CircuitVectorText = { str: item.str.trim(), colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    const word: CircuitVectorText = { str, colour, size: up, rotated: Math.abs(b) > Math.abs(a), x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
     texts.push(...(splitByDrawing(word, runs) ?? [word]));
   }
   return { width: viewport.width, height: viewport.height, segments, dots, rings, texts, ...(pictures.length ? { pictures } : {}) };

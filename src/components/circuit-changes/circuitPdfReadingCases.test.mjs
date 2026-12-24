@@ -1588,3 +1588,237 @@ test("案例 82 兩欄密集的電阻中間夾兩個單腳測試點（列距 3.6
   }
   assert.equal(read.stats.refWords, read.stats.refsRead, `every number went to a part: ${JSON.stringify(read.stats)}`);
 });
+
+test("案例 83 腳旁邊沒印腳號的三腳零件（電晶體），兩版都畫在同一個地方、同一個位號：不是「只有一版有的零件」，不會自己配自己變成「位號改了：Q7 → Q7」", () => {
+  // 2026-12-24: on a real 56-page schematic every page holding a transistor drawn without pin numbers got a red
+  // 「位號改了：Q7 → Q7」 as soon as anything else on the page changed (123 such lines over 39 changed pages).
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const draw = () => {
+    const s = sheet();
+    const u = s.chip("U1", 300, 100, ["1", "2", "3"]);
+    const r = s.resistor("R5", 200, u["1"][1]);
+    s.wire(r.right, u["1"]); s.wire(r.left, [150, u["1"][1]]); s.word("QA_IN_A", 152, u["1"][1] - 1, OWN.name, 3.6);
+    s.wire([240, u["2"][1]], u["2"]); s.word("QA_IN_B", 242, u["2"][1] - 1, OWN.name, 3.6);
+    s.wire([240, u["3"][1]], u["3"]); s.word("QA_IN_C", 242, u["3"][1] - 1, OWN.name, 3.6);
+    // The transistor: three pins, no number printed beside any of them.
+    const q = s.chip("Q7", 300, 300, ["1", "2", "3"], { numbered: false });
+    s.wire([240, q["1"][1]], q["1"]); s.word("QA_GATE", 242, q["1"][1] - 1, OWN.name, 3.6);
+    return s.page;
+  };
+  const base = k.readCircuitPageNetlist(draw(), 9, ROLES), work = k.readCircuitPageNetlist(draw(), 9, ROLES);
+  assert.ok(base.drawn.some(part => part.ref === "Q7"), "the transistor is a part the page draws");
+  assert.deepEqual(pinsOf(base, "Q7"), [], "none of its pins has a number, so none is read as a pin");
+  assert.deepEqual(plain(local.findCircuitNearbyRenumberedParts({ base, work })), [], "a part both drawings draw under one number is not renumbered");
+});
+
+test("案例 84 有改號零件、項目又超過 40 筆的頁：清單重新切過以後，「另外還有幾筆」的數字跟著改，報告存得進去（之前整頁變成比對失敗）", () => {
+  // 2026-12-24: 4 of 8 pages of two real revisions of a board ended as 「比對失敗：結果少了該有的內容，所以沒有存進系統」.
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts"), review = loader()("src/components/circuit-changes/circuitPdfAiReview.ts");
+  const base = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2)]), 7, ROLES);
+  const printed = k.readCircuitPageNetlist(channels([copyOf(1), copyOf(2, 20)]), 7, ROLES);
+  const pairs = k.matchCircuitPartsByLines([base], [printed]);
+  assert.equal(pairs.length, 3, "the second copy's chip, resistor and capacitor are numbered another way");
+  const work = k.renumberCircuitNetlist(printed, new Map(pairs.map(pair => [pair.work, pair.base])));
+  const word = (str, index) => ({ str, x: 0.02 + (index % 10) * 0.09, y: 0.62 + Math.floor(index / 10) * 0.05, width: 0.05, height: 0.012 });
+  for (const count of [10, 39, 45]) {
+    const textChanges = Array.from({ length: count }, (_, index) => ({ kind: "changed", before: word(`QA_OLD_${index}`, index), after: word(`QA_NEW_${index}`, index) }));
+    const diff = { textComparable: true, graphicsComparable: true, sizeChanged: false, textChanges, regions: [], pages: { base: 7, work: 7 }, netlists: { base, work },
+      renumbered: pairs.map(pair => ({ ...pair, by: "lines" })), pins: k.compareCircuitNetlists([base], [work]) };
+    const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
+    assert.equal(summary.omitted, summary.additionalFindings.length, `${count} words changed: the count past the summary is the list past the summary`);
+    assert.equal(summary.findings.length + summary.additionalFindings.length >= count + 3, true, "every changed word and every renumbered part is listed");
+    const report = review.buildCircuitLocalReport({ official: { id: "official", name: "official.pdf", page: 7 }, working: { id: "working", name: "working.pdf", page: 7 }, userName: "RD", diff });
+    assert.equal(report.findings.length + (report.additionalLocalFindings?.length ?? 0), summary.findings.length + summary.additionalFindings.length, "the stored report holds every finding");
+  }
+});
+
+/** A box part with no Ref Des word: pins on its left side, each number printed on top of its pin. */
+const bare = (s, id, x, y, numbers, { pitch = 7.2, width = 40 } = {}) => {
+  const height = numbers.length * pitch + 6, ends = {};
+  s.line(x, y, x + width, y, OWN.body, 0.36, id); s.line(x + width, y, x + width, y + height, OWN.body, 0.36, id);
+  s.line(x + width, y + height, x, y + height, OWN.body, 0.36, id); s.line(x, y + height, x, y, OWN.body, 0.36, id);
+  numbers.forEach((number, index) => { const py = y + 4 + index * pitch; s.line(x, py, x - 14, py, OWN.pin); if (number) s.word(number, x - 9, py - 0.8, OWN.text, 3.5); ends[number || index] = [x - 14, py]; });
+  return { ends, top: y, bottom: y + height, left: x, right: x + width };
+};
+
+test("案例 85 連接器的固定腳、電源腳印的是字加數字（MNT1、MNT2；PWR1_1、PWR1_2）：那是它自己的腳號，不是零件編號、也不是線名", () => {
+  // 2026-12-24, a real 56-page schematic checked against its own netlist: 2,091 of 7,619 pins had no number. The words on
+  // the mounting pins were shaped like a Ref Des, so they were no pin number, and one of them named the connector: eight
+  // connectors on one page "all numbered" by the same word, listed in red as one number on several parts when the
+  // drawing was compared with itself. The words on a board connector's power pins were read as line names.
+  const k = netlist(), s = sheet();
+  const j = s.chip("J9", 300, 100, ["1", "2", "3", "4", "MNT1", "MNT2"]);
+  const r = s.resistor("R5", 200, j["1"][1]);
+  s.wire(r.right, j["1"]);
+  s.wire([240, j.MNT1[1]], j.MNT1); s.word("QA_SHIELD", 242, j.MNT1[1] - 1, OWN.name, 3.6);
+  const p = s.chip("J10", 300, 300, ["PWR1_1", "PWR1_2", "PWR2_1", "PWR2_2"]);
+  s.wire([240, p.PWR1_1[1]], p.PWR1_1); s.word("QA_12V_A", 242, p.PWR1_1[1] - 1, OWN.name, 3.6);
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  assert.deepEqual(pinsOf(read, "J9"), ["1", "2", "3", "4", "MNT1", "MNT2"], "the mounting pins are pins of the connector, numbered by their words");
+  assert.deepEqual(pinsOf(read, "MNT1"), [], "no part is called by a pin's word");
+  assert.deepEqual(namesOf(read, "J9.MNT1"), ["QA_SHIELD"]);
+  assert.deepEqual(pinsOf(read, "J10"), ["PWR1_1", "PWR1_2", "PWR2_1", "PWR2_2"], "the power pins are numbered by their words");
+  assert.deepEqual(namesOf(read, "J10.PWR1_1"), ["QA_12V_A"], "and the word on a pin is not the name of its line");
+  assert.deepEqual(plain(k.findCircuitDuplicateParts([read])), [], "nothing is one number on several parts");
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+});
+
+test("案例 86 電源連接器的接點用「區塊-位置」編號（X-K3_1、X-K3_2、Y-K8、Y-K9）：一串同樣開頭的字各壓在一支腳上，就是腳號", () => {
+  // 2026-12-24, the user's own board: 172 of the 230 pins of one sheet were contacts numbered this way, none was read.
+  const k = netlist(), s = sheet();
+  const j = s.chip("J9", 300, 100, ["X-K3_1", "X-K3_2", "X-K3_3", "Y-K8", "Y-K9", "1"], { pitch: 6 });
+  s.wire([200, j["X-K3_2"][1]], j["X-K3_2"]); s.word("QA_54V", 204, j["X-K3_2"][1] - 1, OWN.name, 3.6);
+  // A word of a series standing alone on a part is nobody's pin number: a note over one pin of a chip.
+  const u = s.chip("U4", 300, 300, ["1", "2", ""]);
+  s.word("Z-K1", 291, 300 + 4 + 2 * 7.2 - 0.8, OWN.text, 3.5);
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  assert.deepEqual(pinsOf(read, "J9"), ["1", "X-K3_1", "X-K3_2", "X-K3_3", "Y-K8", "Y-K9"]);
+  assert.deepEqual(namesOf(read, "J9.X-K3_2"), ["QA_54V"]);
+  assert.deepEqual(pinsOf(read, "U4"), ["1", "2"], "one word of a kind on a part is not a series");
+  assert.ok(u);
+});
+
+test("案例 87 圖上有幾個大字標題長得像零件編號（BAY0～BAY4）：真正的零件編號小很多，照樣讀得到", () => {
+  // 2026-12-24: five slot names in a legend at 7.6 pt beside three connector numbers at 3.2 pt made 7.6 pt "the usual size
+  // of a Ref Des"; the three numbers were dropped as too small and none of the sheet's 320 pins was read, without a word.
+  const k = netlist(), s = sheet();
+  const parts = ["U1", "U2", "U3"].map((ref, index) => s.chip(ref, 300, 100 + index * 80, ["1", "2", "3"]));
+  [60, 110, 160, 210, 260].forEach((x, index) => s.word(`BAY${index}`, x, 40, "#008000", 10));
+  s.wire([240, parts[0]["1"][1]], parts[0]["1"]); s.word("QA_IN_A", 242, parts[0]["1"][1] - 1, OWN.name, 3.6);
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  for (const ref of ["U1", "U2", "U3"]) assert.deepEqual(pinsOf(read, ref), ["1", "2", "3"], `${ref} is read`);
+  assert.equal(read.stats.unnamedParts, 0);
+});
+
+test("案例 88 雙電晶體的外框裡，貼著上緣印一個腳位名稱（E2）；零件自己的編號印在外框外面：零件叫自己的編號", () => {
+  // 2026-12-24: the pin name, 3.2 pt high with its middle 0.83 pt under the top edge, was not "inside" the part, touched
+  // it and named it; the part's own number, 2 pt above, was left over. Four pages each had a part called by that pin name,
+  // listed in red as one number on four parts.
+  const k = netlist(), s = sheet();
+  const q = s.chip("Q7", 300, 100, ["1", "2", "3", "4", "5", "6"]);
+  s.word("E2", 325, 100 + 0.83 + 1.62, "#0000cc", 3.24);
+  s.wire([240, q["1"][1]], q["1"]); s.word("QA_GATE", 242, q["1"][1] - 1, OWN.name, 3.6);
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  assert.deepEqual(pinsOf(read, "Q7"), ["1", "2", "3", "4", "5", "6"]);
+  assert.deepEqual(pinsOf(read, "E2"), [], "the pin name names no part");
+});
+
+test("案例 89 電晶體的腳印的是 G、D、S，二極體印 A、K：那就是腳號；不成組的字母不算；另一版印 1、2、3 時不列紅色", () => {
+  // 2026-12-24: 110 pins of 38 transistors and diodes of a real schematic had letters for numbers and were not compared.
+  const k = netlist(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const draw = lettered => {
+    const s = sheet();
+    const q = s.chip("Q7", 300, 100, lettered ? ["G", "D", "S"] : ["1", "2", "3"]);
+    s.wire([240, Object.values(q)[0][1]], Object.values(q)[0]); s.word("QA_GATE", 242, Object.values(q)[0][1] - 1, OWN.name, 3.6);
+    const d = s.chip("D3", 300, 200, ["A", "K"]);
+    s.wire([240, d.K[1]], d.K); s.word("QA_CLAMP", 242, d.K[1] - 1, OWN.name, 3.6);
+    s.chip("U4", 300, 300, ["A", "B", "C"]);
+    const u = s.chip("U1", 300, 400, ["1", "2", "3"]);
+    s.wire([240, u["1"][1]], u["1"]); s.word("QA_IN_A", 242, u["1"][1] - 1, OWN.name, 3.6);
+    return k.readCircuitPageNetlist(s.page, 9, ROLES);
+  };
+  const base = draw(true), work = draw(false);
+  assert.deepEqual(pinsOf(base, "Q7"), ["D", "G", "S"]);
+  assert.deepEqual(namesOf(base, "Q7.G"), ["QA_GATE"]);
+  assert.deepEqual(pinsOf(base, "D3"), ["A", "K"]);
+  assert.deepEqual(namesOf(base, "D3.K"), ["QA_CLAMP"]);
+  assert.deepEqual(pinsOf(base, "U4"), [], "A, B and C are no transistor's and no diode's pins");
+  // One drawing letters the transistor's pins, the other numbers them: nothing to fix is listed for that.
+  const diff = { textComparable: true, graphicsComparable: true, textChanges: [], regions: [], sizeChanged: false, pages: { base: 9, work: 9 }, netlists: { base, work }, pins: k.compareCircuitNetlists([base], [work]) };
+  const summary = local.summarizeCircuitLocalDiff(diff, null, 40, null);
+  assert.deepEqual([...summary.findings, ...summary.additionalFindings].filter(finding => local.circuitNeedsFix?.(finding)).map(finding => finding.title), []);
+});
+
+test("案例 90 三支腳的零件，編號印在自己外框裡面的角落：沒有別的編號可拿時，外框裡唯一像編號的字就是它的編號", () => {
+  // 2026-12-24: a transistor's number set in the corner of its symbol's outline, beside the circle, was passed over as a
+  // pin label, and the transistor had no number (four on one sheet).
+  const k = netlist(), s = sheet();
+  const q = bare(s, 9001, 300, 100, ["1", "2", "3"]);
+  s.word("Q7", 318, 112);
+  s.wire([240, q.ends["1"][1]], q.ends["1"]); s.word("QA_GATE", 242, q.ends["1"][1] - 1, OWN.name, 3.6);
+  // A part with two such words inside stays without a number: they are pin labels.
+  bare(s, 9002, 300, 300, ["1", "2", "3"]);
+  s.word("A1", 318, 312, "#0000cc"); s.word("A2", 318, 320, "#0000cc");
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  assert.deepEqual(pinsOf(read, "Q7"), ["1", "2", "3"]);
+  assert.deepEqual(namesOf(read, "Q7.1"), ["QA_GATE"]);
+  assert.deepEqual(pinsOf(read, "A1"), []);
+  assert.equal(read.stats.unnamedParts, 1);
+});
+
+test("案例 91 連接器的編號是 J 加一串字母（JQAPORT1）：是零件編號", () => {
+  // 2026-12-24: connectors named for what they plug into had no number; a pin's word named them instead.
+  const k = netlist(), s = sheet();
+  const j = s.chip("JQAPORT1", 300, 100, ["1", "2", "3", "4"]);
+  s.wire([240, j["1"][1]], j["1"]); s.word("QA_IN_A", 242, j["1"][1] - 1, OWN.name, 3.6);
+  const read = k.readCircuitPageNetlist(s.page, 9, ROLES);
+  assert.deepEqual(pinsOf(read, "JQAPORT1"), ["1", "2", "3", "4"]);
+  assert.deepEqual(namesOf(read, "JQAPORT1.1"), ["QA_IN_A"]);
+});
+
+test("案例 92 文字層在寬字母後面多塞一個空白（零件編號 SWD0 變成「SW D0」、線名 QA_SW_EN 變成「QA_SW _EN」）：以實際畫出來的字為準", async () => {
+  // 2026-12-24, the user's own boards: the text layer writes a space wherever the drawing leaves a tenth of the letter
+  // height between two letters, and one font's W is followed by just that. Two parts numbered that way had no number, and
+  // a line name with a W in it lost everything before the gap.
+  globalThis.DOMMatrix ??= class DOMMatrix { constructor() { Object.assign(this, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }); } };
+  globalThis.Path2D ??= class Path2D {};
+  const reader = loader()("src/components/circuit-changes/circuitPdfNetlistReader.ts");
+  const runs = [{ x1: 10, y1: 50, text: "SWD0", kern: 0.107 }, { x1: 10, y1: 70, text: "QA NOTE", kern: 0.02 }, { x1: 10, y1: 90, text: "TWOWORDS", kern: 0.3 }];
+  assert.equal(reader.circuitWordAsDrawn("SW D0", [10, 50], runs), "SWD0", "the gap after the W is no space");
+  assert.equal(reader.circuitWordAsDrawn("QA NOTE", [10, 70], runs), "QA NOTE", "a space the page draws stays");
+  assert.equal(reader.circuitWordAsDrawn("TWO WORDS", [10, 90], runs), "TWO WORDS", "two words set apart by a real gap stay two words");
+  assert.equal(reader.circuitWordAsDrawn("SW D0", [40, 50], runs), "SW D0", "another string elsewhere is not touched");
+  // The whole way, from the page's drawing commands.
+  const { OPS } = await import("pdfjs-dist");
+  const glyphs = (text, kernAfter) => [...text].flatMap((unicode, index) => [{ unicode, width: 600 }, ...(index < text.length - 1 ? [-(kernAfter[index] ?? 20)] : [])]);
+  const page = {
+    getViewport: () => ({ width: 200, height: 100, transform: [1, 0, 0, -1, 0, 100] }),
+    getOperatorList: async () => ({ fnArray: [OPS.beginText, OPS.setFont, OPS.setTextMatrix, OPS.showSpacedText], argsArray: [[], ["f1", 4], [1, 0, 0, 1, 10, 50], [glyphs("SWD0", { 1: 107 })]] }),
+    getTextContent: async () => ({ items: [{ str: "SW D0", transform: [4, 0, 0, 4, 10, 50], width: 11, height: 4 }] }),
+  };
+  const read = await reader.readCircuitVectorPage({ getPage: async () => page }, 1);
+  assert.deepEqual(plain(read.texts.map(text => text.str)), ["SWD0"]);
+});
+
+test("案例 93 零件用自己取的名字當編號（J_DEMO_0、FAULT_LED1），型號印在外框左下角：零件拿到編號、腳都比得到，名字和型號都不是線名；讀不到編號的零件會說出來", () => {
+  // 2026-12-24, the user's own board: two connectors of 88 pins and four small parts were numbered in words. Without a
+  // number none of their pins was compared (184 of the sheet's 230), nothing said so, and the names and types, free words
+  // then, named the lines beside them: the type under each connector named the line of the pin next to it, and the two
+  // lines were joined by that name.
+  const k = netlist();
+  const draw = named => {
+    const s = sheet(), connectors = [];
+    for (const [index, x] of [300, 500].entries()) {
+      const j = bare(s, 9001 + index, x, 100, ["1", "2", "3", "4", "5", "6"]);
+      if (named) s.word(`J_DEMO_${index}`, x + 12, j.top - 0.6);
+      s.word("QA_SLOT_6P", x + 0.4, j.bottom + 4.43);
+      // A pin out of the bottom edge, its line running down past the type.
+      const px = x + 26;
+      s.line(px, j.bottom, px, j.bottom + 14, OWN.pin);
+      s.page.texts.push({ str: "7", colour: OWN.text, size: 3.5, rotated: true, x0: px - 4.3, x1: px - 0.8, y0: j.bottom + 5, y1: j.bottom + 7.1 });
+      s.wire([px, j.bottom + 14], [px, j.bottom + 60]);
+      s.wire([x - 60, j.ends["1"][1]], j.ends["1"]); s.word(`QA_IN_${index}`, x - 58, j.ends["1"][1] - 1, OWN.name, 3.6);
+      connectors.push(j);
+    }
+    const lamp = bare(s, 9010, 300, 400, ["1", "2"]);
+    if (named) s.word("FAULT_LED1", 300, lamp.top - 1.6);
+    s.wire([240, lamp.ends["1"][1]], lamp.ends["1"]); s.word("QA_LAMP", 242, lamp.ends["1"][1] - 1, OWN.name, 3.6);
+    const u = s.chip("U1", 300, 500, ["1", "2", "3"]);
+    s.wire([240, u["1"][1]], u["1"]); s.word("QA_IN_A", 242, u["1"][1] - 1, OWN.name, 3.6);
+    return k.readCircuitPageNetlist(s.page, 9, ROLES);
+  };
+  const read = draw(true);
+  for (const ref of ["J_DEMO_0", "J_DEMO_1"]) assert.deepEqual(pinsOf(read, ref), ["1", "2", "3", "4", "5", "6", "7"], `${ref} has its number and its pins`);
+  assert.deepEqual(pinsOf(read, "FAULT_LED1"), ["1", "2"]);
+  assert.deepEqual(namesOf(read, "J_DEMO_0.1"), ["QA_IN_0"]);
+  const names = read.names.flatMap(entry => entry.names);
+  for (const word of ["J_DEMO_0", "J_DEMO_1", "FAULT_LED1", "QA_SLOT_6P"]) assert.ok(!names.includes(word), `${word} is a part's word, not a line's name`);
+  assert.notDeepEqual(lineOf(read, "J_DEMO_0.7"), lineOf(read, "J_DEMO_1.7"), "the two connectors' lines are not joined by the type printed under both");
+  assert.equal(read.stats.unnamedParts, 0);
+  assert.deepEqual(plain(k.circuitReadingProblems(read)), []);
+  // With no name printed over them the parts have no number, and the page says how many pins that leaves out.
+  const blind = draw(false);
+  assert.deepEqual(pinsOf(blind, "U1"), ["1", "2", "3"]);
+  assert.equal(blind.stats.namelessPins, 16);
+  assert.deepEqual(plain(k.circuitReadingProblems(blind)), ["16 支腳的零件讀不到編號（共 19 支）"]);
+});

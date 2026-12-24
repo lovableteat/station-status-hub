@@ -46,7 +46,9 @@ export interface CircuitPageNetlist {
   /** How much of the drawing could be read: parts found, pins without a number, parts without a Ref Des. */
   stats: { wires: number; pins: number; parts: number; unnamedParts: number; unnumberedPins: number; dots: number;
     /** For telling a reading problem: strokes and words on the page, Ref Des printed, and how many went to a part. */
-    segments?: number; texts?: number; refWords?: number; refsRead?: number };
+    segments?: number; texts?: number; refWords?: number; refsRead?: number;
+    /** Pins of parts of two pins or more that have no number: nothing of such a part is compared (left out when none). */
+    namelessPins?: number };
   /** Round power symbols on the page (a small circle on a stem at the end of a line, its name beside it). */
   roundPower?: CircuitPowerMark[];
   /**
@@ -148,6 +150,41 @@ function pageScale(page: CircuitVectorPage) {
 }
 
 const dist = (ax: number, ay: number, bx: number, by: number) => Math.hypot(ax - bx, ay - by);
+/**
+ * How far a word is from a pin as that pin's number, or null when it does not stand where a pin's number stands: beside
+ * the pin within its length, on the outer half when it is at an end.
+ */
+function pinNumberGap(item: { s: CircuitVectorSegment; inner: readonly [number, number]; outer: readonly [number, number] }, text: CircuitVectorText): number | null {
+  const cx = (text.x0 + text.x1) / 2, cy = (text.y0 + text.y1) / 2, near = toSegment(cx, cy, item.s), { t } = near;
+  let gap = near.gap;
+  const horizontal = Math.abs(item.s.y1 - item.s.y2) < 0.05;
+  if (horizontal === !text.rotated) {
+    // OrCAD prints a pin number on top of its pin: the pin just past the number's baseline is its pin. Two pins 3.9 pt
+    // apart on the user's U8A put 14 nearer to the pin above it than to its own (2026-12-01).
+    const at = horizontal ? item.s.y1 : item.s.x1, [top, baseline] = horizontal ? [text.y0, text.y1] : [text.x0, text.x1];
+    const [from, to] = horizontal ? [Math.min(item.s.x1, item.s.x2), Math.max(item.s.x1, item.s.x2)] : [Math.min(item.s.y1, item.s.y2), Math.max(item.s.y1, item.s.y2)];
+    const along = horizontal ? cx : cy, beyond = Math.max(0, from - along, along - to);
+    gap = (at >= baseline - 1 ? Math.abs(at - baseline) : at <= top + 0.5 ? top - at + 2 : Infinity) + beyond;
+  }
+  if (gap > Math.max(6, text.size * 1.6)) return null;
+  // Along the pin, between its ends (t measured from (x1, y1)); a little past the outer end is still the pin's number.
+  const fromInner = dist(cx, cy, item.inner[0], item.inner[1]), fromOuter = dist(cx, cy, item.outer[0], item.outer[1]);
+  if ((t <= 0.02 || t >= 0.98) && fromInner < fromOuter) return null;
+  return gap;
+}
+/**
+ * How far over a pin a word stands, or null when it is not printed squarely on it: written the way the pin runs, over the
+ * pin for two fifths of its width or more (a letter centred on the end of a short pin is half over it), its baseline just
+ * over the line. A pin number of letters (MNT1, G) is only taken there: every one of the 1,771 of a real schematic stood
+ * so, 0.8 pt over its pin, while the number of the part next door stands over that part's body, past the pin's end.
+ */
+function onPinGap(item: { s: CircuitVectorSegment; inner: readonly [number, number]; outer: readonly [number, number] }, text: CircuitVectorText): number | null {
+  const horizontal = Math.abs(item.s.y1 - item.s.y2) < 0.05;
+  if (horizontal === text.rotated) return null;
+  const [from, to, baseline, line, a, b] = horizontal ? [text.x0, text.x1, text.y1, item.s.y1, item.inner[0], item.outer[0]] : [text.y0, text.y1, text.x1, item.s.x1, item.inner[1], item.outer[1]];
+  const over = line - baseline, shared = Math.min(to, Math.max(a, b)) - Math.max(from, Math.min(a, b));
+  return shared >= 0.4 * Math.min(to - from, Math.abs(a - b)) - 0.01 && shared > 0 && over >= -1 && over <= Math.max(1.5, text.size * 0.6) ? Math.abs(over) : null;
+}
 function toSegment(px: number, py: number, s: { x1: number; y1: number; x2: number; y2: number }) {
   const dx = s.x2 - s.x1, dy = s.y2 - s.y1, length2 = dx * dx + dy * dy;
   const t = length2 ? Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / length2)) : 0;
@@ -370,7 +407,9 @@ export function circuitInkRoles(drawing: CircuitVectorPage): CircuitInkRoles {
 type Pin = { index: number; s: CircuitVectorSegment; outer: [number, number]; inner: [number, number]; key: string; number: string; shape: string | null; numberAt?: number };
 type Box = { x0: number; y0: number; x1: number; y1: number };
 /** `centre`: the middle of the circle of a test point drawn as a circle on a pin. */
-type PartSymbol = Box & { pins: Pin[]; ref: string; outline: Box; centre?: [number, number] };
+type PartSymbol = Box & { pins: Pin[]; ref: string; outline: Box; centre?: [number, number]; byPlace?: boolean };
+/** A part's number as the name it is compared by: a Ref Des, or the name of its own printed in a Ref Des's place. */
+const partName = (symbol: PartSymbol) => !symbol.ref ? null : symbol.byPlace ? { type: "refdes" as const, key: symbol.ref.trim().toUpperCase() } : circuitNameKey(symbol.ref);
 /** Everything read from a page before its line names: lines, pins with their numbers, parts with their Ref Des. */
 interface PageStructure {
   wires: CircuitVectorSegment[]; wireGrid: SegmentGrid; nets: Union; pins: Pin[]; symbols: Map<string, PartSymbol>;
@@ -768,22 +807,8 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     // Read as no number, a 28-pin connector left a fifth of the sheet's pins unnumbered, and the whole sheet was not
     // compared by pins (E1.S, 2026-12-02).
     if (ROW_PIN_NUMBER.test(text.str) && (pinCount.get(item.shape ?? "") ?? 0) < 4) continue;
-    const cx = (text.x0 + text.x1) / 2, cy = (text.y0 + text.y1) / 2, near = toSegment(cx, cy, item.s), { t } = near;
-    let gap = near.gap;
-    const horizontal = Math.abs(item.s.y1 - item.s.y2) < 0.05;
-    if (horizontal === !text.rotated) {
-      // OrCAD prints a pin number on top of its pin: the pin just past the number's baseline is its pin. Two pins 3.9 pt
-      // apart on the user's U8A put 14 nearer to the pin above it than to its own (2026-12-01).
-      const at = horizontal ? item.s.y1 : item.s.x1, [top, baseline] = horizontal ? [text.y0, text.y1] : [text.x0, text.x1];
-      const [from, to] = horizontal ? [Math.min(item.s.x1, item.s.x2), Math.max(item.s.x1, item.s.x2)] : [Math.min(item.s.y1, item.s.y2), Math.max(item.s.y1, item.s.y2)];
-      const along = horizontal ? cx : cy, beyond = Math.max(0, from - along, along - to);
-      gap = (at >= baseline - 1 ? Math.abs(at - baseline) : at <= top + 0.5 ? top - at + 2 : Infinity) + beyond;
-    }
-    if (gap > Math.max(6, text.size * 1.6)) continue;
-    // Along the pin, between its ends (t measured from (x1, y1)); a little past the outer end is still the pin's number.
-    const fromInner = dist(cx, cy, item.inner[0], item.inner[1]), fromOuter = dist(cx, cy, item.outer[0], item.outer[1]);
-    if (t <= 0.02 || t >= 0.98) { if (fromInner < fromOuter) continue; }
-    candidates.push({ gap, pin: item, text: index });
+    const gap = pinNumberGap(item, text);
+    if (gap !== null) candidates.push({ gap, pin: item, text: index });
   }
   candidates.sort((a, b) => a.gap - b.gap);
   const usedTexts = new Set<number>();
@@ -810,6 +835,55 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
           }).sort((a, b) => a.gap - b.gap)[0];
         if (at) { item.number = at.text.str; item.numberAt = at.index; usedTexts.add(at.index); }
       }
+    }
+  }
+  // A part that numbers some of its pins with letters and a number in a series of its own: the mounting pins of a connector
+  // (MNT1, MNT2…), the power pins of a board connector (PWR1_1 … PWR2_6). Shaped like a Ref Des or a line name,
+  // such a word is a pin number when it stands where a pin number stands (on top of its pin, within the pin's length), the
+  // pin has no other number, the part has three pins or more, and another pin of the same part carries a word of the same
+  // letters. Left unread, 2,091 of the 7,619 pins of a real 56-sheet schematic had no number (checked against its netlist),
+  // and the word named the connector instead of its own number: eight connectors "all numbered MNT1", listed in red as one
+  // number on several parts, on a drawing compared with itself (2026-12-24).
+  {
+    // (Also the contacts of a power connector numbered by block and place, X-K3_1 … X-K3_6 and Y-K8 … Y-K14: 172 of the 230
+    // pins of one sheet of the user's own board, 2026-12-24.) A series is the word without the number it ends in.
+    const SERIES = /^[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)*$/, seriesOf = (word: string) => /\d$/.test(word) && SERIES.test(word) ? word.replace(/\d+$/, "") : null;
+    const words = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && text.size < 9 * reach && seriesOf(text.str) !== null && !PACKAGE_SIZE.test(text.str));
+    const open = words.length >= 2 ? pins.filter(item => !item.number && item.shape && (pinCount.get(item.shape) ?? 0) >= 3 && !groundStubs.has(item)) : [];
+    const found: Array<{ gap: number; pin: Pin; text: number; series: string }> = [];
+    for (const item of open) {
+      for (const { text, index } of words) {
+        const gap = onPinGap(item, text);
+        if (gap === null) continue;
+        found.push({ gap, pin: item, text: index, series: `${item.shape}|${seriesOf(text.str)}` });
+      }
+    }
+    found.sort((a, b) => a.gap - b.gap);
+    const taken = new Map<Pin, (typeof found)[number]>(), spoken = new Set<number>(), members = new Map<string, number>();
+    for (const entry of found) { if (taken.has(entry.pin) || spoken.has(entry.text)) continue; taken.set(entry.pin, entry); spoken.add(entry.text); tally(members, entry.series); }
+    for (const [item, entry] of taken) {
+      if ((members.get(entry.series) ?? 0) < 2) continue;
+      item.number = page.texts[entry.text].str; item.numberAt = entry.text; usedTexts.add(entry.text);
+    }
+  }
+  // A transistor or a diode whose pins carry letters instead of numbers (G, D, S; B, C, E; A, K), each printed where a pin
+  // number is printed: those are its pin numbers when every pin of the part has one and together they are one of those
+  // sets. 110 pins of 38 transistors and diodes of a real schematic had no number at all, so nothing of them was compared
+  // (2026-12-24).
+  {
+    const SETS = ["DGS", "BCE", "AK", "AC"];
+    const letters = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && text.size < 9 * reach && /^[A-EGKS]$/.test(text.str));
+    const groups = new Map<string, Pin[]>();
+    if (letters.length >= 2) for (const item of pins) if (item.shape && !groundStubs.has(item)) groups.set(item.shape, [...(groups.get(item.shape) ?? []), item]);
+    for (const list of groups.values()) {
+      if (list.length < 2 || list.length > 3 || list.some(item => item.number)) continue;
+      const found: Array<{ gap: number; pin: Pin; text: number }> = [];
+      for (const item of list) for (const { text, index } of letters) { if (usedTexts.has(index)) continue; const gap = onPinGap(item, text); if (gap !== null) found.push({ gap, pin: item, text: index }); }
+      found.sort((a, b) => a.gap - b.gap);
+      const taken = new Map<Pin, number>(), spoken = new Set<number>();
+      for (const entry of found) { if (taken.has(entry.pin) || spoken.has(entry.text)) continue; taken.set(entry.pin, entry.text); spoken.add(entry.text); }
+      if (taken.size !== list.length || !SETS.includes([...taken.values()].map(index => page.texts[index].str).sort().join(""))) continue;
+      for (const [item, index] of taken) { item.number = page.texts[index].str; item.numberAt = index; usedTexts.add(index); }
     }
   }
   // Two parts drawn touching read as one shape: two test pads one over the other, each with its pin 1, on the reference
@@ -853,7 +927,10 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   const refShaped = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => !usedTexts.has(index) && !symbolNames.has(text) && circuitTokenType(text.str) === "refdes");
   // (Of an even number the smaller of the middle two: a connector's number printed once by the part and once, three times as
   // large, as the sheet's title made the title the usual size, and the connector had no number; 2026-12-17.)
-  const refSize = refShaped.map(({ text }) => text.size).sort((a, b) => a - b)[Math.floor((refShaped.length - 1) / 2)] ?? 0;
+  // Nor above the usual size of the sheet's lettering: five words of a legend shaped like a Ref Des (the names of five
+  // card slots, at 7.6 pt) beside three connector numbers at 3.2 pt made 7.6 pt the usual size, the three numbers were
+  // dropped as too small, and none of the sheet's 320 pins was read, without a word (2026-12-24).
+  const refSize = Math.min(refShaped.map(({ text }) => text.size).sort((a, b) => a - b)[Math.floor((refShaped.length - 1) / 2)] ?? 0, lettering);
   // A type or package word shaped like a Ref Des, printed with each part's own number (TPD30T beside TP11, TP12, TP13…
   // down a column of test points on a reference board, or under each number on another sheet of it), is those
   // parts' value: as a Ref Des it named whichever part was left over, one "number" then stood on several parts, and the
@@ -921,7 +998,40 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
   // A ground symbol is a stub and some bars in the ink of the parts, read as a part of one pin on a sheet of one colour: it
   // takes no number (the one at the end of a row of capacitors took the last one's, 2026-12-17).
   const groundShapes = new Set([...symbols].filter(([, symbol]) => symbol.pins.length === 1 && groundPoints.some(([x, y]) => dist(x, y, symbol.pins[0].inner[0], symbol.pins[0].inner[1]) <= TOL || dist(x, y, symbol.pins[0].outer[0], symbol.pins[0].outer[1]) <= TOL)).map(([shape]) => shape));
-  const owners = assignRefs(page.texts, refTexts, symbols, blocks, reach, groundShapes), takenRefs = new Set(owners.keys());
+  const owners = assignRefs(page.texts, refTexts, symbols, blocks, reach, groundShapes);
+  // A part numbered with a name of its own (a connector called J_DEMO_0, a lamp called FAULT_LED1: letters, underscores,
+  // a number at the end) has no word shaped like a Ref Des beside it. Left without a number it was not compared at all
+  // (184 of the 230 pins of one sheet of the user's own board, without a word of warning), and its name and its value,
+  // free words then, named the lines next to them. Such a part takes the one name printed where its number would be:
+  // straight over its body, in the size and colour of the sheet's part numbers, once on the sheet, on no line
+  // (2026-12-24).
+  {
+    const colours = new Map<string, number>(), printed = new Map<string, number>();
+    for (const index of owners.keys()) tally(colours, page.texts[index].colour);
+    for (const text of page.texts) tally(printed, text.str.trim().toUpperCase());
+    const usual = [...colours].sort((a, b) => b[1] - a[1])[0]?.[0], sizes = [...owners.keys()].map(index => page.texts[index].size).sort((a, b) => a - b), usualSize = sizes[Math.floor((sizes.length - 1) / 2)];
+    const candidates = page.texts.map((text, index) => ({ text, index })).filter(({ text, index }) => {
+      const word = text.str.trim().toUpperCase();
+      return !text.rotated && !usedTexts.has(index) && !owners.has(index) && !symbolNames.has(text) && word.length >= 4 && /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/.test(word) && /\d$/.test(word) && !RAIL.test(word)
+        && printed.get(word) === 1 && (usual === undefined || text.colour === usual) && (usualSize === undefined ? text.size < 9 * reach : text.size >= usualSize * 0.8 && text.size <= usualSize * 1.25) && !onWire(text);
+    });
+    const over = (text: CircuitVectorText, symbol: PartSymbol) => {
+      const body = symbol.outline.x1 > symbol.outline.x0 && symbol.outline.y1 > symbol.outline.y0 ? symbol.outline : symbol, gap = body.y0 - text.y1;
+      return gap >= -0.3 * text.size && gap <= 1.5 * text.size && Math.min(text.x1, symbol.x1) - Math.max(text.x0, symbol.x0) >= 0.3 * Math.min(text.x1 - text.x0, symbol.x1 - symbol.x0);
+    };
+    const claims = new Map<number, string[]>();
+    for (const [shape, symbol] of symbols) {
+      if (symbol.ref || symbol.pins.length < 2 || groundShapes.has(shape)) continue;
+      const found = candidates.filter(({ text }) => over(text, symbol));
+      if (found.length === 1) claims.set(found[0].index, [...(claims.get(found[0].index) ?? []), shape]);
+    }
+    for (const [index, shapes] of claims) {
+      if (shapes.length !== 1) continue;
+      const symbol = symbols.get(shapes[0])!;
+      symbol.ref = page.texts[index].str; symbol.byPlace = true; owners.set(index, shapes[0]);
+    }
+  }
+  const takenRefs = new Set(owners.keys());
   const takenWords = new Set([...takenRefs].map(index => page.texts[index].str.trim().toUpperCase()));
   // Free wire ends (off-page connectors, power symbols), for the names printed there.
   const freeEnds: Array<{ x: number; y: number; wire: number }> = [];
@@ -1007,6 +1117,14 @@ function readStructure(page: CircuitVectorPage, roles: { wire: string; pin: stri
     // a USB pair without a name (E1.S, 2026-12-02).
     const lineName = (word: CircuitVectorText) => { const name = circuitNameKey(word.str.trim()); return name?.type === "net" && !PART_PROPERTY.test(name.key) && !/-GP$/i.test(word.str.trim()) && onWire(word); };
     page.texts.forEach((text, index) => { if (free(index) && text.colour === colour && besideRef(page.texts[ref], text) && !onForeignWire(text, symbol) && !lineName(text)) { partLabels.add(index); labelOwner.set(index, ref); beside.push(index); } });
+    // The value OrCAD prints under the lower left corner of the body is the part's too, wherever its number was moved to:
+    // the type of two connectors, each under its corner while the connector's name sat in the middle over it, named the
+    // line of the pin beside it on both and joined the two lines by that name (the user's own board, 2026-12-24).
+    if (symbol && symbol.pins.length >= 3 && symbol.outline.x1 > symbol.outline.x0) page.texts.forEach((text, index) => {
+      if (!free(index) || partLabels.has(index) || text.rotated || text.colour !== colour) return;
+      const gap = text.y0 - symbol.outline.y1;
+      if (Math.abs(text.x0 - symbol.outline.x0) <= 1.5 * reach && gap >= -0.5 * reach && gap <= 0.6 * text.size && !lineName(text)) { partLabels.add(index); labelOwner.set(index, ref); beside.push(index); }
+    });
     // The value printed beside the number heads a column of its own: 0.1uF over 16V, 10%, X7R and NO STUFF on the
     // reference CPU module, where 16V on the line under it joined four lines (2026-12-01).
     for (const head of beside) {
@@ -1186,10 +1304,14 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
   // A word inside a part with many pins is one of its pin labels, for that part and for its neighbours alike: F16 named a
   // 79-pin connector instead of J74D, and the address pin A0 of a sensor named the ground symbol beside it, which then
   // hid that line's GND (both on the reference CPU module, 2026-12-01).
-  const inside = (cx: number, cy: number) => [...symbols.values()].some(({ pins, outline: box }) => pins.length >= 3 && cx > box.x0 + 1 && cx < box.x1 - 1 && cy > box.y0 + 1 && cy < box.y1 - 1);
+  // (Inside by a fifth of its own height, 1 pt at most: a pin name of a transistor pair (a letter and a digit), 3.2 pt
+  // high with its middle 0.83 pt under the outline's top edge, was not "inside" at a flat 1 pt, touched the part and named
+  // it, over the part's own number printed 2.2 pt outside; 2026-12-24.)
+  const inside = (cx: number, cy: number, edge: number) => [...symbols.values()].some(({ pins, outline: box }) => pins.length >= 3 && cx > box.x0 + edge && cx < box.x1 - edge && cy > box.y0 + edge && cy < box.y1 - edge);
+  const within: number[] = [];
   for (const { text, index } of refTexts) {
     const [cx, cy] = centre(text);
-    if (inside(cx, cy)) continue;
+    if (inside(cx, cy, Math.min(reach, text.size * 0.2))) { within.push(index); continue; }
     for (const [shape, symbol] of symbols) {
       if (skip.has(shape)) continue;
       // A resistor, capacitor or test point number never names a part with many pins (TP70 named a 238-pin connector).
@@ -1359,6 +1481,14 @@ function assignRefs(texts: CircuitVectorText[], refTexts: Array<{ text: CircuitV
       if (best.reduce((sum, column, row) => sum + cost[row][column], 0) > now - 0.05) continue;
       refs.forEach((ref, row) => { const shape = shapesOf[best[row]]; label.set(shape, ref); owner.set(ref, shape); });
     }
+  }
+  // A part of three or four pins left without a number takes the one word shaped like a Ref Des printed inside its own
+  // outline: a transistor's number set in the corner of its symbol, beside the circle, was passed over as a pin label and
+  // the transistor had no number (four on one sheet of a real schematic, 2026-12-24). A chip's pin labels are several.
+  for (const [shape, symbol] of symbols) {
+    if (label.has(shape) || skip.has(shape) || symbol.pins.length < 3 || symbol.pins.length > 4) continue;
+    const box = symbol.outline, own = within.filter(index => { const [cx, cy] = centre(texts[index]); return cx > box.x0 && cx < box.x1 && cy > box.y0 && cy < box.y1; });
+    if (own.length === 1 && !owner.has(own[0])) { label.set(shape, own[0]); owner.set(own[0], shape); }
   }
   for (const [shape, ref] of label) symbols.get(shape)!.ref = texts[ref].str;
   return owner;
@@ -1862,13 +1992,13 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   };
   const read: CircuitPinRead[] = [];
   const parts: NonNullable<CircuitPageNetlist["parts"]> = [];
-  let unnamedParts = 0, unnumberedPins = 0;
+  let unnamedParts = 0, unnumberedPins = 0, namelessPins = 0;
   const drawn: NonNullable<CircuitPageNetlist["drawn"]> = [], copies = new Map<string, number>();
   const freeNumbers = page.texts.filter((text, index) => !usedTexts.has(index) && /^[12]$/.test(text.str.trim()));
   const numberNear = (item: Pin) => freeNumbers.some(text => Math.min(textGap(text, item.outer[0], item.outer[1]), textGap(text, item.inner[0], item.inner[1])) <= 12 * structure.scale.reach);
   for (const symbol of symbols.values()) {
-    const name = symbol.ref ? circuitNameKey(symbol.ref) : null;
-    if (!name || name.type !== "refdes") { unnamedParts++; continue; }
+    const name = partName(symbol);
+    if (!name || name.type !== "refdes") { unnamedParts++; if (symbol.pins.length >= 2) namelessPins += symbol.pins.length; continue; }
     // Two parts carrying one Ref Des stay two parts (owner 2026-12-03: 「兩個零件都是用同一個location」 was not caught:
     // the second one's pins silently replaced nothing and were never compared).
     const copy = copies.get(name.key) ?? 0;
@@ -1933,7 +2063,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   const names = [...named].map(([root, set]) => ({ net: idOf(root), names: [...set].sort() }));
   const roundPower = readRoundPower(page, structure, roles), crossed = readCrossedParts(page, structure), offPage = readOffPage(page, structure, roles), facts = readPartFacts(page, structure, crossed);
   const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];
-  return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, dots: page.dots.length,
+  return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, ...(namelessPins ? { namelessPins } : {}), dots: page.dots.length,
       segments: page.segments.length, texts: page.texts.length, refWords: structure.refWords, refsRead: takenRefs.size },
     ...(roundPower.length ? { roundPower } : {}), ...(crossed.length ? { crossed } : {}), ...(offPage.length ? { offPage } : {}), ...(parts.length ? { parts } : {}), ...(partWords.length ? { partWords } : {}),
     ...(drawn.length ? { drawn } : {}), ...(structure.typeWords.length ? { typeWords: structure.typeWords } : {}), ...(structure.pinWords.length ? { pinWords: structure.pinWords } : {}), ...(structure.looseRefs.length ? { looseRefs: structure.looseRefs } : {}), ...pictureShare(page), facts };
@@ -2091,7 +2221,7 @@ function readCrossedParts(page: CircuitVectorPage, structure: PageStructure) {
     if (structure.pins.some(item => dist(item.outer[0], item.outer[1], cx, cy) <= 1.5)) continue;
     let under: { ref: string; area: number } | null = null;
     for (const symbol of structure.symbols.values()) {
-      const name = symbol.ref ? circuitNameKey(symbol.ref) : null;
+      const name = partName(symbol);
       if (name?.type !== "refdes" || cx < symbol.x0 - 2 || cx > symbol.x1 + 2 || cy < symbol.y0 - 2 || cy > symbol.y1 + 2) continue;
       // Over the part itself where it has pins on two sides: the mark a company prints beside a part (a cross under a
       // round mounting hole, by its not-fitted word) lies in the corner between the hole and its pins, inside the box
@@ -2943,6 +3073,11 @@ export function circuitReadingProblems(netlist: CircuitPageNetlist): string[] {
   if (missing >= 3 && missing > printed * 0.2) problems.push(`${missing} 個零件編號對不到零件（共 ${printed} 個）`);
   const unnumbered = stats.unnumberedPins ?? 0, total = (netlist.pins?.length ?? 0) + unnumbered;
   if (unnumbered >= 5 && unnumbered > total * 0.2) problems.push(`${unnumbered} 支腳讀不到腳號（共 ${total} 支）`);
+  // Whole parts without a number: none of their pins is compared, and until 2026-12-24 nothing said so. All 320 pins of one
+  // sheet of a real schematic, and 184 of 230 on one of the user's own (two connectors named in words), were passed over
+  // while the page read as checked.
+  const nameless = stats.namelessPins ?? 0, drawnPins = stats.pins ?? 0;
+  if (nameless >= 5 && nameless > drawnPins * 0.2) problems.push(`${nameless} 支腳的零件讀不到編號（共 ${drawnPins} 支）`);
   return problems;
 }
 /** Both pages of a pair read well enough to compare by pins. */

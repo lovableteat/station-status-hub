@@ -305,7 +305,9 @@ export function isCircuitLayoutRedrawn(result: { unchanged: number; totals: { be
  * (R24_A1B1, marked while the sheet is read: circuitPdfPartNames). A chip of fifty sections numbers them instead of
  * lettering them (G1-26 is section 26 of G1, on the user's CPU module, 2026-12-17).
  */
-const REFDES = new RegExp(`^[A-Z]{1,4}\\d{1,5}[A-Z]?(?:${PART_TAIL}[A-Z0-9]+)*$|^[A-Z]{1,2}\\d{1,4}-\\d{1,3}$`);
+// A connector named for what it plugs into is a Ref Des too: J and up to six letters more (JDEMO1, JQAPORT2). Read as a
+// word, the connector had no number, and one of its mounting pins' words (MNT1) named it (2026-12-24).
+const REFDES = new RegExp(`^[A-Z]{1,4}\\d{1,5}[A-Z]?(?:${PART_TAIL}[A-Z0-9]+)*$|^[A-Z]{1,2}\\d{1,4}-\\d{1,3}$|^J[A-Z]{4,6}\\d{1,3}$`);
 /** The section of a part drawn in pieces: U4401B, U51A_B3, G1-26. */
 const SECTION = new RegExp(`^([A-Z]{1,4}\\d{1,5})(?:[A-Z]|-\\d{1,3})((?:${PART_TAIL}[A-Z0-9]+)*)$`);
 const NET = /_|^[+-]?\d+(?:\.\d+)?V\d*$|^P\d+V\d*|^V(?:CC|DD|SS|IN|OUT)|^GND|^\+/;
@@ -1344,7 +1346,10 @@ export function findCircuitRenumberedParts(netlists: { base: CircuitPageNetlist;
  */
 export function findCircuitNearbyRenumberedParts(netlists: { base: CircuitPageNetlist; work: CircuitPageNetlist } | null | undefined, shift: { dx: number; dy: number } = { dx: 0, dy: 0 }): Array<{ base: string; work: string }> {
   if (!netlists || !circuitPairReadable(netlists)) return [];
-  const numbers = (side: "base" | "work") => new Set((netlists[side].pins ?? []).map(pin => pin.ref));
+  // A drawing has a number when it draws a part of it, whether or not a pin of that part was numbered: a transistor whose
+  // three pins print no number has no pin read on either drawing, and was taken for a part only one drawing has, paired
+  // with itself and listed in red as 「位號改了：Q7 → Q7」 (123 such lines over 39 changed pages, 2026-12-24).
+  const numbers = (side: "base" | "work") => new Set([...(netlists[side].pins ?? []).map(pin => pin.ref), ...(netlists[side].drawn ?? []).map(part => part.ref)]);
   const inBase = numbers("base"), inWork = numbers("work");
   const once = (list: NonNullable<CircuitPageNetlist["drawn"]>) => list.filter(part => !part.own && list.filter(other => other.ref === part.ref).length === 1);
   const mine = once(netlists.base.drawn ?? []).filter(part => !inWork.has(part.ref)), theirs = once(netlists.work.drawn ?? []).filter(part => !inBase.has(part.ref));
@@ -2484,7 +2489,12 @@ function summarizeNamedPage(read: CircuitLocalPageDiff, common?: CircuitCommonCh
   // Named over the whole list (a pair of findings may sit on either side of the first 40), then cut where it was.
   const all = nameCircuitRenumberedFindings(read, [...summary.findings, ...summary.additionalFindings]), shown = Math.max(summary.findings.length, Math.min(limit, all.length));
   const counted = (list: readonly CircuitLocalFinding[]) => list.filter(finding => !isCircuitReferenceFinding(finding)).length;
-  return { ...summary, passed: undefined, own: Math.max(0, summary.own + counted(all) - counted([...summary.findings, ...summary.additionalFindings])), findings: all.slice(0, shown), additionalFindings: all.slice(shown) };
+  // `omitted` is how many lie past the summary, counted on the list as cut here. Left as it was before the naming (which
+  // adds one finding per renumbered part and joins others), the report no longer agreed with itself and was refused when
+  // stored: 4 of 8 pages of two real revisions ended as 「比對失敗：結果少了該有的內容」 with all their findings lost
+  // (2026-12-24).
+  const findings = all.slice(0, shown), additionalFindings = all.slice(shown);
+  return { ...summary, passed: undefined, own: Math.max(0, summary.own + counted(all) - counted([...summary.findings, ...summary.additionalFindings])), findings, additionalFindings, omitted: additionalFindings.length };
 }
 function summarizeLocalPage(read: CircuitLocalPageDiff, common?: CircuitCommonChanges | null, limit = 40, cross?: CircuitContentIndex | null): CircuitLocalSummary {
   const diff = withoutPartAttributes(read);
