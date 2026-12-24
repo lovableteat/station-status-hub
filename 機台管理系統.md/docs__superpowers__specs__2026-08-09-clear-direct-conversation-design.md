@@ -1,4 +1,4 @@
-> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-09-clear-direct-conversation-design.md`；程式參考基準：`de867be23d2c939bae04ecd08f9e4ac21be1bfed`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
+> 集中副本；原始路徑：`docs/superpowers/specs/2026-08-09-clear-direct-conversation-design.md`；程式參考基準：`c3234f7af9c5a9390c207e0e856e6676b4d6b5fd`。歷史文件保留當時語意，先以 00_閱讀指南.md 與現行手冊判定適用範圍。
 
 # Clear Direct Conversation Design
 
