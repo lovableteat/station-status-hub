@@ -277,7 +277,7 @@ test("bomCompareExportRows: set against the comparison before, since when each g
   assert.ok(bomCompareExportRows(rows).every(line => line.length === 19), "without a comparison before, no extra column");
 });
 
-test("the export file: coloured header, green tab and red differences even after review on both sheets", async () => {
+test("the export file: coloured header, green tab and full verdict colours even after review on both sheets", async () => {
   const { default: ExcelJS } = await import("exceljs");
   const result = kit(), { rows } = result;
   const at = ref => rows.findIndex(row => row.refs[0] === ref);
@@ -304,17 +304,32 @@ test("the export file: coloured header, green tab and red differences even after
   const refs = result.rows.reduce((total, row) => total + row.refs.length, 0);
   assert.equal(main.rowCount, result.rows.length + 1);
   assert.equal(each.rowCount, refs + 1);
-  assert.equal(colours.differs, "FFC00000");
-  assert.equal(colours.differsText, "FFFFFFFF");
+  const palette = {
+    規格不同: ["FFFCE2E1", "FF9F2026"], 上件不同: ["FFFFE4C7", "FF93420E"],
+    廠商料號不同: ["FFFFF0BF", "FF795400"], 只有我有: ["FFD9EEFC", "FF105B88"],
+    "只有 NV 有": ["FFEDE1FB", "FF6B339C"], 要人工看: ["FFE6EAF0", "FF3D4B61"],
+    相同: [undefined, undefined],
+  };
+  for (const [label, [fill, ink]] of Object.entries(palette)) {
+    const line = info.getColumn(1).values.indexOf(label);
+    assert.ok(line > 0, label);
+    assert.equal(info.getCell(line, 1).font.color?.argb, ink);
+    for (const column of [1, 2]) assert.equal(info.getCell(line, column).fill?.fgColor?.argb, fill);
+  }
   for (const sheet of [main, each]) {
     const headers = sheet.getRow(1).values;
     const verdict = headers.indexOf("結果"), tick = headers.indexOf("看過沒問題");
     // Editing a tick in Excel must never override the original verdict.
     assert.equal(sheet.conditionalFormattings.length, 0, sheet.name);
     for (let line = 2; line <= sheet.rowCount; line++) {
-      const cell = sheet.getCell(line, verdict), same = cell.value === "相同";
-      assert.equal(cell.fill?.fgColor?.argb, same ? undefined : colours.differs, `${sheet.name} ${cell.address}`);
-      if (!same) assert.equal(cell.font.color.argb, colours.differsText);
+      const cell = sheet.getCell(line, verdict), [fill, ink] = palette[cell.value];
+      assert.equal(cell.font.color?.argb, ink, `${sheet.name} ${cell.address}`);
+      if (fill) assert.equal(cell.font.bold, true);
+      for (let col = 1; col <= sheet.columnCount; col++) {
+        const entry = sheet.getCell(line, col);
+        assert.equal(entry.fill?.fgColor?.argb, fill, `${sheet.name} ${entry.address} ${cell.value}`);
+        if (fill) assert.equal(entry.fill.pattern, "solid");
+      }
       const box = sheet.getCell(line, tick).dataValidation;
       assert.equal(box.type, "list");
       assert.deepEqual(box.formulae, ['"✓"']);
@@ -325,13 +340,11 @@ test("the export file: coloured header, green tab and red differences even after
     assert.equal(sheet.getCell(reviewed, verdict).value, "規格不同");
     assert.equal(sheet.getCell(reviewed, tick).value, "✓");
     assert.equal(sheet.getCell(reviewed, headers.indexOf("留言")).value, "已核對耐壓");
-    sheet.getRow(reviewed).eachCell(cell => {
-      if (cell.col !== verdict) assert.equal(cell.fill?.fgColor?.argb, undefined, cell.address);
-    });
+    assert.equal(sheet.getCell(reviewed, tick).fill.fgColor.argb, palette.規格不同[0]);
   }
   const legend = info.getColumn(1).values.indexOf("顏色");
   assert.ok(legend > 0);
-  assert.match(info.getCell(legend, 2).value, /紅底白字.*已核對.*保留/);
+  assert.match(info.getCell(legend, 2).value, /整列標色.*白底.*已核對.*保留/);
 });
 
 // 2026-12-07 「能不能自動排列整齊一點」: columns sized by what is in them, so short values never break onto a second line.
@@ -394,7 +407,7 @@ test("the export file: 新細明體 everywhere, bold part descriptions, all bord
   assert.equal(main.getCell("A1").font.bold, true, "the header keeps its bold white letters");
   assert.equal(main.getCell("A1").font.color.argb, BOM_COMPARE_EXPORT_COLOURS.headText);
   const differs = main.getColumn(1).values.findIndex(value => value === "規格不同");
-  assert.equal(main.getCell(differs, 1).font.color.argb, BOM_COMPARE_EXPORT_COLOURS.differsText, "a red result keeps its white letters");
+  assert.equal(main.getCell(differs, 1).font.color.argb, "FF9F2026", "the verdict keeps its dark red letters");
   for (const name of ["比對結果", "逐位號"]) {
     const sheet = book.getWorksheet(name), headers = sheet.getRow(1).values;
     let bold = 0;

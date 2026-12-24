@@ -118,5 +118,11 @@ test("69 XLSX reports have mode-specific headings, source rows, alternate number
     assert.match(cell(both ? "B 替代料" : "符合 NV 的替代料"), both ? /P3/ : /P2/);
     assert.equal(header.some(name => name.startsWith("NV")), !both);
     assert.equal(book.getWorksheet("逐位號").getCell("A2").value, "C1");
+    for (const sheet of [main, book.getWorksheet("逐位號")]) {
+      const fill = both ? "FFFFF0BF" : "FFE6EAF0"; // 替代料異動 / 替代料符合
+      for (let col = 1; col <= sheet.columnCount; col++) {
+        assert.equal(sheet.getCell(2, col).fill.fgColor.argb, fill, `${result.mode} ${sheet.name} column ${col}`);
+      }
+    }
   }
 });
