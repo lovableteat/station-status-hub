@@ -5,7 +5,7 @@
  * Nothing is called different, or the same, on a figure only one side states.
  */
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
-import { compareRefs, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
+import { compareRefs, individualNvSources, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
 import { auditCompanySources, auditKinds, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
@@ -59,6 +59,8 @@ export interface BomCompareRow {
   differences: BomCompareDifference[];
   /** The figures both sides state, by their label. */
   compared: string[];
+  /** Keep the actual values and unit ambiguities available for the detailed Excel report. */
+  specs?: { own: BomSpec; nv: BomSpec; unsure: BomSpecField[] };
   /** same: an NV part number is written in the own BOM. near: one is the other with a packing suffix. */
   mpn: "same" | "near" | "different" | "none";
   mpnMatch?: string;
@@ -102,19 +104,23 @@ function partInName(name: string) {
   }) ?? "";
 }
 
-function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: NvBomSource[]): Pick<BomCompareRow, "mpn" | "mpnMatch"> & { ownPart: string; maker: string } {
+function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: ReturnType<typeof individualNvSources>): Pick<BomCompareRow, "mpn" | "mpnMatch"> & { ownPart: string; maker: string } {
   // 69 specifications can contain a space inside a manufacturer's part number, and a separate grade/tolerance annotation.
   const description = own.company ? own.description.replace(/\s+(?:<[^>]+>|[\d.]+%)\s*$/, "").replace(/\s*\/\s*/, "/") : own.description;
   const { maker, mpn } = ownMakerPart(description);
   const ownPart = mpn || (ownSpec.kind ? "" : partInName(own.name));
   const fields = [key(own.name), key(own.description)];
   const tokens = `${own.name} ${own.description}`.split(/[\s/]+/).map(key).filter(token => token.length >= 6 && /\d/.test(token) && /[A-Z]/.test(token));
-  const listed = sources.map(source => source.mpn).filter(Boolean);
+  const listed = sources.filter(source => source.mpn);
+  const requested = ownPart.trim().toUpperCase();
+  const exact = listed.find(s => s.fromList && s.mpn.toUpperCase() === requested);
+  if (exact) return { mpn: "same", mpnMatch: exact.mpn, ownPart, maker };
   let near: string | undefined;
-  for (const part of listed) {
+  for (const { mpn: part, fromList } of listed) {
     const value = key(part);
     if (value.length < 5 || !/\d/.test(value)) continue;
-    const written = own.company ? value === key(ownPart) :
+    // Preserve the historical single-MPN rules. A new list match must identify the entire part.
+    const written = own.company || (fromList && mpn) ? value === key(ownPart) :
       fields.some(field => value.length >= 7 ? field.includes(value) : field === value);
     if (written || tokens.includes(value)) return { mpn: "same", mpnMatch: part, ownPart, maker };
     // 「DEMO6408AHK」 for 「DEMO6408AHKX」, 「DEMO1G07GW」 for 「DEMO1G07GW,125」: the same device with a packing suffix.
@@ -147,7 +153,8 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
     compared.push("安裝方式");
     if (ownMount !== nvMount) differences.push({ label: "安裝方式", own: own.mount, nv: item.mount });
   }
-  const parts = compareParts(own, left, item.sources);
+  const sources = individualNvSources(item.sources);
+  const parts = compareParts(own, left, sources);
   // The own BOM states the size twice; when the two disagree neither can be trusted without a look.
   const nameSize = parseBomSpec(own.name).size, noteSize = parseBomSpec(own.description, { sizeOnly: true }).size;
   const note = nameSize && noteSize && nameSize !== noteSize ? `我的 BOM 自己寫了兩種尺寸：品名 ${nameSize}，Description ${noteSize}` : "";
@@ -155,7 +162,8 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
     ...(note ? { note } : {}),
     own: { partNumber: own.partNumber, name: own.name, description: own.description, mount: own.mount, maker: parts.maker, mpn: parts.ownPart, notFitted: own.notFitted, optional: own.optional },
     nv: { row: item.row, partNumber: item.partNumber, description: item.description, mount: item.mount, qty: item.qty, notFitted: item.notFitted, sources: item.sources },
-    differences, compared, mpn: parts.mpn, ...(parts.mpnMatch ? { mpnMatch: parts.mpnMatch } : {}),
+    differences, compared, specs: { own: left, nv: right, unsure: spec.unsure },
+    mpn: parts.mpn, ...(parts.mpnMatch ? { mpnMatch: parts.mpnMatch } : {}),
   };
   if (own.notFitted !== item.notFitted) {
     return { ...side, verdict: "fitted", summary: own.notFitted ? `我標不上件（Optional = ${own.optional}），NV 有上件` : "NV 標不上件，我有上件" };
@@ -170,7 +178,7 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
   }
   if (own.company && parts.mpn !== "same") {
     for (const alt of own.company.alternates) {
-      const match = compareParts({ ...own, ...alt }, left, item.sources);
+      const match = compareParts({ ...own, ...alt }, left, sources);
       if (match.mpn === "same") return { ...side, verdict: "altMatch", mpnMatch: match.mpnMatch, matchedAlternate: alt.partNumber,
         summary: `主料未對到，替代料 ${alt.partNumber} 的 ${match.mpnMatch} 在 NV 清單內` };
     }

@@ -133,6 +133,18 @@ const splitList = (value: string) => value.split(/[;；|\r\n]+/).map(entry => te
 /** 「000-0000-000$AA(1234567)」 carries a vendor code after the part number. */
 const cleanMpn = (value: string) => value.replace(/\(\d{4,}\)$/, "").trim();
 
+/** A single NV manufacturer slot can contain several complete MPNs. Pair makers first:
+ * commas in "Co., Ltd." and packing suffixes such as ",125" are part of their fields.
+ * Leave the original slots intact for the source columns, comparisons with history and review keys. */
+export function individualNvSources(sources: readonly NvBomSource[]): Array<NvBomSource & { fromList?: true }> {
+  return sources.flatMap(source => {
+    if (!/[,，]/.test(source.mpn)) return [source];
+    const codes = source.mpn.split(/[,，]\s*(?=[A-Za-z0-9._+/-]{5,}(?:\s*[,，]|\s*$))/).map(s => s.trim());
+    if (codes.length < 2 || !codes.every(code => /^[\w.+/-]{5,}(?:,\d{1,4})?$/.test(code) && /\d/.test(code))) return [source];
+    return codes.map(mpn => ({ ...source, mpn, fromList: true as const }));
+  });
+}
+
 function rowSources(partNumber: string, manufacturer: string, mpn: string, row: number, alternate: boolean): NvBomSource[] {
   const makers = splitList(manufacturer), numbers = splitList(mpn).map(cleanMpn);
   if (!numbers.length) return partNumber || makers.length ? [{ partNumber, manufacturer: makers.join("; "), mpn: "", row, alternate }] : [];

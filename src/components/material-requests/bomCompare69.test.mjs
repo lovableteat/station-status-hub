@@ -5,7 +5,7 @@ import { compareBoms, filterBomCompareRows } from "./bomCompare.ts";
 import { bomCompareFilePath, bomCompareIndexPath, bomCompareMarksPath } from "./bomCompareBoard.ts";
 import { bomCompareDelta, bomCompareDeltaExportRows } from "./bomCompareDelta.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
-import { buildBomComparisonWorkbook } from "./bomCompareExport.ts";
+import { bomCompareExportRows, buildBomComparisonWorkbook } from "./bomCompareExport.ts";
 import { findNvBomTable, readNvBomItems } from "./bomCompareSources.ts";
 
 const head = ["項次", "主件料號", "品名", "規格", "組成用量", "用量(*)", "插件位置", "承認狀態", "打件方式"];
@@ -69,6 +69,12 @@ test("A to B distinguishes main/alternate exchange, additional sources, fitting,
   assert.match(at("C2").summary, /新增替代料 P12.*移除替代料 P4/);
   assert.match(at("C3").summary, /上件 → 不上件/);
   assert.match(at("C7").summary, /替代料資料變更 P10/);
+  const detail = ref => bomCompareExportRows([at(ref)])[0][3];
+  assert.match(detail("C1"), /• 主替互換　A P1 ｜ B P2\n• B 新增替代料　P20/);
+  assert.doesNotMatch(detail("C1"), /移除替代料/);
+  assert.match(detail("C2"), /• B 移除替代料　P4\n• B 新增替代料　P12\n【相同】\n• 主件料號　P3/);
+  assert.match(detail("C4"), /• 組成用量　A 1 ｜ B 2/);
+  assert.match(detail("C7"), /• 替代料 P10 規格　A TEST\/ALT2000 ｜ B TEST\/ALT3333/);
   assert.deepEqual(filterBomCompareRows(compare.rows, { verdict: "alternate", query: "ALT3333" }), [at("C7")]);
   assert.equal(resultOf(b, a).rows.find(r => r.refs.includes("C8")).verdict, "ownOnly");
 });
@@ -79,6 +85,11 @@ test("69 vs NV keeps direct, alternate, possible suffix, and incompatible spec m
   assert.equal(check("DEMO1000").verdict, "same");
   assert.equal(check("ALT2000").verdict, "altMatch");
   assert.equal(check("ALT2000").matchedAlternate, "P2");
+  const altMatch = check("ALT1000, ALT2000");
+  assert.equal(altMatch.audit.kind, "alternate");
+  const details = bomCompareExportRows([altMatch])[0][3];
+  assert.match(details, /• 廠商料號　69 BOM ACME DEMO1000 未列入 NV 清單/);
+  assert.match(details, /• 替代料廠商料號　PEGA P2 對應 NV ALT2000/);
   assert.equal(check("DEMO1000A").verdict, "unknown");
   assert.equal(check("OTHER3333").verdict, "mpn");
   assert.equal(check("ALT2000", "CAP 10nF 6.3V 0402").verdict, "spec");

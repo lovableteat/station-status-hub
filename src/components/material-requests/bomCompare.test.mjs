@@ -5,7 +5,7 @@ import {
   BOM_COMPARE_COLUMN_CAPS, BOM_COMPARE_DESCRIPTION_COLUMNS, BOM_COMPARE_EXPORT_COLOURS, BOM_COMPARE_EXPORT_FONT, BOM_COMPARE_NV_HEAD, BOM_COMPARE_NV_LOOK, BOM_COMPARE_NV_VERSION_LABEL, BOM_COMPARE_NV_VIRTUAL_MAKER, bomCompareNvVirtualPart, bomCompareNvFormatRows, buildBomComparisonNvWorkbook, BOM_COMPARE_EXPORT_HEAD, bomCompareTextWidth, bomCompareExportName, bomCompareExportOrigin, bomCompareExportRows, buildBomComparisonWorkbook,
 } from "./bomCompareExport.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
-import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
+import { findNvBomTable, individualNvSources, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
 
 const OWN_HEADER = ["Part Number", "Quantity", "Part Reference", "Package_Type", "Critical_Part", "Component_Name", "Description", "Subsystem_ID", "Optional", "OEM_Component", "Colay_Group", "Colay_Alternate"];
 const ownLines = (refs, partNumber, mount, name, description = "", optional = "N/A") =>
@@ -189,16 +189,60 @@ test("bomCompareExportRows: one array per row, verdict label first, references j
   assert.equal(caps[0], "相同");
   assert.equal(caps[1], 4);
   assert.equal(caps[2], "C1, C2, C3, C4");
-  assert.equal(caps[3], rows.find(row => row.refs[0] === "C1").summary, "no remark: 差在哪 is the summary alone");
+  assert.deepEqual(caps[3].split("\n"), [
+    "【差異】已比對項目無差異", "【相同】", "• 容值　100 nF", "• 尺寸　0402", "• 耐壓　16 V",
+    "• 介質　X7R", "• 誤差　10%", "• 安裝方式　我的 BOM SMD ｜ NV SMT", "• 廠商料號　CAP0402X7R104K（NV 已列入）",
+  ]);
   assert.equal(caps[4], "OWN-C-0001");
   assert.equal(caps[10], "NV-100001");
   assert.equal(caps[14], "ACME CAP0402X7R104K、OTHERCO OC0402104K、THIRDCO TC104K0402（替代料）", "one line, so many alternates do not make the row tall");
   const at = rows.findIndex(row => row.verdict === "nvOnly"), nvOnly = exported[at];
   assert.equal(nvOnly[0], "只有 NV 有");
   assert.equal(nvOnly[4], "", "no own side: empty cells");
-  assert.equal(nvOnly[3], `${rows[at].summary}\n⚠ 我多出來的 R9 看起來是同一顆料，可能只是位號不同`);
+  assert.equal(nvOnly[3], "【差異】\n• 位號　我的 BOM 無此位號 ｜ NV 有此位號（NV-200004）\n【相同】無可確認項目\n【待確認】\n• 我多出來的 R9 看起來是同一顆料，可能只是位號不同");
   assert.equal(BOM_COMPARE_VERDICTS.map(entry => entry.key).join(), "spec,fitted,mpn,ownOnly,nvOnly,unknown,same");
   assert.equal(bomCompareSourceList(byRef({ rows }, "C1").nv.sources, 2), "ACME CAP0402X7R104K、OTHERCO OC0402104K 等 3 個");
+});
+
+test("Excel details list both values, exclude mismatches from matches, and keep missing or uncertain evidence separate", () => {
+  const exported = bomCompareExportRows(kit().rows);
+  const detail = ref => exported.find(cells => cells[2] === ref)[3];
+  assert.match(detail("C5"), /^【差異】\n• 容值　我的 BOM 1 µF ｜ NV 100 nF\n• 介質　我的 BOM X5R ｜ NV X7R\n【相同】\n• 尺寸　0402\n• 耐壓　16 V\n• 誤差　10%/);
+  assert.match(detail("C5"), /【待確認】\n• 廠商料號　我的 BOM 未提供/);
+  assert.match(detail("TP2"), /• 上件狀態　我的 BOM 不上件（NI） ｜ NV 上件/);
+  assert.match(detail("R4"), /ACME RC0402JR070RL 未列入 NV 清單\n  NV　OC0402-000J/);
+  assert.match(detail("R4"), /【相同】\n• 阻值　0 Ω/);
+  assert.doesNotMatch(detail("R4"), /誤差/);
+  assert.match(detail("J1"), /^【差異】資料不足，無法判定/);
+  assert.match(detail("U2"), /【待確認】\n• 廠商料號尾碼待核.*DEMO7333DBVR.*DEMO7333DBVRG4/);
+  const own = ownBom(ownLines(["R11"], "R-11", "SMD", "RES 10mΩ 0402"));
+  const nv = { items: [{ row: 2, partNumber: "NV-11", description: "RES 10MOHM 0402", qty: "1", mount: "SMT", refs: ["R11"], sources: [], notFitted: false }], unplaced: [], warnings: [] };
+  const uncertain = bomCompareExportRows(compareBoms(own, nv).rows)[0][3];
+  assert.match(uncertain, /【待確認】\n• 阻值.*mΩ.*MΩ/);
+  assert.doesNotMatch(uncertain.split("【待確認】")[0], /阻值/);
+});
+
+test("NV comma-separated MPNs stay with their original manufacturer and packing suffixes stay intact", () => {
+  const own = ownBom(ownLines(["C1"], "P1", "SMD", "MLCC 1uF 16V 0402 X5R 10%", "MURATA/GRM155C81C105KE11D"));
+  const numbers = "CHIP1000,125;GRM155C81C105KE11J, GRM155C81C105KE11D;OTHER3300";
+  const sheet = { name: "BOM", rows: [PLM_HEADER,
+    nvLine("NV-1", "CAP 1uF 16V X5R 10% 0402W", "ACME;Murata Manufacturing Co., Ltd.;THIRD", numbers, "SMT", "1", "C1")] };
+  const { mapping } = findNvBomTable({ name: "multi.xlsx", sheets: [sheet] });
+  const nv = readNvBomItems(sheet, mapping);
+  const listed = nv.items[0].sources;
+  assert.deepEqual(individualNvSources(listed).map(s => [s.manufacturer, s.mpn]), [
+    ["ACME", "CHIP1000,125"], ["Murata Manufacturing Co., Ltd.", "GRM155C81C105KE11J"],
+    ["Murata Manufacturing Co., Ltd.", "GRM155C81C105KE11D"], ["THIRD", "OTHER3300"],
+  ]);
+  assert.equal(listed.map(s => s.mpn).join(";"), numbers);
+  const result = compareBoms(own, nv);
+  assert.equal(result.rows[0].verdict, "same");
+  const report = bomCompareExportRows(result.rows)[0][3];
+  assert.match(report, /• 廠商料號　GRM155C81C105KE11D（NV 已列入）/);
+  assert.match(report, /【待確認】\n• 尺寸　我的 BOM 0402 ｜ NV 0402W（尺寸待核）/);
+  assert.doesNotMatch(report, /未列入|NV 清單/);
+  const other = ownBom(ownLines(["C1"], "P1", "SMD", "MLCC 1uF 16V 0402 X5R 10%", "MURATA/GRM155C81C105KE11D-X"));
+  assert.equal(compareBoms(other, nv).rows[0].verdict, "mpn", "an explicit MPN with another suffix is not a full match");
 });
 
 // 2026-12-05: 「最後面新增一欄看過後讓我打勾…並且讓我能可以留言」: the file carries what the screen shows.
@@ -304,6 +348,11 @@ test("the export file: coloured header, green tab and full verdict colours even 
   const refs = result.rows.reduce((total, row) => total + row.refs.length, 0);
   assert.equal(main.rowCount, result.rows.length + 1);
   assert.equal(each.rowCount, refs + 1);
+  for (const [index, row] of rows.entries()) {
+    const detail = main.getCell(index + 2, 4).value;
+    assert.match(detail, /【差異】[\s\S]*\n【相同】/);
+    for (const ref of row.refs) assert.equal(each.getCell(each.getColumn(1).values.indexOf(ref), 3).value, detail);
+  }
   const palette = {
     規格不同: ["FFFCE2E1", "FF9F2026"], 上件不同: ["FFFFE4C7", "FF93420E"],
     廠商料號不同: ["FFFFF0BF", "FF795400"], 只有我有: ["FFD9EEFC", "FF105B88"],

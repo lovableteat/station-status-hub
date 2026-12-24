@@ -183,7 +183,7 @@ export function formatBomSpecField(spec: BomSpec, field: BomSpecField): string {
 }
 
 const close = (left: number, right: number) => left === right || Math.abs(left - right) <= Math.max(Math.abs(left), Math.abs(right)) * 1e-6;
-const FIELDS: BomSpecField[] = ["value", "size", "voltage", "dielectric", "tolerance", "power"];
+export const BOM_SPEC_FIELDS = ["value", "size", "voltage", "dielectric", "tolerance", "power"] as const;
 
 /**
  * `compared` lists the figures both sides state; `differences` the ones that disagree; `unsure` the ones written
@@ -199,7 +199,7 @@ export function compareBomSpecs(own: BomSpec, nv: BomSpec): { compared: BomSpecF
   }
   // A bead's impedance and an inductor's inductance are different quantities.
   const sameQuantity = own.kind === nv.kind;
-  for (const field of FIELDS) {
+  for (const field of BOM_SPEC_FIELDS) {
     const left = own[field], right = nv[field];
     if (left === undefined || right === undefined || field === "value" && !sameQuantity) continue;
     // A 0 Ω link has no meaningful tolerance.

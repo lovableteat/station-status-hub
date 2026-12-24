@@ -1,6 +1,6 @@
 import type { BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
-import type { NvBomSource, OwnBom } from "./bomCompareSources.ts";
+import { individualNvSources, type NvBomSource, type OwnBom } from "./bomCompareSources.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
 import { bomSpecFieldLabel, compareBomSpecs, parseBomSpec, parseOwnBomSpec } from "./bomCompareSpec.ts";
 
@@ -105,7 +105,7 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
   const matches: SourceMatch[] = [], candidates: SourceMatch[] = [];
   const seen = new Set<number>();
   let suffix = "", makerConflict = "";
-  const listed = nv?.sources.filter(source => valid(source.mpn)) ?? [];
+  const listed = individualNvSources(nv?.sources ?? []).filter(source => valid(source.mpn));
   const paired = listed.filter(s => valid(s.manufacturer) && !s.ambiguousMaker);
   for (const source of paired) {
     const code = codeKey(source.mpn), maker = makerKey(source.manufacturer);

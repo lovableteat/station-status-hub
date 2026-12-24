@@ -2,6 +2,7 @@ import { companySources, compareModes, type CompanyGroup, type CompareMode } fro
 import { auditKinds, auditLabels, auditPartNumbers } from "./bomCompare69Audit.ts";
 import { bomCompareVerdicts, bomCompareVerdictLabel, type BomCompareResult, type BomCompareRow, type BomCompareVerdict } from "./bomCompare.ts";
 import { bomCompareMarkOf, countBomCompareReview, type BomCompareMarks } from "./bomCompareReview.ts";
+import { differenceText } from "./bomCompareExplanation.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 
 export interface BomCompareExportSource {
@@ -28,9 +29,6 @@ export const bomCompareExportOrigin = (source: BomCompareExportSource, mode: Com
 /** In one line, joined by 、 (2026-12-07: one line each made a row with many alternates several lines taller than its text). */
 const sources = (list: NvBomSource[]) => list.filter(source => source.mpn || source.manufacturer)
   .map(source => `${[source.manufacturer, source.mpn].filter(Boolean).join(" ")}${source.alternate ? "（替代料）" : ""}`).join("、");
-
-/** 差在哪 with the comparison's own remark under it (2026-12-07: the separate 提示 column was dropped, as on screen). */
-const differenceText = (row: BomCompareRow) => row.note ? `${row.summary}\n⚠ ${row.note}` : row.summary;
 
 /** The columns of 比對結果, in order; the tick and the note come last. */
 export const BOM_COMPARE_EXPORT_HEAD = ["結果", "位號數", "位號", "差在哪", "我的料號", "我的品名", "我的 Description", "我的安裝方式", "我的廠商", "我的廠商料號",
@@ -208,7 +206,8 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const mainHead = [...BOM_COMPARE_EXPORT_HEAD, ...sinceHead];
   if (result.mode) mainHead.splice(0, BOM_COMPARE_EXPORT_HEAD.length, ...companyHead(result.mode));
   main.addRow(mainHead);
-  main.addRows(bomCompareExportRows(result.rows, marks, since));
+  const groups = main.addRows(bomCompareExportRows(result.rows, marks, since));
+  const detailColumn = mainHead.indexOf("差在哪") + 1;
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
   frame(main, mainHead.length);
@@ -219,11 +218,12 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   if (result.mode === "69-nv") eachHead.splice(eachHead.indexOf("看過沒問題"), 0, ...sourceColumns);
   each.addRow(eachHead);
   const refVerdicts: BomCompareVerdict[] = [];
-  for (const row of result.rows) {
+  for (const [index, row] of result.rows.entries()) {
     const mark = bomCompareMarkOf(marks, row), when = since ? [since(row)] : [];
     const audit = sourceCells(row);
+    const detail = groups[index].getCell(detailColumn).value;
     for (const ref of row.refs) {
-      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), differenceText(row), row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
+      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), detail, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
       refVerdicts.push(row.verdict);
     }
   }
