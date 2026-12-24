@@ -532,6 +532,74 @@ test("a line name read by its colour (CLK → SYNC) is a renamed line too, never
   assert.ok(summary.findings.find(finding => finding.title.endsWith("CLK → SYNC")).officialBox.x < 0.3);
 });
 
+test("a line name that is wrong is boxed where each drawing prints it, not at a pin somewhere along the line (2026-12-24)", () => {
+  // Owner: 「圈出來的東西也不夠準確」. In a benchmark of 1,063 single changes, 50 of the 54 boxes that were not on the change
+  // were this finding: the name had been changed, and the box sat on a pin of the line, anywhere on the sheet.
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const other = pagePair(k, 3, [{ names: ["RAIL_MB"], pins: ["J5.1", "J5.2"] }]);
+  const here = pagePair(k, 4, [{ names: ["RAIL_BP"], pins: ["J6.1", "J6.2", "J6.3"] }], [{ names: ["RAIL_MB"], pins: ["J6.1", "J6.2", "J6.3"] }]);
+  const names = k.compareCircuitLineNames([other, here]);
+  const wrong = textChanges => local.summarizeCircuitLocalDiff({ ...pageDiff(here), textChanges }, null, 40, { base: new Map(), work: new Map(), names }).findings.filter(finding => finding.title.includes("線名對不上"));
+  const holds = (box, item) => Boolean(box) && item.x + item.width / 2 > box.x && item.x + item.width / 2 < box.x + box.width && item.y + item.height / 2 > box.y && item.y + item.height / 2 < box.y + box.height;
+  // The name was rewritten in the middle of the sheet; the line's pins are in its top left corner.
+  const label = word("RAIL_BP", 0.62, 0.48), pin = { x: 0.1, y: 0.1, width: 0.01, height: 0.01 };
+  const [boxed, ...more] = wrong([{ kind: "changed", before: label, after: { ...label, str: "RAIL_MB" } }]);
+  assert.equal(more.length, 0);
+  assert.equal(boxed?.title, "線名對不上：基準版 RAIL_BP，比對版 RAIL_MB");
+  // Names are printed in lists, one line under the other: the box clears the word by 0.15 % of the page up and down, so
+  // that it does not run through the names above and below it (0.4 % until 2026-12-24).
+  assert.ok(Math.abs(boxed.officialBox.height - (label.height + 0.003)) < 1e-9 && Math.abs(boxed.officialBox.width - (label.width + 0.008)) < 1e-9, JSON.stringify(boxed.officialBox));
+  assert.equal(boxed.priority, "high");
+  assert.ok(holds(boxed.officialBox, label) && holds(boxed.workingBox, label), `both boxes are on the name: ${JSON.stringify([boxed.officialBox, boxed.workingBox])}`);
+  assert.ok(!holds(boxed.workingBox, pin) && boxed.workingBox.width < 0.06 && boxed.workingBox.height < 0.03, "the name's own box, not a region and not the pin");
+  assert.match(boxed.location, /中/);
+  assert.match(boxed.suggestion, /框起來的是兩版印這條線線名的地方/);
+  // A name only one drawing prints here (the other prints it on another sheet): each side that has it is boxed on it.
+  const [added] = wrong([{ kind: "added", after: { ...label, str: "RAIL_MB" } }]);
+  assert.ok(holds(added.workingBox, label) && holds(added.officialBox, pin), JSON.stringify([added.officialBox, added.workingBox]));
+  // The names are not among this page's words (they differ on another sheet): a pin of the line, and the finding says so.
+  const [pinned] = wrong([]);
+  assert.ok(holds(pinned.officialBox, pin) && holds(pinned.workingBox, pin), JSON.stringify([pinned.officialBox, pinned.workingBox]));
+  assert.match(pinned.suggestion, /兩版印的線名沒有不同（或沒有印這條線的線名），框起來的是這條線的一支腳/);
+  // The words do not show it (the name stands elsewhere on the page too), but the reading of each drawing found the name on
+  // this line: boxed there. With the name placed in one drawing only, that one is boxed on it and the finding says which.
+  const spot = { x: 0.7, y: 0.3, width: 0.04, height: 0.008 }, placedOn = sides => {
+    const netlists = Object.fromEntries(Object.entries(here.netlists).map(([side, netlist]) => [side, sides.includes(side) ? { ...netlist, names: netlist.names.map(entry => ({ ...entry, at: entry.names.map(() => spot) })) } : netlist]));
+    const pair = { pages: here.pages, netlists, pins: k.compareCircuitNetlists([netlists.base], [netlists.work]) };
+    return local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, { base: new Map(), work: new Map(), names: k.compareCircuitLineNames([other, pair]) }).findings.find(finding => finding.title.includes("線名對不上"));
+  };
+  const read = placedOn(["base", "work"]);
+  assert.ok(holds(read.officialBox, spot) && holds(read.workingBox, spot) && !holds(read.workingBox, pin), JSON.stringify([read.officialBox, read.workingBox]));
+  assert.match(read.suggestion, /框起來的是兩版印這條線線名的地方/);
+  const half = placedOn(["work"]);
+  assert.ok(holds(half.officialBox, pin) && holds(half.workingBox, spot), JSON.stringify([half.officialBox, half.workingBox]));
+  assert.match(half.suggestion, /基準版這一頁那個線名沒有改（或沒有印），框的是這條線的一支腳/);
+});
+
+test("names both drawings print where they were are not what changed: the line is boxed at its pin, not at an untouched name (2026-12-24)", () => {
+  // Two pin numbers of a chip exchanged: the lines and their names stand as they were, and the comparison says each line
+  // carries the other's name. Boxed at the names, the mark sat away from the two pins that were changed (11 of 83 such
+  // changes of the benchmark, the first time the name was boxed wherever the reading had found it).
+  const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
+  const spots = { PAIR_P: { x: 0.6, y: 0.4, width: 0.03, height: 0.008 }, PAIR_N: { x: 0.6, y: 0.41, width: 0.03, height: 0.008 } }, elsewhere = { x: 0.3, y: 0.7, width: 0.03, height: 0.008 };
+  const placed = (netlist, where = spots) => ({ ...netlist, names: netlist.names.map(entry => ({ ...entry, at: entry.names.map(name => where[name] ?? null) })) });
+  const base = placed(sheetNet(4, [{ names: ["PAIR_P"], pins: ["U5.7"] }, { names: ["PAIR_N"], pins: ["U5.8"] }]));
+  const exchanged = sheetNet(4, [{ names: ["PAIR_P"], pins: ["U5.8"] }, { names: ["PAIR_N"], pins: ["U5.7"] }]);
+  const untouched = k.compareCircuitNetlists([base], [placed(exchanged)]);
+  assert.deepEqual(plain(untouched.pairs.map(pair => `${pair.base} → ${pair.work}: ${pair.label ? "name" : "pin"}`)).sort(), ["PAIR_N → PAIR_P: pin", "PAIR_P → PAIR_N: pin"]);
+  const pair = { pages: { base: 4, work: 4 }, netlists: { base, work: placed(exchanged) }, pins: untouched };
+  const listed = local.summarizeCircuitLocalDiff(pageDiff(pair), null, 40, { base: new Map(), work: new Map(), names: k.compareCircuitLineNames([pair]) }).findings.filter(finding => finding.officialBox && /PAIR_P/.test(finding.title));
+  assert.ok(listed.length >= 1, "the exchange is listed");
+  for (const finding of listed) {
+    assert.ok(finding.officialBox.y < 0.2 && finding.workingBox.y < 0.2, `${finding.title}: at the pin (top of the sheet), not at the names in its middle`);
+    assert.match(finding.suggestion, /兩版印的線名沒有不同（或沒有印這條線的線名），框起來的是這條線的一支腳/);
+  }
+  // A name the checked drawing prints somewhere else is a name that was moved or rewritten: that one is boxed.
+  const moved = k.compareCircuitNetlists([base], [placed(exchanged, { ...spots, PAIR_N: elsewhere })]);
+  assert.deepEqual(plain(moved.pairs.find(entry => entry.work.includes("PAIR_N")).label), { work: elsewhere });
+  assert.deepEqual(plain(moved.pairs.find(entry => entry.base.includes("PAIR_N")).label), { base: spots.PAIR_N });
+});
+
 test("two lines that swapped names are never listed as 不算錯, and a new name the reference gives another line is said plainly", () => {
   const k = service(), local = loader()("src/components/circuit-changes/circuitPdfLocalDiff.ts");
   const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["NET_A", "NET_B", "I2C_SCL"]), 5), work = k.readCircuitPageNetlist(circuit(OWN, ["NET_B", "NET_A", "I2C_SCL"]), 7);
@@ -546,7 +614,7 @@ test("two lines that swapped names are never listed as 不算錯, and a new name
   assert.match(renamed.suggestion, /比對版的 3V3_SB 在基準版是另一條線的名字，可能是兩條線的名字對調了，請確認/);
 });
 
-test("on a page drawn in place, a renamed line is boxed at its rewritten names, or at one of its pins when they are not among the differences", () => {
+test("on a page drawn in place, a renamed line is boxed at its rewritten names, else where the reading found the name, and at one of its pins only when neither tells", () => {
   const k = service(), load = loader(), local = load("src/components/circuit-changes/circuitPdfLocalDiff.ts"), ai = load("src/components/circuit-changes/circuitPdfAiReview.ts");
   const base = k.readCircuitPageNetlist(circuit(REFERENCE, ["P3V3_STBY", "USB_D_P", "I2C_SCL"]), 5);
   const work = k.readCircuitPageNetlist(circuit(OWN, ["3V3_SB", "USB_DP", "I2C_SCL"], { numbered: true }), 7);
@@ -561,8 +629,15 @@ test("on a page drawn in place, a renamed line is boxed at its rewritten names, 
   assert.equal(renamed.length, 2, summary.findings.map(finding => finding.title).join(" | "));
   const p3 = renamed.find(finding => finding.title.endsWith("P3V3_STBY → 3V3_SB")), usb = renamed.find(finding => finding.title.endsWith("USB_D_P → USB_DP"));
   assert.ok(p3.officialBox.x < 0.3 && p3.officialBox.x + p3.officialBox.width > 0.34 && p3.workingBox.x < 0.31 && p3.workingBox.x + p3.workingBox.width > 0.35, "the rewritten words, each drawing its own");
+  // (2026-12-24: the name itself, where the reading of each drawing found it on the line; it was a pin of the line.)
   const pair = pins.pairs.find(entry => entry.base.includes("USB_D_P"));
-  assert.deepEqual(plain([usb.officialBox, usb.workingBox]), plain([pair.box.base, pair.box.work]), "one of the line's pins in each drawing");
+  const within = (box, inner) => inner.x >= box.x && inner.y >= box.y && inner.x + inner.width <= box.x + box.width && inner.y + inner.height <= box.y + box.height;
+  assert.ok(pair.label?.base && pair.label?.work, "the reading says where each drawing prints the name");
+  assert.ok(within(usb.officialBox, pair.label.base) && within(usb.workingBox, pair.label.work), "the name in each drawing");
+  assert.ok(!within(usb.workingBox, pair.box.work), "not the pin");
+  // With no place for the name either: one of the line's pins in each drawing, as before.
+  const bare = local.summarizeCircuitLocalDiff({ ...diff, pins: { ...pins, pairs: pins.pairs.map(({ label, ...rest }) => rest) } }, null, 40, null).findings.find(finding => finding.title.endsWith("USB_D_P → USB_DP"));
+  assert.deepEqual(plain([bare.officialBox, bare.workingBox]), plain([pair.box.base, pair.box.work]), "one of the line's pins in each drawing");
   // Neither is a difference of the page: nothing of its own, no AI look needed.
   assert.equal(summary.own, 0);
   assert.equal(ai.circuitLocalReviewSettled(diff, summary), true);

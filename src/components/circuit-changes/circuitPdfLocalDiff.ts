@@ -1551,10 +1551,10 @@ export function diffCircuitInkMasks(base: Uint8Array, work: Uint8Array, width: n
   return regions;
 }
 
-/** The box grown by `by` and kept inside the page; null when nothing of it is on the page (text placed off the sheet). */
-const pad = (box: CircuitCropRect, by: number): CircuitCropRect | null => {
-  const x = Math.min(Math.max(box.x - by, 0), 1), y = Math.min(Math.max(box.y - by, 0), 1);
-  const right = Math.min(Math.max(box.x + box.width + by, 0), 1), bottom = Math.min(Math.max(box.y + box.height + by, 0), 1);
+/** The box grown by `by` (up and down by `byY`) and kept inside the page; null when nothing of it is on the page (text placed off the sheet). */
+const pad = (box: CircuitCropRect, by: number, byY = by): CircuitCropRect | null => {
+  const x = Math.min(Math.max(box.x - by, 0), 1), y = Math.min(Math.max(box.y - byY, 0), 1);
+  const right = Math.min(Math.max(box.x + box.width + by, 0), 1), bottom = Math.min(Math.max(box.y + box.height + byY, 0), 1);
   return right - x > 0.0005 && bottom - y > 0.0005 && x < 0.9995 && y < 0.9995 ? { x, y, width: right - x, height: bottom - y } : null;
 };
 
@@ -1656,7 +1656,17 @@ const overlapOf = (a: CircuitCropRect, b: CircuitCropRect) => Math.max(0, Math.m
 const itemBox = (item: CircuitDiffText): CircuitCropRect => ({ x: item.x, y: item.y, width: item.width, height: item.height });
 
 const clip = (value: string, max = 180) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
-const textBox = (item: CircuitDiffText | undefined) => item ? pad({ x: item.x, y: item.y, width: Math.max(item.width, 0.006), height: Math.max(item.height, 0.006) }, 0.004) : null;
+/**
+ * How far the box of a word stands off it, as a share of the page: to the sides, and up and down. Names are printed in
+ * lists one line under the other, a line taking about 0.9 % of the page height: with 0.4 % up and down as well (as it was
+ * until 2026-12-24) the box of one name ran through the middle of the names above and below it, and which of the three
+ * was meant had to be read from the title (owner: 「圈出來的東西也不夠準確」). 0.15 % clears the underline of the word's own
+ * letters and stops short of the letters of the next line.
+ */
+const WORD_PAD = 0.004, WORD_PAD_Y = 0.0015;
+const textBox = (item: CircuitDiffText | undefined) => item ? pad({ x: item.x, y: item.y, width: Math.max(item.width, 0.006), height: Math.max(item.height, 0.006) }, WORD_PAD, WORD_PAD_Y) : null;
+/** The same box for a name the drawing's reading placed (CircuitLinePair.label). */
+const nameBox = (rect: CircuitCropRect | undefined) => rect ? pad({ x: rect.x, y: rect.y, width: Math.max(rect.width, 0.006), height: Math.max(rect.height, 0.006) }, WORD_PAD, WORD_PAD_Y) : null;
 const COMMON_NOTE = "很多頁的同一個地方都這樣改（通常是標題欄的日期、版次或頁數），不是線路，看一次就好。";
 
 /**
@@ -1729,8 +1739,8 @@ function pinView(diff: CircuitLocalPageDiff, cross?: CircuitContentIndex | null)
   const all = pins.pairs.map(pair => { const key = circuitLinePairKey(pair); return { pair, conflict: names.conflicts[key] ?? null, doubt: names.unverified?.[key] ?? null }; });
   const here = all.filter(entry => !entry.doubt), doubts = all.filter(entry => entry.doubt);
   // Each rename keeps where one of its pins is in each drawing, for a box when its name is not found among the words.
-  const renames = new Map<string, { base: string[]; work: string[]; box?: { base: CircuitCropRect; work: CircuitCropRect } }>();
-  for (const { pair, conflict } of here) if (!conflict) renames.set(circuitLinePairKey(pair), { base: pair.base, work: pair.work, box: pair.box });
+  const renames = new Map<string, { base: string[]; work: string[]; box?: { base: CircuitCropRect; work: CircuitCropRect }; label?: { base?: CircuitCropRect; work?: CircuitCropRect } }>();
+  for (const { pair, conflict } of here) if (!conflict) renames.set(circuitLinePairKey(pair), { base: pair.base, work: pair.work, box: pair.box, label: pair.label });
   // A name renamed on other sheets, with the other drawing's name for it printed on this page too.
   const renamedHere = (side: "base" | "work", token: string) => {
     const counterpart = names.renamed[side][token]?.split("／");
@@ -2036,28 +2046,39 @@ const pinLabel = (key: string) => { const [ref, pin] = key.split("."); return `$
  * line lands on another line in one drawing) are errors, with that pin as evidence; names that only look wrong, with no
  * pin at the other end to tell, are listed for reference (owner: 「不要一大堆疑似的答案」).
  */
-function lineNameConflictFindings(view: PinView, partial = false): CircuitLocalFinding[] {
+function lineNameConflictFindings(view: PinView, words: readonly RenamedWord[], partial = false): CircuitLocalFinding[] {
   const proven = view.here.flatMap(({ pair, conflict }) => conflict ? [{ pair, conflict, proven: true }] : []);
   const unproven = view.doubts.flatMap(({ pair, doubt }) => doubt && doubt.kind !== "far-end" ? [{ pair, conflict: doubt, proven: false }] : []);
   const listed: CircuitLocalFinding[] = [...proven, ...unproven].map(({ pair, conflict, proven: sure }) => {
     const base = pair.base.join("、"), work = pair.work.join("、"), far = conflict.evidence;
+    // Where the name was rewritten, the name is what is wrong and it is boxed where each drawing prints it: the word the
+    // page's differences show rewritten, else where the reading found that name on the line when the other drawing does
+    // not print it at that place (CircuitLinePair.label). Where both drawings print the same names at the same places,
+    // the names were not touched: pins were moved from one line to the other, and a pin of the line is boxed, as it is
+    // when the page prints no name of it (the names differ on another sheet). Until 2026-12-24 the box was always on a
+    // pin of the line, wherever on the sheet that was: 50 of the 54 boxes of a 1,063-change benchmark that missed the
+    // change were names rewritten.
+    const at = lineNameBoxes(pair, words), label = { base: at.base ?? nameBox(pair.label?.base), work: at.work ?? nameBox(pair.label?.work) };
+    const officialBox = label.base ?? pair.box.base, workingBox = label.work ?? pair.box.work;
+    const boxed = label.base && label.work ? "框起來的是兩版印這條線線名的地方。" : label.base || label.work
+      ? `框起來的是印這條線線名的地方；${label.base ? "比對版" : "基準版"}這一頁那個線名沒有改（或沒有印），框的是這條線的一支腳。` : "這一頁兩版印的線名沒有不同（或沒有印這條線的線名），框起來的是這條線的一支腳。";
     const end = !far ? "" : far.on === "base"
       ? `跨頁追到另一端：第 ${far.page} 頁的 ${pinLabel(far.pin)}，基準版接在這條線（${base}）上；比對版的這條線（${work}）沒有接到它，它接在 ${far.elsewhere.join("、")}。`
       : `跨頁追到另一端：第 ${far.page} 頁的 ${pinLabel(far.pin)}，比對版接在這條線（${work}）上；基準版的這條線（${base}）沒有接到它，它接在 ${far.elsewhere.join("、")}。`;
     const prefix = sure ? "" : CIRCUIT_FOR_REFERENCE, tail = sure ? "" : "另一端沒有讀到可以比的腳，無法確定是不是接錯。";
     const shared = {
-      category: "connectivity" as const, certainty: sure ? "suspected" as const : "unclear" as const, location: describeCircuitDiffPlace(pair.box.work),
-      officialEvidence: clip(`這一頁上，這條線接的零件腳位兩版一樣（${pair.pins} 支），基準版叫 ${base}。`, 1900), officialBox: pair.box.base, workingBox: pair.box.work,
+      category: "connectivity" as const, certainty: sure ? "suspected" as const : "unclear" as const, location: describeCircuitDiffPlace(workingBox),
+      officialEvidence: clip(`這一頁上，這條線接的零件腳位兩版一樣（${pair.pins} 支），基準版叫 ${base}。`, 1900), officialBox, workingBox,
     };
     // PCIe / USB / SPI / I2C basic checks: two lines of one bus swapped (owner 2026-12-01).
     if (conflict.kind === "polarity") return { ...shared, priority: sure ? "high" as const : "low" as const,
       title: clip(`${prefix}差動對正負${sure ? "接反" : "可能接反"}：基準版 ${conflict.base}，比對版 ${conflict.name}`, 280),
       workingEvidence: clip(`基準版的 ${conflict.base} 是一對差動線（P／N）中的一條；比對版接到同樣腳位的這條線叫 ${conflict.name}，是另一極。${end}${tail}`, 1900),
-      suggestion: "差動對（PCIe、USB、時脈等）的 P 和 N 不能對調。請核對這條線和它的另一半接到的腳位與名字。" };
+      suggestion: `差動對（PCIe、USB、時脈等）的 P 和 N 不能對調。請核對這條線和它的另一半接到的腳位與名字。${boxed}` };
     if (conflict.kind === "role") return { ...shared, priority: sure ? "high" as const : "low" as const,
       title: clip(`${prefix}${conflict.bus} 訊號${sure ? "接反" : "可能接反"}：基準版 ${conflict.base}，比對版 ${conflict.name}`, 280),
       workingEvidence: clip(`接到同樣腳位的線，基準版叫 ${conflict.base}，比對版叫 ${conflict.name}，是同一組訊號裡的另一條。${end}${tail}`, 1900),
-      suggestion: "例如 I2C 的 SCL／SDA、SPI 的 MOSI／MISO 或 CLK／CS 對調，板子會不能通訊。請核對這條線接到的腳位和名字。" };
+      suggestion: `例如 I2C 的 SCL／SDA、SPI 的 MOSI／MISO 或 CLK／CS 對調，板子會不能通訊。請核對這條線接到的腳位和名字。${boxed}` };
     // Joined by the name alone: the other drawing's line of that name is elsewhere (its pages), never on this line.
     const joined = conflict.joins ? `（${conflict.joins.side === "base" ? "基準版" : "比對版"}第 ${conflict.joins.pages.join("、")} 頁）；線名一樣的線會接在一起，所以${conflict.joins.side === "base" ? "比對版" : "基準版"}把這兩條線接成了一條` : "";
     const why = conflict.kind === "work-name-elsewhere" ? `比對版這條線叫 ${work}，但基準版的 ${conflict.name} 是另一條線${joined}`
@@ -2067,7 +2088,7 @@ function lineNameConflictFindings(view: PinView, partial = false): CircuitLocalF
     return { ...shared, priority: sure ? "high" as const : "low" as const,
       title: clip(`${prefix}線名對不上：基準版 ${base}，比對版 ${work}`, 280),
       workingEvidence: clip(`${why}。${end || (conflict.joins ? "" : "線名會把線接到別頁，所以跨頁以後兩版可能接到不同的地方。")}${tail}`, 1900),
-      suggestion: "請核對這條線跨頁接到哪裡：比對版的線名是不是用錯了，或和另一條線對調了（例如 SCL 和 SDA）。" };
+      suggestion: `請核對這條線跨頁接到哪裡：比對版的線名是不是用錯了，或和另一條線對調了（例如 SCL 和 SDA）。${boxed}` };
   });
   // Proven on the pages read; with pages of either PDF not read, a line could still be joined there: to judge, said so
   // (線路比對檢查規範 principle for cross-page conclusions; cross-check with another AI, 2026-12-02).
@@ -2076,6 +2097,19 @@ function lineNameConflictFindings(view: PinView, partial = false): CircuitLocalF
 }
 /** A word of the page the pins explained as a renamed line's name: rewritten in place (both sides), or on one side. */
 type RenamedWord = { base?: CircuitDiffText; work?: CircuitDiffText };
+/**
+ * Where one line's names are printed in each drawing, among the words the pins explained (`words`, never a word another
+ * finding lists: ChatGPT review 2026-12-02): the name rewritten in place boxes both drawings; otherwise each drawing's
+ * first name, top to bottom. Null for a drawing that prints none of them among those words.
+ */
+function lineNameBoxes(line: { base: Iterable<string>; work: Iterable<string> }, words: readonly RenamedWord[]): { base: CircuitCropRect | null; work: CircuitCropRect | null } {
+  const names = { base: new Set(line.base), work: new Set(line.work) };
+  const named = (side: "base" | "work", item?: CircuitDiffText) => { const key = lineName(item?.str); return key !== null && names[side].has(key); };
+  const reading = (left: CircuitDiffText, right: CircuitDiffText) => Math.abs(left.y - right.y) > 0.01 ? left.y - right.y : left.x - right.x;
+  const both = words.find(word => named("base", word.base) && named("work", word.work));
+  const first = (side: "base" | "work") => words.map(word => word[side]).filter((item): item is CircuitDiffText => named(side, item)).sort(reading)[0];
+  return { base: textBox(both?.base ?? first("base")), work: textBox(both?.work ?? first("work")) };
+}
 const RENAMED_LINE = `${CIRCUIT_NOT_AN_ERROR}線名和基準版不一樣、但接到同樣腳位的線 `;
 const PART_WORDS = /^不算錯：\S+ 零件裡印的字和另一版不同 /;
 /**
@@ -2092,22 +2126,18 @@ export const isCircuitPinExplainedFinding = (finding: { title: string }) => find
  */
 function renamedLinesFindings(view: PinView, words: readonly RenamedWord[]): CircuitLocalFinding[] {
   // Pairs found from either side for one line (a name renamed on other sheets, its alias printed here) are one line.
-  const lines: Array<{ base: Set<string>; work: Set<string>; box?: { base: CircuitCropRect; work: CircuitCropRect } }> = [];
+  const lines: Array<{ base: Set<string>; work: Set<string>; box?: { base: CircuitCropRect; work: CircuitCropRect }; label?: { base?: CircuitCropRect; work?: CircuitCropRect } }> = [];
   for (const pair of view.renames.values()) {
     const same = lines.filter(line => pair.base.some(name => line.base.has(name)) || pair.work.some(name => line.work.has(name)));
     const into = same[0] ?? { base: new Set<string>(), work: new Set<string>() };
-    for (const other of same.slice(1)) { other.base.forEach(name => into.base.add(name)); other.work.forEach(name => into.work.add(name)); into.box ??= other.box; lines.splice(lines.indexOf(other), 1); }
-    pair.base.forEach(name => into.base.add(name)); pair.work.forEach(name => into.work.add(name)); into.box ??= pair.box;
+    for (const other of same.slice(1)) { other.base.forEach(name => into.base.add(name)); other.work.forEach(name => into.work.add(name)); into.box ??= other.box; into.label ??= other.label; lines.splice(lines.indexOf(other), 1); }
+    pair.base.forEach(name => into.base.add(name)); pair.work.forEach(name => into.work.add(name)); into.box ??= pair.box; into.label ??= pair.label;
     if (!same.length) lines.push(into);
   }
-  const reading = (left: CircuitDiffText, right: CircuitDiffText) => Math.abs(left.y - right.y) > 0.01 ? left.y - right.y : left.x - right.x;
   return lines.map(line => {
     const base = [...line.base].sort(), work = [...line.work].sort(), text = (names: string[]) => names.join("／");
-    const named = (side: "base" | "work", item?: CircuitDiffText) => { const key = lineName(item?.str); return key !== null && line[side].has(key); };
     // The rename rewritten in place boxes both drawings; otherwise each drawing's first name, top to bottom.
-    const both = words.find(word => named("base", word.base) && named("work", word.work));
-    const first = (side: "base" | "work") => words.map(word => word[side]).filter((item): item is CircuitDiffText => named(side, item)).sort(reading)[0];
-    const officialBox = textBox(both?.base ?? first("base")) ?? line.box?.base ?? null, workingBox = textBox(both?.work ?? first("work")) ?? line.box?.work ?? null;
+    const at = lineNameBoxes(line, words), officialBox = at.base ?? nameBox(line.label?.base) ?? line.box?.base ?? null, workingBox = at.work ?? nameBox(line.label?.work) ?? line.box?.work ?? null;
     const place = workingBox ?? officialBox;
     // A new name the reference gives another line: the pins agree at both ends, so it stays a rename, said plainly.
     const reused = work.filter(name => view.vocabulary.base.has(name));
@@ -2270,7 +2300,7 @@ function noConnectFindings(view: PinView): CircuitLocalFinding[] {
 /** The pins of one finding are boxed together only when they sit this near (a share of the page); otherwise the first. */
 const PIN_BOX_MAX = 0.08;
 function pinFindings(view: PinView, diff: CircuitLocalPageDiff, words: readonly RenamedWord[], partial = false) {
-  return { own: [...lineNameConflictFindings(view, partial), ...pinDifferenceFindings(view, diff), ...noConnectFindings(view)], renamed: renamedLinesFindings(view, words) };
+  return { own: [...lineNameConflictFindings(view, words, partial), ...pinDifferenceFindings(view, diff), ...noConnectFindings(view)], renamed: renamedLinesFindings(view, words) };
 }
 /**
  * A whole string that is one line name (P3V3_STBY), for looking it up among the lines the pins paired: keyed as the drawing

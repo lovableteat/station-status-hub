@@ -41,8 +41,12 @@ export interface CircuitPageNetlist {
   page: number;
   roles: CircuitInkRoles;
   pins: CircuitPinRead[];
-  /** Names printed on each line of the page (only lines that have one). */
-  names: Array<{ net: number; names: string[] }>;
+  /**
+   * Names printed on each line of the page (only lines that have one). `at`: where each of them is printed on that line,
+   * in the order of `names` (the first place in reading order; null for a name no word of the page gave), so a finding
+   * about a line's name can box the name. Left out when none is known.
+   */
+  names: Array<{ net: number; names: string[]; at?: Array<CircuitCropRect | null> }>;
   /** How much of the drawing could be read: parts found, pins without a number, parts without a Ref Des. */
   stats: { wires: number; pins: number; parts: number; unnamedParts: number; unnumberedPins: number; dots: number;
     /** For telling a reading problem: strokes and words on the page, Ref Des printed, and how many went to a part. */
@@ -1861,7 +1865,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
   let pinRootSet: Set<string> | null = null, lengthByRoot: Map<string, number> | null = null;
   const pinRoots = () => pinRootSet ??= new Set(structure.pins.filter(item => item.shape).map(item => nets.find(item.key)));
   const wireLength = () => { if (!lengthByRoot) { lengthByRoot = new Map(); structure.wires.forEach((s, index) => { const root = nets.find(wireKey(index)); lengthByRoot!.set(root, (lengthByRoot!.get(root) ?? 0) + length(s)); }); } return lengthByRoot; };
-  type Found = { name: string; root: string | null; end: boolean; size: number; rail?: boolean; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string; byOwnEnd?: boolean; port?: boolean };
+  type Found = { name: string; root: string | null; end: boolean; size: number; rail?: boolean; ends?: Array<{ at: number; gap: number; wire: number }>; fallback?: string; byOwnEnd?: boolean; port?: boolean; word?: CircuitVectorText };
   const candidates: Found[] = [], ports = blockPorts(page, structure);
   // Sheets that print the load along a supply (5V, then 0.01A or 3A, on the line into each driver of the reference CPU
   // module) say how much it carries there, not what it is called: "5V" joined eleven supplies into one line (2026-12-17).
@@ -1888,7 +1892,7 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     }
     // Printed right by a free end of the line it names (6 pt), though taken along the line.
     const byOwnEnd = Boolean(target) && structure.freeEnds.some(end => nets.find(wireKey(end.wire)) === nets.find(target!) && textGap(text, end.x, end.y) <= 6 * structure.scale.reach);
-    if (target) candidates.push({ name, root: nets.find(target), end: how.end, size: text.size, rail: structure.symbolNames.has(text), ends: how.ends, fallback: how.fallback, byOwnEnd, port: PORT_TYPE.test(name) });
+    if (target) candidates.push({ name, root: nets.find(target), end: how.end, size: text.size, rail: structure.symbolNames.has(text), ends: how.ends, fallback: how.fallback, byOwnEnd, port: PORT_TYPE.test(name), word: text });
   }
   // A title over a block of the sheet is printed far bigger than the line names (12V_MAIN at 3 times their size on the
   // reference CPU module, 2026-12-01): it names no line. Power names printed smaller than the rest stay (0V, GND). Titles
@@ -1944,12 +1948,14 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
     if (!item.ends?.length || placed.has(index)) return;
     if (item.fallback) { item.root = nets.find(item.fallback); item.end = false; } else item.root = null;
   });
-  const named = new Map<string, Set<string>>(), atEnd = new Set<string>(), byOwnEnd = new Set<string>();
-  for (const { name, root, end, byOwnEnd: near } of found) {
+  // (`printed`: the words that gave a line each of its names, for boxing the name itself.)
+  const named = new Map<string, Set<string>>(), atEnd = new Set<string>(), byOwnEnd = new Set<string>(), printed = new Map<string, CircuitVectorText[]>();
+  for (const { name, root, end, byOwnEnd: near, word } of found) {
     if (!root) continue;
     const set = named.get(root) ?? new Set<string>();
     set.add(name);
     named.set(root, set);
+    if (word) printed.set(`${root} ${name}`, [...(printed.get(`${root} ${name}`) ?? []), word]);
     if (end) atEnd.add(`${root} ${name}`);
     if (end || near) byOwnEnd.add(`${root} ${name}`);
   }
@@ -2060,7 +2066,13 @@ export function readCircuitPageNetlist(drawing: CircuitVectorPage, pageNumber: n
       if (headings.size === 1) named.set(first[0], headings);
     }
   }
-  const names = [...named].map(([root, set]) => ({ net: idOf(root), names: [...set].sort() }));
+  // Where each name stands: the first word that gave it, top to bottom and left to right.
+  const reading = (a: CircuitVectorText, b: CircuitVectorText) => Math.abs(a.y0 - b.y0) > 2 * structure.scale.reach ? a.y0 - b.y0 : a.x0 - b.x0;
+  const labelAt = (root: string, name: string): CircuitCropRect | null => {
+    const word = [...(printed.get(`${root} ${name}`) ?? [])].sort(reading)[0];
+    return word ? { x: Math.max(0, word.x0 / page.width), y: Math.max(0, word.y0 / page.height), width: (word.x1 - word.x0) / page.width, height: (word.y1 - word.y0) / page.height } : null;
+  };
+  const names = [...named].map(([root, set]) => { const list = [...set].sort(), at = list.map(name => labelAt(root, name)); return { net: idOf(root), names: list, ...(at.some(Boolean) ? { at } : {}) }; });
   const roundPower = readRoundPower(page, structure, roles), crossed = readCrossedParts(page, structure), offPage = readOffPage(page, structure, roles), facts = readPartFacts(page, structure, crossed);
   const partWords = [...new Set([...structure.partLabels].flatMap(index => page.texts[index]?.str.trim().split(/\s+/) ?? []).filter(Boolean))];
   return { page: pageNumber, roles, pins: read, names, stats: { wires: structure.wires.length, pins: structure.pins.length, parts: symbols.size, unnamedParts, unnumberedPins, ...(namelessPins ? { namelessPins } : {}), dots: page.dots.length,
@@ -2272,7 +2284,12 @@ export interface CircuitPinDifference {
   work: { names: string[]; with: string[]; page: number; box: CircuitCropRect; pin?: string };
 }
 /** One line both drawings have (the same pins) printed with names that have nothing in common, and where one of its pins is. */
-export interface CircuitLinePair { base: string[]; work: string[]; pins: number; box: { base: CircuitCropRect; work: CircuitCropRect } }
+/**
+ * `box`: a pin of the line in each drawing. `label`: where each drawing prints one of the names it alone gives the line, on
+ * the page of that pin, when the other drawing does not print that name at the same place (a name both print where it was
+ * has not been touched: what differs then is which pins are on the line, and the pin is what to look at).
+ */
+export interface CircuitLinePair { base: string[]; work: string[]; pins: number; box: { base: CircuitCropRect; work: CircuitCropRect }; label?: { base?: CircuitCropRect; work?: CircuitCropRect } }
 /**
  * A pin of a part both drawings have, joined to nothing in either, with a no-connect mark in one drawing only (`marked`):
  * a mark forgotten, or a pin meant to be wired (2026-12-02, owner: 「像是E9官方版應該打叉但我忘了，這個要檢查出來」).
@@ -2297,7 +2314,8 @@ export interface CircuitPinComparison {
   duplicates?: { base: CircuitDuplicatePart[]; work: CircuitDuplicatePart[] };
 }
 
-type SideNet = { root: string; names: Set<string>; pins: Set<string>; pages: Set<number> };
+/** (`labels`: where each page prints each of the line's names.) */
+type SideNet = { root: string; names: Set<string>; pins: Set<string>; pages: Set<number>; labels: Array<{ name: string; page: number; box: CircuitCropRect }> };
 /** A part of exactly two pins on both sides that is not a diode: it works either way round. */
 function circuitTurnable(ref: string, base: ReadonlyMap<string, { ref: string }>, work: ReadonlyMap<string, { ref: string }>) {
   if (!EITHER_WAY.test(ref) || POLARISED.test(ref)) return false;
@@ -2419,6 +2437,14 @@ export function renumberCircuitNetlist(netlist: CircuitPageNetlist, names: Reado
 /** `piece`: the line as drawn at this pin, before lines of one name are joined. */
 type SidePin = { key: string; ref: string; pin: string; root: string; piece: string; page: number; box: CircuitCropRect; guessed: boolean; noConnect: boolean };
 /** One drawing's lines across the pages given: lines of different pages carrying one name are one line. */
+/** Two places on paired pages are one place when this close (share of the page): a name moved by one grid step (0.1 in) is not. */
+const SAME_SPOT = 0.003;
+/** Where every line name is printed, by page and name. */
+function printedLabels(side: { nets: ReadonlyMap<string, SideNet> }) {
+  const places = new Map<string, CircuitCropRect[]>();
+  for (const net of side.nets.values()) for (const entry of net.labels) { const key = `${entry.page} ${entry.name}`; places.set(key, [...(places.get(key) ?? []), entry.box]); }
+  return places;
+}
 function joinSide(pages: readonly CircuitPageNetlist[]) {
   const union = new Union();
   const local = (page: CircuitPageNetlist, net: number) => `${page.page}:${net}`;
@@ -2434,8 +2460,12 @@ function joinSide(pages: readonly CircuitPageNetlist[]) {
     if (!first) pins.set(key, read); else repeats.set(key, [...(repeats.get(key) ?? [first]), read]);
   }
   const nets = new Map<string, SideNet>();
-  const netOf = (root: string) => { let net = nets.get(root); if (!net) { net = { root, names: new Set(), pins: new Set(), pages: new Set() }; nets.set(root, net); } return net; };
-  for (const page of pages) for (const { net, names } of page.names ?? []) { const entry = netOf(union.find(local(page, net))); for (const name of names) entry.names.add(name); entry.pages.add(page.page); }
+  const netOf = (root: string) => { let net = nets.get(root); if (!net) { net = { root, names: new Set(), pins: new Set(), pages: new Set(), labels: [] }; nets.set(root, net); } return net; };
+  for (const page of pages) for (const { net, names, at } of page.names ?? []) {
+    const entry = netOf(union.find(local(page, net)));
+    names.forEach((name, index) => { entry.names.add(name); const box = at?.[index]; if (box) entry.labels.push({ name, page: page.page, box }); });
+    entry.pages.add(page.page);
+  }
   for (const pin of pins.values()) { const entry = netOf(pin.root); entry.pins.add(pin.key); entry.pages.add(pin.page); }
   const byName = new Map<string, string>();
   for (const net of nets.values()) for (const name of net.names) byName.set(name, net.root);
@@ -2754,6 +2784,7 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
       work: { names: [...(workNet?.names ?? [])].sort(), with: partners(workNet, key, baseRefs), page: left[0].page, box: left[0].box } });
   }
   const pairs: CircuitLinePair[] = [];
+  let printed: { base: Map<string, CircuitCropRect[]>; work: Map<string, CircuitCropRect[]> } | null = null;
   for (const [b, w] of match) {
     const baseNet = base.nets.get(b)!, workNet = work.nets.get(w)!;
     // The names each side alone gives the line: all of them, or, for a line that keeps one name and changes another, the
@@ -2768,7 +2799,17 @@ export function compareCircuitNetlists(basePages: readonly CircuitPageNetlist[],
     // checked drawing, so that one is taken (ChatGPT review 2026-12-02: R1's same number boxed another line).
     const anchor = common.find(pin => work.pins.get(pin.key)!.root === w) ?? common[0];
     const workAnchor = work.pins.get(anchor.key)!.root === w ? work.pins.get(anchor.key)! : [...work.pins.values()].find(other => other.ref === anchor.ref && other.root === w) ?? work.pins.get(anchor.key)!;
-    pairs.push({ base: [...baseOnly].sort(), work: [...workOnly].sort(), pins: common.length, box: { base: anchor.box, work: workAnchor.box } });
+    // And where the names that differ are printed, on the page of that pin: what is wrong with a line's name is boxed there.
+    // Not a name the other drawing prints at the same place: that name was not rewritten, the pins under it were moved to
+    // another line (two pin numbers of a chip exchanged, a wire's end taken to the next line), and boxed at the name the
+    // mark left the change (11 of 83 exchanged pin numbers of the benchmark, 2026-12-24).
+    const labelOf = (net: SideNet, only: Set<string>, page: number, other: Map<string, CircuitCropRect[]>, otherPage: number) => net.labels
+      .filter(entry => only.has(entry.name) && entry.page === page && !(other.get(`${otherPage} ${entry.name}`) ?? []).some(box => Math.abs(box.x - entry.box.x) <= SAME_SPOT && Math.abs(box.y - entry.box.y) <= SAME_SPOT))
+      .sort((left, right) => Math.abs(left.box.y - right.box.y) > 0.01 ? left.box.y - right.box.y : left.box.x - right.box.x)[0]?.box;
+    printed ??= { base: printedLabels(base), work: printedLabels(work) };
+    const baseLabel = labelOf(baseNet, baseOnly, anchor.page, printed.work, workAnchor.page), workLabel = labelOf(workNet, workOnly, workAnchor.page, printed.base, anchor.page);
+    pairs.push({ base: [...baseOnly].sort(), work: [...workOnly].sort(), pins: common.length, box: { base: anchor.box, work: workAnchor.box },
+      ...(baseLabel || workLabel ? { label: { ...(baseLabel ? { base: baseLabel } : {}), ...(workLabel ? { work: workLabel } : {}) } } : {}) });
   }
   pairs.sort((left, right) => right.pins - left.pins || left.base.join().localeCompare(right.base.join()));
   differences.sort((left, right) => left.ref.localeCompare(right.ref, undefined, { numeric: true }) || left.pin.localeCompare(right.pin, undefined, { numeric: true }));

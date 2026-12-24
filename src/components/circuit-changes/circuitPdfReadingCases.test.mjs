@@ -1822,3 +1822,25 @@ test("案例 93 零件用自己取的名字當編號（J_DEMO_0、FAULT_LED1）�
   assert.equal(blind.stats.namelessPins, 16);
   assert.deepEqual(plain(k.circuitReadingProblems(blind)), ["16 支腳的零件讀不到編號（共 19 支）"]);
 });
+
+test("案例 94 線名印在哪裡要跟著記下來：線名有問題時框的是那個字，不是線上隨便一支腳；接地符號給的名字沒有字可以框", () => {
+  // 2026-12-24, owner: 「圈出來的東西也不夠準確」. A line whose name was wrong was boxed at one of its pins, wherever on the
+  // sheet that pin was: of the boxes that missed the change in a benchmark of 1,063 single changes, 50 of 54 were these.
+  // The reading now says where it found each name of a line, so the name itself is boxed.
+  const k = netlist(), s = sheet();
+  const u = s.chip("U1", 300, 100, ["1", "2", "3"]);
+  s.wire([200, u["1"][1]], u["1"]); s.word("QA_CLK", 210, u["1"][1] - 1, OWN.name, 3.6);
+  // One line named at two places: the first in reading order is the one kept.
+  s.wire([120, u["2"][1]], u["2"]); s.word("QA_DATA", 130, u["2"][1] - 1, OWN.name, 3.6); s.word("QA_DATA", 230, u["2"][1] - 1, OWN.name, 3.6);
+  s.wire([240, u["3"][1]], u["3"]); s.wire([240, u["3"][1]], [240, u["3"][1] + 10]); groundAt(s, 240, u["3"][1] + 10, [7.2, 5, 2.8, 0.8]);
+  const read = k.readCircuitPageNetlist(s.page, 3, ROLES);
+  const placeOf = (key, name) => { const [ref, pin] = key.split("."), net = read.pins.find(item => item.ref === ref && item.pin === pin).net, entry = read.names.find(item => item.net === net); return plain(entry.at?.[entry.names.indexOf(name)] ?? null); };
+  const near = (box, x0, baseline, size, letters) => box && Math.abs(box.x - x0 / 842) < 1e-6 && Math.abs(box.y - (baseline - size) / 595) < 1e-6 && Math.abs(box.width - letters * size * 0.6 / 842) < 1e-6 && Math.abs(box.height - size / 595) < 1e-6;
+  assert.ok(near(placeOf("U1.1", "QA_CLK"), 210, u["1"][1] - 1, 3.6, 6), JSON.stringify(placeOf("U1.1", "QA_CLK")));
+  assert.ok(near(placeOf("U1.2", "QA_DATA"), 130, u["2"][1] - 1, 3.6, 7), "the first of the two places the name is printed at");
+  assert.deepEqual(namesOf(read, "U1.3"), ["GND"]);
+  assert.equal(placeOf("U1.3", "GND"), null, "a ground symbol's line is called GND by its symbol: no word to box");
+  // Drawn at another size the places are the same shares of the page.
+  const twice = loader()("src/components/circuit-changes/circuitPdfNetlist.ts").readCircuitPageNetlist(scaled(s.page, 2), 3, ROLES), twiceEntry = twice.names.find(item => item.names.includes("QA_CLK"));
+  assert.ok(near(plain(twiceEntry.at[twiceEntry.names.indexOf("QA_CLK")]), 210, u["1"][1] - 1, 3.6, 6), "twice the size, the same place on the page");
+});
