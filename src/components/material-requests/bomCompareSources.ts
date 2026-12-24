@@ -98,7 +98,7 @@ export async function looksLikeOwnBom(file: File) {
 
 // ----------------------------------------------------------------------------------------------------- NV BOM
 
-export interface NvBomSource { partNumber: string; manufacturer: string; mpn: string; row: number; alternate: boolean }
+export interface NvBomSource { partNumber: string; manufacturer: string; mpn: string; row: number; alternate: boolean; ambiguousMaker?: boolean }
 export interface NvBomItem {
   company?: CompanyGroup;
   row: number; partNumber: string; description: string; qty: string; mount: string;
@@ -136,7 +136,10 @@ const cleanMpn = (value: string) => value.replace(/\(\d{4,}\)$/, "").trim();
 function rowSources(partNumber: string, manufacturer: string, mpn: string, row: number, alternate: boolean): NvBomSource[] {
   const makers = splitList(manufacturer), numbers = splitList(mpn).map(cleanMpn);
   if (!numbers.length) return partNumber || makers.length ? [{ partNumber, manufacturer: makers.join("; "), mpn: "", row, alternate }] : [];
-  return numbers.map((number, index) => ({ partNumber, manufacturer: makers.length === numbers.length ? makers[index] : makers.length === 1 ? makers[0] : makers[index] ?? "", mpn: number, row, alternate }));
+  // Leave the original display intact, but do not certify pairs after a missing/shifted cell.
+  const ambiguous = (makers.length > 1 && makers.length !== numbers.length) || [manufacturer, mpn].some(s => /(?:^|[;；|])\s*[;；|]/.test(s));
+  return numbers.map((number, index) => ({ partNumber, manufacturer: makers.length === numbers.length ? makers[index] : makers.length === 1 ? makers[0] : makers[index] ?? "", mpn: number, row, alternate,
+    ...(ambiguous ? { ambiguousMaker: true } : {}) }));
 }
 
 function metaColumns(header: string[]) {
@@ -156,7 +159,13 @@ export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomR
   for (let row = mapping.headerRow; row < sheet.rows.length; row++) {
     const cells = sheet.rows[row];
     if (!cells.some(value => text(value)) || mapped.every(column => upper(cells[column]) === upper(header[column]))) continue;
-    const cell = (key: "partNumber" | "mpn" | "manufacturer" | "description" | "qty" | "refs") => mapping[key] ? text(cells[mapping[key]! - 1]) : "";
+    const cell = (key: "partNumber" | "mpn" | "manufacturer" | "description" | "qty" | "refs") => {
+      const column = mapping[key];
+      if (!column) return "";
+      const raw = cells[column - 1] ?? "";
+      // Preserve list boundaries before text() collapses the line breaks into spaces.
+      return text(key === "mpn" || key === "manufacturer" ? String(raw).trim().replace(/([;；|])\s*\r?\n/g, "$1").replace(/\r\n?|\n/g, ";") : raw);
+    };
     const partNumber = cell("partNumber"), mpn = cell("mpn"), description = cell("description"), qty = cell("qty");
     const { refs, odd } = expandBomRefs(cell("refs"));
     const level = meta.level >= 0 ? upper(cells[meta.level]) : "";

@@ -7,6 +7,8 @@
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
 import { compareRefs, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
+import { auditCompanySources, auditKinds, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
+import type { NvBomSheet } from "./nvBomCompare.ts";
 
 export const BOM_COMPARE_VERDICTS = [
   { key: "spec", label: "規格不同", hint: "兩邊都寫了的數值對不上：容值、阻值、耐壓、尺寸、介質、誤差、功率或安裝方式" },
@@ -45,6 +47,7 @@ export interface BomCompareDifference { label: string; own: string; nv: string }
 export interface BomCompareOwnSide { partNumber: string; name: string; description: string; mount: string; maker: string; mpn: string; notFitted: boolean; optional: string }
 export interface BomCompareNvSide { row: number; partNumber: string; description: string; mount: string; qty: string; notFitted: boolean; sources: NvBomSource[] }
 export interface BomCompareRow {
+  audit?: CompanyAudit;
   mode?: CompareMode;
   companyA?: CompanyGroup;
   companyB?: CompanyGroup;
@@ -66,6 +69,7 @@ export interface BomCompareRow {
   note?: string;
 }
 export interface BomCompareResult {
+  audit?: AuditTotals;
   mode?: CompareMode;
   companyA?: CompanyInfo;
   companyB?: CompanyInfo;
@@ -234,7 +238,7 @@ function judge69(a: CompanyGroup, b: CompanyGroup): Omit<BomCompareRow, "id" | "
   };
 }
 
-export function compareBoms(own: OwnBom, nv: NvBomRead): BomCompareResult {
+export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): BomCompareResult {
   const mode: CompareMode = nv.company ? "69-69" : own.company ? "69-nv" : "orcad-nv";
   const verdicts = bomCompareVerdicts(mode);
   const order = new Map<BomCompareVerdict, number>();
@@ -297,21 +301,32 @@ export function compareBoms(own: OwnBom, nv: NvBomRead): BomCompareResult {
   for (const row of rows) { counts[row.verdict].rows++; counts[row.verdict].refs += row.refs.length; }
   const warnings = [...own.warnings.map(s => own.company ? compareModes[mode].left + " · " + s : s), ...nv.warnings.map(s => nv.company ? compareModes[mode].right + " · " + s : s)];
   if (idle) warnings.push(`我的 BOM 有 ${idle} 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。`);
-  return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company } : {}), rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
+  const audit = mode === "69-nv" ? auditCompanySources(rows, own, sheets) : undefined;
+  return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company, audit } : {}), rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
 }
 
-export interface BomCompareFilter { query: string; verdict: BomCompareVerdict | "all" | "different" }
+export interface BomCompareFilter { query: string; verdict: BomCompareVerdict | "all" | "different"; audit?: AuditKind | "candidates" }
 /** 「different」 is everything a person has to look at: all but 相同. */
 export function filterBomCompareRows(rows: readonly BomCompareRow[], filter: BomCompareFilter) {
   const words = filter.query.normalize("NFKC").toUpperCase().split(/\s+/).filter(Boolean);
-  return rows.filter(row => {
+  // Explicit row queries must not swallow numeric PEGA or NV part numbers.
+  const line = /^(69|NV)(?:\s+| *第 *|(?=\d+ *列$))(\d+) *列?$/.exec(words.join(" "));
+  const filtered = rows.filter(row => {
+    if (filter.audit === "candidates" ? !row.audit?.candidates.length : filter.audit && row.audit?.kind !== filter.audit) return false;
     if (filter.verdict === "different" ? row.verdict === "same" : filter.verdict !== "all" && row.verdict !== filter.verdict) return false;
     if (!words.length) return true;
+    if (row.audit && line) return line[1] === "NV" ? row.nv?.row === Number(line[2]) || !!row.nv?.sources.some(s => s.row === Number(line[2])) :
+      row.companyA?.line === Number(line[2]) || !!row.companyA?.alternates.some(a => a.line === Number(line[2])) ||
+      row.audit.candidates.some(c => c.line.line === Number(line[2]) || c.parent.line === Number(line[2]));
     const haystack = [row.refs.join(" "), row.summary, row.note, row.own?.partNumber, row.own?.name, row.own?.description, row.nv?.partNumber, row.nv?.description,
+      ...(row.audit ? [auditLabels[row.audit.kind], row.audit.reason, row.audit.action, row.audit.note,
+        ...row.audit.candidates.flatMap(c => [c.parent.partNumber, lineSignature(c.line)])] : []),
       row.companyB?.description, ...[row.companyA, row.companyB].flatMap(g => g?.alternates.map(lineSignature) ?? []),
       ...(row.nv?.sources.flatMap(source => [source.manufacturer, source.mpn, source.partNumber]) ?? [])].filter(Boolean).join(" ").toUpperCase();
     return words.every(word => haystack.includes(word));
   });
+  if (filtered[0]?.audit) filtered.sort((a, b) => auditKinds.indexOf(a.audit!.kind) - auditKinds.indexOf(b.audit!.kind));
+  return filtered;
 }
 
 export const bomCompareSourceList = listSources;

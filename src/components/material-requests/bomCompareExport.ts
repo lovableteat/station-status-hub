@@ -1,4 +1,5 @@
 import { companySources, compareModes, type CompanyGroup, type CompareMode } from "./bomCompare69.ts";
+import { auditKinds, auditLabels, auditPartNumbers } from "./bomCompare69Audit.ts";
 import { bomCompareVerdicts, bomCompareVerdictLabel, type BomCompareResult, type BomCompareRow } from "./bomCompare.ts";
 import { bomCompareMarkOf, countBomCompareReview, type BomCompareMarks } from "./bomCompareReview.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
@@ -43,10 +44,19 @@ export const BOM_COMPARE_EXPORT_HEAD = ["結果", "位號數", "位號", "差在
 export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF", ok: "FF00B050", okText: "FF000000" } as const;
 const TICK_PROMPT = "選 ✓，整列就變綠色；刪掉 ✓ 就恢復。";
 
+const sourceColumns = ["料源分類", "符合 NV 的替代料", "他組候選 PEGA 料號", "核對依據", "處理建議"];
+function sourceCells(row: BomCompareRow) {
+  if (row.mode !== "69-nv") return [];
+  const audit = row.audit;
+  if (!audit) return ["", row.matchedAlternate ?? "", "", "", ""];
+  return [auditLabels[audit.kind], auditPartNumbers(audit.matches.filter(m => m.line.line !== m.parent.line)),
+    auditPartNumbers(audit.candidates), [audit.reason, audit.note].filter(Boolean).join("\n"), audit.action];
+}
+
 function companyHead(mode: CompareMode) {
   const fields = (prefix: string) => ["料號", "品名", "規格", "打件方式", "用量", "承認狀態", "替代料", "Excel 列"].map(name => prefix + " " + name);
   return [...BOM_COMPARE_EXPORT_HEAD.slice(0, 4), ...fields(compareModes[mode].a),
-    ...(mode === "69-69" ? fields("B") : [...BOM_COMPARE_EXPORT_HEAD.slice(10, 16), "符合 NV 的替代料"]),
+    ...(mode === "69-69" ? fields("B") : [...BOM_COMPARE_EXPORT_HEAD.slice(10, 16), ...sourceColumns]),
     ...BOM_COMPARE_EXPORT_HEAD.slice(-3)];
 }
 
@@ -64,7 +74,7 @@ export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomC
       bomCompareVerdictLabel(row.verdict, row.mode), row.refs.length, row.refs.join(", "), differenceText(row),
       ...(row.mode ? companyCells(row.companyA) : [row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? ""]),
       ...(row.mode === "69-69" ? companyCells(row.companyB) : [row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? ""]),
-      ...(row.mode === "69-nv" ? [row.matchedAlternate ?? ""] : []),
+      ...sourceCells(row),
       row.compared.join("、"), mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
     ];
   });
@@ -200,18 +210,37 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
 
   const each = book.addWorksheet("逐位號");
   const eachHead = ["位號", "結果", "差在哪", result.mode ? a + " 料號" : "我的料號", result.mode ? a + " 品名" : "我的品名", b + " 料號", result.mode === "69-69" ? "B 品名" : "NV 描述", "看過沒問題", "留言", ...sinceHead];
+  if (result.mode === "69-nv") eachHead.splice(eachHead.indexOf("看過沒問題"), 0, ...sourceColumns);
   each.addRow(eachHead);
   let refs = 0;
   for (const row of result.rows) {
     const mark = bomCompareMarkOf(marks, row), when = since ? [since(row)] : [];
+    const audit = sourceCells(row);
     for (const ref of row.refs) {
-      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), differenceText(row), row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
+      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), differenceText(row), row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
       refs++;
     }
   }
   head(each, sinceCap);
   markRows(each, 2, eachHead.indexOf("看過沒問題") + 1, refs, eachHead.length);
   frame(each, eachHead.length);
+
+  if (result.audit) {
+    const sheet = book.addWorksheet("料源明細");
+    const columns = ["比對結果列", "本組位號", "料源分類", "來源", "PEGA 料號", "廠牌", "完整 MPN", "承認狀態", "注意事項",
+      "69 Excel 列", "所屬主料", "所屬主料列", "NV 料號", "NV Excel 列"];
+    sheet.addRow(columns);
+    result.rows.forEach(({ refs, audit }, i) => {
+      if (!audit) return;
+      for (const { line, parent, source: nv, caution } of [...audit.matches, ...audit.candidates]) {
+        const role = (result.rows[i].companyA?.line === parent.line ? "本組" : "他組候選 · ") + (line.line === parent.line ? "主料" : "替代料");
+        sheet.addRow([i + 2, refs.join(", "), auditLabels[audit.kind], role, line.partNumber, nv.manufacturer, nv.mpn,
+          line.approval, caution, line.line, parent.partNumber, parent.line, nv.partNumber, nv.row]);
+      }
+    });
+    head(sheet);
+    frame(sheet, columns.length);
+  }
 
   if (source.delta?.rows.length) {
     const changes = book.addWorksheet("和上次的差異");
@@ -238,9 +267,13 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     ...(result.mode === "69-69" ? [] : source.nvColumns).map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),
     [result.mode ? a + " 位號數" : "我的位號數", result.refs.own], [result.mode ? b + " 位號數" : "NV 的位號數", result.refs.nv], ["兩邊都有的位號", result.refs.both],
     ...bomCompareVerdicts(result.mode).map(entry => [entry.label, `${result.counts[entry.key].rows} 組，${result.counts[entry.key].refs} 個位號`]),
+    ...auditKinds.flatMap(key => {
+      const stat = result.audit?.[key];
+      return stat?.rows ? [["料源 · " + auditLabels[key], `${stat.rows} 組，${stat.refs} 個位號`]] : [];
+    }),
     ["看過沒問題", `打勾 ${review.ok} 組；要看的 ${toLook} 組裡打勾 ${review.okToLook} 組，還有 ${toLook - review.okToLook} 組；有留言 ${review.noted} 組`],
     ["怎麼比", result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
-      result.mode === "69-nv" ? "依插件位置比較規格、上件及廠商料號。僅替代料符合 NV 時另列核對。替代料不重複計入位號。" : "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
+      result.mode === "69-nv" ? "結果保留原逐位號比對。料源分類另核對廠牌、完整 MPN、替代料承認狀態及規格。料源明細每筆代表一個相符來源，他組候選需確認適用性。實際備料需另確認。" : "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
     ["顏色", `結果不是「相同」的用紅底白字。在「看過沒問題」那一欄${TICK_PROMPT}在這個檔案裡打的 ✓ 只留在這個檔案，不會回到網站。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);
