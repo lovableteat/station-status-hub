@@ -36,13 +36,8 @@ const differenceText = (row: BomCompareRow) => row.note ? `${row.summary}\n⚠ $
 export const BOM_COMPARE_EXPORT_HEAD = ["結果", "位號數", "位號", "差在哪", "我的料號", "我的品名", "我的 Description", "我的安裝方式", "我的廠商", "我的廠商料號",
   "NV 料號", "NV 描述", "NV 安裝方式", "NV 數量", "NV 廠商料號（含替代料）", "NV Excel 列", "比了哪些", "看過沒問題", "留言"] as const;
 
-/**
- * Colours of the export (2026-12-07): header row, the 比對結果 tab, a result that is not 相同, a row ticked 看過沒問題.
- * The ticked row was yellow-green at first; asked for a deeper green the same day, it is Excel's standard green, black
- * letters stay (about 7:1 on it, white would be under 3:1).
- */
-export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF", ok: "FF00B050", okText: "FF000000" } as const;
-const TICK_PROMPT = "選 ✓，整列就變綠色；刪掉 ✓ 就恢復。";
+export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF" } as const;
+const TICK_PROMPT = "✓ 代表已核對，原始比對結果及差異標示會保留。";
 
 const sourceColumns = ["料源分類", "符合 NV 的替代料", "他組候選 PEGA 料號", "核對依據", "處理建議"];
 function sourceCells(row: BomCompareRow) {
@@ -167,12 +162,9 @@ function frame(sheet: Sheet, columns: number, from = 1) {
   }
 }
 
-/**
- * A result that is not 相同: red with white letters. 看過沒問題: a ✓ from the list (or anything typed there) turns the
- * whole row green, the result cell included; deleting it brings the colours back.
- */
-function markRows(sheet: Sheet, resultColumn: number, tickColumn: number, rows: number, columns: number) {
-  const { differs, differsText, ok, okText } = BOM_COMPARE_EXPORT_COLOURS;
+/** Review ticks are independent of the comparison verdict and its colour. */
+function markRows(sheet: Sheet, resultColumn: number, tickColumn: number, rows: number) {
+  const { differs, differsText } = BOM_COMPARE_EXPORT_COLOURS;
   for (let line = 2; line <= rows + 1; line++) {
     const result = sheet.getCell(line, resultColumn);
     if (result.value !== bomCompareVerdictLabel("same")) {
@@ -183,13 +175,6 @@ function markRows(sheet: Sheet, resultColumn: number, tickColumn: number, rows: 
     tick.alignment = { horizontal: "center", vertical: "top" };
     tick.dataValidation = { type: "list", allowBlank: true, formulae: ['"✓"'], showInputMessage: true, promptTitle: "看過沒問題", prompt: TICK_PROMPT, showErrorMessage: false };
   }
-  if (!rows) return;
-  const letter = sheet.getColumn(tickColumn).letter, last = sheet.getColumn(columns).letter;
-  sheet.addConditionalFormatting({
-    ref: `A2:${last}${rows + 1}`,
-    rules: [{ type: "expression", priority: 1, formulae: [`LEN(TRIM($${letter}2))>0`],
-      style: { fill: { type: "pattern", pattern: "solid", bgColor: { argb: ok } }, font: { color: { argb: okText } } } }],
-  });
 }
 
 /** The whole file; kept apart from the download so it can be read back in a test. */
@@ -205,7 +190,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   main.addRows(bomCompareExportRows(result.rows, marks, since));
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
-  markRows(main, 1, mainHead.indexOf("看過沒問題") + 1, result.rows.length, mainHead.length);
+  markRows(main, 1, mainHead.indexOf("看過沒問題") + 1, result.rows.length);
   frame(main, mainHead.length);
 
   const each = book.addWorksheet("逐位號");
@@ -222,7 +207,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     }
   }
   head(each, sinceCap);
-  markRows(each, 2, eachHead.indexOf("看過沒問題") + 1, refs, eachHead.length);
+  markRows(each, 2, eachHead.indexOf("看過沒問題") + 1, refs);
   frame(each, eachHead.length);
 
   if (result.audit) {
@@ -274,7 +259,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     ["看過沒問題", `打勾 ${review.ok} 組；要看的 ${toLook} 組裡打勾 ${review.okToLook} 組，還有 ${toLook - review.okToLook} 組；有留言 ${review.noted} 組`],
     ["怎麼比", result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
       result.mode === "69-nv" ? "結果保留原逐位號比對。料源分類另核對廠牌、完整 MPN、替代料承認狀態及規格。料源明細每筆代表一個相符來源，他組候選需確認適用性。實際備料需另確認。" : "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
-    ["顏色", `結果不是「相同」的用紅底白字。在「看過沒問題」那一欄${TICK_PROMPT}在這個檔案裡打的 ✓ 只留在這個檔案，不會回到網站。`],
+    ["顏色", `差異結果以紅底白字顯示。${TICK_PROMPT}在 Excel 內變更勾選只影響這份檔案。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);
   const [labels, texts] = [info.getColumn(1), info.getColumn(2)];

@@ -277,13 +277,11 @@ test("bomCompareExportRows: set against the comparison before, since when each g
   assert.ok(bomCompareExportRows(rows).every(line => line.length === 19), "without a comparison before, no extra column");
 });
 
-// 2026-12-07: header row in colour, the 比對結果 tab bright green, a result that is not 相同 red with white letters,
-// and a ✓ in 看過沒問題 turns the whole row green, in Excel itself.
-test("the export file: coloured header, green tab, red results, and a tick that turns its row green", async () => {
+test("the export file: coloured header, green tab and red differences even after review on both sheets", async () => {
   const { default: ExcelJS } = await import("exceljs");
   const result = kit(), { rows } = result;
   const at = ref => rows.findIndex(row => row.refs[0] === ref);
-  const marks = setBomCompareMark({}, bomCompareMarkKey(rows[at("C5")]), { ok: true }, new Date("2026-12-07T03:00:00.000Z"));
+  const marks = setBomCompareMark({}, bomCompareMarkKey(rows[at("C5")]), { ok: true, note: "已核對耐壓" }, new Date("2026-12-07T03:00:00.000Z"));
   const source = { ownName: "demo_board.BOM", nvName: "nv_demo_plm.xlsx", nvSheet: "BOM", nvHeaderRow: 1, nvColumns: [] };
   const built = await buildBomComparisonWorkbook(result, source, marks);
   // Read back what Excel would open, not the objects in memory.
@@ -303,33 +301,37 @@ test("the export file: coloured header, green tab, red results, and a tick that 
   assert.equal(main.properties.tabColor.argb, colours.tab);
   for (const sheet of [each, info]) assert.equal(sheet.properties.tabColor, undefined, `${sheet.name} keeps its tab`);
 
-  const tick = BOM_COMPARE_EXPORT_HEAD.indexOf("看過沒問題") + 1;
-  for (let line = 2; line <= result.rows.length + 1; line++) {
-    const cell = main.getCell(line, 1), same = cell.value === "相同";
-    assert.equal(cell.fill?.fgColor?.argb, same ? undefined : colours.differs, `${cell.value} at row ${line}`);
-    if (!same) assert.equal(cell.font.color.argb, colours.differsText);
-    const box = main.getCell(line, tick).dataValidation;
-    assert.equal(box.type, "list");
-    assert.deepEqual(box.formulae, ['"✓"']);
-  }
-  assert.equal(main.getCell(at("C5") + 2, tick).value, "✓", "a tick from the website is in the file");
-  const [rule] = main.conditionalFormattings;
-  assert.equal(rule.ref, `A2:S${result.rows.length + 1}`);
-  assert.deepEqual(rule.rules[0].formulae, ["LEN(TRIM($R2))>0"]);
-  assert.equal(rule.rules[0].style.fill.bgColor.argb, colours.ok);
-  assert.equal(colours.ok, "FF00B050", "a ticked row is the deeper green asked for, not the first yellow-green");
-  assert.equal(rule.rules[0].style.font.color.argb, colours.okText, "green row: black letters, also over the red result");
-
   const refs = result.rows.reduce((total, row) => total + row.refs.length, 0);
+  assert.equal(main.rowCount, result.rows.length + 1);
   assert.equal(each.rowCount, refs + 1);
-  const [perRef] = each.conditionalFormattings;
-  assert.equal(perRef.ref, `A2:I${refs + 1}`);
-  assert.deepEqual(perRef.rules[0].formulae, ["LEN(TRIM($H2))>0"]);
-  for (let line = 2; line <= refs + 1; line++) {
-    const cell = each.getCell(line, 2);
-    assert.equal(cell.fill?.fgColor?.argb, cell.value === "相同" ? undefined : colours.differs);
+  assert.equal(colours.differs, "FFC00000");
+  assert.equal(colours.differsText, "FFFFFFFF");
+  for (const sheet of [main, each]) {
+    const headers = sheet.getRow(1).values;
+    const verdict = headers.indexOf("結果"), tick = headers.indexOf("看過沒問題");
+    // Editing a tick in Excel must never override the original verdict.
+    assert.equal(sheet.conditionalFormattings.length, 0, sheet.name);
+    for (let line = 2; line <= sheet.rowCount; line++) {
+      const cell = sheet.getCell(line, verdict), same = cell.value === "相同";
+      assert.equal(cell.fill?.fgColor?.argb, same ? undefined : colours.differs, `${sheet.name} ${cell.address}`);
+      if (!same) assert.equal(cell.font.color.argb, colours.differsText);
+      const box = sheet.getCell(line, tick).dataValidation;
+      assert.equal(box.type, "list");
+      assert.deepEqual(box.formulae, ['"✓"']);
+      assert.match(box.prompt, /已核對.*保留/);
+    }
+    const reviewed = sheet.getColumn(headers.indexOf("位號")).values.indexOf("C5");
+    assert.ok(reviewed > 1);
+    assert.equal(sheet.getCell(reviewed, verdict).value, "規格不同");
+    assert.equal(sheet.getCell(reviewed, tick).value, "✓");
+    assert.equal(sheet.getCell(reviewed, headers.indexOf("留言")).value, "已核對耐壓");
+    sheet.getRow(reviewed).eachCell(cell => {
+      if (cell.col !== verdict) assert.equal(cell.fill?.fgColor?.argb, undefined, cell.address);
+    });
   }
-  assert.ok(info.getColumn(1).values.includes("顏色"));
+  const legend = info.getColumn(1).values.indexOf("顏色");
+  assert.ok(legend > 0);
+  assert.match(info.getCell(legend, 2).value, /紅底白字.*已核對.*保留/);
 });
 
 // 2026-12-07 「能不能自動排列整齊一點」: columns sized by what is in them, so short values never break onto a second line.
