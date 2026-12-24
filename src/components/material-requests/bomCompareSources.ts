@@ -5,6 +5,7 @@
  */
 import { placementRefs, type NvBomFile, type NvBomMapping, type NvBomSheet } from "./nvBomCompare.ts";
 import { inferNvBomMappingAt, validateNvBomHeaderMapping } from "./nvBomMapping.ts";
+import type { CompanyGroup, CompanyInfo } from "./bomCompare69.ts";
 
 const text = (value: unknown) => String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ");
 const upper = (value: unknown) => text(value).toUpperCase();
@@ -14,11 +15,12 @@ export const compareRefs = (left: string, right: string) => order.compare(left, 
 // ---------------------------------------------------------------------------------------------------- own BOM
 
 export interface OwnBomPart {
+  company?: CompanyGroup;
   ref: string; partNumber: string; name: string; description: string; mount: string;
   /** The Optional property as written; 「NI」 means the part is drawn but not fitted. */
   optional: string; notFitted: boolean; line: number;
 }
-export interface OwnBom { name: string; parts: OwnBomPart[]; warnings: string[] }
+export interface OwnBom { name: string; parts: OwnBomPart[]; warnings: string[]; company?: CompanyInfo }
 
 const OWN_COLUMNS = { ref: "PARTREFERENCE", partNumber: "PARTNUMBER", name: "COMPONENTNAME", description: "DESCRIPTION", mount: "PACKAGETYPE", optional: "OPTIONAL" } as const;
 const NOT_FITTED = new Set(["NI", "DNI", "DNP", "DNM", "NOPOP", "NO POP", "NC"]);
@@ -98,10 +100,11 @@ export async function looksLikeOwnBom(file: File) {
 
 export interface NvBomSource { partNumber: string; manufacturer: string; mpn: string; row: number; alternate: boolean }
 export interface NvBomItem {
+  company?: CompanyGroup;
   row: number; partNumber: string; description: string; qty: string; mount: string;
   refs: string[]; sources: NvBomSource[]; notFitted: boolean;
 }
-export interface NvBomRead { items: NvBomItem[]; unplaced: NvBomItem[]; warnings: string[] }
+export interface NvBomRead { items: NvBomItem[]; unplaced: NvBomItem[]; warnings: string[]; company?: CompanyInfo }
 
 const META = {
   level: ["LEVEL", "LVL", "BOM LEVEL"],

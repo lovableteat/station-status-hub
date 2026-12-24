@@ -6836,7 +6836,7 @@ export function MaterialRequestPage() {
               <MessageSquareText className="mr-1 h-3.5 w-3.5" />問題收集{questionsWaiting > 0 && <strong className="ml-1" aria-label={`${questionsWaiting} 個等你回覆`}>{questionsWaiting.toLocaleString()}</strong>}
             </Button>
             <Button type="button" variant="outline" size="sm" data-testid="bom-compare-button" onClick={() => setBomCompareOpen(true)}
-              title="把我的 OrCAD BOM 和 NV 給的 BOM 逐個位號對一次，列出規格、廠商料號、上件不一樣的地方；檔案只在這台電腦讀，不會上傳"
+              title="逐位號比對 OrCAD 與 NV、69 BOM 與 NV，或兩份公司 69 BOM"
               className="h-9 border-[hsl(322_84%_62%/0.6)] bg-[hsl(322_84%_62%)] px-3 text-sm font-bold text-[hsl(222_47%_8%)] hover:bg-[hsl(322_84%_62%/0.85)] hover:text-[hsl(222_47%_8%)]">
               <ArrowLeftRight className="mr-1 h-3.5 w-3.5" />BOM COMPARE
             </Button>

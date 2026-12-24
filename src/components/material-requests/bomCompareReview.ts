@@ -4,6 +4,7 @@
 // new group: an old 「沒問題」 is never carried onto it. Since the same day they are kept with the board, next to its
 // comparisons (bomCompareBoard.ts); this computer's own store is what is left when a board cannot be reached.
 import type { BomCompareRow } from "./bomCompare.ts";
+import { groupSignature } from "./bomCompare69.ts";
 
 export interface BomCompareMark { ok: boolean; note: string; at: string; /** Who ticked or wrote it, when it is kept with a board. */ by?: string }
 export type BomCompareMarks = Record<string, BomCompareMark>;
@@ -33,6 +34,9 @@ function hash(text: string) {
 
 /** What the user looked at when ticking: the same content gives the same key, anything else a different one. */
 export function bomCompareMarkKey(row: BomCompareRow) {
+  if (row.mode) return hash([row.mode, row.verdict, row.summary, row.companyA && groupSignature(row.companyA),
+    row.companyB && groupSignature(row.companyB), row.nv?.partNumber, row.nv?.description,
+    row.nv?.sources.map(s => [s.manufacturer, s.mpn, s.partNumber].join("|")).sort().join("\n"), [...row.refs].sort().join(",")].join("\u001f"));
   return hash([row.verdict, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", row.summary, [...row.refs].sort().join(",")].join("\u001f"));
 }
 

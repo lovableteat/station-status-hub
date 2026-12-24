@@ -1,4 +1,5 @@
-import { BOM_COMPARE_VERDICTS, bomCompareVerdictLabel, type BomCompareResult, type BomCompareRow } from "./bomCompare.ts";
+import { companySources, compareModes, type CompanyGroup, type CompareMode } from "./bomCompare69.ts";
+import { bomCompareVerdicts, bomCompareVerdictLabel, type BomCompareResult, type BomCompareRow } from "./bomCompare.ts";
 import { bomCompareMarkOf, countBomCompareReview, type BomCompareMarks } from "./bomCompareReview.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 
@@ -16,9 +17,10 @@ export const bomCompareExportName = (boardName: string | undefined, day: string,
     .replace(/\.(xlsx|xlsm|xls|csv|tsv|bom|txt)$/i, "").slice(0, 60).trim().replace(/[. ]+$/, ""), day].filter(Boolean).join("_") + ".xlsx";
 
 /** The first lines of 讀檔資訊: which board, which comparison, which two files. */
-export const bomCompareExportOrigin = (source: BomCompareExportSource): Array<[string, string | number]> => [
+export const bomCompareExportOrigin = (source: BomCompareExportSource, mode: CompareMode = "orcad-nv"): Array<[string, string | number]> => [
   ...(source.boardName ? [["板子", source.boardName] as [string, string]] : []), ...(source.runRecord ? [["比對紀錄", source.runRecord] as [string, string]] : []),
-  ["我的 BOM", source.ownName], ["NV 的 BOM", source.nvName], ["NV 工作表", source.nvSheet], ["NV 表頭列", source.nvHeaderRow],
+  [compareModes[mode].left, source.ownName], [compareModes[mode].right, source.nvName],
+  [compareModes[mode].b + " 工作表", source.nvSheet], [compareModes[mode].b + " 表頭列", source.nvHeaderRow],
   ...(source.delta ? [["和上一次比", `和${source.delta.against}比：${source.delta.summary}`] as [string, string]] : []),
 ];
 
@@ -41,6 +43,16 @@ export const BOM_COMPARE_EXPORT_HEAD = ["結果", "位號數", "位號", "差在
 export const BOM_COMPARE_EXPORT_COLOURS = { head: "FF1F4E78", headText: "FFFFFFFF", tab: "FF00FF00", differs: "FFC00000", differsText: "FFFFFFFF", ok: "FF00B050", okText: "FF000000" } as const;
 const TICK_PROMPT = "選 ✓，整列就變綠色；刪掉 ✓ 就恢復。";
 
+function companyHead(mode: CompareMode) {
+  const fields = (prefix: string) => ["料號", "品名", "規格", "打件方式", "用量", "承認狀態", "替代料", "Excel 列"].map(name => prefix + " " + name);
+  return [...BOM_COMPARE_EXPORT_HEAD.slice(0, 4), ...fields(compareModes[mode].a),
+    ...(mode === "69-69" ? fields("B") : [...BOM_COMPARE_EXPORT_HEAD.slice(10, 16), "符合 NV 的替代料"]),
+    ...BOM_COMPARE_EXPORT_HEAD.slice(-3)];
+}
+
+const companyCells = (group?: CompanyGroup) => [group?.partNumber ?? "", group?.name ?? "", group?.description ?? "",
+  group?.mount ?? "", group?.qty ?? "", group?.approval ?? "", companySources(group), group?.line ?? ""];
+
 /**
  * Every row, whatever the screen is filtered to: the file is the record of the whole comparison. The tick and the note
  * come last; set against the comparison before, since when the group has been there comes after them.
@@ -49,9 +61,10 @@ export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomC
   return rows.map(row => {
     const mark = bomCompareMarkOf(marks, row);
     return [
-      bomCompareVerdictLabel(row.verdict), row.refs.length, row.refs.join(", "), differenceText(row),
-      row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? "",
-      row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? "",
+      bomCompareVerdictLabel(row.verdict, row.mode), row.refs.length, row.refs.join(", "), differenceText(row),
+      ...(row.mode ? companyCells(row.companyA) : [row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? ""]),
+      ...(row.mode === "69-69" ? companyCells(row.companyB) : [row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? ""]),
+      ...(row.mode === "69-nv" ? [row.matchedAlternate ?? ""] : []),
       row.compared.join("、"), mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
     ];
   });
@@ -123,7 +136,7 @@ function head(sheet: Sheet, caps: Record<string, number> = {}, { headerRow = 1, 
     column.width = Math.ceil(Math.max(bomCompareTextWidth(name, true) + FILTER_BUTTON, COLUMN_MINIMUMS[name] ?? 0,
       Math.min(widest(values, BOLD.has(name)) + CELL_PADDING, cap)));
     column.alignment = { vertical: "top", wrapText: !ONE_LINE.has(name), ...(CENTRED.has(name) ? { horizontal: "center" as const } : {}) };
-    if (BOM_COMPARE_DESCRIPTION_COLUMNS.has(name)) column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > headerRow) cell.font = { ...cell.font, bold: true }; });
+    if (BOM_COMPARE_DESCRIPTION_COLUMNS.has(name) || /^(69|A|B) (品名|規格)$/.test(name)) column.eachCell({ includeEmpty: false }, (cell, line) => { if (line > headerRow) cell.font = { ...cell.font, bold: true }; });
   });
   header.eachCell((cell, at) => {
     const colours = look?.(at - 1) ?? { fill, text: headText };
@@ -175,7 +188,9 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
 
   const since = source.delta?.since, sinceHead = source.delta ? [`和${source.delta.against}比`] : [];
   const main = book.addWorksheet("比對結果", { properties: { tabColor: { argb: BOM_COMPARE_EXPORT_COLOURS.tab } } });
+  const { a, b } = compareModes[result.mode ?? "orcad-nv"];
   const mainHead = [...BOM_COMPARE_EXPORT_HEAD, ...sinceHead];
+  if (result.mode) mainHead.splice(0, BOM_COMPARE_EXPORT_HEAD.length, ...companyHead(result.mode));
   main.addRow(mainHead);
   main.addRows(bomCompareExportRows(result.rows, marks, since));
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
@@ -184,13 +199,13 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   frame(main, mainHead.length);
 
   const each = book.addWorksheet("逐位號");
-  const eachHead = ["位號", "結果", "差在哪", "我的料號", "我的品名", "NV 料號", "NV 描述", "看過沒問題", "留言", ...sinceHead];
+  const eachHead = ["位號", "結果", "差在哪", result.mode ? a + " 料號" : "我的料號", result.mode ? a + " 品名" : "我的品名", b + " 料號", result.mode === "69-69" ? "B 品名" : "NV 描述", "看過沒問題", "留言", ...sinceHead];
   each.addRow(eachHead);
   let refs = 0;
   for (const row of result.rows) {
     const mark = bomCompareMarkOf(marks, row), when = since ? [since(row)] : [];
     for (const ref of row.refs) {
-      each.addRow([ref, bomCompareVerdictLabel(row.verdict), differenceText(row), row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
+      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), differenceText(row), row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
       refs++;
     }
   }
@@ -217,12 +232,15 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const info = book.addWorksheet("讀檔資訊");
   const review = countBomCompareReview(result.rows, marks), toLook = result.rows.length - result.counts.same.rows;
   info.addRows([
-    ...bomCompareExportOrigin(source),
-    ...source.nvColumns.map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),
-    ["我的位號數", result.refs.own], ["NV 的位號數", result.refs.nv], ["兩邊都有的位號", result.refs.both],
-    ...BOM_COMPARE_VERDICTS.map(entry => [entry.label, `${result.counts[entry.key].rows} 組，${result.counts[entry.key].refs} 個位號`]),
+    ...bomCompareExportOrigin(source, result.mode),
+    ...(result.companyA ? [["比對方式", compareModes[result.mode!].title], [a + " 工作表", result.companyA.sheet], [a + " 表頭列", result.companyA.header]] : []),
+    ...[result.companyA, result.companyB].flatMap((group, i) => group ? [[(i ? b : a) + " 內容", [group.root, group.mains + " 組主料", group.alternates + " 筆替代料"].filter(Boolean).join(" · ")]] : []),
+    ...(result.mode === "69-69" ? [] : source.nvColumns).map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),
+    [result.mode ? a + " 位號數" : "我的位號數", result.refs.own], [result.mode ? b + " 位號數" : "NV 的位號數", result.refs.nv], ["兩邊都有的位號", result.refs.both],
+    ...bomCompareVerdicts(result.mode).map(entry => [entry.label, `${result.counts[entry.key].rows} 組，${result.counts[entry.key].refs} 個位號`]),
     ["看過沒問題", `打勾 ${review.ok} 組；要看的 ${toLook} 組裡打勾 ${review.okToLook} 組，還有 ${toLook - review.okToLook} 組；有留言 ${review.noted} 組`],
-    ["怎麼比", "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
+    ["怎麼比", result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
+      result.mode === "69-nv" ? "依插件位置比較規格、上件及廠商料號。僅替代料符合 NV 時另列核對。替代料不重複計入位號。" : "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
     ["顏色", `結果不是「相同」的用紅底白字。在「看過沒問題」那一欄${TICK_PROMPT}在這個檔案裡打的 ✓ 只留在這個檔案，不會回到網站。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);
@@ -319,7 +337,7 @@ async function download(book: import("exceljs").Workbook, name: string) {
 }
 
 export async function exportBomComparison(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
-  await download(await buildBomComparisonWorkbook(result, source, marks), bomCompareExportName(source.boardName, today()));
+  await download(await buildBomComparisonWorkbook(result, source, marks), bomCompareExportName(source.boardName, today(), result.mode));
 }
 
 /** The NV layout; returns how many rows it holds. */

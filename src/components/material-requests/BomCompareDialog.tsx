@@ -7,12 +7,13 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Input } from "@/components/ui/input";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
-import { BOM_COMPARE_VERDICTS, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
-import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
+import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
+import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
+import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
 import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
-import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
+import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel as runLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
   sameBomCompareLayout, sayBomCompareStoreFailure, type BomCompareMarkPatch, type BomCompareRun, type BomCompareStore, type BomCompareStoredFile } from "./bomCompareBoard";
 import { bomCompareDelta, bomCompareDeltaExportRows, bomCompareDeltaLines, bomCompareDeltaSummary, bomCompareRowChange, bomCompareSince, type BomCompareSnapshot } from "./bomCompareDelta";
 import { bomCompareStore } from "./bomCompareStorage";
@@ -67,6 +68,8 @@ const BASIS: Record<NvSource["basis"], string> = {
 };
 /** One per board, by the board's id; "" is the window opened without a board. */
 const sessions = new Map<string, Session>();
+const lastMode = new Map<string, CompareMode>();
+const modeSessions = { "orcad-nv": sessions, "69-nv": new Map<string, Session>(), "69-69": new Map<string, Session>() };
 const newSession = (boardId: string): Session => ({ own: null, nv: null, filter: EMPTY_FILTER, review: "all", open: "", marks: boardId ? {} : readBomCompareMarks(), changed: false,
   runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve(), files: { own: new Map(), nv: new Map() }, snaps: new Map() });
 
@@ -74,25 +77,28 @@ const columnLetter = (column: number) => { let name = ""; for (let value = colum
 const count = (value: number) => value.toLocaleString();
 const shown = (refs: string[], limit: number) => refs.length > limit ? `${refs.slice(0, limit).join("、")}…` : refs.join("、");
 
-function FileSlot({ side, name, detail, reading, error, kept, onFiles }: {
+function FileSlot({ side, mode, name, detail, reading, error, kept, onFiles }: {
+  mode: CompareMode;
   side: Side; name?: string; detail?: string; reading: boolean; error: string; kept: boolean; onFiles: (files: File[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const title = side === "own" ? "我的 BOM" : "NV 的 BOM";
-  const kind = side === "own" ? "OrCAD 匯出的 .BOM 文字檔，一列一個位號" : "NV 給的 Excel（XLSX、XLS、XLSM）或 CSV";
+  const title = side === "own" ? compareModes[mode].left : compareModes[mode].right;
+  const orcad = side === "own" && mode === "orcad-nv";
+  const kind = orcad ? "OrCAD 匯出的 .BOM 文字檔，一列一個位號" :
+    side === "own" || mode === "69-69" ? "拖入公司 Excel，依插件位置比對，含 -S- 替代料" : "NV 給的 Excel（XLSX、XLS、XLSM）或 CSV";
   const drop = (event: DragEvent) => { event.preventDefault(); event.stopPropagation(); setDragging(false); onFiles([...event.dataTransfer.files]); };
   return <section className="bc-slot" data-side={side} data-filled={name ? "" : undefined} data-dragging={dragging ? "" : undefined} aria-label={title}
     onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
     <div className="bc-slot-head">
-      {side === "own" ? <FileText aria-hidden="true" /> : <FileSpreadsheet aria-hidden="true" />}
+      {orcad ? <FileText aria-hidden="true" /> : <FileSpreadsheet aria-hidden="true" />}
       <div className="bc-slot-name"><strong>{title}</strong><span title={name ?? kind}>{reading ? "讀取中…" : name ?? kind}</span></div>
       {detail && !reading && <span className="bc-slot-count">{detail}</span>}
       <Button type="button" variant="outline" size="sm" disabled={reading} onClick={() => input.current?.click()}
-        title={`${side === "own" ? "選 OrCAD 匯出的 BOM 文字檔；也可以直接把檔案拖進這一格" : "選 NV 給的 BOM Excel；也可以直接把檔案拖進這一格"}${kept && name ? "。換一份會成為這個板子新的一次比對，以前比過的都留著" : ""}`}>
+        title={`${kind}${kept && name ? "。更換檔案會保留先前的比對紀錄" : ""}`}>
         {reading ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Upload aria-hidden="true" />}{name ? "換一份" : "選擇檔案"}
       </Button>
-      <input ref={input} type="file" className="sr-only" tabIndex={-1} aria-label={`選擇${title}`} accept={side === "own" ? ".bom,.txt,.tsv,.csv" : ".xlsx,.xls,.xlsm,.csv"}
+      <input ref={input} type="file" className="sr-only" tabIndex={-1} aria-label={`選擇${title}`} accept={orcad ? ".bom,.txt,.tsv,.csv" : ".xlsx,.xls,.xlsm,.csv"}
         onChange={event => { onFiles([...(event.target.files ?? [])]); event.target.value = ""; }} />
     </div>
     {error && <p className="bc-error" role="alert">{error}</p>}
@@ -138,7 +144,7 @@ function LayoutEditor({ source, onChange, onDone }: { source: NvSource; onChange
 }
 
 function Verdict({ row }: { row: BomCompareRow }) {
-  return <span className="bc-verdict" data-verdict={row.verdict}>{bomCompareVerdictLabel(row.verdict)}</span>;
+  return <span className="bc-verdict" data-verdict={row.verdict}>{bomCompareVerdictLabel(row.verdict, row.mode)}</span>;
 }
 
 /**
@@ -216,33 +222,66 @@ function ReviewCell({ row, mark, shared, readOnly, onMark }: { row: BomCompareRo
   </div>;
 }
 
+function CompanyDetail({ label, group, match }: { label: string; group?: CompanyGroup; match?: string }) {
+  return <dl><dt>{label}{group && <small>Excel 第 {group.line} 列</small>}</dt>
+    {!group ? <dd className="bc-absent">沒有這個位號</dd> : <>
+      <dd><span>主件料號</span>{group.partNumber || "—"}</dd>
+      <dd><span>品名</span>{group.name || "—"}</dd>
+      <dd><span>規格</span>{group.description || "—"}</dd>
+      <dd><span>用量</span>{[group.qty, group.mount, group.notFitted ? "不上件" : "", group.approval].filter(Boolean).join(" · ") || "—"}</dd>
+      <dd><span>替代料 ({group.alternates.length})</span>{group.alternates.length ? <ul>{group.alternates.map(alt =>
+        <li key={alt.line} data-match={match && alt.partNumber === match ? "" : undefined}>
+          <strong>{alt.partNumber}</strong> · {alt.description || alt.name} <small>第 {alt.line} 列 {alt.approval}</small>
+        </li>)}</ul> : "無"}</dd>
+    </>}
+  </dl>;
+}
+
 function RowDetail({ row }: { row: BomCompareRow }) {
+  const { left, right } = compareModes[row.mode ?? "orcad-nv"];
   return <div className="bc-detail">
     <p className="bc-detail-refs"><strong>位號（{count(row.refs.length)}）</strong>{row.refs.join("、")}</p>
-    {row.differences.length > 0 && <table className="bc-detail-diff"><thead><tr><th scope="col">不同的項目</th><th scope="col">我的 BOM</th><th scope="col">NV 的 BOM</th></tr></thead>
+    {row.differences.length > 0 && <table className="bc-detail-diff"><thead><tr><th scope="col">不同的項目</th><th scope="col">{left}</th><th scope="col">{right}</th></tr></thead>
       <tbody>{row.differences.map(difference => <tr key={difference.label}><th scope="row">{difference.label}</th><td>{difference.own}</td><td>{difference.nv}</td></tr>)}</tbody></table>}
     {row.note && <p className="bc-detail-note"><TriangleAlert aria-hidden="true" />{row.note}</p>}
     <div className="bc-detail-sides">
-      <dl><dt>我的 BOM</dt>{row.own ? <>
+      {row.mode ? <CompanyDetail label={left} group={row.companyA} match={row.matchedAlternate} /> : <dl><dt>我的 BOM</dt>{row.own ? <>
         <dd><span>料號</span>{row.own.partNumber || "（沒寫）"}</dd><dd><span>品名</span>{row.own.name || "（沒寫）"}</dd>
         <dd><span>Description</span>{row.own.description || "（沒寫）"}</dd><dd><span>安裝方式</span>{row.own.mount || "（沒寫）"}</dd>
         {row.own.notFitted && <dd><span>上件</span>不上件（Optional = {row.own.optional}）</dd>}
-      </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>
-      <dl><dt>NV 的 BOM{row.nv && <small>Excel 第 {row.nv.row} 列</small>}</dt>{row.nv ? <>
+      </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>}
+      {row.mode === "69-69" ? <CompanyDetail label={right} group={row.companyB} /> : <dl><dt>NV 的 BOM{row.nv && <small>Excel 第 {row.nv.row} 列</small>}</dt>{row.nv ? <>
         <dd><span>料號</span>{row.nv.partNumber || "（沒寫）"}</dd><dd><span>描述</span>{row.nv.description || "（沒寫）"}</dd>
         <dd><span>安裝方式</span>{row.nv.mount || "（沒寫）"}</dd>{row.nv.notFitted && <dd><span>上件</span>不上件</dd>}
         <dd><span>廠商料號</span><ul>{row.nv.sources.filter(source => source.mpn || source.manufacturer).map((source, index) => <li key={index} data-match={row.mpnMatch && source.mpn === row.mpnMatch ? "" : undefined}>
           {[source.manufacturer, source.mpn].filter(Boolean).join(" ")}{source.alternate && <small>替代料</small>}{row.mpnMatch && source.mpn === row.mpnMatch && <small>對到這一個</small>}</li>)}
           {!row.nv.sources.some(source => source.mpn || source.manufacturer) && <li>（沒寫）</li>}</ul></dd>
-      </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>
+      </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>}
     </div>
     {row.compared.length > 0 && <p className="bc-detail-compared">兩邊都有寫、比過的項目：{row.compared.join("、")}</p>}
   </div>;
 }
 
-export default function BomCompareDialog({ open, onOpenChange, board, userName = "", canEdit = true, store = bomCompareStore }: BomCompareDialogProps) {
+export default function BomCompareDialog(props: BomCompareDialogProps) {
+  const id = props.board?.id ?? "";
+  const [mode, setMode] = useState<CompareMode>(() => lastMode.get(id) ?? "orcad-nv");
+  return <BomCompareSession key={mode} {...props} mode={mode} onMode={next => { lastMode.set(id, next); setMode(next); }} />;
+}
+
+function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit = true, store = bomCompareStore, mode, onMode }:
+  BomCompareDialogProps & { mode: CompareMode; onMode: (mode: CompareMode) => void }) {
   const compact = useIsCompactLayout();
-  const boardId = board?.id ?? "";
+  const boardId = compareBoardId(board?.id ?? "", mode);
+  const sessions = modeSessions[mode];
+  const labels = compareModes[mode];
+  const company = mode !== "orcad-nv", both69 = mode === "69-69";
+  const readOwnBomFile = company ? read69BomFile : readOrcadFile;
+  const bomCompareRunLabel = (entry: BomCompareRun, index: number, previous?: BomCompareRun) => runLabel(entry, index, previous, mode);
+  const rightTable = (file: NvBomFile) => {
+    if (both69) return require69Table(file);
+    if (company && find69Table(file)) throw new Error("這份是公司 69 BOM。要比較兩份公司檔，請切換到「69 BOM ↔ 69 BOM」。");
+    return findNvBomTable(file);
+  };
   const [session] = useState<Session>(() => sessions.get(boardId) ?? newSession(boardId));
   const [own, setOwn] = useState<OwnBom | null>(session.own);
   const [nv, setNv] = useState<NvSource | null>(session.nv);
@@ -283,7 +322,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   // What is on screen now, for work that finishes later.
   const now = useRef({ marks, runs, record, own, nv });
   now.current = { marks, runs, record, own, nv };
-  useEffect(() => { Object.assign(session, { own, nv, filter, review, changed: changedOnly, open: opened, marks, runs, runId }); sessions.set(boardId, session); }, [session, boardId, own, nv, filter, review, changedOnly, opened, marks, runs, runId]);
+  useEffect(() => { Object.assign(session, { own, nv, filter, review, changed: changedOnly, open: opened, marks, runs, runId }); sessions.set(boardId, session); }, [sessions, session, boardId, own, nv, filter, review, changedOnly, opened, marks, runs, runId]);
   useEffect(() => { setLimit(PAGE); }, [filter, review, changedOnly]);
   const shared = Boolean(boardId) && record !== "off";
   const canMark = shared ? canEdit : true;
@@ -341,7 +380,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     const nvOf = async () => session.files.nv.get(entry.nv.hash) ?? readNvBomFile(new File([await store.getFile(entry.nv)], entry.nv.name));
     const [bom, read] = await Promise.all([ownOf(), nvOf()]);
     session.files.own.set(entry.own.hash, bom); session.files.nv.set(entry.nv.hash, read);
-    const layout = entry.layout && read.sheets[entry.layout.sheet] ? entry.layout : null, found = layout ? null : findNvBomTable(read);
+    const layout = entry.layout && read.sheets[entry.layout.sheet] ? entry.layout : null, found = layout ? null : rightTable(read);
     return { bom: { ...bom, name: entry.own.name }, read: { ...read, name: entry.nv.name }, layout, found };
   }
   const snapKey = (entry: BomCompareRun) => `${entry.id}|${JSON.stringify(entry.layout)}`;
@@ -351,8 +390,8 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     if (kept) return kept;
     const { bom, read, layout, found } = await readRun(entry);
     const mapping = layout?.mapping ?? found?.mapping, sheetOf = read.sheets[layout?.sheet ?? found?.sheet ?? 0];
-    if (!mapping?.refs || !sheetOf) throw new Error("那一次的 NV BOM 讀不出位號");
-    const items = readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: compareBoms(bom, items) };
+    if (!mapping?.refs || !sheetOf) throw new Error(labels.right + " 讀不出位號");
+    const items = both69 ? read69Right(sheetOf, mapping.headerRow) : readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: compareBoms(bom, items) };
     session.snaps.set(snapKey(entry), snap);
     return snap;
   }
@@ -397,34 +436,68 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the board again only for another board or 「再讀一次」
   }, [boardId, store, attempt]);
 
-  async function take(side: Side, file: File) {
-    const token = ++request.current[side];
-    setReading(current => ({ ...current, [side]: true })); setErrors(current => ({ ...current, [side]: "" })); setExported(""); setOpenError(null);
+  async function take(side: Side | "auto", file: File, second?: File) {
+    const targets: Side[] = side === "auto" ? ["own", "nv"] : [side];
+    const tokens = targets.map(target => ++request.current[target]);
+    const current = (target: Side, index: number) => request.current[target] === tokens[index];
+    const busy = (value: boolean) => {
+      const changes = Object.fromEntries(targets.filter(current).map(target => [target, value]));
+      setReading(previous => ({ ...previous, ...changes }));
+    };
+    busy(true);
+    setErrors(previous => side === "auto" ? { own: "", nv: "" } : { ...previous, [side]: "" });
+    setExported(""); setOpenError(null);
     try {
-      if (side === "own") {
-        const [bom, hash] = await Promise.all([readOwnBomFile(file), bomCompareFileHash(file)]);
-        if (token !== request.current.own) return;
-        session.files.own.set(hash, bom);
-        session.held.own = { hash, file }; tried.current = ""; setOwn(bom); setOpened(""); setRunId(""); setSaving("");
-      } else {
-        if (await looksLikeOwnBom(file)) throw new Error(`「${file.name}」是 OrCAD 匯出的 BOM。我的 BOM 請放左邊那一格；這一格放 NV 給的 Excel。`);
-        const [read, hash] = await Promise.all([readNvBomFile(file), bomCompareFileHash(file)]), found = findNvBomTable(read);
-        if (token !== request.current.nv) return;
-        session.files.nv.set(hash, read);
-        session.held.nv = { hash, file }; tried.current = "";
-        setNv({ file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
-        // A table the reader is not sure of opens its columns at once, so nothing is compared on a guess unseen.
-        setLayoutOpen(!found || found.basis === "content"); setOpened(""); setRunId(""); setSaving("");
-      }
+      const files = second ? [file, second] : [file];
+      const books = side === "auto" && !both69 ? await Promise.all(files.map(readNvBomFile)) : [];
+      const sides: Side[] = files.map((_, index) => {
+        if (side !== "auto") return side;
+        if (both69) return index || (!second && own && !nv) ? "nv" : "own";
+        return find69Table(books[index]) ? "own" : "nv";
+      });
+      if (second && sides[0] === sides[1]) throw new Error("請放入一份公司 69 BOM 和一份 NV BOM。兩份公司檔請切換到「69 BOM ↔ 69 BOM」。");
+      const apply = await Promise.all(files.map((input, index) => prepare(sides[index], input, books[index])));
+      if (!live.current || !targets.every(current)) return;
+      apply.forEach(commit => commit());
+      setOpened(""); setRunId(""); setSaving("");
     } catch (failure) {
-      if (token === request.current[side]) setErrors(current => ({ ...current, [side]: failure instanceof Error ? failure.message : "這份檔案讀不出來，請確認檔案沒有損壞後再選一次。" }));
+      if (live.current && targets.every(current)) setErrors(previous => ({ ...previous, [side === "auto" ? "own" : side]:
+        failure instanceof Error ? failure.message : "這份檔案讀不出來，請確認檔案沒有損壞後再選一次。" }));
     } finally {
-      if (token === request.current[side]) setReading(current => ({ ...current, [side]: false }));
+      if (live.current) busy(false);
     }
   }
-  /** A file dropped on a slot goes there; files dropped anywhere else are told apart by what they are. */
+
+  // Stage both sides before applying a two-file drop. A failed read must never save a new A against the previous B.
+  async function prepare(side: Side, file: File, book?: NvBomFile) {
+    if (side === "own") {
+      const [bom, hash] = await Promise.all([book ? parse69Bom(book) : readOwnBomFile(file), bomCompareFileHash(file)]);
+      return () => {
+        session.files.own.set(hash, bom);
+        session.held.own = { hash, file }; tried.current = "";
+        setOwn(bom);
+      };
+    }
+    if (await looksLikeOwnBom(file)) throw new Error(company ? "這份是 OrCAD 的 BOM，請切換到「OrCAD ↔ NV」。" : `「${file.name}」是 OrCAD 匯出的 BOM。我的 BOM 請放左邊那一格；這一格放 NV 給的 Excel。`);
+    const [read, hash] = await Promise.all([book ?? readNvBomFile(file), bomCompareFileHash(file)]);
+    const found = rightTable(read);
+    if (both69 && found) read69Right(read.sheets[found.sheet], found.mapping.headerRow);
+    return () => {
+      session.files.nv.set(hash, read);
+      session.held.nv = { hash, file }; tried.current = "";
+      setNv({ file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
+      setLayoutOpen(!found || found.basis === "content");
+    };
+  }
+
+  /** A file dropped on a slot goes there. For two company files, the first is A and the second is B. */
   async function accept(files: File[], side?: Side) {
     if (!files.length) return;
+    if (company && (!side || files.length > 1)) {
+      if (files.length > 2) setErrors(current => ({ ...current, own: "一次只能比對兩份檔案。" }));
+      else await take("auto", files[0], files[1]);
+      return;
+    }
     if (side) { if (files.length > 1) setErrors(current => ({ ...current, [side]: "這一格只放一份檔案；兩份一起拖的話，請拖到視窗空白處，會自動分開。" })); else await take(side, files[0]); return; }
     const sides = await Promise.all(files.slice(0, 2).map(async file => (await looksLikeOwnBom(file)) ? "own" as const : "nv" as const));
     if (files.length > 2 || sides.length === 2 && sides[0] === sides[1]) {
@@ -436,11 +509,15 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
 
   const sheet = nv?.file.sheets[nv.sheet];
   const compared = useMemo<{ result?: BomCompareResult; nvRead?: NvBomRead; error?: string }>(() => {
-    if (!own || !nv || !sheet || !nv.mapping.refs) return {};
-    try { const nvRead = readNvBomItems(sheet, nv.mapping); return { result: compareBoms(own, nvRead), nvRead }; }
+    if (!nv || !sheet || !nv.mapping.refs || (!own && !both69)) return {};
+    try {
+      const nvRead = both69 ? read69Right(sheet, nv.mapping.headerRow) : readNvBomItems(sheet, nv.mapping);
+      return { result: own ? compareBoms(own, nvRead) : undefined, nvRead };
+    }
     catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
-  }, [own, nv, sheet]);
+  }, [own, nv, sheet, both69]);
   const result = compared.result;
+  const rightCount = result?.refs.nv ?? compared.nvRead?.items.reduce((total, item) => total + item.refs.length, 0);
   const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
   const shownRun = runs.find(entry => entry.id === runId);
 
@@ -501,13 +578,13 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
   const progress = useMemo(() => countBomCompareReview(result?.rows ?? [], marks), [result, marks]);
   const toLook = result ? result.rows.length - result.counts.same.rows : 0;
   const header = sheet?.rows[(nv?.mapping.headerRow ?? 1) - 1] ?? [];
-  const nvColumns = nv ? NV_FIELDS.filter(field => nv.mapping[field.key]).map(field => [field.label, `${columnLetter(nv.mapping[field.key]!)} 欄「${header[nv.mapping[field.key]! - 1]?.trim() || "表頭空白"}」`] as [string, string]) : [];
+  const nvColumns = nv && !both69 ? NV_FIELDS.filter(field => nv.mapping[field.key]).map(field => [field.label, `${columnLetter(nv.mapping[field.key]!)} 欄「${header[nv.mapping[field.key]! - 1]?.trim() || "表頭空白"}」`] as [string, string]) : [];
   const nvLayoutError = nv && !nv.mapping.refs ? "這份 NV BOM 的表頭我認不出哪一欄是位號。請在下面指出「位號」是哪一欄。" : compared.error ?? "";
   const filtering = Boolean(filter.query.trim()) || filter.verdict !== "all" || review !== "all" || changedOn;
   const reviewTotals = { open: progress.open, ok: progress.ok, noted: progress.noted };
   const verdictOptions = [{ key: "all" as const, label: "全部", total: result?.rows.length ?? 0, hint: "每一組都列出來，不一樣的排前面" },
     { key: "different" as const, label: "要看的", total: toLook, hint: "相同以外的全部：有不同、只有一邊有、或系統判斷不了" },
-    ...BOM_COMPARE_VERDICTS.map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
+    ...bomCompareVerdicts(mode).map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
   const verdictName = (key: BomCompareFilter["verdict"]) => verdictOptions.find(option => option.key === key)!.label;
   /** 「第 N 次就有」 or 「這次才有」 for a group, with why; nothing before the comparison before has been read. */
   const sinceOf = (row: BomCompareRow) => {
@@ -590,7 +667,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       } : undefined;
       await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
         boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
-      setExported(`Excel 已下載：全部結果（含打勾與留言${against ? "、每一組是第幾次就有" : ""}）、逐位號、NV 沒有位號的項目${against?.rows.length ? "、和上次的差異" : ""}與讀檔資訊各一張工作表。`);
+      setExported(both69 ? "已匯出 69 BOM 比對結果、逐位號明細、讀檔資訊及留言。" : `Excel 已下載：全部結果（含打勾與留言${against ? "、每一組是第幾次就有" : ""}）、逐位號、NV 沒有位號的項目${against?.rows.length ? "、和上次的差異" : ""}與讀檔資訊各一張工作表。`);
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
   }
@@ -641,8 +718,8 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
         {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
           <button type="button" className="bc-card-head" aria-expanded={opened === row.id} title="看這一組的完整資料" onClick={() => toggle(row.id)}>
             <span className="bc-card-top"><Verdict row={row} />{sinceTag(row)}<strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
-            <span className="bc-card-line"><b>我</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
-            <span className="bc-card-line"><b>NV</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
+            <span className="bc-card-line"><b>{labels.a}</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
+            <span className="bc-card-line"><b>{labels.b}</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-summary">{row.summary}</span>
           </button>
           <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></div>
@@ -653,12 +730,12 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       </div>
     : <div className="bc-table-wrap">
         <table className="bc-table">
-          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">我的料號</th><th scope="col">我的品名</th><th scope="col">NV 料號</th><th scope="col">NV 描述</th>
+          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">{company ? labels.a + " 料號" : "我的料號"}</th><th scope="col">{company ? labels.a + " 品名" : "我的品名"}</th><th scope="col">{labels.b} 料號</th><th scope="col">{both69 ? "B 品名" : "NV 描述"}</th>
             <th scope="col" title={`想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。${shared ? "都跟著這個板子存，換一台電腦、同事打開都看得到" : "都記在這台電腦"}，匯出 Excel 也會帶出去`}>留言／看過沒問題</th></tr></thead>
           <tbody>
             {visible.map(row => [
               <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined} onClick={() => toggle(row.id)}>
-                <td><button type="button" className="bc-row-toggle" aria-expanded={opened === row.id} title="看這一組的完整資料：全部位號、NV 的每一個廠商料號、比過哪些項目"
+                <td><button type="button" className="bc-row-toggle" aria-expanded={opened === row.id} title={company ? "展開全部位號、主料、替代料及原始列號" : "看這一組的完整資料：全部位號、NV 的每一個廠商料號、比過哪些項目"}
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
                 <td><RefsCell row={row} opened={opened === row.id} /></td>
                 <td className="bc-num">{count(row.refs.length)}</td>
@@ -666,7 +743,7 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
                 <td title={row.own?.partNumber}>{row.own?.partNumber ?? "—"}</td>
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
-                <td title={row.nv ? [row.nv.description, bomCompareSourceList(row.nv.sources, 20)].filter(Boolean).join("｜") : undefined}>{row.nv ? row.nv.description || "（沒寫）" : "—"}</td>
+                <td title={row.nv ? [row.nv.description, row.companyB?.description || bomCompareSourceList(row.nv.sources, 20)].filter(Boolean).join("｜") : undefined}>{row.nv ? row.nv.description || "（沒寫）" : "—"}</td>
                 <td className="bc-review-cell" onClick={event => event.stopPropagation()}><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></td>
               </tr>,
               opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={9}><RowDetail row={row} /></td></tr>,
@@ -678,11 +755,11 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       </div>);
 
   const exportButton = result && <><Button type="button" variant="outline" size="sm" className="bc-export" disabled={!!exporting} aria-busy={exporting === "all"} onClick={() => void download()}
-    title={`把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
+    title={both69 ? "匯出全部結果，包含兩版主料、替代料、用量及原始列號" : `把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
     {exporting === "all" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "all" ? "產生中…" : "匯出 Excel"}</Button>
-    <Button type="button" variant="outline" size="sm" className="bc-export" data-kind="nv" disabled={!!exporting} aria-busy={exporting === "nv"} onClick={() => void downloadNv()}
+    {!both69 && <Button type="button" variant="outline" size="sm" className="bc-export" data-kind="nv" disabled={!!exporting} aria-busy={exporting === "nv"} onClick={() => void downloadNv()}
       title="照 NV 要的格式匯出差異料：第一列留一格填 NV BOM 版本；結果不是「相同」的每一組一列，欄位 NV Part Number、NV Part Description、Manufacturer、Manufacturer Part Number（NV，綠色表頭）、Pega Part Description、Manufacturer、Manufacturer Part Number、Location（我們，橘色表頭）；用 Pega 虛擬料號、沒有單一廠商的料填 Pega 料號">
-      {exporting === "nv" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "nv" ? "產生中…" : "匯出 NV 格式"}</Button></>;
+      {exporting === "nv" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "nv" ? "產生中…" : "匯出 NV 格式"}</Button>}</>;
 
   type Status = { tone: "busy" | "ok" | "warn" | "info"; text: string; action?: { label: string; hint: string; run: () => void } };
   const status: Status | null = !board ? null
@@ -717,6 +794,10 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent hideCloseButton className="bom-compare-dialog" data-testid="bom-compare" data-ready={own && nv ? "" : undefined}
+      onOpenAutoFocus={event => {
+        const selected = (event.target as HTMLElement).querySelector<HTMLButtonElement>('.bc-modes button[aria-pressed="true"]');
+        if (selected) { event.preventDefault(); selected.focus(); }
+      }}
       onEscapeKeyDown={event => {
         // Esc in a note leaves the note; it does not throw the whole window away.
         const active = document.activeElement;
@@ -726,34 +807,45 @@ export default function BomCompareDialog({ open, onOpenChange, board, userName =
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE</DialogTitle>
-          <DialogDescription>{board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "依插件位置核對規格、上件狀態及 NV 認可的廠商料號。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+        <div className="bc-modes" role="group" aria-label="比對方式">
+          {(Object.keys(compareModes) as CompareMode[]).map(id => <button type="button" key={id} aria-pressed={mode === id}
+            onClick={() => onMode(id)}>{compareModes[id].title}</button>)}
+        </div>
         {!compact && <Button type="button" variant="ghost" size="icon" className="bc-close" aria-label="關閉 BOM COMPARE" title={board ? "關閉（Esc）；這個板子的比對紀錄都留著" : "關閉（Esc）；比對結果會留到你離開這一頁"} onClick={() => onOpenChange(false)}><X /></Button>}
       </header>
       <div className="bc-body">
         {boardBar}
         <div className="bc-slots">
-          <FileSlot side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
-          <FileSlot side="nv" name={nv?.file.name} detail={result ? `${count(result.refs.nv)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
+          <FileSlot mode={mode} side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
+          <FileSlot mode={mode} side="nv" name={nv?.file.name} detail={rightCount !== undefined ? `${count(rightCount)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
         </div>
-        {nv && sheet && !layoutOpen && <p className="bc-read">
+        {(own?.company || compared.nvRead?.company) && <div className="bc-company-info">
+          {[own?.company, compared.nvRead?.company].map((info, index) => info && <span key={index}>
+            <strong>{both69 ? index ? labels.b : labels.a : "公司檔"}</strong> {info.root && info.root + " · "}{count(info.mains)} 組主料 · {count(info.alternates)} 筆替代料
+          </span>)}
+        </div>}
+        {!both69 && nv && sheet && !layoutOpen && <p className="bc-read">
           <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>
           <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>
         </p>}
-        {nv && sheet && !layoutOpen && nv.mapping.refs && !nv.mapping.partNumber && <p className="bc-read-missing" role="status">{NV_PART_NUMBER_MISSING}</p>}
-        {nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
+        {!both69 && nv && sheet && !layoutOpen && nv.mapping.refs && !nv.mapping.partNumber && <p className="bc-read-missing" role="status">{NV_PART_NUMBER_MISSING}</p>}
+        {!both69 && nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
         {!result && <p className="bc-wait" role="status">
           {fetching ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />{restoring ? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"}</>
             : reading.own || reading.nv ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />讀取檔案…</>
+            : !own && !nv && both69 ? "請將舊版放入 A、新版放入 B。兩份一起拖入時，第一份為 A，第二份為 B。"
             : !own && !nv ? compact ? "選好上面兩份檔案，就會自動比對。" : "把兩份檔案放進上面兩格（也可以兩份一起拖進這個視窗），放好就會自動比對。"
-            : !own ? "還差我的 BOM：放 OrCAD 匯出的 .BOM 文字檔。" : !nv ? "還差 NV 的 BOM：放 NV 給的 Excel。" : "NV 的 BOM 還讀不出位號，請先在上面調整欄位。"}
+            : both69 ? !own ? "請選擇 69 BOM A 作為基準。" : !nv ? "請選擇新版 69 BOM B。" : "請確認兩份檔案的插件位置。"
+            : company && !own ? "請選擇公司的 69 BOM Excel。" : !own ? "還差我的 BOM：放 OrCAD 匯出的 .BOM 文字檔。" : !nv ? "還差 NV 的 BOM：放 NV 給的 Excel。" : "NV 的 BOM 還讀不出位號，請先在上面調整欄位。"}
         </p>}
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
             <p><strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
               {progress.ok > 0 && <em className="bc-progress" data-done={toLook > 0 && progress.okToLook === toLook ? "" : undefined}>{toLook > 0 && progress.okToLook === toLook ? `要看的 ${count(toLook)} 組都打勾了。` : `已打勾 ${count(progress.okToLook)} 組，還有 ${count(toLook - progress.okToLook)} 組沒打勾。`}</em>}
-              <span>位號：兩邊都有 {count(result.refs.both)} 個；我的 BOM 共 {count(result.refs.own)} 個，NV 共 {count(result.refs.nv)} 個。</span></p>
+              <span>位號：兩邊都有 {count(result.refs.both)} 個；{labels.left} 共 {count(result.refs.own)} 個，{company ? labels.right : "NV"} 共 {count(result.refs.nv)} 個。</span></p>
             {(result.warnings.length > 0 || result.unplaced.length > 0) && <button type="button" className="bc-link" aria-expanded={notesOpen} onClick={() => setNotesOpen(current => !current)}
-              title="讀檔時發現的事：重複位號、數量對不上、NV 沒有位號的項目">{notesOpen ? "收起" : "讀檔提醒"} {count(result.warnings.length + (result.unplaced.length ? 1 : 0))}</button>}
+              title={both69 ? "重複位號、用量或替代料異常" : "讀檔時發現的事：重複位號、數量對不上、NV 沒有位號的項目"}>{notesOpen ? "收起" : "讀檔提醒"} {count(result.warnings.length + (result.unplaced.length ? 1 : 0))}</button>}
             {!compact && exportButton}
           </div>
           {baseRun && <div className="bc-delta" data-testid="bom-compare-delta">

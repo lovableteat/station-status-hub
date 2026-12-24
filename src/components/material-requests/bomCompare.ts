@@ -6,6 +6,7 @@
  */
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
 import { compareRefs, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
+import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
 
 export const BOM_COMPARE_VERDICTS = [
   { key: "spec", label: "規格不同", hint: "兩邊都寫了的數值對不上：容值、阻值、耐壓、尺寸、介質、誤差、功率或安裝方式" },
@@ -16,13 +17,37 @@ export const BOM_COMPARE_VERDICTS = [
   { key: "unknown", label: "要人工看", hint: "兩邊沒有寫到同一種可以對的資料，系統不判斷" },
   { key: "same", label: "相同", hint: "廠商料號對得上，或兩邊都寫了的數值全部一樣" },
 ] as const;
-export type BomCompareVerdict = typeof BOM_COMPARE_VERDICTS[number]["key"];
-export const bomCompareVerdictLabel = (verdict: BomCompareVerdict) => BOM_COMPARE_VERDICTS.find(entry => entry.key === verdict)!.label;
+const COMPANY_VERDICTS = [
+  { key: "part", label: "主料更換", hint: "同一位號的主件料號不同，包含主替料互換" },
+  { key: "fitted", label: "上件不同", hint: "A、B 的上件狀態不同" },
+  { key: "alternate", label: "替代料異動", hint: "主料相同，替代料有增減或資料變更" },
+  { key: "spec", label: "資料變更", hint: "品名、規格、打件方式或承認狀態有變更" },
+  { key: "qty", label: "用量不同", hint: "兩邊的組成用量不同" },
+  { key: "ownOnly", label: "移除位號", hint: "只有基準 A 有這個位號" },
+  { key: "nvOnly", label: "新增位號", hint: "只有新版 B 有這個位號" },
+  { key: "unknown", label: "要人工看", hint: "缺少主件料號，無法確認是否換料" },
+  { key: "same", label: "相同", hint: "位號、主料、替代料與上件資料一致" },
+] as const;
+const COMPANY_NV_VERDICTS = [
+  ...BOM_COMPARE_VERDICTS.slice(0, 3),
+  { key: "altMatch", label: "替代料符合", hint: "69 主料未對到，替代料的廠商料號在 NV 清單內，請核對" },
+  { key: "ownOnly", label: "只有 69 有", hint: "公司有上件，NV 沒列這個位號" },
+  ...BOM_COMPARE_VERDICTS.slice(4),
+] as const;
+export type BomCompareVerdict = (typeof COMPANY_VERDICTS[number] | typeof COMPANY_NV_VERDICTS[number])["key"];
+export function bomCompareVerdicts(mode: CompareMode = "orcad-nv") {
+  return mode === "69-69" ? COMPANY_VERDICTS : mode === "69-nv" ? COMPANY_NV_VERDICTS : BOM_COMPARE_VERDICTS;
+}
+export const bomCompareVerdictLabel = (verdict: BomCompareVerdict, mode?: CompareMode) =>
+  bomCompareVerdicts(mode).find(entry => entry.key === verdict)?.label ?? verdict;
 
 export interface BomCompareDifference { label: string; own: string; nv: string }
 export interface BomCompareOwnSide { partNumber: string; name: string; description: string; mount: string; maker: string; mpn: string; notFitted: boolean; optional: string }
 export interface BomCompareNvSide { row: number; partNumber: string; description: string; mount: string; qty: string; notFitted: boolean; sources: NvBomSource[] }
 export interface BomCompareRow {
+  mode?: CompareMode;
+  companyA?: CompanyGroup;
+  companyB?: CompanyGroup;
   id: string;
   verdict: BomCompareVerdict;
   refs: string[];
@@ -34,12 +59,16 @@ export interface BomCompareRow {
   /** same: an NV part number is written in the own BOM. near: one is the other with a packing suffix. */
   mpn: "same" | "near" | "different" | "none";
   mpnMatch?: string;
+  matchedAlternate?: string;
   /** One line a person can read without opening the row. */
   summary: string;
   /** Something worth a look that is not a difference between the two BOMs. */
   note?: string;
 }
 export interface BomCompareResult {
+  mode?: CompareMode;
+  companyA?: CompanyInfo;
+  companyB?: CompanyInfo;
   rows: BomCompareRow[];
   counts: Record<BomCompareVerdict, { rows: number; refs: number }>;
   refs: { own: number; nv: number; both: number };
@@ -70,7 +99,9 @@ function partInName(name: string) {
 }
 
 function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: NvBomSource[]): Pick<BomCompareRow, "mpn" | "mpnMatch"> & { ownPart: string; maker: string } {
-  const { maker, mpn } = ownMakerPart(own.description);
+  // 69 specifications can contain a space inside a manufacturer's part number, and a separate grade/tolerance annotation.
+  const description = own.company ? own.description.replace(/\s+(?:<[^>]+>|[\d.]+%)\s*$/, "").replace(/\s*\/\s*/, "/") : own.description;
+  const { maker, mpn } = ownMakerPart(description);
   const ownPart = mpn || (ownSpec.kind ? "" : partInName(own.name));
   const fields = [key(own.name), key(own.description)];
   const tokens = `${own.name} ${own.description}`.split(/[\s/]+/).map(key).filter(token => token.length >= 6 && /\d/.test(token) && /[A-Z]/.test(token));
@@ -79,9 +110,12 @@ function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: NvBomSource[])
   for (const part of listed) {
     const value = key(part);
     if (value.length < 5 || !/\d/.test(value)) continue;
-    if (fields.some(field => value.length >= 7 ? field.includes(value) : field === value) || tokens.includes(value)) return { mpn: "same", mpnMatch: part, ownPart, maker };
+    const written = own.company ? value === key(ownPart) :
+      fields.some(field => value.length >= 7 ? field.includes(value) : field === value);
+    if (written || tokens.includes(value)) return { mpn: "same", mpnMatch: part, ownPart, maker };
     // 「DEMO6408AHK」 for 「DEMO6408AHKX」, 「DEMO1G07GW」 for 「DEMO1G07GW,125」: the same device with a packing suffix.
-    if (!near && tokens.some(token => value.startsWith(token) && token.length >= value.length * 0.7)) near = part;
+    if (!near && tokens.some(token => value.startsWith(token) && token.length >= value.length * 0.7 ||
+      own.company && token.startsWith(value) && value.length >= token.length * 0.7)) near = part;
   }
   if (near) return { mpn: "near", mpnMatch: near, ownPart, maker };
   return { mpn: listed.length && ownPart ? "different" : "none", ownPart, maker };
@@ -130,6 +164,16 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
   if (spec.unsure.length) {
     return { ...side, verdict: "unknown", summary: "阻值一邊可能是 mΩ、一邊可能是 MΩ（大寫的 M 兩種都有人用），系統分不出來" };
   }
+  if (own.company && parts.mpn !== "same") {
+    for (const alt of own.company.alternates) {
+      const match = compareParts({ ...own, ...alt }, left, item.sources);
+      if (match.mpn === "same") return { ...side, verdict: "altMatch", mpnMatch: match.mpnMatch, matchedAlternate: alt.partNumber,
+        summary: `主料未對到，替代料 ${alt.partNumber} 的 ${match.mpnMatch} 在 NV 清單內` };
+    }
+    // A suffix can mean another grade. Keep uncertain 69 matches visible for review.
+    if (parts.mpn === "near") return { ...side, verdict: "unknown",
+      summary: `廠商料號僅部分相符，請核對尾碼（69：${parts.ownPart || own.name}，NV：${parts.mpnMatch}）` };
+  }
   if (parts.mpn === "different") {
     return { ...side, verdict: "mpn", summary: `${partNote}（NV：${listSources(item.sources)}）${figures.length ? `；${figures.join("、")}相同` : ""}` };
   }
@@ -141,9 +185,60 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
     : "我的 BOM 沒寫廠商料號，兩邊的描述也沒有可以對的數值" };
 }
 
-const VERDICT_ORDER = new Map(BOM_COMPARE_VERDICTS.map((entry, index) => [entry.key, index]));
+function judge69(a: CompanyGroup, b: CompanyGroup): Omit<BomCompareRow, "id" | "refs"> {
+  const differences: BomCompareDifference[] = [];
+  const normalized = (s: string) => s.trim().toUpperCase();
+  const diff = (label: string, own: string, nv: string) => {
+    if (normalized(own) !== normalized(nv)) differences.push({ label, own: own || "—", nv: nv || "—" });
+  };
+  const altMap = (g: CompanyGroup) => new Map(g.alternates.map(alt => [normalized(alt.partNumber), alt]));
+  const before = altMap(a), after = altMap(b);
+  const removed = [...before.keys()].filter(key => !after.has(key)).sort();
+  const added = [...after.keys()].filter(key => !before.has(key)).sort();
+  const changed = [...before.keys()].filter(key => after.has(key) && lineSignature(before.get(key)!) !== lineSignature(after.get(key)!)).sort();
+  const replaced = normalized(a.partNumber) !== normalized(b.partNumber);
+  const fitted = a.notFitted !== b.notFitted;
+  const missing = !a.partNumber || !b.partNumber;
+  const swapped = replaced && before.has(normalized(b.partNumber)) && after.has(normalized(a.partNumber));
+  const newAlts = added.filter(key => !swapped || key !== normalized(a.partNumber));
+  const lostAlts = removed.filter(key => !swapped || key !== normalized(b.partNumber));
+  diff("主件料號", a.partNumber, b.partNumber);
+  diff("上件", a.notFitted ? "不上件" : "上件", b.notFitted ? "不上件" : "上件");
+  const start = differences.length;
+  diff("品名", a.name, b.name);
+  diff("規格", a.description, b.description);
+  diff("打件方式", a.mount, b.mount);
+  diff("承認狀態", a.approval, b.approval);
+  const fields = differences.slice(start).map(d => d.label);
+  diff("組成用量", a.qty, b.qty);
+  if (added.length || removed.length) diff("替代料", removed.join("、"), added.join("、"));
+  for (const key of changed) {
+    const info = (map: typeof before) => lineSignature(map.get(key)!).split("\t").slice(1).filter(Boolean).join(" · ");
+    diff(key, info(before), info(after));
+  }
+  const verdict = missing ? "unknown" : fitted ? "fitted" : replaced ? "part" :
+    added.length || removed.length || changed.length ? "alternate" : fields.length ? "spec" : a.qty !== b.qty ? "qty" : "same";
+  const summary = [
+    missing ? "缺主件料號" : replaced ? `${swapped ? "主替互換 " : ""}${a.partNumber} → ${b.partNumber}` : "",
+    fitted ? a.notFitted ? "不上件 → 上件" : "上件 → 不上件" : "",
+    newAlts.length ? "新增替代料 " + newAlts.join("、") : "",
+    lostAlts.length ? "移除替代料 " + lostAlts.join("、") : "",
+    changed.length ? "替代料資料變更 " + changed.join("、") : "",
+    !replaced && fields.length ? fields.join("、") + "變更" : "",
+    a.qty !== b.qty ? `用量 ${a.qty || "—"} → ${b.qty || "—"}` : "",
+  ].filter(Boolean).join("；") || (before.size ? `主料與 ${before.size} 筆替代料一致` : "主料與用量一致");
+  return {
+    verdict, summary, differences, compared: ["主件料號", "品名", "規格", "組成用量", "打件方式", "承認狀態", "替代料"], mpn: "none",
+    own: { partNumber: a.partNumber, name: a.name, description: a.description, mount: a.mount, notFitted: a.notFitted, optional: a.optional, ...ownMakerPart(a.description) },
+    nv: { row: b.line, partNumber: b.partNumber, description: b.name, mount: b.mount, qty: b.qty, notFitted: b.notFitted, sources: [] },
+  };
+}
 
 export function compareBoms(own: OwnBom, nv: NvBomRead): BomCompareResult {
+  const mode: CompareMode = nv.company ? "69-69" : own.company ? "69-nv" : "orcad-nv";
+  const verdicts = bomCompareVerdicts(mode);
+  const order = new Map<BomCompareVerdict, number>();
+  verdicts.forEach((entry, index) => order.set(entry.key, index));
   const nvByRef = new Map<string, NvBomItem>();
   for (const item of nv.items) for (const ref of item.refs) nvByRef.set(ref, item);
   const ownByRef = new Map(own.parts.map(part => [part.ref, part]));
@@ -155,28 +250,32 @@ export function compareBoms(own: OwnBom, nv: NvBomRead): BomCompareResult {
   let both = 0, idle = 0;
   for (const part of own.parts) {
     const item = nvByRef.get(part.ref);
-    const ownId = JSON.stringify([part.partNumber, part.name, part.description, part.mount, part.optional]);
+    const ownId = part.company ? "69:" + part.line : JSON.stringify([part.partNumber, part.name, part.description, part.mount, part.optional]);
     if (item) { both++; add(`${item.row}|${ownId}`, part.ref, part, item); }
     // Drawn but not fitted, and NV does not list it either: the two agree, there is nothing to show.
-    else if (part.notFitted) idle++;
+    else if (part.notFitted && !nv.company) idle++;
     else add(`own|${ownId}`, part.ref, part);
   }
-  for (const item of nv.items) for (const ref of item.refs) if (!ownByRef.has(ref) && !item.notFitted) add(`nv|${item.row}`, ref, undefined, item);
+  for (const item of nv.items) for (const ref of item.refs) if (!ownByRef.has(ref) && (!item.notFitted || nv.company)) add(`nv|${item.row}`, ref, undefined, item);
 
   const rows: BomCompareRow[] = [];
   const ownOnly: Array<{ row: BomCompareRow; part: OwnBomPart }> = [], nvOnly: Array<{ row: BomCompareRow; item: NvBomItem }> = [];
   for (const [id, group] of groups) {
     const refs = group.refs.sort(compareRefs);
-    if (group.own && group.item) { rows.push({ id, refs, ...judge(refs, group.own, group.item) }); continue; }
+    const company = own.company ? { mode, companyA: group.own?.company, companyB: group.item?.company } : {};
+    if (group.own && group.item) {
+      const judged = group.own.company && group.item.company ? judge69(group.own.company, group.item.company) : judge(refs, group.own, group.item);
+      rows.push({ id, refs, ...company, ...judged }); continue;
+    }
     if (group.own) {
       const { maker, mpn } = ownMakerPart(group.own.description);
-      const row: BomCompareRow = { id, refs, verdict: "ownOnly", differences: [], compared: [], mpn: "none", summary: "NV 的 BOM 沒有這個位號",
-        own: { partNumber: group.own.partNumber, name: group.own.name, description: group.own.description, mount: group.own.mount, maker, mpn, notFitted: false, optional: group.own.optional } };
+      const row: BomCompareRow = { id, refs, ...company, verdict: "ownOnly", differences: [], compared: [], mpn: "none", summary: nv.company ? "B 已移除 " + group.own.partNumber : "NV 的 BOM 沒有這個位號",
+        own: { partNumber: group.own.partNumber, name: group.own.name, description: group.own.description, mount: group.own.mount, maker, mpn, notFitted: group.own.notFitted, optional: group.own.optional } };
       rows.push(row); ownOnly.push({ row, part: group.own });
       continue;
     }
     const item = group.item!;
-    const row: BomCompareRow = { id, refs, verdict: "nvOnly", differences: [], compared: [], mpn: "none", summary: "我的 BOM 沒有這個位號",
+    const row: BomCompareRow = { id, refs, ...company, verdict: "nvOnly", differences: [], compared: [], mpn: "none", summary: nv.company ? "B 新增 " + item.partNumber : compareModes[mode].left + " 沒有這個位號",
       nv: { row: item.row, partNumber: item.partNumber, description: item.description, mount: item.mount, qty: item.qty, notFitted: item.notFitted, sources: item.sources } };
     rows.push(row); nvOnly.push({ row, item });
   }
@@ -186,19 +285,19 @@ export function compareBoms(own: OwnBom, nv: NvBomRead): BomCompareResult {
     const verdict = judge(refs, part, item);
     return verdict.mpn === "same" || verdict.mpn === "near" || verdict.verdict === "same";
   };
-  const pairs = ownOnly.flatMap(left => nvOnly.filter(right => alike(left.part, left.row.refs, right.item)).map(right => ({ left, right })));
+  const pairs = nv.company ? [] : ownOnly.flatMap(left => nvOnly.filter(right => alike(left.part, left.row.refs, right.item)).map(right => ({ left, right })));
   for (const { left, right } of pairs) {
     if (pairs.filter(pair => pair.left === left).length !== 1 || pairs.filter(pair => pair.right === right).length !== 1) continue;
     const list = (refs: string[]) => refs.length > 3 ? `${refs.slice(0, 3).join("、")} 等 ${refs.length} 個` : refs.join("、");
     left.row.note = `NV 多出來的 ${list(right.row.refs)} 看起來是同一顆料，可能只是位號不同`;
     right.row.note = `我多出來的 ${list(left.row.refs)} 看起來是同一顆料，可能只是位號不同`;
   }
-  rows.sort((left, right) => VERDICT_ORDER.get(left.verdict)! - VERDICT_ORDER.get(right.verdict)! || compareRefs(left.refs[0], right.refs[0]));
-  const counts = Object.fromEntries(BOM_COMPARE_VERDICTS.map(entry => [entry.key, { rows: 0, refs: 0 }])) as BomCompareResult["counts"];
+  rows.sort((left, right) => order.get(left.verdict)! - order.get(right.verdict)! || compareRefs(left.refs[0], right.refs[0]));
+  const counts = Object.fromEntries(verdicts.map(entry => [entry.key, { rows: 0, refs: 0 }])) as BomCompareResult["counts"];
   for (const row of rows) { counts[row.verdict].rows++; counts[row.verdict].refs += row.refs.length; }
-  const warnings = [...own.warnings, ...nv.warnings];
+  const warnings = [...own.warnings.map(s => own.company ? compareModes[mode].left + " · " + s : s), ...nv.warnings.map(s => nv.company ? compareModes[mode].right + " · " + s : s)];
   if (idle) warnings.push(`我的 BOM 有 ${idle} 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。`);
-  return { rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
+  return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company } : {}), rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
 }
 
 export interface BomCompareFilter { query: string; verdict: BomCompareVerdict | "all" | "different" }
@@ -209,6 +308,7 @@ export function filterBomCompareRows(rows: readonly BomCompareRow[], filter: Bom
     if (filter.verdict === "different" ? row.verdict === "same" : filter.verdict !== "all" && row.verdict !== filter.verdict) return false;
     if (!words.length) return true;
     const haystack = [row.refs.join(" "), row.summary, row.note, row.own?.partNumber, row.own?.name, row.own?.description, row.nv?.partNumber, row.nv?.description,
+      row.companyB?.description, ...[row.companyA, row.companyB].flatMap(g => g?.alternates.map(lineSignature) ?? []),
       ...(row.nv?.sources.flatMap(source => [source.manufacturer, source.mpn, source.partNumber]) ?? [])].filter(Boolean).join(" ").toUpperCase();
     return words.every(word => haystack.includes(word));
   });

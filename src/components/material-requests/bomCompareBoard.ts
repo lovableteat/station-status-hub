@@ -5,6 +5,7 @@
 // rights can read; nothing of it goes into ui_table_preferences, which the database lets anyone read.
 // This file has no network in it: the store is handed a bucket, so a test can give it one that lives in memory.
 import type { NvBomMapping } from "./nvBomCompare.ts";
+import { compareModes, type CompareMode } from "./bomCompare69.ts";
 import { newestBomCompareMarks, normalizeBomCompareMarks, setBomCompareMark, type BomCompareMark, type BomCompareMarks } from "./bomCompareReview.ts";
 
 export const BOM_COMPARE_FOLDER = "bom-compare";
@@ -77,17 +78,19 @@ const taipei = (iso: string) => new Date(iso).toLocaleString("sv-SE", { timeZone
 /** 「12/05 14:20」 in Taipei time, wherever the browser is. */
 export const bomCompareRunTime = (iso: string) => taipei(iso).slice(5, 16).replace("-", "/");
 /** Which file a comparison brought in, against the one before it: the thing that tells two lines of the list apart. */
-export function bomCompareRunBrought(entry: BomCompareRun, previous?: BomCompareRun) {
+export function bomCompareRunBrought(entry: BomCompareRun, previous?: BomCompareRun, mode: CompareMode = "orcad-nv") {
   if (!previous) return "第一次比對";
   const own = entry.own.hash !== previous.own.hash, nv = entry.nv.hash !== previous.nv.hash;
+  if (mode !== "orcad-nv") return own && nv ? "兩份檔案都換了" : own ? "換了 " + compareModes[mode].left + " · " + entry.own.name :
+    nv ? "換了 " + compareModes[mode].right + " · " + entry.nv.name : "同樣兩份檔案";
   return own && nv ? "兩份檔案都換了" : own ? `換了我的 BOM：${entry.own.name}` : nv ? `換了 NV 的 BOM：${entry.nv.name}` : "同樣兩份檔案";
 }
 /**
  * One line of the board's list: which time it was, when, which file was new that time, how much there is to look at, who.
  * It used to name the NV file only, so a new own BOM left the line reading as before (2026-12-07).
  */
-export const bomCompareRunLabel = (entry: BomCompareRun, number: number, previous?: BomCompareRun) =>
-  [`第 ${number} 次`, bomCompareRunTime(entry.createdAt), bomCompareRunBrought(entry, previous), `${entry.counts.toLook.toLocaleString()} 組要看`, entry.by].filter(Boolean).join("　");
+export const bomCompareRunLabel = (entry: BomCompareRun, number: number, previous?: BomCompareRun, mode?: CompareMode) =>
+  [`第 ${number} 次`, bomCompareRunTime(entry.createdAt), bomCompareRunBrought(entry, previous, mode), `${entry.counts.toLook.toLocaleString()} 組要看`, entry.by].filter(Boolean).join("　");
 /** The same, in full, for the Excel export. */
 export const bomCompareRunRecord = (entry: BomCompareRun, number: number) =>
   `第 ${number} 次，${taipei(entry.createdAt).slice(0, 16)}${entry.by ? `，${entry.by} 上傳` : ""}`;
@@ -146,7 +149,8 @@ const folder = (boardId: string) => `${BOM_COMPARE_FOLDER}/${segment(boardId)}`;
 export function bomCompareFilePath(boardId: string, side: BomCompareSide, fileName: string, stamp: string) {
   const extension = /\.([A-Za-z0-9]+)$/.exec(fileName)?.[1].toLowerCase() ?? "";
   // The file store takes a fixed list of endings; a .BOM is text, and anything else it does not know is kept as it is under .txt.
-  const kept = side === "nv" && ["xlsx", "xls", "csv", "tsv"].includes(extension) ? extension : "txt";
+  const spreadsheet = side === "nv" || /--bom-69-(?:69|nv)$/.test(boardId);
+  const kept = spreadsheet && ["xlsx", "xls", "csv", "tsv"].includes(extension) ? extension : "txt";
   return `${folder(boardId)}/${stamp}-${side}.${kept}`;
 }
 export const bomCompareIndexPath = (boardId: string) => `${folder(boardId)}/index.json`;
