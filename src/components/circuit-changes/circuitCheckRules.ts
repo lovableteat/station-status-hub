@@ -522,6 +522,71 @@ function classify(finding: { title: string; category?: string }): { rule: string
 }
 export const circuitFindingRule = (finding: { title: string; category?: string }) => classify(finding).rule;
 
+/** Rules about one part: a title an AI model tagged with one of them and began with a Ref Des is about that part. */
+const PART_RULES = new Set(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "V1", "V2", "S2"]);
+const NAME = "[^\\s（），、：]+";
+/** «R5 第 2 腳…», «R5（比對版R6） 的數值…»: the forms the comparison writes about one part, its Ref Des first. */
+const PART_FIRST = new RegExp(`^(${NAME})(?:（比對版(${NAME})）)? (?:第 .+?腳(?:接的地方不一樣|只有(?:基準版|比對版)有)|(?:兩端|有一端)接(?:到別條線|的地方不一樣)|兩版(?:接到的地方都不一樣|畫的腳不一樣|的腳號寫法不同)|沒有第 1、2 腳|只有第 [12] 腳，沒有第 [12] 腳|零件裡印的字和另一版不同|的(?:第 1、2 腳和基準版相反|不接標記（X）不一樣|數值不一樣|數值要和同一組的|上件狀態不一樣))`);
+const RENAMED = new RegExp(`^位號改了：(${NAME}) → (${NAME})`);
+const NUMBERED_TWICE = new RegExp(`^位號重複：(基準版|比對版)有 \\d+ 顆零件都標成 (${NAME})(?:.*?（這一頁的第 (\\d+) 顆)?`);
+const ON_ONE_DRAWING = [new RegExp(`^位號對不上：(基準版|比對版)的 (${NAME}) 在`), new RegExp(`^本頁只在(基準版|比對版)讀到的零件編號：(${NAME})`)];
+const ON_ANOTHER_SHEET = new RegExp(`^這一頁只有(基準版|比對版)有 (${NAME})，`);
+const IN_A_NOTE = new RegExp(`^備註裡寫的 (${NAME}) 數值不一樣`);
+export interface CircuitFindingPart { base?: string; work?: string }
+const parts = new WeakMap<object, CircuitFindingPart | null>();
+/**
+ * The part a finding is about, by its Ref Des on each drawing (2026-12-24, owner: 「改成只合併同一顆零件的」): boxes on a
+ * drawing are drawn as one only when they are about the same part there (circuitPdfMarkGroups.ts). Read from the title, as
+ * the rule is, so nothing is stored for it. A renumbered part has two names («R5（比對版R6） …», «位號改了：R5 → R6»): R5 on
+ * the reference drawing, R6 on the checked one, never one name for both (on a renumbered board the same number is another
+ * part on the other drawing). A finding that names a part only one drawing has says so for that drawing alone. Findings
+ * about several parts, a line, a word or the drawing itself have none, and neither has a title in a form not known here:
+ * not knowing only leaves a box on its own. A new title form about one part is added here and to the test table.
+ */
+export function circuitFindingPart(finding: { title: string; category?: string }): CircuitFindingPart | null {
+  // Findings are never changed in place (see `levels` below), and the panel asks for every mark on every render.
+  const known = parts.get(finding);
+  if (known !== undefined) return known;
+  const part = readCircuitFindingPart(finding.title);
+  parts.set(finding, part);
+  return part;
+}
+function readCircuitFindingPart(title: string): CircuitFindingPart | null {
+  const bare = title.replace(PREFIX, ""), tagged = TAG.exec(bare)?.[1], text = bare.replace(TAG, "");
+  const both = (base: string, work = base) => ({ base: base.toUpperCase(), work: work.toUpperCase() });
+  const one = (side: string, name: string) => side === "基準版" ? { base: name.toUpperCase() } : { work: name.toUpperCase() };
+  if (tagged) {
+    // An AI model's title: its rule says whether it is about a part, and then the Ref Des it begins with is the part.
+    const first = /^([A-Za-z][\w.-]*)(?![\w.-])/.exec(text)?.[1];
+    return first && PART_RULES.has(tagged) && circuitTokenType(first) === "refdes" ? both(first) : null;
+  }
+  const renamed = RENAMED.exec(text);
+  if (renamed) return both(renamed[1], renamed[2]);
+  const twice = NUMBERED_TWICE.exec(text);
+  if (twice) {
+    // Parts of one number drawn apart on the page are each their own part on the drawing that has them (the number alone
+    // does not tell them apart); the other drawing has one part of that number, unless it is said to be the same there.
+    const name = twice[2].toUpperCase(), copy = twice[3] ? `${name} 第 ${twice[3]} 顆` : name, mine = twice[1] === "比對版";
+    return { base: !mine || /，基準版也一樣/.test(text) ? copy : name, work: mine ? copy : name };
+  }
+  const unmatched = ON_ONE_DRAWING[0].exec(text) ?? ON_ONE_DRAWING[1].exec(text);
+  if (unmatched) return one(unmatched[1], unmatched[2]);
+  const elsewhere = ON_ANOTHER_SHEET.exec(text);
+  if (elsewhere) return circuitTokenType(elsewhere[2]) === "refdes" ? one(elsewhere[1], elsewhere[2]) : null;
+  const words = /^(字改了|同一位置的標示互換|比對版少了|比對版多了)：(.+)$/.exec(text);
+  if (words) {
+    // The same reading as the rule (textRule): a Ref Des alone on each side, the doubt said after the words left off.
+    const said = words[2].replace(/（[^（）]*）$/, "");
+    if (textRule(said) !== "C1") return null;
+    const [left, right] = said.split(" → ").map(side => side.trim());
+    return words[1] === "比對版少了" ? one("基準版", left) : words[1] === "比對版多了" ? one("比對版", left) : right ? both(left, right) : null;
+  }
+  const noted = IN_A_NOTE.exec(text);
+  if (noted) return both(noted[1]);
+  const first = PART_FIRST.exec(text);
+  return first ? both(first[1], first[2]) : null;
+}
+
 /** A report no local comparison read: only an AI model looked at it (or it was saved before 2026-11-19). */
 const aiOnly = (report?: { source?: string; local?: unknown } | null) => Boolean(report && report.source !== "local" && !report.local);
 /** A report the local comparison and an AI model both read: a title in none of the comparison's forms is the model's. */

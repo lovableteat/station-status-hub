@@ -181,6 +181,8 @@ async function managerFits(page, label) {
       await panel(page).locator('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]').waitFor();
       assert.match(await panel(page).locator('.circuit-pdf-page[data-pane="compare"] canvas[role="img"]').getAttribute('aria-label'), /Official_20261101\.pdf/);
       // The uploaded working file moved its first drawing to/from page 493. A same-number fallback would compare the wrong sheet.
+      // The sheets are paired by what is on them once both files have been read, a moment after the first sheet is drawn.
+      await page.waitForFunction(() => document.querySelector('[data-testid="circuit-pdf-panel"] input[aria-label="基準版頁碼"]')?.value === '493', null, { timeout: 30000 }).catch(() => {});
       assert.equal(await panel(page).getByLabel('基準版頁碼', { exact: true }).inputValue(), '493');
       await dialog(page).getByRole('tab', { name: /^線路 Review/ }).click();
       await panel(page).locator('.circuit-pdf-page[data-pane="compare"]').waitFor({ state: 'detached' });
@@ -367,7 +369,10 @@ async function managerFits(page, label) {
           : { x: .04 + (i % 16) * .043, y: .04 + Math.floor(i / 16) * .052, width: .025, height: .018 };
         // F247 is a line name rewritten one character off, as the owner's sheet had it (2026-12-02): its card marks that
         // character. A 必須檢查 form, so the page's counts below stay the same.
-        return { id: `F${i + 1}`, title: i === 246 ? '字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA' : `QA_NET_${i + 1}`, category: 'net-name', priority: 'medium', certainty: 'suspected',
+        // F101, F117 and F133, one above the other, are three pins of one part: the only boxes of this sheet that become
+        // one where they touch (owner 2026-12-24: 「改成只合併同一顆零件的」). 必須檢查 forms too.
+        const pin = [100, 116, 132].indexOf(i);
+        return { id: `F${i + 1}`, title: i === 246 ? '字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA' : pin >= 0 ? `J5 的不接標記（X）不一樣：第 ${pin + 3} 腳基準版打叉（不接）、比對版沒有` : `QA_NET_${i + 1}`, category: 'net-name', priority: 'medium', certainty: 'suspected',
           location: '圖面', officialEvidence: `OLD_${i + 1}`, workingEvidence: `NEW_${i + 1}`, suggestion: '核對兩側原圖',
           officialBox: box, workingBox: box, decision: i < 40 ? 'dismissed' : 'pending', reviewNote: '',
           reviewedAt: i < 40 ? at : '', reviewedBy: i < 40 ? 'QA' : '' };
@@ -434,40 +439,95 @@ async function managerFits(page, label) {
     assert.equal(await card.count(), 0, 'a drag opens no card');
     await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
     await rendered(page);
-    // Zoomed out on a computer the boxes overlap too: one box per place, and the count of boxes drops; fit again pulls them apart.
+    // Zoomed out on a computer the outlines lie on each other. Only the three pins of one part become one box (owner
+    // 2026-12-24: 「改成只合併同一顆零件的」; until then every box that touched another was joined); every other box
+    // stays its own however close, and fit again pulls the three apart.
     for (let step = 0; step < 2; step++) await panel(page).getByRole('button', { name: '縮小', exact: true }).first().click();
     await rendered(page);
     // The boxes are grouped once the drawing has its new size on screen.
     await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark[data-group]').length > 0, null, { timeout: 15000 })
-      .catch(async () => assert.fail(`zoomed out, overlapping boxes become one per place (${await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count()} boxes at ${await panel(page).locator('.circuit-pdf-zoom span').first().innerText().catch(() => '?')})`));
-    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 248, 'zoomed out, fewer boxes than findings');
+      .catch(async () => assert.fail(`zoomed out, the touching boxes of one part become one box (${await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count()} boxes at ${await panel(page).locator('.circuit-pdf-zoom span').first().innerText().catch(() => '?')})`));
+    const joined = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-group]');
+    assert.equal(await joined.count(), 1, 'one joined box: the part with three findings');
+    assert.equal(await joined.getAttribute('data-mark-ids'), 'F101 F117 F133');
+    assert.match(await joined.getAttribute('title'), /^J5 這顆零件有 3 項（F101、F117、F133）：點一下看全部內容；按住拖曳可移動圖面$/);
+    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 246, 'zoomed out, every other finding keeps its own box');
+    // And they do lie on each other here: the outlines (at least 18 px, 4 px round the area) of many pairs overlap.
+    const lying = await panel(page).locator('[data-pane="active"]').evaluate(pane => {
+      const outlines = [...pane.querySelectorAll('.circuit-pdf-ai-mark:not([data-group])')].map(node => { const r = node.getBoundingClientRect(), w = Math.max(r.width + 8, 18), h = Math.max(r.height + 8, 18), x = r.x + r.width / 2, y = r.y + r.height / 2; return [x - w / 2, y - h / 2, x + w / 2, y + h / 2]; });
+      let pairs = 0;
+      for (let i = 0; i < outlines.length; i++) for (let j = i + 1; j < outlines.length; j++) if (outlines[i][0] < outlines[j][2] && outlines[j][0] < outlines[i][2] && outlines[i][1] < outlines[j][3] && outlines[j][1] < outlines[i][3]) pairs++;
+      return pairs;
+    });
+    assert.ok(lying > 100, `the outlines of different things lie on each other and stay apart (${lying} pairs)`);
     await page.screenshot({ path: path.join(evidence, 'finding-group-1440.png') });
     await panel(page).getByRole('button', { name: '符合寬度', exact: true }).first().click();
     await rendered(page);
     await page.waitForFunction(() => document.querySelectorAll('.circuit-pdf-page[data-pane="active"] .circuit-pdf-ai-mark').length === 248, null, { timeout: 15000 });
     assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 248, 'at fit width every box is its own again');
     // Phone: a tap on the box opens the same card inside the screen, its buttons big enough and not covered. On a phone the
-    // dense sheet's boxes overlap, so the boxes of one place are one box holding them all (owner 2026-12-02: 「如果同一個地方
-    // 同一個元件上面的有問題的地方被框的太多你就給我框一個大的，然後把所有內容貼進去就好不要影響我看到裡面的元件」).
+    // dense sheet's boxes lie on each other; the boxes of one part are one box holding them all (owner 2026-12-02: 「如果同一個地方
+    // 同一個元件上面的有問題的地方被框的太多你就給我框一個大的，然後把所有內容貼進去就好不要影響我看到裡面的元件」; 2026-12-24:
+    // 「改成只合併同一顆零件的」), and every other finding keeps its own.
     await page.setViewportSize({ width: 390, height: 844 });
     // A phone opens the drawings when AI 比對 is chosen (the resize alone keeps the desktop's state).
     await dialog(page).getByRole('tab', { name: /^AI 比對/ }).tap();
     await rendered(page);
-    const phoneMark = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-mark-ids~="F247"]');
-    assert.equal(await phoneMark.getAttribute('data-group'), 'true', 'F247 and its overlapping neighbours are one box on a phone');
+    const phoneMark = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-mark-ids~="F101"]');
+    assert.equal(await phoneMark.getAttribute('data-group'), 'true', 'the three pins of one part are one box on a phone');
     const held = (await phoneMark.getAttribute('data-mark-ids')).split(' ');
-    assert.ok(held.length > 1 && held.length < 248, `one place, not the whole sheet: ${held.join(' ')}`);
+    assert.deepEqual(held, ['F101', 'F117', 'F133'], 'the part, and none of the boxes around it');
     assert.match(await phoneMark.locator('span').innerText(), new RegExp(`^F\\d+ 等 ${held.length} 項$`));
     assert.equal(await phoneMark.evaluate(node => getComputedStyle(node, '::before').backgroundColor), 'rgba(0, 0, 0, 0)', 'nothing is drawn inside the big box, so the parts within stay visible');
-    assert.ok(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count() < 248, 'fewer boxes than findings on the phone');
+    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 246, 'every other finding keeps its own box on the phone');
+    // A finger cannot pick one of several outlines lying on each other, so on a phone a tap lists every box under it and
+    // the boxes stay as they are drawn. `tapAlone` taps a box at the first point of its outline, from the middle outwards,
+    // where it is the only box under the finger (on a sheet this dense the outlines and number tags of neighbours cover
+    // part of it).
+    const tapAlone = async box => {
+      await box.scrollIntoViewIfNeeded();
+      const point = await box.evaluate(node => {
+        const root = node.closest('.circuit-pdf-page');
+        const r = node.getBoundingClientRect(), w = Math.max(r.width + 8, 18), h = Math.max(r.height + 8, 18), left = r.x + r.width / 2 - w / 2, top = r.y + r.height / 2 - h / 2;
+        for (const row of [3, 2, 4, 1, 5, 0, 6]) for (const column of [3, 2, 4, 1, 5, 0, 6]) {
+          const x = left + w * (column + .5) / 7, y = top + h * (row + .5) / 7;
+          if (document.elementFromPoint(x, y) !== node) continue;
+          if (new Set(document.elementsFromPoint(x, y).map(item => item.closest('.circuit-pdf-ai-mark')).filter(item => item && root.contains(item))).size === 1) return { x, y };
+        }
+        return null;
+      });
+      assert.ok(point, `somewhere the box ${await box.getAttribute('data-mark-ids')} is alone under the finger`);
+      await page.touchscreen.tap(point.x, point.y);
+    };
     await phoneMark.scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(evidence, 'finding-group-390.png') });
-    await phoneMark.tap();
+    // One finding, tapped where nothing else is under the finger, opens by itself, with its marked characters.
+    const single = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-mark-ids="F247"]');
+    await tapAlone(single);
     await card.waitFor();
-    assert.match(await card.locator('h4').innerText(), new RegExp(`^這一處有 ${held.length} 項`));
-    assert.equal(await card.locator('.circuit-finding-card-item').count(), held.length, 'the card lists every item of the box');
-    const pairItem = card.locator('.circuit-finding-card-item').filter({ hasText: 'QA4_GP61_BUS_R_SDA' });
-    assert.deepEqual(await pairItem.locator('.circuit-finding-card-pair mark').allTextContents(), ['1', '0'], 'each item keeps its marked characters');
+    assert.match(await card.locator('h4').innerText(), /字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA/);
+    assert.deepEqual(await card.locator('.circuit-finding-card-pair mark').allTextContents(), ['1', '0'], 'the card of one finding keeps its marked characters');
+    await card.getByRole('button', { name: '關閉這一項的內容', exact: true }).tap();
+    await card.waitFor({ state: 'hidden' });
+    // The middle of the part's box lies under the outlines and number tags of its neighbours: a tap there lists the part's
+    // three items with the boxes lying over them, and those boxes are the ones shown selected.
+    await phoneMark.scrollIntoViewIfNeeded();
+    const middle = await phoneMark.evaluate(node => { const r = node.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    const piled = await page.evaluate(({ x, y }) => {
+      const root = document.querySelector('.circuit-pdf-page[data-pane="active"]');
+      return [...new Set(document.elementsFromPoint(x, y).map(item => item.closest('.circuit-pdf-ai-mark')).filter(item => item && root.contains(item)))].map(item => item.dataset.markIds);
+    }, middle);
+    assert.ok(piled.length > 1 && piled.includes(held.join(' ')), `other boxes lie over the middle of the part's box: ${JSON.stringify(piled)}`);
+    const listed = piled.flatMap(ids => ids.split(' '));
+    await page.touchscreen.tap(middle.x, middle.y);
+    await card.waitFor();
+    assert.match(await card.locator('h4').innerText(), new RegExp(`^這一處有 ${listed.length} 項`));
+    assert.match(await card.locator('.circuit-finding-card-side').innerText(), /疊在一起的框一次列出/);
+    assert.equal(await card.locator('.circuit-finding-card-item').count(), listed.length, 'the card lists every item of every box under the finger');
+    assert.equal(await card.locator('.circuit-finding-card-item h5').filter({ hasText: /^J5 的不接標記（X）不一樣：第 \d 腳基準版打叉（不接）、比對版沒有$/ }).count(), held.length, 'the three items of the part are among them');
+    assert.equal(await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark').count(), 246, 'the boxes stay as they are drawn');
+    assert.deepEqual((await panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-selected]').evaluateAll(nodes => nodes.map(node => node.dataset.markIds))).sort(), [...piled].sort(), 'the boxes listed are the ones shown selected');
+    const pairItem = card.locator('.circuit-finding-card-item').first();
     const cardBounds = await card.boundingBox();
     assert.ok(cardBounds.x >= 0 && cardBounds.x + cardBounds.width <= 390 && cardBounds.y >= 0 && cardBounds.y + cardBounds.height <= 844, `the card fits the phone screen: ${JSON.stringify(cardBounds)}`);
     const openReview = pairItem.getByRole('button', { name: '放大看兩版', exact: true }), closeCard = card.getByRole('button', { name: '關閉這一處的內容', exact: true });
@@ -484,7 +544,7 @@ async function managerFits(page, label) {
     await card.waitFor({ state: 'hidden' });
     await page.setViewportSize({ width: 1440, height: 884 });
     await rendered(page);
-    report.checks.push('390 px: overlapping boxes of one place are one box with nothing drawn inside; a tap opens one card listing every item with 44 px buttons nobody covers; its close button closes it');
+    report.checks.push('390 px: the touching boxes of one part are one box with nothing drawn inside and every other finding keeps its own; a tap on one finding with nothing else under the finger opens it alone; a tap where boxes lie on each other lists every box under the finger in one card (the three items of the part among them) and shows those boxes selected, with 44 px buttons nobody covers; its close button closes it');
     report.checks.push('a click on a mark box opens its card at once with the differing characters marked; Esc closes only the card; a drag from a box moves the drawing');
     // The number tag opens the card too; 放大看兩版 (was 看兩版並判定) opens the review there, as the tag used to.
     await panel(page).locator('[data-pane="active"]').getByRole('button', {name: 'AI 標記 F248：QA_NET_248', exact: true}).locator('span').click();

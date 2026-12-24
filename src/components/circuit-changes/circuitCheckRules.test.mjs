@@ -11,47 +11,50 @@ const k = load("src/components/circuit-changes/circuitCheckRules.ts");
 const local = { source: "local", local: { method: 14 } }, merged = { source: "ai", local: { method: 14 } }, aiOnly = { source: "ai" };
 
 // Every kind of title the local comparison writes (circuitPdfLocalDiff.ts), with the rule and level it is filed under.
+// A sixth column names the part the finding is about (2026-12-24, 「改成只合併同一顆零件的」: only one part's boxes are drawn
+// as one): its Ref Des, «基準版的>比對版的» when the drawings call it differently, one side left empty when only the other
+// drawing has it. No column: several parts, a line, a word or the drawing itself.
 const TITLES = [
   ["判讀有問題：基準版 4 個零件編號對不到零件（共 12 個）", "connectivity", "unclear", "P2", "judge"],
   ["判讀有問題：比對版 88 支腳的零件讀不到編號（共 120 支）", "connectivity", "unclear", "P2", "judge"],
   ["參考：兩版這一頁都一樣讀不出零件腳位（6 個零件編號對不到零件（共 6 個）），接線沒有用腳位比", "connectivity", "unclear", "P2", "reference"],
-  ["U1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
+  ["U1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical", "U1618"],
   ["4 顆零件接在同一條線上，這條線兩版不一樣：基準版 RAIL_A，比對版 RAIL_B（C1、C2、R3、U4）", "connectivity", "suspected", "C2", "critical"],
-  ["L21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
-  ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical"],
+  ["L21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "critical", "L21"],
+  ["U3 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "critical", "U3"],
   // Since 2026-12-04 pins 1 and 2 of a resistor or capacitor are not a finding: one reference line a page, and the titles of
   // reports saved before read as reference under the rule they had.
   ["參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5", "connectivity", "unclear", "C2", "reference"],
-  ["R1618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
-  ["R12 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
-  ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
-  ["C2（比對版C102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference"],
-  ["R7 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "reference"],
-  ["U3 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
-  ["R12 第 3 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
-  ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check"],
-  ["C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", "connectivity", "unclear", "C4", "judge"],
+  ["R90618 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference", "R90618"],
+  ["R12 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference", "R12"],
+  ["C21 有一端接的地方不一樣", "connectivity", "suspected", "C2", "reference", "C21"],
+  ["C2（比對版C102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "reference", "C2>C102"],
+  ["R7 兩版接到的地方都不一樣（可能是零件編號換了）", "connectivity", "suspected", "C3", "reference", "R7"],
+  ["U3 第 1 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical", "U3"],
+  ["R12 第 3 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical", "R12"],
+  ["C5 第 2 腳只有基準版有", "connectivity", "suspected", "C4", "check", "C5"],
+  ["C5 第 2 腳只有比對版有（另一版只讀到這顆的一支腳，待確認）", "connectivity", "unclear", "C4", "judge", "C5"],
   ["參考：2 顆零件兩版讀到的腳不一樣多（符號畫法不同，或有腳沒讀到），只比兩版都有的腳：C30、U7", "connectivity", "unclear", "C4", "reference"],
-  ["參考：J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照：28 支腳接的線都一樣", "connectivity", "unclear", "C5", "reference"],
-  ["J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照，有 2 條線接的腳數不一樣（待確認）", "connectivity", "unclear", "C5", "judge"],
-  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（R8、R9）", "connectivity", "suspected", "C5", "check"],
-  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（有腳號是推測的，待確認）", "connectivity", "unclear", "C5", "judge"],
+  ["參考：J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照：28 支腳接的線都一樣", "connectivity", "unclear", "C5", "reference", "J1"],
+  ["J1 兩版的腳號寫法不同（基準版 1A、1B、2A…，比對版 1_1、1_2、2_1…），改用接的線對照，有 2 條線接的腳數不一樣（待確認）", "connectivity", "unclear", "C5", "judge", "J1"],
+  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（R8、R9）", "connectivity", "suspected", "C5", "check", "R7"],
+  ["R7 兩版畫的腳不一樣，旁邊的接法跟著不同（有腳號是推測的，待確認）", "connectivity", "unclear", "C5", "judge", "R7"],
   ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 3 條", "net-name", "unclear", "N1", "reference"],
   // 以接法為準 (2026-12-02): the words inside a part, a word or drawing difference the pins decided, a page read sparsely.
-  ["不算錯：U2 零件裡印的字和另一版不同 3 處（腳名稱等）", "label-name", "unclear", "R1", "reference"],
+  ["不算錯：U2 零件裡印的字和另一版不同 3 處（腳名稱等）", "label-name", "unclear", "R1", "reference", "U2"],
   ["參考：字改了：QMX4410NV-GP → QMX4410NV_REV2_B（接法照腳位比過）", "label-name", "unclear", "T1", "reference"],
   ["參考：這裡的線或符號不一樣（接法照腳位比過）", "connectivity", "unclear", "G1", "reference"],
   ["參考：此區圖形位置或畫法不同，請對照兩版（這一頁有一版的字讀不到）", "connectivity", "unclear", "G1", "reference"],
   ["判讀有問題：比對版這一頁讀到的字比基準版少很多（6 段，基準版 40 段）", "label-name", "unclear", "P2", "judge"],
   // Since method 16 (2026-12-02): a pin open in both drawings, marked no-connect in one only.
-  ["CONN2E 的不接標記（X）不一樣：第 E9 腳基準版打叉（不接）、比對版沒有", "connectivity", "suspected", "C6", "check"],
-  ["U7 的不接標記（X）不一樣：第 3 腳基準版打叉（不接）、比對版沒有；第 5 腳比對版打叉（不接）、基準版沒有", "connectivity", "suspected", "C6", "check"],
+  ["CONN2E 的不接標記（X）不一樣：第 E9 腳基準版打叉（不接）、比對版沒有", "connectivity", "suspected", "C6", "check", "CONN2E"],
+  ["U7 的不接標記（X）不一樣：第 3 腳基準版打叉（不接）、比對版沒有；第 5 腳比對版打叉（不接）、基準版沒有", "connectivity", "suspected", "C6", "check", "U7"],
   // Since method 15 (2026-12-02) one finding per renamed line, both names in the title.
   ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 P3V3_STBY → 3V3_SB", "net-name", "unclear", "N1", "reference"],
   ["不算錯：線名和基準版不一樣、但接到同樣腳位的線 PCIE_RX0_P／PCIE_RX0P → SSD_RX0_P", "net-name", "unclear", "N1", "reference"],
   ["線名對不上：基準版 SMB_SCL，比對版 SMB_SDA", "connectivity", "suspected", "N2", "critical"],
   ["線名對不上：基準版 NET_A，比對版 NET_A_OUT（其他頁這次沒有一起比對，可能在別頁接起來）", "connectivity", "unclear", "N2", "judge"],
-  ["比對版少了：TP9（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge"],
+  ["比對版少了：TP9（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge", "TP9>"],
   ["比對版多了：NET_B（其他頁這次沒有一起比對，可能畫在別頁）", "net-name", "unclear", "N6", "judge"],
   ["參考：線名對不上：基準版 A，比對版 B", "connectivity", "unclear", "N2", "reference"],
   ["差動對正負接反：基準版 PCIE_TX_P，比對版 PCIE_TX_N", "connectivity", "suspected", "N3", "critical"],
@@ -60,66 +63,66 @@ const TITLES = [
   ["差動對少一條：比對版有 USB_DP，找不到 USB_DN", "connectivity", "suspected", "N4", "check"],
   ["參考：跨頁符號 PWR_EN 寫著接到第 7 頁，但第 7 頁找不到 PWR_EN", "connectivity", "suspected", "N5", "reference"],
   ["參考：跨頁線 PWR_EN 接到的第 7 頁有問題：R5 第 1 腳接的地方不一樣", "connectivity", "suspected", "N5", "reference"],
-  ["本頁只在基準版讀到的零件編號：R99", "label-name", "suspected", "C1", "critical"],
-  ["本頁只在比對版讀到的零件編號：R99（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge"],
+  ["本頁只在基準版讀到的零件編號：R99", "label-name", "suspected", "C1", "critical", "R99>"],
+  ["本頁只在比對版讀到的零件編號：R99（其他頁這次沒有一起比對，可能畫在別頁）", "label-name", "unclear", "C1", "judge", ">R99"],
   ["本頁未對到 R99，比對版第 6 頁有同名標示", "label-name", "unclear", "C1", "judge"],
-  ["這一頁只有基準版有 R99，比對版第 6 頁才有同名標示", "label-name", "unclear", "C1", "judge"],
+  ["這一頁只有基準版有 R99，比對版第 6 頁才有同名標示", "label-name", "unclear", "C1", "judge", "R99>"],
   ["這一頁只有比對版有 NEW_NET，基準版第 2 頁才有同名標示", "net-name", "unclear", "N6", "judge"],
   ["本頁只在比對版讀到的線路名稱：NEW_NET", "net-name", "suspected", "N6", "check"],
   ["本頁未對到 NEW_NET，基準版第 2 頁有同名標示", "net-name", "unclear", "N6", "judge"],
   // A Ref Des rewritten in place is 必須馬上修正 only when both drawings read it as a part's (位號改了); a part-like word
   // nobody's pins hang on may be a pin or ball name (A1), so it is 必須檢查 (ChatGPT review 2026-12-02).
-  ["位號改了：R101 → R110", "label-name", "suspected", "C1", "critical"],
-  ["位號重複：比對版有 2 顆零件都標成 R12", "label-name", "suspected", "C1", "critical"],
-  ["位號重複：比對版有 2 顆零件都標成 R12（第 3、7 頁）", "label-name", "suspected", "C1", "critical"],
-  ["位號重複：比對版有 4 顆零件都標成 TP1（這一頁的第 2 顆，共 4 顆）", "label-name", "suspected", "C1", "critical"],
-  ["位號重複：基準版有 3 顆零件都標成 TP1（這一頁的第 3 顆，共 3 顆）", "label-name", "unclear", "C1", "judge"],
-  ["位號重複：比對版有 2 顆零件都標成 R12，基準版也一樣", "label-name", "suspected", "C1", "critical"],
+  ["位號改了：R101 → R110", "label-name", "suspected", "C1", "critical", "R101>R110"],
+  ["位號重複：比對版有 2 顆零件都標成 R12", "label-name", "suspected", "C1", "critical", "R12"],
+  ["位號重複：比對版有 2 顆零件都標成 R12（第 3、7 頁）", "label-name", "suspected", "C1", "critical", "R12"],
+  ["位號重複：比對版有 4 顆零件都標成 TP1（這一頁的第 2 顆，共 4 顆）", "label-name", "suspected", "C1", "critical", "TP1>TP1 第 2 顆"],
+  ["位號重複：基準版有 3 顆零件都標成 TP1（這一頁的第 3 顆，共 3 顆）", "label-name", "unclear", "C1", "judge", "TP1 第 3 顆>TP1"],
+  ["位號重複：比對版有 2 顆零件都標成 R12，基準版也一樣", "label-name", "suspected", "C1", "critical", "R12"],
   ["位號重複：比對版這一頁有 9 個位號各標在不只一顆零件上：R1、R2、R3、R4、R5、R6、R7、R8 等", "label-name", "suspected", "C1", "critical"],
-  ["位號重複：基準版有 2 顆零件都標成 R12", "label-name", "unclear", "C1", "judge"],
-  ["位號對不上：基準版的 C55 在比對版對不到同一顆零件", "label-name", "unclear", "C1", "judge"],
-  ["位號對不上：比對版的 C55 在基準版對不到同一顆零件", "label-name", "unclear", "C1", "judge"],
-  ["U2（比對版U102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical"],
-  ["R2（比對版R102） 的數值不一樣：33Ω → 51Ω", "label-name", "suspected", "V1", "check"],
-  ["C2（比對版C102） 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "check"],
-  ["字改了：R101 → R110", "label-name", "suspected", "C1", "check"],
-  ["字改了：A1 → A2", "label-name", "suspected", "C1", "check"],
+  ["位號重複：基準版有 2 顆零件都標成 R12", "label-name", "unclear", "C1", "judge", "R12"],
+  ["位號對不上：基準版的 C55 在比對版對不到同一顆零件", "label-name", "unclear", "C1", "judge", "C55>"],
+  ["位號對不上：比對版的 C55 在基準版對不到同一顆零件", "label-name", "unclear", "C1", "judge", ">C55"],
+  ["U2（比對版U102） 第 2 腳接的地方不一樣", "connectivity", "suspected", "C2", "critical", "U2>U102"],
+  ["R2（比對版R102） 的數值不一樣：33Ω → 51Ω", "label-name", "suspected", "V1", "check", "R2>R102"],
+  ["C2（比對版C102） 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "check", "C2>C102"],
+  ["字改了：R101 → R110", "label-name", "suspected", "C1", "check", "R101>R110"],
+  ["字改了：A1 → A2", "label-name", "suspected", "C1", "check", "A1>A2"],
   ["字改了：TP1 → GND", "label-name", "suspected", "T1", "check"],
-  ["比對版少了：R101", "label-name", "suspected", "C1", "check"],
+  ["比對版少了：R101", "label-name", "suspected", "C1", "check", "R101>"],
   ["比對版多了：GPIO_RESET", "net-name", "suspected", "N6", "check"],
   ["字改了：USB_DP → USB_D_P", "net-name", "suspected", "N6", "check"],
   ["字改了：10K → 4.7K", "label-name", "suspected", "T1", "check"],
   // A sentence that only contains a part-like word is a text change, not a part (found on the AI review fixture's sheet titles).
   ["字改了：QA schematic - CON2A A1 - page 2 → QA schematic - CON2A A1 - page 1", "label-name", "suspected", "T1", "check"],
   ["比對版少了：R5 10K", "label-name", "suspected", "T1", "check"],
-  ["R3410 的數值不一樣：2.21KΩ → 100KΩ", "label-name", "suspected", "V1", "check"],
+  ["R90410 的數值不一樣：2.21KΩ → 100KΩ", "label-name", "suspected", "V1", "check", "R90410"],
   ["2 顆電阻的數值不一樣：10KΩ → 4.7KΩ（標示離零件編號太遠，沒有逐顆對到）", "label-name", "suspected", "V1", "check"],
   ["電阻的標示數量不一樣（沒有對到同一個零件編號）：基準版 10KΩ 多 2 個；比對版沒有多的", "label-name", "unclear", "V1", "check"],
   ["1 顆電阻的數值不一樣：基準版這裡標 0Ω，另一版沒有對到同樣的數值（旁邊對不到零件編號）", "label-name", "unclear", "V1", "check"],
-  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 基準版讀到 0Ω、比對版沒有讀到數值", "label-name", "unclear", "V1", "judge"],
-  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge"],
+  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 基準版讀到 0Ω、比對版沒有讀到數值", "label-name", "unclear", "V1", "judge", "R12"],
+  ["R12 的數值要和同一組的 R11 一起核對：R11 0Ω → 51Ω，R12 兩版都讀到 0Ω", "label-name", "unclear", "V1", "judge", "R12"],
   // 2026-12-17: the whole board compared, the ends of resistors and capacitors, diodes turned round, pins 1 and 2 printed.
-  ["R23 有一端接到別條線：基準版 RAIL_A，比對版 RAIL_B", "connectivity", "suspected", "C2", "critical"],
-  ["C2（比對版C22） 有一端接到別條線", "connectivity", "suspected", "C2", "critical"],
-  ["R1 兩端接到別條線：基準版 A／B，比對版 C／D", "connectivity", "suspected", "C2", "critical"],
+  ["R23 有一端接到別條線：基準版 RAIL_A，比對版 RAIL_B", "connectivity", "suspected", "C2", "critical", "R23"],
+  ["C2（比對版C22） 有一端接到別條線", "connectivity", "suspected", "C2", "critical", "C2>C22"],
+  ["R1 兩端接到別條線：基準版 A／B，比對版 C／D", "connectivity", "suspected", "C2", "critical", "R1"],
   ["參考：2 顆電阻、電容的腳接的地方和基準版不一樣（有線沒讀出來，不能確定）：C7、R5", "connectivity", "unclear", "C2", "reference"],
-  ["D2 的第 1、2 腳和基準版相反", "connectivity", "suspected", "C7", "critical"],
-  ["D2 的第 1、2 腳和基準版相反（比對版的二極體大多這樣編號）", "connectivity", "unclear", "C7", "judge"],
-  ["R45 沒有第 1、2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical"],
-  ["C3 只有第 1 腳，沒有第 2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical"],
-  ["R2 沒有第 1、2 腳（旁邊有腳號，但離得太遠，不確定是不是它的）", "label-name", "unclear", "S2", "judge"],
+  ["D2 的第 1、2 腳和基準版相反", "connectivity", "suspected", "C7", "critical", "D2"],
+  ["D2 的第 1、2 腳和基準版相反（比對版的二極體大多這樣編號）", "connectivity", "unclear", "C7", "judge", "D2"],
+  ["R45 沒有第 1、2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical", "R45"],
+  ["C3 只有第 1 腳，沒有第 2 腳，可能拉錯零件來源", "label-name", "suspected", "S2", "critical", "C3"],
+  ["R2 沒有第 1、2 腳（旁邊有腳號，但離得太遠，不確定是不是它的）", "label-name", "unclear", "S2", "judge", "R2"],
   ["這一頁 12 顆電阻、電容都沒有第 1、2 腳：C1、C2", "label-name", "unclear", "S2", "judge"],
   ["參考：比對版整份圖的電阻、電容都不印第 1、2 腳，這一頁沒有逐顆檢查", "label-name", "unclear", "S2", "reference"],
   ["參考：基準版有 1 顆電阻、電容沒有印第 1、2 腳：R2", "label-name", "unclear", "S2", "reference"],
-  ["R38 的數值不一樣（兩版都不上件）：4.99KΩ → 49.9KΩ", "label-name", "unclear", "V1", "judge"],
-  ["備註裡寫的 C5 數值不一樣：22nF → 47nF", "label-name", "unclear", "V1", "judge"],
+  ["R38 的數值不一樣（兩版都不上件）：4.99KΩ → 49.9KΩ", "label-name", "unclear", "V1", "judge", "R38"],
+  ["備註裡寫的 C5 數值不一樣：22nF → 47nF", "label-name", "unclear", "V1", "judge", "C5"],
   ["不算錯：3 顆零件兩版畫在不同頁，接線整塊板比過都一樣（U1、U2、U3）", "label-name", "unclear", "C1", "reference"],
   ["參考：只有一版寫的線名 5 個（RAIL_A、VIN）", "net-name", "unclear", "N6", "reference"],
-  ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check"],
+  ["R12 的上件狀態不一樣：基準版標了 NOPOP，比對版沒有標", "label-name", "suspected", "V2", "check", "R12"],
   // A test point is a bare pad (2026-12-04): the line a new comparison writes, and the title reports saved before carry.
   ["參考：4 個測試點的不上件標示（NOPOP／NI）只有一版有（測試點沒有零件要上，不列為問題）：TP1、TP2、TP3A、TP10", "label-name", "unclear", "V2", "reference"],
-  ["TP12 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "reference"],
-  ["TP12 的數值不一樣：0Ω → 100Ω", "label-name", "suspected", "V1", "check"],
+  ["TP12 的上件狀態不一樣：比對版標不上件（NOPOP／NI），基準版沒有標", "label-name", "suspected", "V2", "reference", "TP12"],
+  ["TP12 的數值不一樣：0Ω → 100Ω", "label-name", "suspected", "V1", "check", "TP12"],
   ["1 顆零件的上件狀態不一樣：比對版這裡多 1 個不上件標示（NOPOP／NI），旁邊對不到零件編號", "label-name", "unclear", "V2", "check"],
   // Since 2026-12-04 a round power symbol is right too (S1 is reference): the title of a report saved before is read as reference.
   ["電源符號不是公司標準的三角形：P3V3、P5V（這頁 4 個）", "net-name", "suspected", "S1", "reference"],
@@ -128,7 +131,7 @@ const TITLES = [
   ["參考：跨頁線 2 條接到的頁有問題（PWR_EN→第 7 頁：R5 第 1 腳接的地方不一樣、RST_N→第 9 頁：線名對不上（基準版叫 RST））", "connectivity", "suspected", "N5", "reference"],
   ["分段文字可能是 R12，請核對零件編號", "label-name", "unclear", "T1", "judge"],
   // Two Ref Des swapped in place: whether the parts swapped is for the wiring (C3) to say.
-  ["同一位置的標示互換：R1 → R2", "label-name", "unclear", "C1", "judge"],
+  ["同一位置的標示互換：R1 → R2", "label-name", "unclear", "C1", "judge", "R1>R2"],
   ["同一位置的標示互換：13 → 14", "label-name", "unclear", "T1", "judge"],
   ["數字標示 12 的位置改變", "label-name", "unclear", "T1", "judge"],
   ["參考：35 個腳號只是換了位置（1、2、3）（接法照腳位比過）", "label-name", "unclear", "T1", "reference"],
@@ -153,7 +156,7 @@ const TITLES = [
   ["不算錯：比對版多了彩色的框線或註記 2 處（不是線路）", "connectivity", "unclear", "R1", "reference"],
   ["參考：3 處符號或線只差一點點位置，形狀一樣（不到一支腳的距離）", "connectivity", "unclear", "R1", "reference"],
   ["參考：其他字不一樣 4 個（數值、腳位名稱或備註）", "label-name", "unclear", "R1", "reference"],
-  ["參考：AI 補充：[C2] R5 第 2 腳可能接到 R6", "connectivity", "suspected", "A1", "reference"],
+  ["參考：AI 補充：[C2] R5 第 2 腳可能接到 R6", "connectivity", "suspected", "A1", "reference", "R5"],
 ];
 
 test("every kind of finding the comparison writes is filed under its rule and graded as the rulebook says", () => {
@@ -164,6 +167,30 @@ test("every kind of finding the comparison writes is filed under its rule and gr
   }
   // Every rule that finds something is reached by some title.
   for (const rule of k.CIRCUIT_CHECK_RULES.filter(item => item.level)) assert.ok(TITLES.some(row => row[3] === rule.id), rule.id);
+});
+
+test("the part a finding is about is read from its title, by the name each drawing gives it", () => {
+  const plain = value => JSON.parse(JSON.stringify(value)), about = (title, category) => plain(k.circuitFindingPart({ title, category }));
+  let named = 0;
+  for (const [title, category, , , , part] of TITLES) {
+    const [base, work = base] = (part ?? "").split(">");
+    assert.deepEqual(about(title, category), part ? { ...(base && { base }), ...(work && { work }) } : null, title);
+    named += part ? 1 : 0;
+  }
+  assert.ok(named >= 50, `${named} titles name one part`);
+  // The same number written in small letters is the same part.
+  assert.deepEqual(about("r5 第 2 腳接的地方不一樣"), { base: "R5", work: "R5" });
+  // An AI model's title: its tag says whether it is about a part at all, and the Ref Des it begins with is the part.
+  assert.deepEqual(about("[V1] R5的數值和官方版不同"), { base: "R5", work: "R5" });
+  assert.equal(about("[N3] I2C 訊號接反"), null, "a rule about lines");
+  assert.equal(about("[C2] 這一塊的接法不同"), null, "no Ref Des first");
+  assert.equal(about("[C2] P3V3 接到別的地方"), null, "a line name first");
+  // A form not known here names no part (the box is then drawn on its own): never a guess from a word in the middle.
+  assert.equal(about("跨頁線 PWR_EN 接到的第 7 頁有問題：R5 第 1 腳接的地方不一樣"), null);
+  assert.equal(about("R5 和 R6 的位置對調"), null);
+  // Asked again for the same finding, the answer is the one already worked out.
+  const finding = { title: "位號改了：R101 → R110" };
+  assert.equal(k.circuitFindingPart(finding), k.circuitFindingPart(finding));
 });
 
 test("what only an AI model saw is never more than 需要判斷, and its rule comes from the tag it was asked to write", () => {

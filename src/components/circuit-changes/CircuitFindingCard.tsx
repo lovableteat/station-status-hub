@@ -135,11 +135,17 @@ function Judgement({ finding, judging }: { finding: CircuitPdfAiFinding; judging
  * 就可以看到完整內容，不要每次我滑上去還要等一下子他才會顯示出來」). The two names or values it compares are set one under the
  * other with the characters that differ marked, then what each drawing shows and what to do. Under them the finding is
  * judged on the spot (2026-12-04, Judgement above); 放大看兩版 still opens the review at that item. A box that gathers
- * several marks of one place (groupCircuitMarks, 2026-12-02: 「框一個大的，然後把所有內容貼進去」) lists every one of them,
- * most serious first and those already judged 只是資訊 when the card opened last, each with its own judgement.
+ * several marks of one part (groupCircuitMarks, 2026-12-02: 「框一個大的，然後把所有內容貼進去」; 2026-12-24: 「改成只合併同
+ * 一顆零件的」) lists every one of them, most serious first and those already judged 只是資訊 when the card opened last,
+ * each with its own judgement, and is headed by that part (`part`; one spot marked twice has none). A tap on boxes
+ * lying on each other lists them the same way (`piled`): they stay separate boxes on the drawing.
  */
-export function CircuitFindingCard({ items, side, place, style, judging, onOpen, onClose }: {
+export function CircuitFindingCard({ items, part, piled, side, place, style, judging, onOpen, onClose }: {
   items: readonly CircuitFindingCardItem[]; side: "official" | "working";
+  /** The part all the items are about, when the box holds several findings of one part. */
+  part?: string;
+  /** The items are of several boxes under one tap, not of one box. */
+  piled?: boolean;
   /** Where the card sits over the drawing: away from the box that was clicked (`style` sets the top edge when on top). */
   place: "top" | "bottom"; style?: CSSProperties;
   /** Absent: the card only shows what was judged. */
@@ -165,11 +171,11 @@ export function CircuitFindingCard({ items, side, place, style, judging, onOpen,
     <header>
       <span className="circuit-finding-card-tag">{many ? `${sorted.length} 項` : top.look.tag}</span>
       {!many && <span className="circuit-severity" data-severity={top.look.severity}>{level.label}</span>}
-      <span className="circuit-finding-card-side">點的是{side === "official" ? "基準版" : "比對版"}的框{many ? " · 同一處的項目合成一個框" : where}</span>
+      <span className="circuit-finding-card-side">點的是{side === "official" ? "基準版" : "比對版"}的框{many ? piled ? " · 疊在一起的框一次列出" : part ? " · 同一顆零件的項目合成一個框" : " · 同一處的項目合成一個框" : where}</span>
       <Button type="button" variant="ghost" className="circuit-finding-card-close" aria-label={many ? "關閉這一處的內容" : "關閉這一項的內容"} title="關閉（Esc）；寫到一半的備註會先儲存" onClick={onClose}><X aria-hidden="true" /></Button>
     </header>
     {many ? <>
-      <h4 id={heading}>這一處有 {sorted.length} 項（{sorted.map(item => item.look.tag).join("、")}）</h4>
+      <h4 id={heading}>{part ? `${part} 這顆零件有` : "這一處有"} {sorted.length} 項（{sorted.map(item => item.look.tag).join("、")}）</h4>
       <ol className="circuit-finding-card-list">
         {sorted.map(({ finding, look }) => <li key={finding.id} className="circuit-finding-card-item" data-severity={look.severity} data-seen={look.seen || undefined} data-fix={look.fix || undefined}>
           <div className="circuit-finding-card-item-head">

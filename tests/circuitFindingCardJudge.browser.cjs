@@ -71,6 +71,9 @@ async function settles(read, expected, message) {
 async function judgeOnPageTwo(page, phone) {
   const press = locator => phone ? locator.tap() : locator.click();
   const goTo = async n => {
+    // The boxes on screen now are marked: for an instant after the page changes they are still there (then taken away
+    // while the new page is drawn), and a box found in that instant is gone before it can be pressed.
+    await page.evaluate(() => document.querySelectorAll('.circuit-pdf-ai-mark').forEach(node => node.setAttribute('data-qa-before', '')));
     if (phone) {
       await press(panel(page).getByRole('button', { name: n === 2 ? '下一頁' : '上一頁', exact: true }).filter({ visible: true }).first());
       await eventually(async () => (await panel(page).locator('input[aria-label="目前頁碼"]').filter({ visible: true }).first().inputValue()) === String(n), `page ${n} is shown`);
@@ -79,6 +82,8 @@ async function judgeOnPageTwo(page, phone) {
       await press(strip(page).locator(`[data-strip-page="${n}"]`));
       await page.waitForFunction(n => document.querySelector(`[data-strip-page="${n}"]`)?.hasAttribute('data-current'), n);
     }
+    // Both pages have boxes: the new page is there once boxes are shown and none of them is one from before.
+    await page.waitForFunction(() => document.querySelector('.circuit-pdf-ai-mark') && !document.querySelector('.circuit-pdf-ai-mark[data-qa-before]'), null, { timeout: 60000 });
     await rendered(page);
   };
   // What the page overview and the page status say: desktop only.
@@ -162,6 +167,10 @@ async function judgeOnPageTwo(page, phone) {
   // A box of several: 需要判斷 judged 有問題 makes the box red and names it; dismissing the other item keeps the card red.
   await open('F3');
   assert.equal(await card(page).locator('.circuit-finding-card-item').count(), 2);
+  // Two findings on the very same spot, neither about a part: the card says it is one place.
+  assert.match(await card(page).locator('h4').innerText(), /^這一處有 2 項/);
+  assert.match(await card(page).locator('.circuit-finding-card-side').innerText(), /同一處的項目合成一個框/);
+  assert.match(await mark(page, 'F3').getAttribute('title'), /^這一處有 2 項（F4、F3）：點一下看全部內容；按住拖曳可移動圖面$/);
   await settles(() => edge(page), GREY, 'the card of a box of 必須檢查 and 需要判斷 is grey');
   await answer('F4', '有問題');
   await eventually(async () => (await outline(page, 'F3')).tag === '?F4✓ 等 2 項', 'the box is named by the item to be fixed');
@@ -216,11 +225,14 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
   const findings = [
     f(1, 'U5 第 2 腳接的地方不一樣', { x: .075, y: .14, width: .06, height: .055 }),
     f(2, '字改了：QA4_GP61_BUS_R_SDA → QA4_GP60_BUS_R_SDA', { x: .29, y: .125, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
+    // F3 and F4 are two pins of one part whose boxes touch: one box with a card of two. Only one part's boxes are joined
+    // (owner 2026-12-24: 「改成只合併同一顆零件的」).
     f(3, 'U7 第 4 腳接的地方不一樣', { x: .53, y: .45, width: .06, height: .055 }),
-    f(4, 'L3 有一端接的地方不一樣', { x: .535, y: .455, width: .06, height: .055 }),
+    f(4, 'U7 第 9 腳接的地方不一樣', { x: .535, y: .455, width: .06, height: .055 }),
     f(5, '參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C7、R5', { x: .22, y: .60, width: .06, height: .055 }, { priority: 'low', certainty: 'unclear' }),
-    f(6, 'U9 第 1 腳接的地方不一樣', { x: .83, y: .76, width: .06, height: .055 }, { officialEvidence: long, workingEvidence: long }),
-    f(7, 'U11 第 3 腳接的地方不一樣', { x: .68, y: .14, width: .06, height: .055 }),
+    // F7 is a pin of another part inside the box of F6: they stay two boxes, the small one on top.
+    f(6, 'U9 第 1 腳接的地方不一樣', { x: .78, y: .70, width: .14, height: .16 }, { officialEvidence: long, workingEvidence: long }),
+    f(7, 'U11 第 3 腳接的地方不一樣', { x: .79, y: .715, width: .03, height: .03 }),
     // 需要判斷 (2026-12-04: grey and dashed, never red until somebody judges it 有問題).
     f(8, '本頁未對到 R99，比對版第 6 頁有同名標示', { x: .40, y: .76, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
   ];
@@ -235,9 +247,10 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
     checks: checks(['connectivity', 'net-name', 'label-name']), source: 'local', findings: [
       f(1, '字改了：QA_NET_2_00 → QA_NET_2_0O', { x: .16, y: .13, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
       f(2, '本頁未對到 R98，比對版第 6 頁有同名標示', { x: .53, y: .45, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
-      // F3 and F4 share one place, so they are one box with a card of two.
+      // F3 and F4 mark the very same spot, so they are one box with a card of two whatever they are about (the one
+      // underneath could not be clicked otherwise).
       f(3, '字改了：QA_NET_2_31 → QA_NET_2_3l', { x: .29, y: .60, width: .06, height: .055 }, { category: 'net-name', priority: 'medium' }),
-      f(4, '本頁未對到 R97，比對版第 6 頁有同名標示', { x: .295, y: .605, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
+      f(4, '本頁未對到 R97，比對版第 6 頁有同名標示', { x: .29, y: .60, width: .06, height: .055 }, { category: 'label-name', priority: 'medium', certainty: 'unclear' }),
       f(5, '字改了：QA_NET_2_14 → QA_NET_2_I4', { x: .75, y: .30, width: .09, height: .03 }, { category: 'net-name', priority: 'medium' }),
       f(6, '參考：2 顆電阻、電容的腳接的地方和基準版不一樣（電阻電容的第 1、2 腳不列為問題）：C8、R6', { x: .10, y: .76, width: .06, height: .055 }, { priority: 'low', certainty: 'unclear' }),
     ],
@@ -379,10 +392,42 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       assert.equal((await mark(page, 'F7').locator('span').innerText()).trim(), '!F7待');
       ok('desktop: Esc with a note half written saves it first (nothing typed is lost)');
 
+      // Boxes of different parts are not joined, even one lying inside the other (owner 2026-12-24: 「改成只合併同一顆零件
+      // 的」): F7 is a pin of U11 inside the box of U9 (F6). Two boxes; the small one is on top, also after the pointer was
+      // on the big one, and its whole outline takes the click.
+      assert.equal(await mark(page, 'F6').getAttribute('data-mark-ids'), 'F6'); assert.equal(await mark(page, 'F7').getAttribute('data-mark-ids'), 'F7');
+      assert.equal(await mark(page, 'F7').getAttribute('data-group'), null);
+      for (const pane of ['compare', 'active']) assert.equal(await panel(page).locator(`[data-pane="${pane}"] .circuit-pdf-ai-mark`).count(), 6, `seven findings shown, two of one part in one box: six boxes on ${pane}`);
+      const bigBox = await mark(page, 'F6').boundingBox(), smallBox = await mark(page, 'F7').boundingBox();
+      assert.ok(smallBox.x > bigBox.x && smallBox.y > bigBox.y && smallBox.x + smallBox.width < bigBox.x + bigBox.width && smallBox.y + smallBox.height < bigBox.y + bigBox.height, 'the box of F7 lies inside the box of F6');
+      await page.mouse.move(bigBox.x + bigBox.width / 2, bigBox.y + bigBox.height / 2);
+      await page.mouse.move(smallBox.x + smallBox.width / 2, smallBox.y + smallBox.height / 2, { steps: 4 });
+      await page.mouse.down(); await page.mouse.up();
+      await card(page).getByRole('group', { name: 'F7 判定' }).waitFor();
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 1, 'the card of the small box holds F7 alone');
+      await page.screenshot({ path: path.join(evidence, 'box-inside-box-1440.png') });
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      // On its outline, just outside the area it marks: still F7.
+      await page.mouse.click(smallBox.x - 2, smallBox.y + smallBox.height / 2);
+      await card(page).getByRole('group', { name: 'F7 判定' }).waitFor();
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      // The rest of the big box is the big box.
+      await page.mouse.click(bigBox.x + bigBox.width - 6, bigBox.y + bigBox.height - 6);
+      await card(page).getByRole('group', { name: 'F6 判定' }).waitFor();
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 1, 'the card of the big box holds F6 alone');
+      await page.keyboard.press('Escape'); await card(page).waitFor({ state: 'hidden' });
+      ok('desktop: boxes of different parts stay two boxes even when one lies inside the other: the small one opens its own card (after pointing at the big one too, and on its outline), the big one its own');
+
       // A box of several: each item judged by itself.
       const group = panel(page).locator('[data-pane="active"] .circuit-pdf-ai-mark[data-group]').first();
       await group.click(); await card(page).waitFor();
       assert.equal(await card(page).locator('.circuit-finding-card-item').count(), 2);
+      // Two pins of one part: the box and its card say which part it is.
+      assert.equal(await group.getAttribute('data-mark-ids'), 'F3 F4');
+      assert.match(await group.getAttribute('title'), /^U7 這顆零件有 2 項（F3、F4）：點一下看全部內容；按住拖曳可移動圖面$/);
+      assert.match(await group.getAttribute('aria-label'), /^AI 標記，U7 這顆零件有 2 項：F3 U7 第 4 腳接的地方不一樣；F4 U7 第 9 腳接的地方不一樣$/);
+      assert.match(await card(page).locator('h4').innerText(), /^U7 這顆零件有 2 項/);
+      assert.match(await card(page).locator('.circuit-finding-card-side').innerText(), /同一顆零件的項目合成一個框/);
       assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 2, 'each item has its own answers');
       await page.screenshot({ path: path.join(evidence, 'group-1440.png') });
       const idsOf = tags => tags.map(tag => (tag.match(/F\d+/) || [''])[0]);
@@ -511,6 +556,33 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
       await settles(() => outline(page, 'F2'), { colour: GREY, style: 'solid', width: '2px', tag: 'F2' }, 'phone: 必須檢查 grey');
       await settles(() => outline(page, 'F8'), { colour: GREY, style: 'dashed', width: '2px', tag: '?F8' }, 'phone: 需要判斷 grey dashed');
       await settles(() => outline(page, 'F7'), { colour: RED, style: 'solid', width: '3px', tag: '!F7' }, 'phone: 必須馬上修正 red');
+      // The pin of another part inside the box of F6 is its own box on the phone too. A finger cannot pick one of two
+      // boxes lying on each other, so a tap there lists both (they stay two boxes); beside it the big box opens alone.
+      assert.equal(await mark(page, 'F7').getAttribute('data-mark-ids'), 'F7'); assert.equal(await mark(page, 'F6').getAttribute('data-mark-ids'), 'F6');
+      const small = mark(page, 'F7'); await small.scrollIntoViewIfNeeded(); await small.tap();
+      await card(page).getByRole('group', { name: 'F7 判定' }).waitFor(); await card(page).getByRole('group', { name: 'F6 判定' }).waitFor();
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 2, 'phone: a tap on two boxes lying on each other lists both');
+      assert.match(await card(page).locator('h4').innerText(), /^這一處有 2 項/);
+      assert.match(await card(page).locator('.circuit-finding-card-side').innerText(), /疊在一起的框一次列出/);
+      assert.equal(await mark(page, 'F7').getAttribute('data-mark-ids'), 'F7', 'they stay two boxes on the drawing');
+      assert.equal(await mark(page, 'F6').getAttribute('data-selected'), 'true'); assert.equal(await mark(page, 'F7').getAttribute('data-selected'), 'true');
+      await page.screenshot({ path: path.join(evidence, 'box-inside-box-390.png') });
+      await card(page).getByRole('button', { name: /^關閉這一/ }).tap(); await card(page).waitFor({ state: 'hidden' });
+      const big = mark(page, 'F6'); await big.scrollIntoViewIfNeeded();
+      const bigBounds = await big.boundingBox();
+      await page.touchscreen.tap(bigBounds.x + bigBounds.width - 5, bigBounds.y + bigBounds.height - 5);
+      await card(page).getByRole('group', { name: 'F6 判定' }).waitFor();
+      assert.equal(await card(page).getByRole('group', { name: /判定$/ }).count(), 1, 'phone: beside the small box the big one opens alone');
+      await card(page).getByRole('button', { name: /^關閉這一/ }).tap(); await card(page).waitFor({ state: 'hidden' });
+      // Two pins of one part are one box on the phone too, and its sheet says which part.
+      const part = mark(page, 'F3'); await part.scrollIntoViewIfNeeded();
+      assert.deepEqual((await part.getAttribute('data-mark-ids')).split(' ').sort(), ['F3', 'F4']);
+      await part.tap(); await card(page).waitFor();
+      assert.match(await card(page).locator('h4').innerText(), /^U7 這顆零件有 2 項/);
+      assert.match(await card(page).locator('.circuit-finding-card-side').innerText(), /同一顆零件的項目合成一個框/);
+      await page.screenshot({ path: path.join(evidence, 'part-group-390.png') });
+      await card(page).getByRole('button', { name: /^關閉這一/ }).tap(); await card(page).waitFor({ state: 'hidden' });
+      ok('phone 390 (emulated): a tap where a small box of another part lies inside a big one lists both in one sheet and they stay two boxes; beside it the big one opens alone; the box of one part opens a sheet headed by the part');
       await judgeOnPageTwo(page, true);
       assert.equal(await strip(page).count(), 0, 'the phone shows no page overview (so its cells are checked at desktop width only)');
       await mark(page, 'F6').waitFor(); await rendered(page);
@@ -526,6 +598,7 @@ const seed = (page, ids) => page.evaluate(async ({ baselineId, workingId }) => {
     report.result = 'passed'; console.log(JSON.stringify(report));
   } catch (error) {
     report.result = 'failed'; report.failure = String(error.stack || error); console.error(error); process.exitCode = 1;
+    if (errors.length) console.error('page errors: ' + errors.join(' | '));
     for (const [index, context] of contexts.entries()) for (const page of context.pages()) await page.screenshot({ path: path.join(evidence, `failure-${index}.png`) }).catch(() => {});
   } finally {
     fs.writeFileSync(path.join(evidence, 'browser-report.json'), JSON.stringify(report, null, 2));

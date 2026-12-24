@@ -17,11 +17,19 @@
    dashed and thinner. A finding judged 有問題 turns red (an item for reference stays grey) and its tag ends with 「✓」; 待判定 chosen ends with 「待」. A tiny mark is drawn at least 18 px wide so
    it can be found at whole-page zoom. A click on the box or its number opens the card with everything about it (owner
    2026-12-02: 「我希望我點一下那個框就可以看到完整內容」); a drag that starts on a box still moves the drawing, and
-   隱藏標註 (H) removes them all. */
-.circuit-pdf-ai-mark { --mark: #64748b; --tint: #64748b14; position: absolute; z-index: 3; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; outline: none; }
+   隱藏標註 (H) removes them all.
+   Since 2026-12-24 (owner: 「改成只合併同一顆零件的」) boxes of different parts lie on each other, so what is on top is
+   settled in one place: the marks are drawn largest first (CircuitPdfPanel), none of them is lifted by a z-index, and
+   a box inside another, or the more serious of two alike, takes the pointer. The whole outline takes the click, so
+   a small box is at least 18 px to aim at; for that reason nothing is lifted when pointed at or open (a lifted outline
+   would lie over the boxes inside it). The number tags are above every box: each mark can be opened by its tag.
+   A finger cannot pick one of several outlines lying on each other, so a tap opens every box under it in one card
+   (CircuitPdfPanel); the boxes themselves stay as drawn. */
+.circuit-pdf-ai-marks { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.circuit-pdf-ai-mark { --mark: #64748b; --tint: #64748b14; position: absolute; padding: 0; border: 0; background: transparent; pointer-events: auto; cursor: pointer; outline: none; }
 .circuit-pdf-ai-mark::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(calc(100% + 8px), 18px); height: max(calc(100% + 8px), 18px); transform: translate(-50%, -50%);
-  box-sizing: border-box; border: 2px solid var(--mark); border-radius: 3px; background: var(--tint); box-shadow: 0 0 0 1.5px #ffffffd9, 0 0 0 3px #00000026; pointer-events: none; }
-.circuit-pdf-ai-mark[data-severity="critical"] { --mark: #e11d48; --tint: #e11d4814; z-index: 4; }
+  box-sizing: border-box; border: 2px solid var(--mark); border-radius: 3px; background: var(--tint); box-shadow: 0 0 0 1.5px #ffffffd9, 0 0 0 3px #00000026; }
+.circuit-pdf-ai-mark[data-severity="critical"] { --mark: #e11d48; --tint: #e11d4814; }
 .circuit-pdf-ai-mark[data-severity="critical"]::before { border-width: 3px; }
 .circuit-pdf-ai-mark[data-severity="judge"] { --mark: #64748b; --tint: transparent; }
 .circuit-pdf-ai-mark[data-severity="judge"]::before { border-style: dashed; }
@@ -33,26 +41,25 @@
 .circuit-pdf-ai-mark[data-fix] { --mark: #e11d48; --tint: #e11d4814; }
 .circuit-pdf-ai-mark[data-fix]::before { border-style: solid; }
 /* Judged 只是資訊 (owner 2026-12-04: 「如果我填寫過了，並且沒有問題了，那個框框就在我的圖面上就變成綠色代表我已經看過」): a plain
-   green outline whatever its level was, nothing tinted, drawn under the marks still to look at. The number sits on a
+   green outline whatever its level was, nothing tinted. The number sits on a
    darker green so its white digits read (5:1). */
-.circuit-pdf-ai-mark[data-seen] { --mark: #16a34a; --tint: transparent; z-index: 2; }
+.circuit-pdf-ai-mark[data-seen] { --mark: #16a34a; --tint: transparent; }
 .circuit-pdf-ai-mark[data-seen]::before { border: 2px solid #16a34a; background: transparent; box-shadow: 0 0 0 1.5px #ffffffd9; }
 .circuit-pdf-ai-mark[data-seen] > span { background: #15803d; }
-.circuit-pdf-ai-mark > span { position: absolute; bottom: calc(100% + 6px); left: -5px; min-width: 22px; padding: 0 5px; border-radius: 4px; background: var(--mark); color: #fff;
+.circuit-pdf-ai-mark > span { position: absolute; z-index: 2; bottom: calc(100% + 6px); left: -5px; min-width: 22px; padding: 0 5px; border-radius: 4px; background: var(--mark); color: #fff;
   font: 700 12px/18px system-ui, sans-serif; text-align: center; white-space: nowrap; box-shadow: 0 0 0 1.5px #fff, 0 2px 4px #0006; pointer-events: auto; cursor: pointer;
   /* A tag whose usual place is taken steps aside (circuitPdfMarkTags.ts sets the offset). */
   transform: translate(var(--tag-dx, 0px), var(--tag-dy, 0px)); }
-.circuit-pdf-ai-mark:hover, .circuit-pdf-ai-mark:focus-within { z-index: 5; outline: none; }
+.circuit-pdf-ai-mark:hover, .circuit-pdf-ai-mark:focus-within { outline: none; }
 .circuit-pdf-ai-mark:hover::before, .circuit-pdf-ai-mark:focus-within::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 6px color-mix(in srgb, var(--mark) 30%, transparent); }
 .circuit-pdf-ai-mark > span:focus-visible { outline: 2px solid #121826; outline-offset: 2px; }
 .circuit-pdf-ai-mark:focus-visible::before { outline: 2px solid #121826; outline-offset: 2px; }
 /* The mark whose card is open, on both drawings. */
-.circuit-pdf-ai-mark[data-selected] { z-index: 6; }
 .circuit-pdf-ai-mark[data-selected]::before { border-width: 3px; box-shadow: 0 0 0 2px #fff, 0 0 0 7px color-mix(in srgb, var(--mark) 35%, transparent); }
-/* Several marks of one place drawn as one outline (groupCircuitMarks, owner 2026-12-02: 「框一個大的，然後把所有內容貼進去
-   就好不要影響我看到裡面的元件」): nothing drawn inside it, so the parts within stay as they are; drawn under single marks,
-   in the colour of its most serious item; its tag says how many it holds and its card lists them all. */
-.circuit-pdf-ai-mark[data-group][data-severity] { --tint: transparent; z-index: 2; }
+/* Several marks of one part drawn as one outline (groupCircuitMarks, owner 2026-12-02: 「框一個大的，然後把所有內容貼進去
+   就好不要影響我看到裡面的元件」; only of one part since 2026-12-24): nothing drawn inside it, so the part within stays as
+   it is; in the colour of its most serious item; its tag says how many it holds and its card lists them all. */
+.circuit-pdf-ai-mark[data-group][data-severity] { --tint: transparent; }
 .circuit-pdf-ai-mark[data-group]::before { box-shadow: 0 0 0 1.5px #ffffffd9; }
 
 /* The card of one mark (CircuitFindingCard): its level as the edge and the number tag, and the characters two names or
