@@ -18,7 +18,7 @@ const ExcelJS = require('exceljs');
 const PORT = Number(process.env.MATERIAL_QA_PORT || 8096);
 
 function startHarness() {
-  const child = spawn(process.execPath, ['tests/materialWorkspace.browser.cjs'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, MATERIAL_QA_PORT: String(PORT) } });
+  const child = spawn(process.execPath, ['tests/materialWorkspace.browser.cjs'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'], env: { MATERIAL_QA_WATCH: '0', ...process.env, MATERIAL_QA_PORT: String(PORT) } });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('harness did not start')), 120000);
     child.stdout.on('data', (chunk) => { if (String(chunk).includes('Material QA ready')) { clearTimeout(timer); resolve(child); } });

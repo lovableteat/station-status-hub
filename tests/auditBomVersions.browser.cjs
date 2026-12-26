@@ -41,7 +41,8 @@ function writeV3(dir) {
 }
 
 function startHarness() {
-  const child = spawn(process.execPath, ['tests/materialWorkspace.browser.cjs'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'] });
+  // No file watching unless asked for (MATERIAL_QA_WATCH): see the harness.
+  const child = spawn(process.execPath, ['tests/materialWorkspace.browser.cjs'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'], env: { MATERIAL_QA_WATCH: '0', ...process.env } });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('harness did not start')), 120000);
     child.stdout.on('data', (chunk) => { if (String(chunk).includes('Material QA ready')) { clearTimeout(timer); resolve(child); } });
