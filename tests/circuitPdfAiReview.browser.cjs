@@ -241,6 +241,37 @@ async function runLocalFirst(browser,origin,width) {
     await dialog.locator('.circuit-pdf-ai-finding[data-seen]').first().waitFor();
     await save();
     await settles(look,{chip:[false,`${GREEN} 4px 0px 0px 0px inset`],label:[false,'no level'],finding:[false,true,GREEN]},'judged 只是資訊 and saved: the row and the page are green');
+    // The pictures of a finding judged 只是資訊 still open both drawings on it (2026-12-26). What is settled is left off these
+    // drawings, and that took away the one asked for too: they opened on the middle of the page at 100 %, with no box and
+    // nothing chosen. It is kept now: its box in the green of what was looked at, its plain number, chosen and in view.
+    const seenCrop=row().locator('.circuit-finding-crop').nth(1);
+    await seenCrop.scrollIntoViewIfNeeded();await seenCrop.locator('img').waitFor();
+    await pressOn(seenCrop);
+    const seenZoom=page.getByTestId('circuit-pdf-ai-zoom');
+    await seenZoom.waitFor();
+    await page.waitForFunction(()=>document.querySelector('[data-testid="circuit-pdf-ai-zoom"] output')?.textContent==='300%',null,{timeout:10000}).catch(()=>assert.fail('the drawings open large on the finding judged 只是資訊'));
+    const seenBox=seenZoom.getByRole('button',{name:/^放大圖 比對版 F1：/});
+    await seenBox.waitFor();
+    assert.deepEqual(await seenBox.evaluate(node=>({chosen:node.getAttribute('aria-pressed'),seen:node.hasAttribute('data-seen'),fix:node.hasAttribute('data-fix'),line:getComputedStyle(node,'::before').borderTopColor,style:getComputedStyle(node,'::before').borderTopStyle,tag:node.querySelector('span').textContent,tagColour:getComputedStyle(node.querySelector('span')).backgroundColor})),
+      {chosen:'true',seen:true,fix:false,line:GREEN,style:'solid',tag:'F1',tagColour:'rgb(21, 128, 61)'},'its box is chosen, green, and carries its plain number');
+    await page.waitForFunction(()=>{const box=document.querySelector('[data-testid="circuit-pdf-ai-zoom"] .circuit-pdf-ai-zoom-pane[data-side="working"] .circuit-pdf-ai-annotation-box[data-selected="true"]'),view=box?.closest('.circuit-pdf-ai-zoom-scroll');if(!box||!view)return false;const a=box.getBoundingClientRect(),b=view.getBoundingClientRect();return a.left>=b.left&&a.right<=b.right&&a.top>=b.top&&a.bottom<=b.bottom;},null,{timeout:10000});
+    const seenJump=seenZoom.getByRole('navigation',{name:'跳到差異'}).getByRole('button',{name:/F1/});
+    assert.deepEqual(await seenJump.evaluate(node=>[node.getAttribute('aria-pressed'),node.hasAttribute('data-seen'),getComputedStyle(node.querySelector('b')).backgroundColor,node.querySelector('b').textContent]),['true',true,'rgb(21, 128, 61)','F1'],'it is in 跳到差異 as well, in green');
+    assert.match(await seenZoom.locator('.circuit-pdf-ai-zoom-detail').innerText(),/NET_2_NEW[\s\S]*已看過 · 判定只是資訊/,'what it is about, and that it was looked at');
+    assert.equal(await seenZoom.locator('.circuit-pdf-ai-zoom-detail > small').evaluate(node=>getComputedStyle(node).color),'rgb(74, 222, 128)','said in green, not in the colour of what still waits');
+    assert.ok(await seenZoom.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+    await page.screenshot({path:path.join(evidence,`zoom-seen-${width}.png`)});
+    await pressOn(seenZoom.getByRole('button',{name:'關閉放大檢視',exact:true}));
+    await seenZoom.waitFor({state:'hidden'});
+    // Opened as a whole (not for one finding), the drawings leave what is settled out, as before.
+    await pressOn(dialog.getByRole('button',{name:'放大檢視兩版',exact:true}));
+    await seenZoom.waitFor();
+    await page.waitForFunction(count=>document.querySelectorAll('[data-testid="circuit-pdf-ai-zoom"] canvas:not([hidden])').length===count,phone?1:2);
+    assert.equal(await seenZoom.locator('.circuit-pdf-ai-annotation-box[data-seen]').count(),0,'nothing settled is drawn when the drawings are opened as a whole');
+    assert.equal(await seenZoom.getByRole('button',{name:/^放大圖 (基準版|比對版) F1：/}).count(),0,'the settled finding has no box there');
+    assert.equal(await seenZoom.getByRole('navigation',{name:'跳到差異'}).getByRole('button',{name:/F1/}).count(),0,'and is not in 跳到差異');
+    await pressOn(seenZoom.getByRole('button',{name:'關閉放大檢視',exact:true}));
+    await seenZoom.waitFor({state:'hidden'});
     await decide('待判定');
     await dialog.locator('.circuit-pdf-ai-finding[data-seen]').waitFor({state:'detached'});
     await save();

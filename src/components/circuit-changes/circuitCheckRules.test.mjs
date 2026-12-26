@@ -412,6 +412,13 @@ test("the drawing marks use the rulebook's exact colours", async () => {
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\]::before \{ border: 2px solid #16a34a;/);
   assert.match(css, /\.circuit-pdf-ai-mark\[data-seen\] > span \{ background: #15803d; \}/);
   assert.match(css, /\.circuit-severity-swatch\[data-seen\] \{ --mark: #16a34a;/);
+  // The same green in 放大檢視, for the one finding it was opened on (2026-12-26): box, number, 跳到差異 and the words.
+  assert.match(css, /\.circuit-pdf-ai-annotation-box\[data-seen\] \{ --mark: #16a34a; --tint: transparent; \}/);
+  assert.match(css, /\.circuit-pdf-ai-annotation-box\[data-seen\]::before \{ border: 2px solid #16a34a; background: transparent;/);
+  assert.match(css, /\.circuit-pdf-ai-annotation-box\[data-seen\] > span \{ background: #15803d; \}/);
+  assert.match(css, /\.circuit-pdf-ai-zoom-findings button\[data-seen\] \{ --edge: #15803d; \}/);
+  assert.match(css, /\.circuit-pdf-ai-zoom-detail\[data-seen\] \{ box-shadow: inset 4px 0 0 #16a34a; \}/);
+  assert.ok(css.indexOf(".circuit-pdf-ai-annotation-box[data-seen] {") > css.indexOf(".circuit-pdf-ai-annotation-box[data-fix] {"), "looked at is green after the levels and the red");
   // Red is only what must be fixed (2026-12-04, owner: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色就好」):
   // 必須馬上修正 keeps the red, 必須檢查 and 需要判斷 take the grey of 參考.
   assert.equal(k.CIRCUIT_SEVERITY.critical.colour, "#e11d48");

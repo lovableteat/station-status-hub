@@ -7,7 +7,7 @@ import type { CircuitPdfAiFinding, CircuitPdfAiReviewReport, CircuitPdfReviewPag
 import { circuitPdfPageSize, CIRCUIT_PDF_RENDER_BUDGET, renderCircuitPdfPage } from "./pdfRender";
 import { useSharpPdfRegion } from "./useSharpPdfRegion";
 import { circuitMarkLook, circuitMarkTagStyle, placeCircuitMarkTags, type CircuitMarkLook } from "./circuitPdfMarkTags";
-import { CIRCUIT_SEVERITY, circuitFindingTitle } from "./circuitCheckRules";
+import { CIRCUIT_DECISION_LABELS, CIRCUIT_SEVERITY, circuitFindingTitle } from "./circuitCheckRules";
 import "./circuitPdfMarks.css";
 
 type Side = "official" | "working";
@@ -118,7 +118,7 @@ function ZoomPane({ source, side, findings, looks, zoom, selected, onSelect, cen
           const rect = boxOf(finding, side) as CircuitCropRect | null;
           if (!rect) return null;
           const look = looks.get(finding.id);
-          return <button key={finding.id} type="button" className="circuit-pdf-ai-annotation-box" data-certainty={finding.certainty ?? "suspected"} data-severity={look?.severity} data-confirmed={look?.confirmed || undefined} data-fix={look?.fix || undefined} data-selected={selected === finding.id}
+          return <button key={finding.id} type="button" className="circuit-pdf-ai-annotation-box" data-certainty={finding.certainty ?? "suspected"} data-severity={look?.severity} data-confirmed={look?.confirmed || undefined} data-fix={look?.fix || undefined} data-seen={look?.seen || undefined} data-selected={selected === finding.id}
             aria-label={`放大圖 ${label} ${finding.id}：${circuitFindingTitle(finding.title)}`} aria-pressed={selected === finding.id} title={`${finding.id} · ${look?.words ?? ""}：${circuitFindingTitle(finding.title)}`}
             style={{ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, minHeight: 0, ...circuitMarkTagStyle(tagOffsets?.get(finding.id)) }}
             onClick={() => onSelect(finding.id)}><span aria-hidden="true">{look?.tag ?? finding.id}</span></button>;
@@ -141,7 +141,10 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
   /** Leaves the viewer and unfolds that difference in the list. */
   onOpenFinding?: (id: string) => void;
 }) {
-  const findings = useMemo(() => report.findings.filter(item => item.decision !== "dismissed"), [report]);
+  // What was judged 只是資訊 is settled and left off these drawings. The one the viewer was opened for stays, drawn as
+  // looked at (green, its plain number): pressing the pictures of such a finding opened both drawings on the middle of
+  // the page with no box and nothing chosen (2026-12-26).
+  const findings = useMemo(() => report.findings.filter(item => item.decision !== "dismissed" || item.id === startFinding), [report, startFinding]);
   const looks = useMemo(() => new Map(findings.map(item => [item.id, circuitMarkLook(item, report)])), [findings, report]);
   const narrow = typeof window !== "undefined" && window.matchMedia("(max-width: 899px)").matches;
   const first = findings.find(item => item.id === startFinding);
@@ -236,13 +239,13 @@ export function CircuitPdfAiZoomViewer({ open, onOpenChange, report, official, w
     {findings.length > 0 && <nav className="circuit-pdf-ai-zoom-findings" aria-label="跳到差異">
       <span>跳到差異</span>
       {findings.map(item => <button key={item.id} type="button" aria-pressed={selected === item.id} data-certainty={item.certainty ?? "suspected"} disabled={!boxOf(item, "working") && !boxOf(item, "official")}
-        data-severity={looks.get(item.id)?.severity} data-fix={looks.get(item.id)?.fix || undefined} title={!boxOf(item, "working") && !boxOf(item, "official") ? `${looks.get(item.id)?.words}：${item.title}（沒有標出位置）` : `放大到 ${item.id}（${looks.get(item.id)?.words}）：${item.title}`} onClick={() => focus(item.id)}><b>{looks.get(item.id)?.tag ?? item.id}</b>{item.title}</button>)}
+        data-severity={looks.get(item.id)?.severity} data-fix={looks.get(item.id)?.fix || undefined} data-seen={looks.get(item.id)?.seen || undefined} title={!boxOf(item, "working") && !boxOf(item, "official") ? `${looks.get(item.id)?.words}：${item.title}（沒有標出位置）` : `放大到 ${item.id}（${looks.get(item.id)?.words}）：${item.title}`} onClick={() => focus(item.id)}><b>{looks.get(item.id)?.tag ?? item.id}</b>{item.title}</button>)}
     </nav>}
-    {current && <section className="circuit-pdf-ai-zoom-detail" data-readonly={!onOpenFinding} aria-label={`${current.id} 的兩版證據`}>
+    {current && <section className="circuit-pdf-ai-zoom-detail" data-readonly={!onOpenFinding} data-seen={looks.get(current.id)?.seen || undefined} aria-label={`${current.id} 的兩版證據`}>
       <strong>{looks.get(current.id) && <span className="circuit-severity" data-severity={looks.get(current.id)!.severity}>{CIRCUIT_SEVERITY[looks.get(current.id)!.severity].label}</span>}{current.id} · {current.title}</strong>
       <p><b>基準版</b>{current.officialEvidence}</p><p><b>比對版</b>{current.workingEvidence}</p>
       {onOpenFinding ? <Button type="button" variant="outline" title="關閉放大檢視，打開這一項的判讀與備註" onClick={() => { onOpenChange(false); onOpenFinding(current.id); }}>判讀這一項</Button>
-        : <small>本機候選 · 待人工核對</small>}
+        : <small>{looks.get(current.id)?.seen ? `已看過 · 判定${CIRCUIT_DECISION_LABELS.dismissed}` : "本機候選 · 待人工核對"}</small>}
     </section>}
     <div ref={surface} className="circuit-pdf-ai-zoom-stage" data-mode={mode}>
       {sides.map(side => <ZoomPane key={`${side}:${(side === "official" ? official : working).id}:${(side === "official" ? official : working).page}`} source={side === "official" ? official : working} side={side}

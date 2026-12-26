@@ -97,6 +97,11 @@
 .circuit-pdf-ai-annotation-box[data-severity="reference"]::before { border-width: 1.5px; border-style: dashed; box-shadow: 0 0 0 1px #ffffffb3; }
 .circuit-pdf-ai-annotation-box[data-fix] { --mark: #e11d48; --tint: #e11d4814; }
 .circuit-pdf-ai-annotation-box[data-fix]::before { border-style: solid; }
+/* Judged 只是資訊 and asked for by pressing its pictures (放大檢視 keeps that one, 2026-12-26): the plain green outline and
+   darker green number it has on the drawing itself (.circuit-pdf-ai-mark[data-seen]). After the levels, so it wins. */
+.circuit-pdf-ai-annotation-box[data-seen] { --mark: #16a34a; --tint: transparent; }
+.circuit-pdf-ai-annotation-box[data-seen]::before { border: 2px solid #16a34a; background: transparent; box-shadow: 0 0 0 1.5px #ffffffd9; }
+.circuit-pdf-ai-annotation-box[data-seen] > span { background: #15803d; }
 .circuit-pdf-ai-annotation-box > span { position: absolute; bottom: calc(100% + 6px); left: -5px; min-width: 22px; padding: 0 5px; border-radius: 4px; background: var(--mark); color: #fff;
   font: 700 12px/18px system-ui, sans-serif; text-align: center; white-space: nowrap; box-shadow: 0 0 0 1.5px #fff, 0 2px 4px #0006; pointer-events: auto; cursor: pointer;
   /* A tag whose usual place is taken steps aside (circuitPdfMarkTags.ts sets the offset). */
@@ -172,6 +177,10 @@
 .circuit-pdf-ai-zoom-findings button[data-severity="judge"] { --edge: #64748b; }
 .circuit-pdf-ai-zoom-findings button[data-severity="reference"] { --edge: #64748b; }
 .circuit-pdf-ai-zoom-findings button[data-fix] { --edge: #e11d48; }
+.circuit-pdf-ai-zoom-findings button[data-seen] { --edge: #15803d; }
+/* The words under the two drawings, for the one looked at: a green edge and green words, as on a page with nothing listed. */
+.circuit-pdf-ai-zoom-detail[data-seen] { box-shadow: inset 4px 0 0 #16a34a; }
+.circuit-pdf-ai-zoom-detail[data-seen] > small { color: #4ade80; }
 
 /* The page overview under the drawing (owner 2026-12-04: 「如果是必修的幫我用紅色框，如果只是參考的或者不確定的那你就保持灰色
    就好」). Red is only a page with something to fix: a finding that is 必須馬上修正, or one somebody judged 有問題
