@@ -98,7 +98,11 @@ export async function looksLikeOwnBom(file: File) {
 
 // ----------------------------------------------------------------------------------------------------- NV BOM
 
-export interface NvBomSource { partNumber: string; manufacturer: string; mpn: string; row: number; alternate: boolean; ambiguousMaker?: boolean }
+export interface NvBomSource {
+  partNumber: string; manufacturer: string; mpn: string; row: number; alternate: boolean; ambiguousMaker?: boolean;
+  /** Repeated or alternate rows can specify ratings different from the first row. */
+  description?: string; mount?: string;
+}
 export interface NvBomItem {
   company?: CompanyGroup;
   row: number; partNumber: string; description: string; qty: string; mount: string;
@@ -194,7 +198,11 @@ export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomR
     const alternate = ALTERNATE_LEVEL.test(level) || !refs.length && !qty && Boolean(current) && previousRow === row - 1 && (meta.level < 0 || sameItem);
     if (alternate && current) {
       if (!ALTERNATE_LEVEL.test(level) && !sameItem) assumed++;
-      current.sources.push(...rowSources(partNumber, cell("manufacturer"), mpn, row + 1, true));
+      const mount = meta.mount >= 0 ? text(cells[meta.mount]) : "";
+      current.sources.push(...rowSources(partNumber, cell("manufacturer"), mpn, row + 1, true).map(source => ({
+        ...source, ...(description && description !== current!.description ? { description } : {}),
+        ...(mount && mount !== current!.mount ? { mount } : {}),
+      })));
       previousRow = row;
       continue;
     }
@@ -214,7 +222,13 @@ export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomR
   for (const item of items) {
     const key = item.partNumber ? JSON.stringify([item.partNumber.toUpperCase(), [...item.refs].sort()]) : "";
     const prior = key ? byPlacement.get(key) : undefined;
-    if (prior) { prior.sources.push(...item.sources.map(source => ({ ...source, alternate: false }))); continue; }
+    if (prior) {
+      prior.sources.push(...item.sources.map(source => ({ ...source, alternate: false,
+        ...(item.description && item.description !== prior.description ? { description: source.description || item.description } : {}),
+        ...(item.mount && item.mount !== prior.mount ? { mount: source.mount || item.mount } : {}),
+      })));
+      continue;
+    }
     if (key) byPlacement.set(key, item);
     merged.push(item);
   }

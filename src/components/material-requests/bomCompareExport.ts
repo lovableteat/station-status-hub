@@ -4,8 +4,11 @@ import { bomCompareVerdicts, bomCompareVerdictLabel, type BomCompareResult, type
 import { bomCompareMarkOf, countBomCompareReview, type BomCompareMarks } from "./bomCompareReview.ts";
 import { differenceText } from "./bomCompareExplanation.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
+import { compare69Lines } from "./bomCompare69Lines.ts";
+import { explainLine, lineRole, summaryFor, type Finding } from "./bomManufacturerEvidence.ts";
 
 export interface BomCompareExportSource {
+  lineChecks?: ReadonlyMap<string, Finding[]>;
   ownName: string; nvName: string; nvSheet: string; nvHeaderRow: number; nvColumns: Array<[label: string, heading: string]>;
   /** The board this comparison is kept with, and which of its comparisons it is. */
   boardName?: string; runRecord?: string;
@@ -208,6 +211,17 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   main.addRow(mainHead);
   const groups = main.addRows(bomCompareExportRows(result.rows, marks, since));
   const detailColumn = mainHead.indexOf("差在哪") + 1;
+  const checks = result.rows.map((row, index) => {
+    if (row.mode !== "69-nv") return [];
+    const lines = source.lineChecks?.get(row.id) ?? compare69Lines(row).map(item => explainLine(item));
+    const summary = summaryFor(lines);
+    if (summary) {
+      const detail = groups[index].getCell(detailColumn);
+      detail.value = "【逐顆查證】" + summary + "\n" + detail.value;
+      if (row.verdict === "same") groups[index].getCell(1).value = "主料相同";
+    }
+    return lines;
+  });
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
   frame(main, mainHead.length);
@@ -223,7 +237,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     const audit = sourceCells(row);
     const detail = groups[index].getCell(detailColumn).value;
     for (const ref of row.refs) {
-      each.addRow([ref, bomCompareVerdictLabel(row.verdict, row.mode), detail, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
+      each.addRow([ref, groups[index].getCell(1).value, detail, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
       refVerdicts.push(row.verdict);
     }
   }
@@ -232,6 +246,32 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   markRows(each, eachHead, refVerdicts);
 
   if (result.audit) {
+    const parts = book.addWorksheet("逐顆查證");
+    const headings = ["位號", "用途", "PEGA 料號", "廠牌", "廠商料號", "判斷", "NV 有沒有列", "差異", "相同", "判斷依據", "原廠規格",
+      "原廠連結", "查證日期", "資料來源", "69 Excel 列", "69 品名", "承認狀態", "NV Excel 列", "NV 料號", "NV 描述", "NV 廠商料號（含替代料）", "比對結果列"];
+    parts.addRow(headings);
+    const tones: BomCompareVerdict[] = [];
+    checks.forEach((lines, index) => {
+      const { refs, nv } = result.rows[index];
+      for (const { item, category, title, identity, differences, reasons, facts, evidence } of lines) {
+        const sourceRow = item.match === "exact" ? item.nvSource : undefined;
+        parts.addRow([refs.join(", "), lineRole(item), item.line.partNumber, item.maker, item.mpn, title, identity,
+          differences.join("\n"), item.equal.join("、"), [...reasons, ...item.uncertain].join("\n"), facts.join("、"),
+          evidence ? { text: item.maker + " 原廠資料", hyperlink: evidence.url } : "", evidence?.checked ?? "",
+          evidence ? evidence.quote ? "AI 搜尋摘錄，請點原文核對\n" + evidence.quote : evidence.note || "已核對原廠資料" : "",
+          item.line.line, item.line.name, item.line.approval, sourceRow?.row ?? nv?.row, sourceRow?.partNumber || nv?.partNumber,
+          sourceRow?.description || nv?.description, nv ? sources(nv.sources) : "", index + 2]);
+        tones.push(category === "mismatch" ? "spec" : category === "ok" ? "same" : category === "review" ? "unknown" : "mpn");
+      }
+    });
+    head(parts, { 判斷依據: 55, 原廠規格: 52, 原廠連結: 26, 資料來源: 50 });
+    frame(parts, headings.length);
+    tones.forEach((tone, i) => {
+      const row = parts.getRow(i + 2);
+      shadeVerdict(row, tone, headings.indexOf("判斷") + 1);
+      const link = row.getCell(headings.indexOf("原廠連結") + 1);
+      if (link.value) link.font = { ...link.font, underline: true, color: { argb: "FF18558D" } };
+    });
     const sheet = book.addWorksheet("料源明細");
     const columns = ["比對結果列", "本組位號", "廠牌和料號比對", "在哪裡找到", "PEGA 料號", "廠牌", "完整廠商料號", "承認狀態", "注意事項",
       "69 Excel 列", "所屬主料", "所屬主料列", "NV 料號", "NV Excel 列", "69 BOM 哪些位號列了這顆料"];

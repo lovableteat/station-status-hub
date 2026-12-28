@@ -1,19 +1,22 @@
 import { supabase } from '@/integrations/supabase/client';
 import { AiRequestFailure } from './aiRequestRecovery';
 
+export const OPENAI_MANUFACTURER_SEARCH = 'https://api.openai.com/v1/responses';
+
 export async function fetchAiProvider(provider: string, url: string, init: RequestInit, apiKeyId?: string | null): Promise<Response> {
   const officialOpenAi = provider.trim().toLowerCase() === 'openai'
-    && ['https://api.openai.com/v1/models', 'https://api.openai.com/v1/chat/completions'].includes(url);
+    && ['https://api.openai.com/v1/models', 'https://api.openai.com/v1/chat/completions', OPENAI_MANUFACTURER_SEARCH].includes(url);
   if (!officialOpenAi) return fetch(url, init);
 
-  const operation = url.endsWith('/models') ? 'models' : 'chat';
+  const operation = url.endsWith('/models') ? 'models' : url === OPENAI_MANUFACTURER_SEARCH ? 'manufacturer-search' : 'chat';
+  if (operation === 'manufacturer-search' && !apiKeyId) throw new AiRequestFailure('找不到可用的 OpenAI 金鑰。', 'auth');
   const { data, error, response } = await supabase.functions.invoke('openai-proxy', {
     signal: init.signal ?? undefined,
     body: {
       operation,
       apiKeyId: apiKeyId || undefined,
       apiKey: apiKeyId ? undefined : new Headers(init.headers).get('Authorization')?.replace(/^Bearer\s+/i, ''),
-      request: operation === 'chat' && typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+      request: operation !== 'models' && typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
     },
   });
   if (error) {

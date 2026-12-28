@@ -116,6 +116,7 @@ export function otherPartText(matches: SourceMatch[], limit = 2) {
 
 const fitSuffix = (a: string, b: string) =>
   a.length >= 5 && b.length > a.length && b.length - a.length <= 6 && b.startsWith(a);
+export { entryOf, valid, makerKey, codeKey, fitSuffix };
 const auxiliary = /(?:\b(?:LABEL|STICKER|SCREW|WASHER|CARTON|PACKAGING|BARE BOARD|BARE PCB|PCB(?!A))\b|標籤|螺絲|裸板|包材)/i;
 
 function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNote?: string): CompanyAudit {

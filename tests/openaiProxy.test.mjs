@@ -96,6 +96,30 @@ test('model discovery and unsaved-key verification require editing permission an
   assert.equal(f.calls[0].init.headers.Authorization, 'Bearer new-fixture-key');
 });
 
+test('manufacturer lookup is a fixed search over official domains using an authorized saved model', async () => {
+  const request = { model: 'gpt-5.4', maker: 'WALSIN', mpn: 'WR04X5761FTLZ', domains: ['passivecomponent.com'] };
+  const body = { operation: 'manufacturer-search', apiKeyId: 'key', request };
+  const f = fixture();
+  assert.equal((await f.run(body)).status, 200);
+  assert.equal(f.permissions[0].p_action, 'view');
+  assert.equal(f.calls[0].url, 'https://api.openai.com/v1/responses');
+  assert.equal(f.calls[0].init.headers.Authorization, 'Bearer fixture-openai-secret');
+  const sent = JSON.parse(f.calls[0].init.body);
+  assert.deepEqual(JSON.parse(sent.input), { maker: request.maker, mpn: request.mpn });
+  assert.equal(sent.store, false);
+  assert.equal(sent.tool_choice, 'required');
+  assert.deepEqual(sent.include, ['web_search_call.action.sources']);
+  assert.deepEqual(sent.tools, [{ type: 'web_search', filters: { allowed_domains: request.domains }, search_context_size: 'low' }]);
+  for (const patch of [{ model: 'other' }, { tools: [] }, { input: 'private' }, { maker: 'x\ncomment' },
+    { mpn: 'part and comment' }, { domains: [] }, { domains: ['example.org/path'] }, { domains: ['*.example.org'] }])
+    assert.equal((await f.run({ ...body, request: { ...request, ...patch } })).status, 400);
+  assert.equal((await f.run({ ...body, apiKeyId: undefined, apiKey: 'raw' })).status, 400);
+  assert.equal(f.calls.length, 1);
+  const denied = fixture({ keyPatch: { permissions: { read: false, metadata: { provider: 'openai', model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1' } } } });
+  assert.equal((await denied.run(body)).status, 403);
+  assert.equal(denied.calls.length, 0);
+});
+
 test('front end, relay and both usage checks allow the same Sol aliases', () => {
   const modelNames = text => [...text.matchAll(/gpt-\d+\.\d+-sol/g)].map(match => match[0]);
   const helpers = fs.readFileSync('src/components/api-management/apiKeyHelpers.ts', 'utf8');

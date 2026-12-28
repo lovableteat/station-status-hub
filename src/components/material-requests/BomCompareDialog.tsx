@@ -10,6 +10,9 @@ import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvB
 import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
 import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
+import { checkLabels, includesCheck, useLineChecks, type CheckFilter } from "./useLineChecks";
+import { LineChecks, LookupControls } from "./BomLineChecks";
+import { summaryFor, type Finding } from "./bomManufacturerEvidence";
 import { primaryDescription } from "./bomCompareExplanation";
 import { auditKinds, auditLabels, otherPartText, type CompanyAudit, type SourceMatch } from "./bomCompare69Audit";
 import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
@@ -46,6 +49,7 @@ export interface BomCompareDialogProps {
   board?: { id: string; name: string };
   /** Who is saving, ticking and writing notes. */
   userName?: string;
+  accountId?: string;
   /** 料號申請 edit rights. Without them the board's comparisons can be opened and exported, nothing more. */
   canEdit?: boolean;
   store?: BomCompareStore;
@@ -146,10 +150,10 @@ function LayoutEditor({ source, onChange, onDone }: { source: NvSource; onChange
 }
 
 function Verdict({ row }: { row: BomCompareRow }) {
-  return <span className="bc-verdict" data-verdict={row.verdict}>{bomCompareVerdictLabel(row.verdict, row.mode)}</span>;
+  return <span className="bc-verdict" data-verdict={row.verdict}>{row.mode === "69-nv" && row.verdict === "same" ? "主料相同" : bomCompareVerdictLabel(row.verdict, row.mode)}</span>;
 }
 
-function Description({ row }: { row: BomCompareRow }) {
+function Description({ row, lines }: { row: BomCompareRow; lines?: Finding[] }) {
   const text = primaryDescription(row);
   const { audit } = row;
   if (!audit) return <span title={text}>{text}</span>;
@@ -161,7 +165,9 @@ function Description({ row }: { row: BomCompareRow }) {
       hit.source.mpn + "（" + (hit.line.partNumber ? "PEGA " + hit.line.partNumber : "沒填 PEGA 料號") + "）"), 2),
     other && (audit.kind === "elsewhere" ? other + "。不能直接換。" : other),
   ].filter(Boolean).join(" · ");
+  const check = lines && summaryFor(lines);
   return <>
+    {check && <span className="bc-line-summary">{check}</span>}
     <span className="bc-primary-diff" title={text}>{text}</span>
     <span className="bc-source-summary" title={[detail, audit.reason, audit.action].join("\n")}>{detail}</span>
   </>;
@@ -282,7 +288,7 @@ function CompanyDetail({ label, group, audit }: { label: string; group?: Company
   </dl>;
 }
 
-function RowDetail({ row }: { row: BomCompareRow }) {
+function RowDetail({ row, lines }: { row: BomCompareRow; lines?: Finding[] }) {
   const { left, right } = compareModes[row.mode ?? "orcad-nv"];
   return <div className="bc-detail">
     {row.mode !== "69-69" && <p className="bc-expanded-description">{primaryDescription(row)}</p>}
@@ -290,6 +296,7 @@ function RowDetail({ row }: { row: BomCompareRow }) {
     {row.differences.length > 0 && <table className="bc-detail-diff"><thead><tr><th scope="col">不同的項目</th><th scope="col">{left}</th><th scope="col">{right}</th></tr></thead>
       <tbody>{row.differences.map(difference => <tr key={difference.label}><th scope="row">{difference.label}</th><td>{difference.own}</td><td>{difference.nv}</td></tr>)}</tbody></table>}
     {row.note && <p className="bc-detail-note"><TriangleAlert aria-hidden="true" />{row.note}</p>}
+    {lines && <LineChecks lines={lines} />}
     {row.audit && <SourceDetail audit={row.audit} />}
     <div className="bc-detail-sides">
       {row.mode ? <CompanyDetail label={left} group={row.companyA} audit={row.audit} /> : <dl><dt>我的 BOM</dt>{row.own ? <>
@@ -318,7 +325,7 @@ export default function BomCompareDialog(props: BomCompareDialogProps) {
   return <BomCompareSession key={mode} {...props} mode={mode} onMode={next => { lastMode.set(id, next); setMode(next); }} />;
 }
 
-function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit = true, store = bomCompareStore, mode, onMode }:
+function BomCompareSession({ open, onOpenChange, board, userName = "", accountId = "", canEdit = true, store = bomCompareStore, mode, onMode }:
   BomCompareDialogProps & { mode: CompareMode; onMode: (mode: CompareMode) => void }) {
   const compact = useIsCompactLayout();
   const boardId = compareBoardId(board?.id ?? "", mode);
@@ -338,7 +345,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
   const [reading, setReading] = useState<Record<Side, boolean>>({ own: false, nv: false });
   const [errors, setErrors] = useState<Record<Side, string>>({ own: "", nv: "" });
   const [layoutOpen, setLayoutOpen] = useState(false);
-  const [filter, setFilter] = useState<BomCompareFilter>(session.filter);
+  const [filter, setFilter] = useState<BomCompareFilter & { check?: CheckFilter }>(session.filter);
   const [review, setReview] = useState<BomCompareReviewFilter>(session.review);
   const [changedOnly, setChangedOnly] = useState(session.changed);
   // The comparisons before the one on screen, newest first, read again to tell which groups were there already.
@@ -567,6 +574,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
     catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
   }, [own, nv, sheet, both69]);
   const result = compared.result;
+  const checks = useLineChecks(result, accountId, open && !layoutOpen && !reading.own && !reading.nv && !restoring);
+  const { findings } = checks;
   const rightCount = result?.refs.nv ?? compared.nvRead?.items.reduce((total, item) => total + item.refs.length, 0);
   const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
   const shownRun = runs.find(entry => entry.id === runId);
@@ -622,9 +631,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
 
   const rows = useMemo(() => {
     if (!result) return [];
-    const picked = filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review);
+    const reviewed = filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review);
+    const picked = filter.check ? reviewed.filter(row => includesCheck(findings.get(row.id) ?? [], filter.check!)) : reviewed;
     return changedOn && since ? picked.filter(row => !since.has(bomCompareMarkKey(row))) : picked;
-  }, [result, filter, marks, review, changedOn, since]);
+  }, [result, filter, marks, review, changedOn, since, findings]);
   const progress = useMemo(() => countBomCompareReview(result?.rows ?? [], marks), [result, marks]);
   const toLook = result ? result.rows.length - result.counts.same.rows : 0;
   const header = sheet?.rows[(nv?.mapping.headerRow ?? 1) - 1] ?? [];
@@ -632,12 +642,12 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
   const nvLayoutError = nv && !nv.mapping.refs ? "這份 NV BOM 的表頭我認不出哪一欄是位號。請在下面指出「位號」是哪一欄。" : compared.error ?? "";
   const audit = result?.audit;
   const candidateGroups = useMemo(() => result?.audit ? result.rows.filter(r => r.audit?.candidates.length).length : 0, [result]);
-  const extraChecks = useMemo(() => result?.audit ? result.rows.filter(r => r.verdict === "same" && r.audit?.kind !== "main").length : 0, [result]);
-  const filtering = Boolean(filter.query.trim() || filter.audit) || filter.verdict !== "all" || review !== "all" || changedOn;
+  const extraChecks = useMemo(() => result?.audit ? result.rows.filter(r => r.verdict === "same" && (r.audit?.kind !== "main" || includesCheck(findings.get(r.id) ?? [], "any"))).length : 0, [result, findings]);
+  const filtering = Boolean(filter.query.trim() || filter.audit || filter.check) || filter.verdict !== "all" || review !== "all" || changedOn;
   const reviewTotals = { open: progress.open, ok: progress.ok, noted: progress.noted };
   const verdictOptions = [{ key: "all" as const, label: "全部", total: result?.rows.length ?? 0, hint: "每一組都列出來，不一樣的排前面" },
-    { key: "different" as const, label: "要看的", total: toLook, hint: "相同以外的全部：有不同、只有一邊有、或系統判斷不了" },
-    ...bomCompareVerdicts(mode).map(entry => ({ key: entry.key, label: entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
+    { key: "different" as const, label: audit ? "主料要看" : "要看的", total: toLook, hint: "相同以外的全部：有不同、只有一邊有、或系統判斷不了" },
+    ...bomCompareVerdicts(mode).map(entry => ({ key: entry.key, label: audit && entry.key === "same" ? "主料相同" : entry.label, total: result?.counts[entry.key].rows ?? 0, hint: entry.hint }))];
   const verdictName = (key: BomCompareFilter["verdict"]) => verdictOptions.find(option => option.key === key)!.label;
   /** 「第 N 次就有」 or 「這次才有」 for a group, with why; nothing before the comparison before has been read. */
   const sinceOf = (row: BomCompareRow) => {
@@ -719,9 +729,9 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         since: (row: BomCompareRow) => { const found = sinceOf(row); return found ? found.fresh ? `這次才有：${bomCompareRowChange(row, delta)}` : found.label : ""; },
       } : undefined;
       await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
-        boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
+        lineChecks: findings, boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
       setExported(both69 ? "已匯出 69 BOM 比對結果、逐位號明細、讀檔資訊及留言。" :
-        audit ? "已匯出全部比對結果及留言。請看「料源明細」核對每顆 PEGA 料號的來源、承認狀態與原始列號。" :
+        audit ? "已匯出目前結果及留言。請看「逐顆查證」核對主料、替代料和原廠資料。" :
         `Excel 已下載：全部結果（含打勾與留言${against ? "、每一組是第幾次就有" : ""}）、逐位號、NV 沒有位號的項目${against?.rows.length ? "、和上次的差異" : ""}與讀檔資訊各一張工作表。`);
     } catch { setExported("Excel 沒有產生成功，請再按一次；結果仍在畫面上。"); }
     finally { setExporting(false); }
@@ -762,7 +772,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
     </div>}
     </div>
     {audit && <div className="bc-tabs bc-source-tabs" role="group" aria-label="依廠牌和完整料號篩選">
-      <button type="button" aria-pressed={!filter.audit} onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>全部用料<span>{count(result.rows.length)}</span></button>
+      {checks.totals.map(({ key, total }) => <button key={key} type="button" data-check={key} aria-pressed={filter.check === key}
+        onClick={() => setFilter(current => ({ ...current, check: current.check === key ? undefined : key }))}>
+        {checkLabels[key]}<span>{count(total)}</span></button>)}
+      <button type="button" aria-pressed={!filter.audit && !filter.check} onClick={() => setFilter(current => ({ ...current, audit: undefined, check: undefined }))}>全部用料<span>{count(result.rows.length)}</span></button>
       {auditKinds.filter(kind => audit[kind].rows || filter.audit === kind).map(kind =>
         <button key={kind} type="button" data-audit={kind} aria-pressed={filter.audit === kind}
           title={`${auditLabels[kind]} · ${count(audit[kind].rows)} 組、${count(audit[kind].refs)} 個位號`}
@@ -771,6 +784,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         </button>)}
     </div>}
     {filtering && <div className="bc-chips" aria-label="作用中的篩選條件">
+      {filter.check && <button type="button" className="bc-chip" onClick={() => setFilter(current => ({ ...current, check: undefined }))}>逐顆核對：{checkLabels[filter.check]}<X aria-hidden="true" /></button>}
       {filter.audit && <button type="button" className="bc-chip" title="清除用料篩選" onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>用料：{filter.audit === "candidates" ? "別處有列（含這裡也有）" : auditLabels[filter.audit]}<X aria-hidden="true" /></button>}
       {filter.query.trim() && <button type="button" className="bc-chip" title="清除搜尋文字" onClick={() => setFilter(current => ({ ...current, query: "" }))}>搜尋：{filter.query.trim()}<X aria-hidden="true" /></button>}
       {filter.verdict !== "all" && <button type="button" className="bc-chip" title="清除結果篩選，回到全部" onClick={() => setFilter(current => ({ ...current, verdict: "all" }))}>結果：{verdictName(filter.verdict)}<X aria-hidden="true" /></button>}
@@ -791,17 +805,17 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
             <span className="bc-card-top"><Verdict row={row} />{sinceTag(row)}<strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
             <span className="bc-card-line"><b>{labels.a}</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-line"><b>{labels.b}</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
-            <span className="bc-card-summary"><Description row={row} /></span>
+            <span className="bc-card-summary"><Description row={row} lines={findings.get(row.id)} /></span>
           </button>
           <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></div>
-          {opened === row.id && <RowDetail row={row} />}
+          {opened === row.id && <RowDetail row={row} lines={findings.get(row.id)} />}
         </article>)}
         {!rows.length && <p className="bc-empty">目前篩選條件沒有符合的比對結果</p>}
         {more}
       </div>
     : <div className="bc-table-wrap">
         <table className="bc-table">
-          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">{company ? labels.a + " 料號" : "我的料號"}</th><th scope="col">{company ? labels.a + " 品名" : "我的品名"}</th><th scope="col">{labels.b} 料號</th><th scope="col">{both69 ? "B 品名" : "NV 描述"}</th>
+          <thead><tr><th scope="col">{audit ? "主料結果" : "結果"}</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">{company ? labels.a + " 料號" : "我的料號"}</th><th scope="col">{company ? labels.a + " 品名" : "我的品名"}</th><th scope="col">{labels.b} 料號</th><th scope="col">{both69 ? "B 品名" : "NV 描述"}</th>
             <th scope="col" title={`想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。${shared ? "都跟著這個板子存，換一台電腦、同事打開都看得到" : "都記在這台電腦"}，匯出 Excel 也會帶出去`}>留言／看過沒問題</th></tr></thead>
           <tbody>
             {visible.map(row => [
@@ -810,14 +824,14 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
                 <td><RefsCell row={row} opened={opened === row.id} /></td>
                 <td className="bc-num">{count(row.refs.length)}</td>
-                <td className="bc-difference">{sinceTag(row)}{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}<Description row={row} /></td>
+                <td className="bc-difference">{sinceTag(row)}{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}<Description row={row} lines={findings.get(row.id)} /></td>
                 <td title={row.own?.partNumber}>{row.own?.partNumber ?? "—"}</td>
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
                 <td title={row.nv ? [row.nv.description, row.companyB?.description || bomCompareSourceList(row.nv.sources, 20)].filter(Boolean).join("｜") : undefined}>{row.nv ? row.nv.description || "（沒寫）" : "—"}</td>
                 <td className="bc-review-cell" onClick={event => event.stopPropagation()}><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></td>
               </tr>,
-              opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={9}><RowDetail row={row} /></td></tr>,
+              opened === row.id && <tr key={`${row.id}:detail`} className="bc-detail-row"><td colSpan={9}><RowDetail row={row} lines={findings.get(row.id)} /></td></tr>,
             ])}
             {!rows.length && <tr className="bc-empty-row"><td colSpan={9}>目前篩選條件沒有符合的比對結果</td></tr>}
           </tbody>
@@ -880,7 +894,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE</DialogTitle>
-          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "主料比對規則和 OrCAD 相同。另列符合 NV 的替代料和其他位號。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "主料沿用 OrCAD 規則。展開可看每顆替代料的差異和原廠資料。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
         <div className="bc-modes" role="group" aria-label="比對方式">
           {(Object.keys(compareModes) as CompareMode[]).map(id => <button type="button" key={id} aria-pressed={mode === id}
             onClick={() => onMode(id)}>{compareModes[id].title}</button>)}
@@ -914,8 +928,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         </p>}
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
-            <p><strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
-              {extraChecks > 0 && <span className="bc-source-note">其中 {count(extraChecks)} 組還要確認廠牌、完整料號或是否核准。</span>}
+            <p>{audit && "主料　"}<strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
+              {extraChecks > 0 && <span className="bc-source-note">其中 {count(extraChecks)} 組的主料或替代料仍有疑問。</span>}
               {progress.ok > 0 && <em className="bc-progress" data-done={toLook > 0 && progress.okToLook === toLook ? "" : undefined}>{toLook > 0 && progress.okToLook === toLook ? `要看的 ${count(toLook)} 組都打勾了。` : `已打勾 ${count(progress.okToLook)} 組，還有 ${count(toLook - progress.okToLook)} 組沒打勾。`}</em>}
               <span>位號：兩邊都有 {count(result.refs.both)} 個；{labels.left} 共 {count(result.refs.own)} 個，{company ? labels.right : "NV"} 共 {count(result.refs.nv)} 個。</span></p>
             {(result.warnings.length > 0 || result.unplaced.length > 0) && <button type="button" className="bc-link" aria-expanded={notesOpen} onClick={() => setNotesOpen(current => !current)}
@@ -947,7 +961,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
           {audit && <div className="bc-audit-totals">
             <span>只在別的位號找到 <b>{count(audit.elsewhere.rows)}</b> 組，找不到符合的料 {count(audit.missing.rows)} 組</span>
             <span>替代料和 NV 的廠牌、料號一樣 <b>{count(audit.alternate.rows + audit.altCheck.rows)}</b> 組，其中 {count(audit.altCheck.rows)} 組要再確認</span>
-            <small>點開一列可看 PEGA 料號和位號。這裡只查 BOM，沒有查庫存。</small>
+            <LookupControls checks={checks} />
           </div>}
           {filterBar}
           <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>
