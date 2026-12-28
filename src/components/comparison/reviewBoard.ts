@@ -1,6 +1,6 @@
 import type { ComparisonSession, ReviewReply, TrackRow } from "./types.ts";
 import { allRows, reviewScope } from "./reviewScope.ts";
-import { applyReplyPatches, type ReplyPatches } from "./reviewTools.ts";
+import { applyReplyPatches, newRunId, type ReplyPatches } from "./reviewTools.ts";
 
 type Session = ComparisonSession;
 export type ReviewState = { baseName: string; pending: boolean; changed: Record<string, ReviewReply> };
@@ -51,7 +51,7 @@ export function prepareReview(next: Session, previous?: Session, otherCandidates
   if (previous && same) return carry(clean, previous);
   const suffix = "（新輸入 " + crypto.randomUUID().slice(0, 8) + "）";
   const projectName = previous && previous.id === next.id ? next.projectName.slice(0, 120 - suffix.length) + suffix : next.projectName;
-  return { ...clean, projectName, id: JSON.stringify([projectName, next.result.meta.a.label, next.result.meta.b.label]),
+  return { ...clean, projectName, id: previous?.id === next.id ? newRunId(projectName, next.result.meta.a.label, next.result.meta.b.label) : next.id,
     reviewState: { baseName: previous ? baseName(previous) : next.projectName, pending: true, changed: {} } };
 }
 

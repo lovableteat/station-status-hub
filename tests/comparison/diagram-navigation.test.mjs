@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as reviewTools from "../../src/components/comparison/reviewTools.ts";
+import { runToken } from "../../src/components/comparison/filters.ts";
+import { runListItem } from "../../src/components/comparison/storage.ts";
 import * as files from "../../src/components/comparison/files.ts";
 import * as inputBytes from "../../src/components/comparison/inputBytes.ts";
 import * as datasheetSelection from "../../src/components/comparison/datasheetSelection.ts";
@@ -85,11 +87,12 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
         ctrlPull: { tables: { warn: [{ Net: "PAPER_EN" }, { Net: "PAPER_RST" }] } } };
     } }) },
     "./engineSettings": { readEngineSettings: () => engine, writeEngineSettings() {}, engineHost: url => new URL(url).host },
-    "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
+    "./storage": { runListItem, async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
     "./backup": { async ensureBackupCapacity() {}, recordedSourcePaths() { return false; } },
     "./files": files,
     "./inputBytes": inputBytes,
     "./reviewTools": reviewTools,
+    "./filters": { runToken },
     "./runPresentation": runPresentation,
     "./datasheetSelection": datasheetSelection,
     // 位址庫 list of parts without an address table (2026-12-02): computed from the open result on every render.

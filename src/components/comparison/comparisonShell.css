@@ -26,6 +26,11 @@
 .ac-context > button { flex: none; max-width: 170px; overflow: hidden; }
 .ac-context > .ac-picker { min-width: 0; flex: 1 1 310px; max-width: 360px; }
 .ac-picker span { overflow: hidden; text-overflow: ellipsis; }
+.ac-picker small { flex: none; font-size: 12px; }
+.ac-runs { grid-template-columns: minmax(0, 1fr); }
+.ac-runs .ac-run-list button span { min-width: 0; overflow-wrap: anywhere; }
+.ac-runs .ac-run-list p { padding: 12px 4px; color: hsl(var(--muted-foreground)); }
+.ac-runs button { max-width: 100%; overflow-wrap: anywhere; }
 .ac-spacer { flex: 1; }
 .ac-muted, .ac-counts { color: hsl(var(--muted-foreground)); }
 .ac-counts { font-size: 12px; font-variant-numeric: tabular-nums; }

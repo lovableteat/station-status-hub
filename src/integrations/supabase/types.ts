@@ -4249,8 +4249,35 @@ export type SystemUserProfile = Pick<BaseDatabase["public"]["Tables"]["system_us
   "last_seen_at" | "avatar_path"
 >
 
+type ComparisonRun = {
+  owner_id: string
+  run_code: string
+  run_id: string
+  project_name: string
+  label_a: string
+  label_b: string
+  mode: "compare" | "single"
+  generated: string
+  created_at: string
+  saved_at: string
+  issue_count: number
+  partial: boolean
+  files: Json
+  reports_ready: boolean
+  report: Json
+  review: Json
+}
+
 export type Database = BaseDatabase & {
   workspace: BaseDatabase["public"] & {
+    Tables: BaseDatabase["public"]["Tables"] & {
+      comparison_runs: {
+        Row: ComparisonRun
+        Insert: Omit<ComparisonRun, "created_at" | "reports_ready">
+        Update: Partial<Pick<ComparisonRun, "saved_at" | "review" | "reports_ready">>
+        Relationships: []
+      }
+    }
     Functions: BaseDatabase["public"]["Functions"] & {
       load_pcb_designer_legacy_workspace: {
         Args: Record<PropertyKey, never>

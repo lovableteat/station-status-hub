@@ -38,9 +38,10 @@ import { EngineSettingsControl } from "./EngineSettingsControl";
 import { NETLIST_ROLES, chosenFile, revisionBasis, inspectRevision, readRevision, validateRevision, selectedRevisionFiles, revisionProgress, sameRevisionSources, formatBytes, filePath, comparisonNames, revisionChoices, classifyRevision, checkSchematicPdf, mixedCompletePaths } from "./files";
 import { isFileDrag } from "@/lib/droppedFiles";
 import { ensureBackupCapacity, exportBackup, importBackup, recordedSourcePaths } from "./backup";
-import { listSessions, readSession, saveSession, readLibrary, saveLibrary } from "./storage";
+import { listSessions, readSession, saveSession, readLibrary, saveLibrary, runListItem, type RunListItem } from "./storage";
 import { useComparisonFilters } from "./useComparisonFilters";
 import { runToken } from "./filters";
+import { saveArchivedRun } from "./runArchiveStore";
 import { annotationFailureNotice, dsnPropertyBreakdown, dsnScopeNotice, changedRunSources, diagramSourceLabel, latestChartTabs, omitsUnavailableDrawing, pdfFontNotice, selectedNetlistFolder, singleRunMessages } from "./runPresentation";
 import { ComparisonFeedback } from "./feedback/ComparisonFeedback";
 import { ComparisonGuide } from "./ComparisonGuide";
@@ -57,7 +58,7 @@ import { legacyDiagramPages } from "./diagramViews";
 import { boardCandidate, checkedReview, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
 import { useLiveReview } from "./useLiveReview";
 import { allRows } from "./reviewScope";
-import { reviewCounts, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, type ReplyPatches } from "./reviewTools";
+import { reviewCounts, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, newRunId, type ReplyPatches } from "./reviewTools";
 
 const ComparisonCoupon = recoverableLazy(() => import("./coupon/CouponWorkspace"));
 const ComparisonDiagramEditor = recoverableLazy(() => import("./ComparisonDiagramWorkspace"));
@@ -67,7 +68,7 @@ function sessionTitle(item: ComparisonSession): string {
   const versions = single ? `單板 ${item.result.meta.b.label}` : `${item.result.meta.a.label} → ${item.result.meta.b.label}`;
   const automatic = single ? item.result.meta.b.label : versions;
   const name = item.projectName === automatic ? versions : `${item.projectName} · ${versions}`;
-  return `${name}${item.result.partial ? " · 部分結果" : ""} · ${checkTimeLabel(item.result.meta.generated)}`;
+  return `${name}${item.result.partial ? " · 部分結果" : ""} · ${checkTimeLabel(item.result.meta.generated)} · ${runToken(item.id)}`;
 }
 
 function preserveCompleteResult(next: ComparisonSession, previous?: ComparisonSession): ComparisonSession {
@@ -81,7 +82,7 @@ function preserveCompleteResult(next: ComparisonSession, previous?: ComparisonSe
   const projectName = next.projectName.slice(0, 120 - suffix.length) + suffix;
   const missingWarning = missing.length ? [`上次有、本次未產出的報表：${missing.map(item => item.name).join("、")}`] : [];
   const warnings = [...new Set([...next.result.warnings, ...changed, ...missingWarning])];
-  return { ...next, projectName, id: JSON.stringify([projectName, next.result.meta.a.label, next.result.meta.b.label]),
+  return { ...next, projectName, id: newRunId(projectName, next.result.meta.a.label, next.result.meta.b.label),
     ...(changed.length ? { replies: {}, history: [], lastReviewKey: undefined } : {}),
     result: { ...next.result, partial: next.result.partial || !!missing.length, warnings } };
 }
@@ -149,6 +150,10 @@ export default function ComparisonWorkspace() {
   const accountId = user?.userId ?? "";
   const scope = useWorkspaceMutationScope(accountId || null, canEdit);
   const canRecordFailures = sessionMode === "authenticated" && Boolean(accountId) && canViewModule("ai-chat");
+  const [archiveChoice, setArchiveChoice] = useState<{ owner: string; enabled: boolean }>();
+  const archivePreference = "autocheck.cloud." + accountId;
+  const archiveRuns = canRecordFailures && canEdit && (archiveChoice?.owner === accountId
+    ? archiveChoice.enabled : localStore()?.getItem(archivePreference) !== "off");
   const { filters, update, clear, openReview, openLibraryImport, selectRun, runId, reviewMode, changeReviewMode, commit } = useComparisonFilters();
   const requestedTab = useRef(filters.tab);
   requestedTab.current = filters.tab;
@@ -207,6 +212,7 @@ export default function ComparisonWorkspace() {
     : "所選的 PDF 只在這台電腦的瀏覽器處理。";
   const runtimeRef = useRef<EngineRuntime>(createRuntime(engine));
   const epoch = useRef(0);
+  const opening = useRef("");
   const importInput = useRef<HTMLInputElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
   const [mutations] = useState(createReviewQueue);
@@ -220,22 +226,25 @@ export default function ComparisonWorkspace() {
   const changeEngine = (next: EngineSettings) => {
     if (busyRef.current) return;
     runtimeRef.current.cancel(); runtimeRef.current = createRuntime(next); writeEngineSettings(next); setEngine(next); setError(""); setFailure(null);
-    setNotice({ tone: "info", message: next.mode === "server" ? `之後的比對會送到 ${engineHost(next.url)} 處理；結果仍只存在這台電腦的瀏覽器` : "之後的比對在這台電腦的瀏覽器處理" });
+    setNotice({ tone: "info", message: next.mode === "server" ? `之後的比對會送到 ${engineHost(next.url)} 處理` : "之後的比對在這台電腦的瀏覽器處理" });
   };
 
   useEffect(() => {
     const currentEpoch = ++epoch.current;
+    opening.current = "";
     runtimeRef.current.cancel(); busyRef.current = false; setBusy(false); setProgress(""); setError(""); setFailure(null); setNotice(null);
     setCurrent(null); setSessions([]); setLibraryEntries([]); setLibraryYaml("devices: []\n"); setA(blankRevision()); setB(blankRevision()); setOptional({}); setDatasheets([]); setProjectName(""); setRestoring(true); setRestoredAccountId(accountId); setDiagramSource(null);
     setMode("compare"); setSingleInput(blankRevision()); setSingleLabel(""); setALabel("EVT"); setBLabel("DVT"); setChartSide("b"); setEditing(false); setStarted(null); setDuration(undefined);
     if (!accountId) { setRestoring(false); return; }
-    void Promise.all([listSessions(accountId), readLibrary(accountId)]).then(([stored, yaml]) => {
+    void Promise.all([listSessions(accountId, true), readLibrary(accountId)]).then(async ([stored, yaml]) => {
       if (epoch.current !== currentEpoch) return;
       setSessions(stored); setLibraryYaml(yaml || "devices: []\n");
       const linked = requestedRun.current ? stored.find(item => runToken(item.id) === requestedRun.current || item.result.bomLookup?.run_id === requestedRun.current) : undefined;
-      const initial = linked ?? (!requestedRun.current ? preferredSession(stored, requestedTab.current)
+      const entry: RunListItem | undefined = linked ?? (!requestedRun.current ? preferredSession(stored, requestedTab.current)
         : latestChartTabs.includes(requestedTab.current) ? stored[0] : undefined);
-      if (requestedRun.current && !initial) setError("這個瀏覽器找不到連結中的比對。請選擇已儲存的結果，或匯入原備份。");
+      const initial = entry?.deferredReports ? await readSession(accountId, entry.id) : entry;
+      if (epoch.current !== currentEpoch) return;
+      if (requestedRun.current && !initial) setError("這個瀏覽器找不到連結中的比對。請從上方「開啟比對結果」查詢私人雲端，或匯入原備份。");
       if (initial) { setChartSide(initialChartSide(initial, requestedTab.current)); setCurrent(initial); setProjectName(initial.projectName); setALabel(initial.result.meta.a.label); setBLabel(initial.result.meta.b.label); setLibraryEntries(initial.result.library); setMode(initial.result.mode === "single" ? "single" : "compare"); setSingleLabel(initial.result.mode === "single" ? initial.result.meta.b.label : ""); }
     }).catch(error => { if (epoch.current === currentEpoch) setError(error instanceof Error ? error.message : String(error)); }).finally(() => { if (epoch.current === currentEpoch) setRestoring(false); });
     return invalidateRuntime;
@@ -347,20 +356,21 @@ export default function ComparisonWorkspace() {
   };
   const showProgress = (message: string, detail?: RunProgress) => setProgress(detail ?? message);
   const rememberSession = (next: ComparisonSession) => {
-    setSessions(current => [...current.filter(item => item.id !== next.id), next].sort(byCheckTime));
+    const listed = runListItem(next);
+    setSessions(current => [...current.filter(item => item.id !== next.id), listed].sort(byCheckTime));
   };
   const persist = async (next: ComparisonSession, token: ReturnType<typeof scope.capture>, importing = false, previous?: ComparisonSession) => {
     scope.assertCurrent(token);
     const selectedId = sessionRef.current?.id;
-    const saved = await saveSession(token.accountId, next, importing ? undefined : latest => {
+    const saved = await saveSession(token.accountId, next, importing ? undefined : (_, source) => {
       scope.assertCurrent(token);
+      const prior = source ?? previous;
       if (next.result.engine051 && next.result.mode !== "single") {
-        const prior = latest === next ? previous : latest;
         const prepared = prepareReview(next, prior, sessions.some(item => boardCandidate(item, next)));
         return prepared.reviewState?.pending ? prepared : preserveCompleteResult(prepared, prior);
       }
-      return preserveCompleteResult({ ...next, replies: relinkReplies(latest.replies, next.result.replyAliases), history: latest.history, lastReviewKey: latest.lastReviewKey }, latest === next ? previous : latest);
-    });
+      return prior ? preserveCompleteResult({ ...next, replies: relinkReplies(prior.replies, next.result.replyAliases), history: prior.history, lastReviewKey: prior.lastReviewKey }, prior) : next;
+    }, { newRun: true, syncRun: !importing && archiveRuns });
     scope.assertCurrent(token);
     if (sessionRef.current?.id === selectedId) setCurrent(saved);
     rememberSession(saved);
@@ -507,9 +517,9 @@ export default function ComparisonWorkspace() {
       checkSource();
       // From here on a message is a failure of the job, not a prompt about what was picked.
       jobStage.current = "work";
-      const id = JSON.stringify([name, names.a, names.b]);
       await mutations.settled();
-      const old = await readSession(token.accountId, id) ?? (sessionRef.current?.id === id ? sessionRef.current : sessions.find(item => item.id === id));
+      const old = sessions.find(item => item.projectName === name && (item.result.mode === "single") === (mode === "single")
+        && item.result.meta.a.label === names.a && item.result.meta.b.label === names.b);
       checkSource();
       const pickedSource = { a: selectedNetlistFolder(aFiles, useDsn), b: selectedNetlistFolder(bFiles, useDsn) };
       const previous = changedRunSources(old?.result.source, pickedSource).length ? undefined : old;
@@ -526,9 +536,26 @@ export default function ComparisonWorkspace() {
       const sameLabels = sessions.find(item => (item.result.mode === "single") === (mode === "single")
         && item.result.meta.a.label === names.a && item.result.meta.b.label === names.b && item.result.source);
       result.warnings = [...new Set([...result.warnings, ...changedRunSources(sameLabels?.result.source, result.source)])];
+      const id = newRunId(name, names.a, names.b);
       const next: ComparisonSession = { version: 1, projectName: name, id, result, replies: relinkReplies(previous?.replies ?? {}, result.replyAliases), history: [...(previous?.history ?? [])], ...(previous?.lastReviewKey ? { lastReviewKey: previous.lastReviewKey } : {}), savedAt: new Date().toISOString(), ...(libraryYaml.length <= 2 * 1024 * 1024 && new TextEncoder().encode(libraryYaml).length <= 2 * 1024 * 1024 ? { libraryYaml } : {}) };
+      // A full local quota or the ZIP limit must not prevent a private archive.
+      const saveWithoutLocalCopy = async (item: ComparisonSession) => {
+        if (!archiveRuns) return "";
+        checkSource();
+        let detailsSaved = false;
+        try {
+          showProgress("本機無法完整儲存，正在保留雲端紀錄…");
+          await saveArchivedRun(token.accountId, item, () => { detailsSaved = true; });
+          return `私人雲端已存，編號 ${runToken(item.id)}。`;
+        } catch {
+          return detailsSaved ? `雲端只存了明細，編號 ${runToken(item.id)}。請另存報表。` : "雲端也未能完成儲存。";
+        }
+      };
       try { await ensureBackupCapacity(next); }
-      catch (error) { throw new Error(`這份結果無法完整保存。${error instanceof Error ? error.message : String(error)}。原有結果已保留。`); }
+      catch (error) {
+        const archived = await saveWithoutLocalCopy(next);
+        throw new Error(`這份結果無法完整保存。${error instanceof Error ? error.message : String(error)}。原有結果已保留。${archived}`);
+      }
       checkSource();
       try {
         const saved = await persist(next, token, false, old);
@@ -542,7 +569,7 @@ export default function ComparisonWorkspace() {
         setEditing(false); setDuration(Math.round((Date.now() - startTime) / 1000));
         update("tab", "compare");
         const waiting = result.ctrlPull?.tables.warn.length;
-        const message = `${mode === "single" ? "單板檢查完成" : "比對完成"}，結果已儲存在此帳號的本機瀏覽器${waiting ? `；控制訊號 PU／PD 有 ${waiting} 筆待確認，在「控制訊號」分頁` : ""}`;
+        const message = `${mode === "single" ? "單板檢查完成" : "比對完成"}，本機已存 · 編號 ${runToken(saved.id)}${archiveRuns ? " · 可在上方查看雲端進度" : ""}${waiting ? `。控制訊號 PU／PD 有 ${waiting} 筆待確認，在「控制訊號」分頁` : ""}`;
         if (saved.result.partial) {
           const reason = saved.result.warnings.find(message => message.includes("無法標註") && !message.startsWith("A 版"))
             ?? saved.result.warnings.find(message => message.includes("無法標註"))
@@ -564,7 +591,8 @@ export default function ComparisonWorkspace() {
         scope.assertCurrent(token);
         const available = next.result.engine051 ? prepareReview(next, old, sessions.some(item => boardCandidate(item, next))) : preserveCompleteResult(next, old);
         setCurrent(available); selectRun(available.id); setEditing(false); setDuration(undefined); update("tab", "compare"); setLibraryEntries(result.library); setReportRuns(count => count + 1);
-        throw new Error(`結果已產生，但本機儲存失敗；請立即匯出備份。${error instanceof Error ? error.message : String(error)}`);
+        const archived = await saveWithoutLocalCopy(available);
+        throw new Error(`結果已產生，但本機儲存失敗。${archived}請立即匯出備份。${error instanceof Error ? error.message : String(error)}`);
       }
     }, mode === "single" ? "單板檢查" : "比對");
     if (currentEpoch === epoch.current) setStarted(null);
@@ -653,14 +681,31 @@ export default function ComparisonWorkspace() {
       return true;
     }, "匯出備份");
   };
-  const showSession = useCallback((current: ComparisonSession) => {
-    runtimeRef.current.cancel();
-    clearRevisionSources();
-    setEditing(false); setDuration(undefined); setFailure(null); setError(""); setCurrent(current); setMode(current.result.mode === "single" ? "single" : "compare");
-    setSingleLabel(current.result.mode === "single" ? current.result.meta.b.label : ""); setChartSide(initialChartSide(current, requestedTab.current));
-    setProjectName(current.projectName); setALabel(current.result.meta.a.label); setBLabel(current.result.meta.b.label);
-    setLibraryEntries(current.result.library); setNotice(null);
-  }, [setCurrent, clearRevisionSources]);
+  const showSession = useCallback((entry: RunListItem) => {
+    const activate = (current: ComparisonSession) => {
+      runtimeRef.current.cancel();
+      clearRevisionSources();
+      setEditing(false); setDuration(undefined); setFailure(null); setError(""); setCurrent(current); setMode(current.result.mode === "single" ? "single" : "compare");
+      setSingleLabel(current.result.mode === "single" ? current.result.meta.b.label : ""); setChartSide(initialChartSide(current, requestedTab.current));
+      setProjectName(current.projectName); setALabel(current.result.meta.a.label); setBLabel(current.result.meta.b.label);
+      setLibraryEntries(current.result.library); setNotice(null);
+    };
+    if (!entry.deferredReports) { opening.current = ""; activate(entry); return; }
+    if (opening.current === entry.id) return;
+    const generation = epoch.current;
+    opening.current = entry.id;
+    busyRef.current = true; setBusy(true); setProgress("正在開啟這次的報表…");
+    void readSession(accountId, entry.id).then(current => {
+      if (generation !== epoch.current) return;
+      if (!current) throw new Error("找不到這次的報表。");
+      activate(current);
+    }).catch(() => {
+      if (generation === epoch.current) setError("讀取本機報表失敗，請重新開啟或查看私人雲端。");
+    }).finally(() => {
+      if (generation !== epoch.current) return;
+      opening.current = ""; busyRef.current = false; setBusy(false); setProgress("");
+    });
+  }, [accountId, setCurrent, clearRevisionSources]);
   const chooseSession = (id: string) => {
     const current = sessions.find(item => item.id === id);
     if (current) { selectRun(id); showSession(current); }
@@ -684,7 +729,7 @@ export default function ComparisonWorkspace() {
       else if (sessionRef.current) {
         runtimeRef.current.cancel(); clearRevisionSources();
         setCurrent(null);
-        setError("這個瀏覽器找不到連結中的比對。請選擇已儲存的結果，或匯入原備份。");
+        setError("這個瀏覽器找不到連結中的比對。請從上方「開啟比對結果」查詢私人雲端，或匯入原備份。");
       }
     }
   }, [runId, sessions, showSession, restoring, setCurrent, clearRevisionSources, filters.tab, selectRun]);
@@ -695,7 +740,7 @@ export default function ComparisonWorkspace() {
       if (sessions.some(item => item.id === restored.id)) {
         const suffix = `（匯入 ${Date.now()}）`;
         restored.projectName = `${restored.projectName.slice(0, 120 - suffix.length)}${suffix}`;
-        restored.id = JSON.stringify([restored.projectName, restored.result.meta.a.label, restored.result.meta.b.label]);
+        restored.id = newRunId(restored.projectName, restored.result.meta.a.label, restored.result.meta.b.label);
       }
       await persist(restored, token, true); selectRun(restored.id); showSession(restored); setNotice({ tone: "success", message: "備份已匯入；同名比對保留為另一份，原資料未被覆寫" }); return true;
     }, "匯入備份");
@@ -824,7 +869,15 @@ export default function ComparisonWorkspace() {
   const runActions = <div className="comparison-run-actions" data-ready={canEdit && !busy && !ruleBlocker && nextStep === "run"}>
     <ol className="comparison-steps" aria-label="比對步驟">{sideSteps.map(step => <li key={step.key} data-state={step.done ? "done" : nextStep === step.key ? "next" : "todo"}><button type="button" title={step.done && step.dsn ? `${step.label} 只放了 DSN：會比零件與屬性` : step.done ? `${step.label} 的必要檔案已齊` : step.errors.join("；") || `前往${step.label}`} onClick={() => focusPanel(step.side)}><span className="comparison-step-no">{step.done ? <Check /> : step.no}</span><span>{step.label}</span><strong>{step.done ? (step.dsn ? "只用 DSN" : "已齊") : `${step.ready}／${step.total}`}</strong></button></li>)}</ol>
     <div className="comparison-run-status"><strong>{runTitle}</strong><p id="comparison-run-hint" role="status" data-blocked={!!blockedMessage || undefined} title={blockerText || runHint}>{blockedMessage || runHint}</p></div>
-    <div className="comparison-project-name"><Label htmlFor="comparison-project">比對名稱（選填）</Label><Input id="comparison-project" placeholder={names.suggested} title="可以自訂最多 120 字的比對名稱，留空時會用欄位內提示的名稱儲存結果與回覆。" value={projectName} maxLength={120} disabled={!canEdit || busy} onChange={event => setProjectName(event.target.value)} /></div>
+    <div className="comparison-project-name"><Label htmlFor="comparison-project">比對名稱（選填）</Label><Input id="comparison-project" placeholder={names.suggested} title="每次執行都會另存一筆結果，同名也不會覆蓋。" value={projectName} maxLength={120} disabled={!canEdit || busy} onChange={event => setProjectName(event.target.value)} />
+      {canRecordFailures && canEdit && <label className="mt-1 flex cursor-pointer items-center gap-1 text-xs" title="新比對的明細、異常、版本、回覆及產生的 PDF 和 Excel 存到本站私人雲端。原始工程檔和舊紀錄不會加入。">
+        <input type="checkbox" checked={archiveRuns} disabled={busy} onChange={event => {
+          const enabled = event.target.checked;
+          setArchiveChoice({ owner: accountId, enabled });
+          try { localStore()?.setItem(archivePreference, enabled ? "on" : "off"); } catch { /* applies to this page */ }
+        }} />私人雲端保存結果與 PDF、Excel
+      </label>}
+    </div>
     <div className="ac-settings"><span title={engine.mode === "server" ? "檔案會送到設定的比對伺服器處理" : "檔案只在這台電腦的瀏覽器裡處理，不會上傳"}>{engine.mode === "server" ? "伺服器處理 · " + engineHost(engine.url) : "本機處理"}</span>
       {mode === "compare" && <><Button variant="ghost" title={PROFILE_HINT} onClick={() => navigate("rules")}>規則：{rules.name}{rules.dirty && "（未儲存）"} · 變更</Button>
         <span title={OPTIONS_LINE_HINT}><PowerLine options={rules.profile?.options} /> · 測試點{rules.switches.tp_review ? "列入" : "降為 INFO"} · Coupon {rules.switches.coupon_review ? "列入" : "降為 INFO"}</span></>}</div>
@@ -838,7 +891,8 @@ export default function ComparisonWorkspace() {
       <div className="comparison-engine-footer"><Button variant="outline" title="返回檢查來源" onClick={() => setMixedSources(null)}>返回選檔</Button><Button title="使用上列三條路徑開始檢查" onClick={() => { if (mixedSources) void start(mixedSources); setMixedSources(null); }}>確認來源並開始</Button></div>
     </DialogContent></Dialog>
     <ComparisonShell tab={filters.tab} navigate={navigate} compact={compact} canEdit={canEdit} busy={busy}
-      session={session} sessions={sessions} title={sessionTitle} choose={chooseSession} counts={counts}
+      owner={canRecordFailures && restoredAccountId === accountId ? accountId : undefined}
+      session={editorSession} sessions={restoredAccountId === accountId ? sessions : []} title={sessionTitle} choose={chooseSession} counts={counts}
       bomCount={bom?.review.odd.size} noBomCount={bom?.counts.all} onBomExport={exportBom}
       bomLink={bom && filters.tab === "review" && <BomReviewLink session={displayed} model={bom} filters={filters} commit={commit} />}
       running={started !== null ? progress : undefined} profileName={rules.name} profileDirty={rules.dirty}

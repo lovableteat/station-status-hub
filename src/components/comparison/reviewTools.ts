@@ -102,12 +102,28 @@ export function checkTimeLabel(value: string) {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(time);
 }
 
+// UUIDv7 keeps runs sortable even when the engine only reports whole seconds.
+// Its time prefix is immutable, unlike savedAt, which also changes on review.
+export function newRunId(name: string, a: string, b: string) {
+  const ms = Date.now().toString(16).padStart(12, "0");
+  const uuid = `${ms.slice(0, 8)}-${ms.slice(8)}-7${crypto.randomUUID().slice(15)}`;
+  return JSON.stringify([name, a, b, uuid]);
+}
+
+const runSuffix = /,"([a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})"\]$/;
+export function validRunId(id: string, name: string, a: string, b: string) {
+  const uuid = runSuffix.exec(id)?.[1];
+  return id === JSON.stringify(uuid ? [name, a, b, uuid] : [name, a, b]);
+}
+
 export function byCheckTime(a: ComparisonSession, b: ComparisonSession) {
   const time = (item: ComparisonSession) => {
     const value = checkTimestamp(item.result.meta.generated);
     return Number.isFinite(value) ? value : -Infinity;
   };
-  return time(b) - time(a) || a.id.localeCompare(b.id);
+  return time(b) - time(a)
+    || (runSuffix.exec(b.id)?.[1] ?? "").localeCompare(runSuffix.exec(a.id)?.[1] ?? "")
+    || a.id.localeCompare(b.id);
 }
 
 export function pdfTarget(url: string, row: TrackRow, location: PdfLocation | undefined, zoom: number, width: number, height: number): string {

@@ -1,6 +1,6 @@
 import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
-import { byCheckTime, previousReplyContext, relinkReplies } from "./reviewTools.ts";
+import { byCheckTime, previousReplyContext, relinkReplies, validRunId } from "./reviewTools.ts";
 import type { ComparisonSession } from "./types.ts";
 
 const DATABASE = "work-platform:comparison:v1";
@@ -161,7 +161,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   const a = meta.a as { label: string };
   const b = meta.b as { label: string };
   require(value.projectName.length <= 120 || (a.label.length <= 80 && b.label.length <= 80 && value.projectName === `${a.label} → ${b.label}`), "比對名稱長度");
-  require(value.id === JSON.stringify([value.projectName, a.label, b.label]), "識別碼與比對名稱／版本不一致");
+  require(validRunId(value.id, value.projectName, a.label, b.label), "識別碼與比對名稱／版本不一致");
   for (const field of ["findings", "overview", "capRows", "railTodo", "railDomain", "library"]) require(records(result[field]), `${field} 清單`);
   const findingWording = result.findingWording;
   if (findingWording !== undefined) {
@@ -284,17 +284,24 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+// Sync eligibility belongs to this account's local record, never to a portable
+// backup. Only a freshly executed run can enroll, not an imported file.
+const cloudOwners = new WeakMap<ComparisonSession["result"], string>();
+export function syncEnabledFor(accountId: string, session: ComparisonSession) {
+  return cloudOwners.get(session.result) === accountId;
+}
 function storedSession(value: unknown, accountId: string): ComparisonSession {
   if (!record(value) || value.accountId !== accountId) throw new Error("帳號資料不一致");
-  const { accountId: _accountId, ...snapshot } = value;
-  return parseSessionSnapshot(snapshot);
+  const { accountId: _accountId, syncRun, ...snapshot } = value;
+  const session = parseSessionSnapshot(snapshot);
+  if (syncRun === true) cloudOwners.set(session.result, accountId);
+  return session;
 }
 
 // The read and patch share one IndexedDB transaction, including when another tab edits the same run.
-export async function saveSession(accountId: string, session: ComparisonSession, edit?: (latest: ComparisonSession, source?: ComparisonSession) => ComparisonSession, sourceId?: string): Promise<ComparisonSession> {
+export async function saveSession(accountId: string, session: ComparisonSession, edit?: (latest: ComparisonSession, source?: ComparisonSession) => ComparisonSession, sourceId?: string | { newRun: true; syncRun?: boolean }): Promise<ComparisonSession> {
   account(accountId);
-  const validated = parseSessionSnapshot(session);
-  const initial = edit ? validated : structuredClone(validated);
+  const initial = parseSessionSnapshot(session);
   const db = await openDatabase();
   try {
     return await new Promise<ComparisonSession>((resolve, reject) => {
@@ -303,6 +310,43 @@ export async function saveSession(accountId: string, session: ComparisonSession,
       const store = transaction.objectStore(STORE);
       transaction.oncomplete = () => resolve(saved);
       transaction.onerror = transaction.onabort = () => reject(new Error(transaction.error?.message || "儲存空間不足或瀏覽器拒絕寫入"));
+      if (typeof sourceId === "object") {
+        // New results and imports are append-only. Keep the latest review on the
+        // same inputs, including a run saved by another tab during comparison.
+        if (!edit) { store.add({ accountId, ...initial }); return; }
+        const { a, b } = initial.result.meta;
+        const legacy = JSON.stringify([initial.projectName, a.label, b.label]);
+        const prefix = legacy.slice(0, -1) + ",";
+        const range = IDBKeyRange.bound([accountId, prefix], [accountId, prefix + "\uffff"]);
+        const runs = store.openCursor(range, "prev");
+        const sameMode = (item: ComparisonSession) => (item.result.mode === "single") === (initial.result.mode === "single");
+        const insert = (prior?: ComparisonSession) => {
+          try {
+            saved = edit(initial, prior);
+            if (sourceId.syncRun) cloudOwners.set(saved.result, accountId);
+            store.add({ accountId, ...(sourceId.syncRun && { syncRun: true }), ...parseSessionSnapshot(saved) });
+          } catch (error) { transaction.abort(); reject(error); }
+        };
+        runs.onsuccess = () => {
+          try {
+            const cursor = runs.result;
+            if (cursor) {
+              const prior = storedSession(cursor.value, accountId);
+              if (sameMode(prior)) insert(prior);
+              else cursor.continue();
+              return;
+            }
+            const old = store.get([accountId, legacy]);
+            old.onsuccess = () => {
+              try {
+                const prior = old.result && storedSession(old.result, accountId);
+                insert(prior && sameMode(prior) ? prior : undefined);
+              } catch (error) { transaction.abort(); reject(error); }
+            };
+          } catch (error) { transaction.abort(); reject(error); }
+        };
+        return;
+      }
       if (!edit) { store.put({ accountId, ...initial }); return; }
       // Read the continuation source and destination in the same write transaction.
       const source = sourceId ? store.get([accountId, sourceId]) : undefined;
@@ -312,7 +356,9 @@ export async function saveSession(accountId: string, session: ComparisonSession,
           const latest = read.result ? storedSession(read.result, accountId) : initial;
           saved = edit(latest, source?.result ? storedSession(source.result, accountId) : undefined);
           if (saved !== latest || !read.result) {
-            const value = { accountId, ...parseSessionSnapshot(saved) };
+            const syncRun = syncEnabledFor(accountId, latest);
+            if (syncRun) cloudOwners.set(saved.result, accountId);
+            const value = { accountId, ...(syncRun && { syncRun: true }), ...parseSessionSnapshot(saved) };
             if (saved.id === initial.id) store.put(value);
             else store.add(value);
           }
@@ -339,19 +385,33 @@ export async function readSession(accountId: string, id: string): Promise<Compar
   } finally { db.close(); }
 }
 
-export async function listSessions(accountId: string): Promise<ComparisonSession[]> {
+// A long history can contain gigabytes of reports. Keep the filenames needed
+// for chart selection and review continuity, then load bytes for one run only.
+export type RunListItem = ComparisonSession & { deferredReports?: true };
+export function runListItem(session: ComparisonSession): RunListItem {
+  if (!session.result.artifacts.some(file => file.bytes.byteLength >= 512 * 1024)) return session;
+  const empty = new ArrayBuffer(0);
+  const result = { ...session.result, artifacts: session.result.artifacts.map(file => ({ ...file, bytes: empty })) };
+  const owner = cloudOwners.get(session.result);
+  if (owner) cloudOwners.set(result, owner);
+  return { ...session, result, deferredReports: true };
+}
+
+export async function listSessions(accountId: string, deferReports = false): Promise<RunListItem[]> {
   account(accountId);
   const db = await openDatabase();
   try {
-    return await new Promise<ComparisonSession[]>((resolve, reject) => {
+    return await new Promise<RunListItem[]>((resolve, reject) => {
       const transaction = db.transaction(STORE, "readonly");
-      const request = transaction.objectStore(STORE).index("accountId").getAll(accountId);
-      const sessions: ComparisonSession[] = [];
+      const request = transaction.objectStore(STORE).index("accountId").openCursor(accountId);
+      const sessions: RunListItem[] = [];
       request.onsuccess = () => {
         try {
-          for (const stored of request.result) {
-            sessions.push(storedSession(stored, accountId));
-          }
+          const cursor = request.result;
+          if (!cursor) return;
+          const item = storedSession(cursor.value, accountId);
+          sessions.push(deferReports ? runListItem(item) : item);
+          cursor.continue();
         } catch (error) { reject(new Error(`無法讀取本機儲存，原有資料已保留：${error instanceof Error ? error.message : String(error)}`)); }
       };
       transaction.oncomplete = () => resolve(sessions.sort(byCheckTime));

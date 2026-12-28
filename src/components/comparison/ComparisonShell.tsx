@@ -1,19 +1,19 @@
 import { useState, type ReactNode } from "react";
-import { ChevronDown, Download, FolderGit2, LoaderCircle, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, ToggleRight, TriangleAlert, Upload } from "lucide-react";
+import { ChevronDown, Download, LoaderCircle, Menu, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, ToggleRight, TriangleAlert, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger, SheetDescription } from "@/components/ui/sheet";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
-import { Input } from "@/components/ui/input";
+import { RunPicker } from "./RunPicker";
 import { groups, navTitle, needsRun, pages } from "./comparisonNav";
-import { BACKUP_HINT, EXPORT_DISABLED, EXPORT_HINT, EXPORT_ITEM_HINTS, MORE_HINT, PROFILE_HINT, RUN_PICKER_EMPTY, TO_COMPARE_HINT, runPickerHint } from "./comparisonHints";
+import { BACKUP_HINT, EXPORT_DISABLED, EXPORT_HINT, EXPORT_ITEM_HINTS, MORE_HINT, PROFILE_HINT, TO_COMPARE_HINT } from "./comparisonHints";
 import type { ComparisonTab } from "./filters";
 import type { Artifact, ComparisonSession } from "./types";
-import { byCheckTime } from "./reviewTools";
 import { inputSummary, type RunProgress } from "./runPresentation";
 
 type Progress = { needReply: number; needReplyFilled: number; fixes: number; childRows: number };
 type Props = {
+  owner?: string;
   tab: ComparisonTab; navigate: (tab: ComparisonTab) => void;
   compact: boolean; canEdit: boolean; busy: boolean; running?: RunProgress;
   session: ComparisonSession | null; sessions: ComparisonSession[]; counts: Progress | null;
@@ -25,24 +25,6 @@ type Props = {
   bomCount?: number; noBomCount?: number; onBomExport?: () => void;
   bomLink?: ReactNode;
 };
-
-function RunPicker({ session, sessions, title, choose, busy }: Pick<Props, "session" | "sessions" | "title" | "choose" | "busy">) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const matches = [...sessions].sort(byCheckTime).filter(item => title(item).toLowerCase().includes(query.toLowerCase().trim()));
-  const label = session ? title(session) : "開啟比對結果";
-  const hint = !sessions.length ? RUN_PICKER_EMPTY : busy ? "比對處理中，完成後才能切換比對結果" : runPickerHint(sessions.length, session ? title(session) : undefined);
-  return <Dialog open={open} onOpenChange={next => { setOpen(next); setQuery(""); }}>
-    <DialogTrigger asChild><Button className="ac-picker" variant="outline" aria-label={"已儲存的比對結果，" + label} title={hint} disabled={busy || !sessions.length}><FolderGit2 /><span>{label}</span><ChevronDown /></Button></DialogTrigger>
-    <DialogContent className="ac-menu ac-runs">
-      <DialogHeader><DialogTitle>已儲存的比對結果</DialogTitle><DialogDescription>依檢查時間由新到舊排列，只列出這個帳號在此瀏覽器儲存的結果。</DialogDescription></DialogHeader>
-      <Input aria-label="搜尋已儲存的比對" title="輸入比對名稱、版本或時間，只列出符合的比對結果" placeholder="搜尋比對名稱、版本或時間" value={query} onChange={event => setQuery(event.target.value)} />
-      <div className="ac-run-list">{matches.map(item => <Button key={item.id} variant="ghost" aria-pressed={item.id === session?.id} title={item.id === session?.id ? "這份比對結果目前已開著" : "開啟這份比對結果，各頁改成顯示它的內容"} onClick={() => { setOpen(false); setQuery(""); choose(item.id); }}>
-        <small>{item.result.mode === "single" ? "單板" : "雙板"}</small><span>{title(item)}</span>
-      </Button>)}{!matches.length && <p role="status">沒有符合的比對紀錄</p>}</div>
-    </DialogContent>
-  </Dialog>;
-}
 
 const exportNames: Record<string, string> = { xlsx: "Excel 追蹤表（含回覆）", ctrl_pull: "控制訊號 Excel", pdf: "PDF 報告", schematic: "標註線路圖 B", schematic_a: "標註線路圖 A" };
 
@@ -128,7 +110,7 @@ export function ComparisonShell(props: Props) {
           </Sheet>{props.feedback}{exports}{moreButton}
         </div>}
         <div className="ac-context">
-          <RunPicker {...props} />
+          <RunPicker key={props.owner || "local"} {...props} />
           {props.bomLink}
           {running !== undefined ? <Button variant="outline" title="回到比對檢查看進度" onClick={() => navigate("compare")}><LoaderCircle className="animate-spin" />比對中 {typeof running === "object" && running.percent + "%"}</Button> : progress}
           {!compact && <>{summary}{profileButton}<div className="ac-spacer" />{props.feedback}{exports}{moreButton}{newButton}</>}
