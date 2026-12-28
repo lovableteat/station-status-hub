@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { missingAddressSummary } from "../../src/components/comparison/controlSignals.ts";
 import * as selection from "../../src/components/comparison/datasheetSelection.ts";
+import * as inputBytes from "../../src/components/comparison/inputBytes.ts";
 
 const source = await readFile(new URL("../../src/components/comparison/ComparisonLibrary.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -76,6 +77,7 @@ async function libraryHarness({ datasheet = async payload => draft(payload), lib
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "./files") return { filePath: file => file.webkitRelativePath || file.name };
       if (name === "./datasheetSelection") return selection;
+      if (name === "./inputBytes") return inputBytes;
       return new Proxy({}, { get: (_, key) => key === "replaceWorkspaceHistory" ? () => {} : String(key) });
     },
   };

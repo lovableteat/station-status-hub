@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as reviewTools from "../../src/components/comparison/reviewTools.ts";
 import * as files from "../../src/components/comparison/files.ts";
+import * as inputBytes from "../../src/components/comparison/inputBytes.ts";
 import * as datasheetSelection from "../../src/components/comparison/datasheetSelection.ts";
 import * as diagramZoom from "../../src/components/comparison/diagramZoom.ts";
 import * as runPresentation from "../../src/components/comparison/runPresentation.ts";
@@ -87,6 +88,7 @@ function workspace(tab = "diagram", stored = [], engine = { mode: "browser", url
     "./storage": { async readSession(id, run) { return id === accountA ? stored.find(item => item.id === run) : undefined; }, async listSessions(id) { return id === accountA ? stored : []; }, async readLibrary() { return "devices: []\n"; }, async saveSession(id, entry) { saved.push([id, entry]); return entry; } },
     "./backup": { async ensureBackupCapacity() {}, recordedSourcePaths() { return false; } },
     "./files": files,
+    "./inputBytes": inputBytes,
     "./reviewTools": reviewTools,
     "./runPresentation": runPresentation,
     "./datasheetSelection": datasheetSelection,
