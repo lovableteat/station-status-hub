@@ -1,6 +1,6 @@
 import type { BomCompareRow } from "./bomCompare.ts";
 import { type CompanyGroup, lineSignature } from "./bomCompare69.ts";
-import { otherPartText } from "./bomCompare69Audit.ts";
+import { otherPartText, positionText } from "./bomCompare69Audit.ts";
 import { individualNvSources } from "./bomCompareSources.ts";
 import { BOM_SPEC_FIELDS, bomSpecFieldLabel, formatBomSpecField } from "./bomCompareSpec.ts";
 
@@ -15,7 +15,7 @@ export function primaryDescription(row: BomCompareRow) {
   if (!nv) return `${a} 列了這個位號，NV 沒列。`;
   if (verdict === "fitted") return own.notFitted ? `${a} 說不用裝，NV 說要裝。` : `${a} 說要裝，NV 說不用裝。`;
   const code = own.mpn || own.name;
-  const missing = `NV 沒列出主料的廠商料號 ${code}。`;
+  const missing = `${a} 在 ${positionText(row.refs, true)}列的主料是 ${code}。NV 給${row.refs.length > 1 ? "這些" : "這個"}位置的清單裡沒有這顆。`;
   if (row.differences.length) {
     const values = row.differences.map(d => `${d.label}不同，${a} 寫 ${d.own}，NV 寫 ${d.nv}。`);
     if (mpn === "different") values.push(missing);
@@ -24,6 +24,7 @@ export function primaryDescription(row: BomCompareRow) {
   }
   if (row.specs?.unsure.length) return "兩邊的阻值單位可能不同，請確認是毫歐姆（mΩ）還是百萬歐姆（MΩ）。";
   if (mpn === "different") {
+    if (row.audit?.kind === "elsewhere" || row.audit?.kind === "alternate") return missing;
     const codes = [...new Set(individualNvSources(nv.sources).map(s => s.mpn).filter(Boolean))];
     return missing + `NV 列了 ${codes.slice(0, 2).join("、")}${codes.length > 2 ? " 等 " + codes.length + " 個料號" : ""}。`;
   }
@@ -103,7 +104,10 @@ function nvDetails(row: BomCompareRow, { differences, matches, review }: Details
   if (alternates.length) {
     for (const m of alternates) matches.push(`替代料廠商料號\u3000PEGA ${m.line.partNumber || "未編號"} 對應 NV ${m.source.mpn}`);
   }
-  if (audit?.candidates.length) review.push(`在其他位號找到 NV 列的料。\n  ${otherPartText(audit.candidates)}。請先確認這個位置能不能用。`);
+  if (audit?.candidates.length) {
+    const where = audit.kind === "elsewhere" ? `${positionText(row.refs, true)}沒找到符合的料，只在其他位號找到。` : "其他位號也列了 NV 的料。";
+    review.push(`${where}\n  ${otherPartText(audit.candidates)}。換料前請先確認規格和使用位置。`);
+  }
   if (audit && ["approval", "maker", "incomplete", "altCheck"].includes(audit.kind)) review.push(audit.reason);
 }
 

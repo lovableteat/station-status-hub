@@ -67,8 +67,8 @@ test("69/NV: only other groups have these Pega numbers; parent and actual matchi
     assert.equal(data[head.indexOf("其他位號列的 PEGA 料號")], "PEGA-B、PEGA-C");
     assert.equal(data[head.indexOf("符合 NV 的替代料")], "");
     assert.match(data[head.indexOf("差在哪")], /其他位號.*\n.*C2、C3.*PEGA PEGA-B/);
-    assert.match(data[head.indexOf("為什麼")], /主料和替代料.*廠牌和完整料號.*C2、C3.*PEGA-C/);
-    assert.match(data[head.indexOf("接下來怎麼做")], /確認/);
+    assert.match(data[head.indexOf("為什麼")], /C1 的主料，.*廠牌和完整料號.*\n.*DEMO102.*C2、C3 的主料.*PEGA-B.*\n.*DEMO103.*C2、C3 的替代料.*PEGA-C/);
+    assert.match(data[head.indexOf("接下來怎麼做")], /確認.*C1.*不能直接換/);
   }
   const detail = book.getWorksheet("料源明細").getSheetValues().find(r => r?.[5] === "PEGA-C");
   assert.equal(detail[15], "C2, C3");

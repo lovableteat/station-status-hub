@@ -85,7 +85,8 @@ test("69 vs NV reports primary discrepancies even when a substitute matches, and
   const check = (mpn, text) => mixed(a, mpn, text).rows[0];
   assert.equal(check("DEMO1000").verdict, "same");
   assert.equal(check("ALT2000").verdict, "mpn");
-  assert.match(primaryDescription(check("ALT2000")), /DEMO1000.*ALT2000/);
+  assert.match(primaryDescription(check("ALT2000")), /C1.*DEMO1000.*NV.*沒有這顆/);
+  assert.match(check("ALT2000").audit.reason, /C1.*替代料.*ALT2000.*PEGA P2/);
   assert.equal(check("ALT2000").audit.matches[0].line.partNumber, "P2");
   const altMatch = check("ALT1000, ALT2000");
   assert.equal(altMatch.audit.kind, "alternate");

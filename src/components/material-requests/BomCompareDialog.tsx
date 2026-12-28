@@ -11,7 +11,7 @@ import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compa
 import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
 import { primaryDescription } from "./bomCompareExplanation";
-import { auditCodes, auditKinds, auditLabels, otherPartText, type CompanyAudit, type SourceMatch } from "./bomCompare69Audit";
+import { auditKinds, auditLabels, otherPartText, type CompanyAudit, type SourceMatch } from "./bomCompare69Audit";
 import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
@@ -153,13 +153,14 @@ function Description({ row }: { row: BomCompareRow }) {
   const text = primaryDescription(row);
   const { audit } = row;
   if (!audit) return <span title={text}>{text}</span>;
-  const alternatives = auditCodes(audit.matches.filter(hit => hit.parent.line !== hit.line.line && (audit.kind !== "alternate" || !hit.caution)));
+  const alternatives = audit.matches.filter(hit => hit.parent.line !== hit.line.line && (audit.kind !== "alternate" || !hit.caution));
   const other = otherPartText(audit.candidates, 1);
   const detail = [
-    audit.kind === "elsewhere" ? "這個位號沒找到符合的料。" : audit.kind !== "alternate" && auditLabels[audit.kind],
-    alternatives.length > 0 && "替代料 PEGA " + shown(alternatives, 2) + " 和 NV 的廠牌、料號一樣。",
-    other && (audit.kind === "elsewhere" ? other + "，換料前要先確認。" : other),
-  ].filter(Boolean).join(audit.kind === "elsewhere" ? "" : " · ");
+    audit.kind !== "elsewhere" && audit.kind !== "alternate" && auditLabels[audit.kind],
+    alternatives.length > 0 && "NV 清單裡有這個位置的替代料 " + shown(alternatives.map(hit =>
+      hit.source.mpn + "（" + (hit.line.partNumber ? "PEGA " + hit.line.partNumber : "沒填 PEGA 料號") + "）"), 2),
+    other && (audit.kind === "elsewhere" ? other + "。不能直接換。" : other),
+  ].filter(Boolean).join(" · ");
   return <>
     <span className="bc-primary-diff" title={text}>{text}</span>
     <span className="bc-source-summary" title={[detail, audit.reason, audit.action].join("\n")}>{detail}</span>
@@ -175,7 +176,7 @@ function MatchList({ hits, other = false }: { hits: SourceMatch[]; other?: boole
         <div>{source.manufacturer} {source.mpn}<small>NV 第 {source.row} 列 · {source.partNumber || "未填料號"}</small></div>
         {other && <div>列在 {shown(parent.refs, 2)}<small>主料 {parent.partNumber || "未填"} · 69 第 {parent.line} 列</small>
           {parent.refs.length > 2 && <details><summary>看全部 {parent.refs.length} 個位號</summary>{parent.refs.join("、")}</details>}</div>}
-        <div className={caution ? "bc-source-note" : undefined}>{line.approval || "沒填是否已核准"}
+        <div className={caution ? "bc-source-note" : undefined}>{other && <small>原位號的承認狀態</small>}{line.approval || "沒填是否已核准"}
           {caution && caution !== "沒填是否已核准" && <small>{caution}</small>}</div>
       </li>)}</ul>
   </>;

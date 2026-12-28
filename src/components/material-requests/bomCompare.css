@@ -272,6 +272,7 @@ tr[data-open] .bc-row-toggle > svg { transform: rotate(90deg); }
 }
 .bc-source-detail { display: grid; gap: 5px; min-width: 0; padding: 9px 12px; background: hsl(var(--background) / .65); border-left: 3px solid hsl(var(--bc-tone)); border-radius: 6px; }
 .bc-source-detail strong { color: hsl(var(--bc-tone)); margin-right: 10px; }
+.bc-source-detail > p { white-space: pre-line; overflow-wrap: anywhere; }
 .bc-source-detail h4 { margin: 5px 0 0; font-weight: 700; }
 .bc-source-detail ul { margin: 0; padding: 0; list-style: none; max-height: 260px; overflow-y: auto; }
 .bc-source-detail li { display: grid; grid-template-columns: minmax(148px, 1fr) minmax(220px, 2fr) minmax(160px, 1fr); border-top: 1px solid hsl(var(--foreground) / .12); padding: 6px 0; gap: 4px 14px; overflow-wrap: anywhere; }

@@ -98,17 +98,20 @@ export const auditCodes = (matches: SourceMatch[]) =>
   [...new Set(matches.map(match => match.line.partNumber).filter(Boolean))];
 export const auditPartNumbers = (matches: SourceMatch[]) => auditCodes(matches).join("、");
 
+export const positionText = (refs: readonly string[], beforeWord = false) =>
+  refs.length > 2 ? `${refs[0]} 等 ${refs.length} 個位置` :
+    refs.length ? refs.join("、") + (beforeWord ? " " : "") : "這個位置";
+
 /** Keep each PEGA number next to the position(s) that actually list it, even for an alternate. */
 export function otherPartText(matches: SourceMatch[], limit = 2) {
-  const shown = matches.slice(0, Math.max(0, limit)).map(({ parent, line }) => {
-    const refs = parent.refs;
-    const where = refs.length > 2 ? `${refs[0]} 等 ${refs.length} 個位號` : refs.join("、") || `69 第 ${parent.line} 列`;
-    const fit = parent.notFitted ? "（不上件）" : refs.length > 0 && refs.length <= 2 ? " " : "";
-    const part = line.partNumber ? `列有 PEGA ${line.partNumber}` : `有符合的料（69 第 ${line.line} 列沒填 PEGA 料號）`;
-    return where + fit + part + (line.line === parent.line ? "" : "（替代料）");
+  const shown = matches.slice(0, Math.max(0, limit)).map(({ parent, line, source }) => {
+    const where = parent.refs.length ? positionText(parent.refs, true) : `第 ${parent.line} 列`;
+    const part = line.partNumber ? `PEGA ${line.partNumber}` : `第 ${line.line} 列沒填 PEGA 料號`;
+    const role = line.line === parent.line ? "主料" : "替代料";
+    return `NV 列的 ${source.mpn}，69 BOM 把它列為 ${where}的${role}（${part}${parent.notFitted ? "，標示不上件" : ""}）`;
   });
   if (matches.length > shown.length) shown.push(`另有 ${matches.length - shown.length} 筆`);
-  return shown.join("，");
+  return shown.join("。\n");
 }
 
 const fitSuffix = (a: string, b: string) =>
@@ -152,6 +155,7 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
     kind, reason, action, matches, candidates, note,
   });
   const diff = row.differences.map(d => specText(d.label, d.own, d.nv)).join("。");
+  const atTarget = positionText(row.refs, true);
   const other = auxiliary.test(nv?.description ?? "") || auxiliary.test(group?.name ?? "");
   if (row.verdict === "fitted") return answer("placement",
     row.own?.notFitted ? "69 寫不用裝這顆料，NV 寫要裝。" : "69 寫要裝這顆料，NV 寫不用裝。",
@@ -174,22 +178,26 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
     const why = diff || row.note || (row.verdict === "unknown" ? row.summary : "") ||
       (!clean.length ? alternate[0].caution : "");
     if (why) return answer("altCheck", "替代料的廠牌和廠商料號跟 NV 一樣。" + (diff ? "主料的" : "") + why + "。", "請再查替代料的規格，以及公司有沒有核准這個位號用它。");
-    return answer("alternate", `主料的廠牌和完整料號沒辦法同時對上 NV。有 ${clean.length} 顆已核准的替代料，廠牌和廠商料號都跟 NV 一樣。`,
-      "請看備料單的 PEGA 料號有沒有列在這裡（" + auditPartNumbers(clean) + "）。");
+    return answer("alternate", `${atTarget}的主料跟 NV 清單不符。已核准的替代料中，有 ${clean.length} 顆的廠牌和料號都跟 NV 一樣，包括 ${clean[0].source.mpn}（PEGA ${clean[0].line.partNumber}）。`,
+      `請看備料單，確認 ${atTarget}準備的是不是 NV 列的替代料（PEGA ${auditPartNumbers(clean)}）。`);
   }
   const needed = note || (mcu && /\bFW\b/i.test(nv.description)) ? "請確認這顆晶片由誰提供、是否要先燒錄程式，再查料號和韌體版本。" :
     /\bASR\b/i.test(nv.description) ? "除了阻值，也要查 NV 指定的廠牌、料號和 ASR 要求。" : "請確認 NV 有沒有核准用這顆料，或請負責人找 NV 清單上的料。";
   const specs = diff ? diff + "。" : "";
   if (other) return answer("other", "這項可能是電路板、標籤、螺絲或包材，跟 NV 沒對上。" + specs, "請查這項的料號，以及它在哪一份清單裡。");
-  if (candidates.length) return answer("elsewhere", "查過這個位號的主料和替代料，沒找到廠牌和完整料號都跟 NV 一樣的料。" + otherPartText(candidates) + "。" + specs,
-    "先查規格，再確認公司有沒有核准這個位號用它。");
+  if (candidates.length) {
+    const localParts = group.alternates.length ? "主料和替代料" : "主料";
+    const why = `查過 ${atTarget}的${localParts}，沒找到廠牌和完整料號都跟 NV 一樣的料。`;
+    return answer("elsewhere", why + specs + "\n" + otherPartText(candidates) + "。",
+      `先查規格，再確認公司有沒有核准把料用在 ${positionText(row.refs)}。確認前不能直接換。`);
+  }
   if (makerConflict) return answer("maker", makerConflict, "請查廠牌的全名，確認兩邊寫的是不是同一家。");
   if (suffix) return answer("verify", suffix, "請看原廠規格書，查料號最後幾個字代表什麼，確認封裝和等級是否一樣。");
   if (!paired.length || paired.length !== listed.length || !local.every(e => e.maker && e.codes.length)) {
     return answer("incomplete", "有些廠牌或廠商料號沒填完整，或看不出哪個料號是哪一家做的。" + specs, "請看 69 的品名和規格，再查 NV 的廠牌和廠商料號有沒有一一對上。");
   }
-  const target = paired.slice(0, 2).map(s => s.manufacturer + " " + s.mpn).join("、") + (paired.length > 2 ? ` 等 ${paired.length} 筆` : "");
-  return answer("missing", "NV 列了 " + target + "。在 69 清單裡，找不到廠牌和廠商料號都一樣的料。" + specs, needed);
+  const options = paired.slice(0, 2).map(s => s.manufacturer + " " + s.mpn).join("、") + (paired.length > 2 ? ` 等 ${paired.length} 筆` : "");
+  return answer("missing", `NV 在 ${atTarget}列了 ${options}。整份 69 BOM 都找不到廠牌和廠商料號跟 NV 一樣的料。` + specs, needed);
 }
 
 export function auditCompanySources(rows: BomCompareRow[], own: OwnBom, sheets: NvBomSheet[] = []): AuditTotals {
