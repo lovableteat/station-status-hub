@@ -60,6 +60,8 @@
 .comparison-run-status { flex: 1; }
 .comparison-project-name { min-width: 0; width: 210px; }
 .comparison-project-name label { font-size: 12px; }
+.comparison-project-name label:has(input[type="checkbox"]) { white-space: normal; overflow-wrap: anywhere; line-height: 1.4; min-height: 24px; }
+.comparison-project-name input[type="checkbox"] { flex: none; accent-color: hsl(var(--primary)); }
 .ac-settings { max-width: 220px; overflow-wrap: anywhere; }
 .ac-settings button { max-width: 100%; overflow: hidden; }
 .ac-shell .comparison-run-actions > button.app-button { height: 42px; padding-inline: 18px; }
