@@ -63,7 +63,7 @@ export interface TrackerOptions { switches?: ReviewSwitches; engine051?: Engine0
 export interface RunProgressOptions { structuredProgress?: boolean }
 export type InputRole = "pstxnet" | "pstxprt" | "pstchip" | "bom" | "dsn" | "pdf" | "i2c_declared";
 
-export interface InputFile { path: string; bytes: ArrayBuffer }
+export interface InputFile { path: string; bytes: ArrayBuffer | Blob }
 
 export interface ToolWording { tag: string; title: string; detail: string }
 export interface FindingWording extends ToolWording { index: number }

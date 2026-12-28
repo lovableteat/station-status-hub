@@ -41,6 +41,9 @@ export async function sameInputs(input: RevisionSelection, manifest?: InputManif
     const path = input.selected[role];
     const file = input.files.find(f => filePath(f) === path);
     if (!file || file.name !== expected.name || file.size !== expected.size) return false;
+    // WebCrypto digest requires a contiguous buffer. Reopen large sources for
+    // confirmation instead of exhausting memory or auto-running an unverified file.
+    if (file.size > 64 * 1024 ** 2) return false;
     const hash = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
     if (Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("") !== expected.sha256) return false;
   }

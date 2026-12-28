@@ -84,10 +84,10 @@ test("classify reads only the inputs examined by loader, keeps path-only files e
   }
   assert.equal(inputs.fileMetadata(files[0]), "2025-03-04 05:06 · 0.0 KB");
   assert.equal(inputs.fileMetadata(fake("paper.pdf", "x".repeat(1550))), "2025-03-04 05:06 · 1.5 KB");
-  const large = Object.defineProperty(fake("Kit/big.pdf"), "size", { value: 64 * 1024 ** 2 + 1 });
+  const large = Object.defineProperty(fake("Kit/big.pdf"), "size", { value: 5 * 1024 ** 3 + 1 });
   read.length = 0;
   for (const extra of [[large], [fake("../bad.pdf")], [fake(kit[0].toUpperCase())], Array.from({ length: 1001 }, (_, i) => fake(i + ".pdf"))]) {
-    await assert.rejects(inputs.readClassificationFiles([...files, ...extra]), /限制|路徑/);
+    await assert.rejects(inputs.readClassificationFiles([...files, ...extra]), /不可超過 5 GiB|限制|路徑/);
   }
   assert.deepEqual(read, []);
   const raw = encodeRequest("classify", { files: ["paper.pdf", "paper.dsn", "i2c_map_declared.csv", "pstxnet.dat"].map(path => ({ path, bytes: new ArrayBuffer(9) })) });
@@ -96,8 +96,27 @@ test("classify reads only the inputs examined by loader, keeps path-only files e
     assert.equal(entry.size, 9);
     assert.equal((raw.form.get(entry.part) as Blob).size, 0);
   }
-  for (const size of [64 * 1024 ** 2 + 1, -1]) {
+  for (const size of [5 * 1024 ** 3 + 1, -1]) {
     assert.throws(() => encodeRequest("classify", { files: [{ path: "big.pdf", bytes: new ArrayBuffer(0), size }] }), /限制|大小/);
+  }
+});
+
+test("5 GiB engineering files use file handles for A/B and single-board jobs, without buffering or uploading PDFs for classification", async () => {
+  const size = 5 * 1024 ** 3;
+  const pdf = Object.defineProperty(fake("Kit/big.pdf", "%PDF-1.7"), "size", { value: size });
+  pdf.arrayBuffer = async () => { throw new Error("must not buffer the entire PDF"); };
+  const files = [...paths("Kit").map(path => fake(path)), pdf];
+  const candidates = await inputs.readClassificationFiles(files);
+  assert.equal(encodeRequest("classify", { files: candidates }).bytes, files[1].size);
+  const side = await inputs.readRevision(inputs.inspectRevision(files));
+  await inputs.checkSchematicPdf(side, "B");
+  assert.equal(side.at(-1)?.bytes, pdf);
+  const { checkRunFiles } = await import("../../src/components/comparison/inputBytes.ts");
+  checkRunFiles([...files, ...files]);
+  assert.throws(() => checkRunFiles([pdf, pdf, pdf, pdf]), /16 GiB/);
+  for (const kind of ["single", "run"]) {
+    const sent = encodeRequest(kind, { a: side, b: side, options: {} });
+    assert.equal(sent.bytes, (size + files[0].size * 3) * (kind === "single" ? 1 : 2));
   }
 });
 

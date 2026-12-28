@@ -12,7 +12,7 @@ import { replaceWorkspaceHistory } from "@/lib/workspaceHistory";
 import type { EngineRuntime } from "./runtime";
 import type { missingAddressSummary } from "./controlSignals";
 import type { LibraryWrite } from "./storage";
-import type { InputFile } from "./types";
+import { readEngineFile } from "./inputBytes";
 import { downloadLocal } from "./downloads";
 import { DatasheetFiles } from "./DatasheetFiles";
 import { filePath } from "./files";
@@ -220,10 +220,8 @@ export function ComparisonLibrary({
           pendingPath = path;
           setWorkingPath(path);
           try {
-            if (selected.size > DATASHEET_FILE_LIMIT) throw new Error("Datasheet PDF 不可超過 64 MiB");
-            const bytes = await selected.arrayBuffer();
+            const file = await readEngineFile(selected, path);
             if (!current()) throw new Error("已停止批次辨識");
-            const file: InputFile = { path, bytes };
             const result = await runtime.request<DatasheetDraft>("datasheet", { file, name: item.name, mpn: item.mpn });
             if (!current()) throw new Error("已停止批次辨識");
             setWork(previous => ({ ...previous, [path]: { ...item, parametersChanged: false, draft: result, candidate: result.entry_yaml, state: "ready", error: "" } }));

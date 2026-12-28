@@ -3,6 +3,7 @@ import { AlertCircle } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { filePath } from "./files";
+import { readEngineFile } from "./inputBytes";
 import type { EngineRuntime } from "./runtime";
 import type { EngineMode } from "./engineSettings";
 import { SKU_HINT, SKU_LABEL, SKU_NONE, SKU_OPEN_HINT, SKU_READING, bothSidesNote, columnOf, dsnIdentity, loadRemembered, noneHint, noneLabel, openPartsText, openToggleLabel, optionHint, optionLabel, parseSkuAnswer, remember, rememberedFor, saveRemembered, selectValue, sideSku, skuNotes, type SkuAnswer } from "./skuChoice";
@@ -47,7 +48,7 @@ export function SkuPicker({ side, dsn, pstxprt, bom, settled, runtime, engineMod
     if (!key || disabled || fresh || inflight.current === key) return;
     inflight.current = key;
     const { base: readBase, dsn: file, pstxprt: parts, bom: list, options: settings, choice: chosen } = inputs.current;
-    const read = async (source: File) => ({ path: filePath(source), bytes: await source.arrayBuffer() });
+    const read = (source: File) => readEngineFile(source, filePath(source));
     void (async () => {
       let value: SkuAnswer;
       try {

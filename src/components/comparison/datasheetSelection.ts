@@ -1,10 +1,11 @@
 import { withRelativePath } from "../../lib/droppedFiles.ts";
 import { filePath, isSafeRelativePath } from "./files.ts";
 
-const MiB = 1024 * 1024;
-export const DATASHEET_FILE_LIMIT = 64 * MiB;
-export const DATASHEET_BATCH_LIMIT = 128 * MiB;
-export const DATASHEET_COUNT_LIMIT = 1000;
+import { ENGINE_LIMITS } from "./inputBytes.ts";
+
+export const DATASHEET_FILE_LIMIT = ENGINE_LIMITS.file;
+export const DATASHEET_BATCH_LIMIT = ENGINE_LIMITS.total;
+export const DATASHEET_COUNT_LIMIT = ENGINE_LIMITS.count;
 
 export interface DatasheetDraft {
   entry_yaml: string;
@@ -75,7 +76,7 @@ function checkedPath(file: File): string {
   const path = filePath(file);
   if (!isSafeRelativePath(path)) throw new Error(`不安全的檔案路徑：${path}`);
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error(`${path}：PDF 檔案是空的或大小無效`);
-  if (file.size > DATASHEET_FILE_LIMIT) throw new Error(`${path}：單一 Datasheet PDF 不可超過 64 MiB`);
+  if (file.size > DATASHEET_FILE_LIMIT) throw new Error(`${path}：單一 Datasheet PDF 不可超過 5 GiB`);
   if (!Number.isSafeInteger(file.lastModified)) throw new Error(`${path}：檔案修改時間無效，請重新選取`);
   return path;
 }
@@ -105,7 +106,7 @@ export function mergeDatasheetFiles(previous: readonly File[], incoming: readonl
     }
     if (files.length >= DATASHEET_COUNT_LIMIT) throw new Error("Datasheet PDF 最多選取 1000 份，請分批匯入");
     const nextTotal = totalBytes + file.size;
-    if (!Number.isSafeInteger(nextTotal) || nextTotal > maxTotalBytes) throw new Error(maxTotalBytes === DATASHEET_BATCH_LIMIT ? "Datasheet PDF 總量不可超過 128 MiB，請分批匯入" : "Datasheet PDF 總量超過目前批次上限，請分批匯入");
+    if (!Number.isSafeInteger(nextTotal) || nextTotal > maxTotalBytes) throw new Error(maxTotalBytes === DATASHEET_BATCH_LIMIT ? "Datasheet PDF 總量不可超過 16 GiB，請分批匯入" : "Datasheet PDF 總量超過目前批次上限，請分批匯入");
     paths.set(key, file);
     files.push(file);
     totalBytes = nextTotal;

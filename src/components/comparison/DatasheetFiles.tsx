@@ -73,7 +73,7 @@ export function DatasheetFiles({ value, onChange, disabled, inputPrefix, maxTota
     </div>
     <input id={`${id}-folder`} ref={folder} {...directoryProps} type="file" multiple className="sr-only" aria-label="選取 Datasheet 資料夾" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
     <input id={`${id}-files`} ref={files} type="file" multiple accept=".pdf,application/pdf" className="sr-only" aria-label="選取 Datasheet PDF 檔案" aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`} onChange={event => select(event.currentTarget)} disabled={disabled} />
-    <p id={`${id}-help`} className="comparison-datasheets-help">只選取資料夾這一層的 PDF。直接把資料夾拖到這裡不會跳確認視窗；可繼續加入其他資料夾，其他格式自動略過。{maxTotalBytes !== undefined && maxTotalBytes > DATASHEET_BATCH_LIMIT ? "最多 1000 份、每份 64 MiB，批次逐份處理。" : "單檔上限 64 MiB，合計 128 MiB／1000 份。"}</p>
+    <p id={`${id}-help`} className="comparison-datasheets-help">只選取資料夾這一層的 PDF。直接把資料夾拖到這裡不會跳確認視窗；可繼續加入其他資料夾，其他格式自動略過。{maxTotalBytes !== undefined && maxTotalBytes > DATASHEET_BATCH_LIMIT ? "最多 1000 份、每份 5 GiB，批次逐份處理。" : "單檔上限 5 GiB，含其他比對輸入合計 16 GiB／1000 份。"}</p>
     <div className="comparison-datasheets-summary"><p><strong>{value.length} 份 PDF</strong><span> · {formatBytes(totalBytes)}</span></p>{value.length > 0 ? <Button type="button" variant="ghost" size="sm" title="移除這批規格書及對應的暫存草稿。" disabled={disabled} onClick={() => { setError(""); setNotice("已清空選取的 Datasheet PDF"); onChange([]); }}><Trash2 />清空選取</Button> : null}</div>
     {notice ? <p className="comparison-datasheets-notice" role="status">{notice}</p> : null}
     {error ? <p id={`${id}-error`} className="comparison-datasheets-error" role="alert">{error}</p> : null}

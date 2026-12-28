@@ -147,10 +147,13 @@ def test_compare_optional_input_matrix(client, a_pdf, b_pdf, dsn):
 
 
 def test_classification_preflight_checks_original_sizes_and_paths(tmp_path):
+    # These candidates need only names; their original sizes must not use the transfer budget.
+    refs = [{"path": f"{n}.pdf", "size": 5 * 1024 ** 3, "part": "empty"} for n in range(4)]
+    materialize("classify", {"files": refs}, {"empty": io.BytesIO(b"")}, tmp_path)
     for paths, sizes, message in [
         (["../bad.pdf"], [1], "路徑"), (["a.dsn", "A.dsn"], [1, 1], "重複"),
-        (["big.pdf"], [64 * 1024 ** 2 + 1], "限制"),
-        (["a.pdf", "b.dsn", "c.pdf"], [64 * 1024 ** 2, 64 * 1024 ** 2, 1], "限制"),
+        (["big.pdf"], [5 * 1024 ** 3 + 1], "限制"),
+        (["small.pdf"], [-1], "大小"),
         ([f"{i}.pdf" for i in range(1001)], [0] * 1001, "限制"),
     ]:
         refs = [{"path": p, "size": size, "part": "empty"} for p, size in zip(paths, sizes)]
@@ -164,7 +167,7 @@ def test_health_reports_engine_limits_and_auth(client):
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
     assert body["engine"]["revision"] == "2026-12-23" and body["engine"]["files"] == 75
-    assert body["limits"] == {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
+    assert body["limits"] == {"count": 1000, "file": 5 * 1024 ** 3, "total": 16 * 1024 ** 3}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
 

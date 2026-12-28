@@ -48,7 +48,8 @@ import { ComparisonFailureNotice, type ComparisonFailureState } from "./Comparis
 import { buildFailureLog, cleanLogText, clipLogText, filesNamedIn, previewInputFile, previewSheetRows, settlePreviews, shouldRecordFailure, summarizeEngineError, type FailureLog, type InputFilePreview } from "./failureLog";
 import { flushFailureQueue, queueFailureRecord, sendFailureRecord, type FailureFlushResult, type FailureRecord } from "./failureLogStore";
 import { createSupabaseFeedbackAdapter } from "./feedback/supabaseAdapter";
-import { DATASHEET_BATCH_LIMIT, DATASHEET_COUNT_LIMIT, mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "./datasheetSelection";
+import { mergeDatasheetFiles, selectDatasheets, type DatasheetSession } from "./datasheetSelection";
+import { checkRunFiles, inputPrefix, inputSize, readEngineFile } from "./inputBytes";
 import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from "./types";
 import "./comparison.css";
 import "./comparisonLegend.css";
@@ -191,7 +192,7 @@ export default function ComparisonWorkspace() {
   // 失敗紀錄: a failed job is explained on the page and recorded in the backend (意見收集), so an administrator can
   // see every failure without asking the user for the log.
   const [failure, setFailure] = useState<ComparisonFailureState | null>(null);
-  const jobFiles = useRef<Array<{ side: string; path: string; size: number; bytes?: ArrayBuffer }>>([]);
+  const jobFiles = useRef<Array<{ side: string; path: string; size: number; bytes?: InputFile["bytes"] }>>([]);
   // "input" while the page is still checking what was picked: those messages are prompts, not failures.
   const jobStage = useRef<"input" | "work">("work");
   const failureSink = useMemo(() => createSupabaseFeedbackAdapter(), []);
@@ -283,11 +284,12 @@ export default function ComparisonWorkspace() {
       for (const file of targets) {
         if (!file.bytes) continue;
         try {
-          let preview = previewInputFile(file.bytes, file, bom);
+          const bytes = await inputPrefix(file.bytes, file.size <= FAILURE_SHEET_LIMIT ? file.size : 64 * 1024);
+          let preview = previewInputFile(bytes, file, bom);
           if (preview.spreadsheet && file.size <= FAILURE_SHEET_LIMIT) {
             const XLSX = await import("xlsx");
             // Only the first sheet and its first rows: the engine reads the first sheet, and the header is at its top.
-            const book = XLSX.read(file.bytes, { type: "array", sheets: 0, sheetRows: 80 }), sheet = book.Sheets[book.SheetNames[0]];
+            const book = XLSX.read(bytes, { type: "array", sheets: 0, sheetRows: 80 }), sheet = book.Sheets[book.SheetNames[0]];
             // From A1, empty top rows and columns included: the engine counts rows from the top of the sheet, not from
             // where the used cells begin.
             const used = sheet?.["!ref"] ? XLSX.utils.decode_range(sheet["!ref"]) : null;
@@ -364,10 +366,7 @@ export default function ComparisonWorkspace() {
     rememberSession(saved);
     return saved;
   };
-  const readOption = async (file: File): Promise<InputFile> => {
-    if (file.size > 64 * 1024 * 1024) throw new Error(`${file.name} 不可超過 64 MiB`);
-    return { path: file.name, bytes: await file.arrayBuffer() };
-  };
+  const readOption = (file: File) => readEngineFile(file, file.name);
   const activeB = mode === "single" ? singleInput : b;
   const aChoices = useMemo(() => revisionChoices(a), [a]);
   const bChoices = useMemo(() => optional.i2cDeclared
@@ -495,15 +494,15 @@ export default function ComparisonWorkspace() {
         return file ? [{ key, file }] : [];
       });
       const runFiles = [...(mode === "single" ? [] : selectedRevisionFiles(inspectRevision(a.files), runAChoices)), ...selectedRevisionFiles(inspectRevision(activeB.files), selectedB, mode === "single" ? NETLIST_ROLES : undefined), ...chosenOptions.map(option => option.file), ...datasheets];
-      if (runFiles.length > DATASHEET_COUNT_LIMIT || runFiles.reduce((sum, file) => sum + file.size, 0) > DATASHEET_BATCH_LIMIT) throw new Error("本次 A、B、選用工具與 Datasheet 合計不可超過 1000 份／128 MiB；大量 Datasheet 可到位址庫分批逐份處理");
+      checkRunFiles(runFiles);
       const [aFiles, bFiles] = await Promise.all([mode === "single" ? Promise.resolve([]) : readRevision(inspectRevision(a.files), runAChoices), readRevision(inspectRevision(activeB.files), selectedB, mode === "single" ? NETLIST_ROLES : undefined)]);
-      checkSchematicPdf(aFiles, "A");
-      checkSchematicPdf(bFiles, mode === "single" ? "單板" : "B");
-      jobFiles.current = [...aFiles.map(file => ({ side: "A", path: file.path, size: file.bytes.byteLength, bytes: file.bytes })), ...bFiles.map(file => ({ side: mode === "single" ? "單板" : "B", path: file.path, size: file.bytes.byteLength, bytes: file.bytes })),
+      await checkSchematicPdf(aFiles, "A");
+      await checkSchematicPdf(bFiles, mode === "single" ? "單板" : "B");
+      jobFiles.current = [...aFiles.map(file => ({ side: "A", path: file.path, size: inputSize(file.bytes), bytes: file.bytes })), ...bFiles.map(file => ({ side: mode === "single" ? "單板" : "B", path: file.path, size: inputSize(file.bytes), bytes: file.bytes })),
         ...chosenOptions.map(({ file }) => ({ side: "選用", path: file.name, size: file.size })), ...datasheets.map(file => ({ side: "Datasheet", path: filePath(file), size: file.size }))];
       const options: Record<string, unknown> = { library: libraryYaml || "devices: []\n", ...(mode === "compare" ? rules.options : {}) };
       for (const { key, file } of chosenOptions) options[key] = await readOption(file);
-      options.datasheets = await Promise.all(datasheets.map(async file => ({ path: filePath(file), bytes: await file.arrayBuffer() })));
+      options.datasheets = await Promise.all(datasheets.map(file => readEngineFile(file, filePath(file))));
       scope.assertCurrent(token);
       checkSource();
       // From here on a message is a failure of the job, not a prompt about what was picked.

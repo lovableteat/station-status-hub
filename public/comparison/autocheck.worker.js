@@ -1,6 +1,7 @@
-/* The user's AutoCheck runs in this worker; engineering inputs stay in its in-memory filesystem. */
+/* AutoCheck reads large local inputs directly from Blob slices on a read-only WORKERFS mount. */
 const PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.29.3/full/';
-const LIMITS = { count: 1000, file: 64 * 1024 * 1024, total: 128 * 1024 * 1024 };
+const LIMITS = { count: 1000, file: 5 * 1024 ** 3, total: 16 * 1024 ** 3 };
+const LIMIT_MESSAGE = '輸入超過限制（1000 份、單檔 5 GiB、合計 16 GiB）';
 const SKU_ROLES = ['dsn', 'pstxprt', 'bom'];
 let runtime;
 let sequence = 0;
@@ -66,16 +67,23 @@ function validateFiles(files, totals, classification = false) {
   const seen = new Set();
   return files.map(file => {
     const path = validPath(file?.path);
-    if (!(file.bytes instanceof ArrayBuffer)) throw new Error(`${path} 缺少檔案內容`);
+    const inline = file.bytes instanceof ArrayBuffer;
+    if (!inline && !(typeof Blob !== 'undefined' && file.bytes instanceof Blob)) throw new Error(`${path} 缺少檔案內容`);
     const key = path.toLowerCase();
     if (seen.has(key)) throw new Error(`重複檔案路徑：${path}`);
     seen.add(key);
-    const size = classification ? file.size ?? file.bytes.byteLength : file.bytes.byteLength;
-    if (!Number.isSafeInteger(size) || size < file.bytes.byteLength) throw new Error('檔案大小無效');
+    const length = inline ? file.bytes.byteLength : file.bytes.size;
+    const size = classification ? file.size ?? length : length;
+    if (!Number.isSafeInteger(size) || size < length) throw new Error('檔案大小無效');
     totals.count += 1;
-    totals.bytes += size;
+    totals.bytes += length;
+    // Old tabs can still send copied buffers. Bound those allocations separately from disk-backed inputs.
+    if (inline) {
+      totals.inline += length;
+      if (length > 64 * 1024 ** 2 || totals.inline > 128 * 1024 ** 2) throw new Error('記憶體緩衝超過限制，請重新整理網站後選擇原檔。');
+    }
     if (size > LIMITS.file || totals.bytes > LIMITS.total || totals.count > LIMITS.count) {
-      throw new Error('輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）');
+      throw new Error(LIMIT_MESSAGE);
     }
     return { path, bytes: file.bytes };
   });
@@ -83,7 +91,7 @@ function validateFiles(files, totals, classification = false) {
 
 function validateRequest(type, payload) {
   if (!payload || typeof payload !== 'object') throw new Error('工作內容格式無效');
-  const totals = { count: 0, bytes: 0 };
+  const totals = { count: 0, bytes: 0, inline: 0 };
   if (type === 'classify') return { files: validateFiles(payload.files, totals, true) };
   if (type === 'run' || type === 'single') {
     const a = validateFiles(type === 'single' ? [] : payload.a, totals);
@@ -105,7 +113,7 @@ function validateRequest(type, payload) {
         }
         totals.count += 1;
         totals.bytes += size;
-        if (totals.count > LIMITS.count || totals.bytes > LIMITS.total) throw new Error('輸入超過限制（1000 個檔案、總計 128 MiB）');
+        if (totals.count > LIMITS.count || totals.bytes > LIMITS.total) throw new Error(LIMIT_MESSAGE);
       } else out[key] = validateFiles([options[key]], totals)[0];
     }
     return { ...payload, a, b, options: out };
@@ -123,13 +131,13 @@ function validateRequest(type, payload) {
       if (size < 0 || size > 2 * 1024 * 1024) throw new Error('config 格式或大小無效');
       totals.count += 1;
       totals.bytes += size;
-      if (totals.count > LIMITS.count || totals.bytes > LIMITS.total) throw new Error('輸入超過限制（1000 個檔案、總計 128 MiB）');
+      if (totals.count > LIMITS.count || totals.bytes > LIMITS.total) throw new Error(LIMIT_MESSAGE);
       out.config = options.config;
     }
     return { ...Object.fromEntries(roles.map((key, index) => [key, files[index]])), ...(typeof payload.choice === 'string' && { choice: payload.choice }), options: out };
   }
   if (type === 'tracker') {
-    if (!(payload.template instanceof ArrayBuffer) || payload.template.byteLength > LIMITS.file) {
+    if (!(payload.template instanceof ArrayBuffer) || payload.template.byteLength > 64 * 1024 ** 2) {
       throw new Error('Excel 範本格式或大小無效');
     }
     if (!Array.isArray(payload.rows) || payload.rows.length > 100000) throw new Error('追蹤列格式或數量無效');
@@ -195,15 +203,30 @@ await micropip.install('pdfplumber==0.11.7', deps=False)
   return runtime;
 }
 
-function writeInputs(pyodide, root, type, payload) {
-  const write = (file, folder) => {
-    const path = `${root}/${folder}/${file.path}`;
-    pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-    pyodide.FS.writeFile(path, new Uint8Array(file.bytes));
-    return path;
+function writeInputs(pyodide, root, type, payload, mounts = []) {
+  const fs = pyodide.FS;
+  const writeGroup = (files, folder) => {
+    const dir = `${root}/${folder}`;
+    const paths = files.map(file => `${dir}/${file.path}`);
+    if (files.some(file => !(file.bytes instanceof ArrayBuffer))) {
+      // WORKERFS uses FileReaderSync on Blob.slice(position, position + length).
+      // Keep each source tree together so relative names and identical A/B filenames survive.
+      const blobs = files.map(({ path, bytes }) => ({ name: path, data: bytes instanceof ArrayBuffer ? new Blob([bytes]) : bytes }));
+      fs.mkdirTree(dir);
+      fs.mount(fs.filesystems.WORKERFS, { blobs }, dir);
+      mounts.push(dir);
+    } else {
+      files.forEach((file, index) => {
+        const path = paths[index];
+        fs.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+        fs.writeFile(path, new Uint8Array(file.bytes));
+      });
+    }
+    return paths;
   };
+  const write = (file, folder) => writeGroup([file], folder)[0];
   if (type === 'classify') {
-    for (const file of payload.files) write(file, 'candidates');
+    writeGroup(payload.files, 'candidates');
     return { root };
   }
   if (type === 'run' || type === 'single') {
@@ -211,13 +234,15 @@ function writeInputs(pyodide, root, type, payload) {
     for (const key of ['config', 'railMap', 'railDomain', 'i2cDeclared', 'powerLibrary', 'library']) {
       if (options[key] && typeof options[key] !== 'string') options[key] = { file: write(options[key], `options/${key}`) };
     }
-    options.datasheets = options.datasheets.map(file => write(file, 'datasheets'));
-    return { ...payload, a: payload.a.map(file => write(file, 'a')), b: payload.b.map(file => write(file, 'b')), options, root };
+    options.datasheets = writeGroup(options.datasheets, 'datasheets');
+    return { ...payload, a: writeGroup(payload.a, 'a'), b: writeGroup(payload.b, 'b'), options, root };
   }
   if (type === 'datasheet') return { ...payload, file: write(payload.file, 'datasheets'), root };
   if (type === 'sku') {
     const out = { ...payload, root };
-    for (const key of SKU_ROLES) if (payload[key]) out[key] = write(payload[key], 'sku');
+    const keys = SKU_ROLES.filter(key => payload[key]);
+    const paths = writeGroup(keys.map(key => payload[key]), 'sku');
+    keys.forEach((key, index) => { out[key] = paths[index]; });
     return out;
   }
   if (type === 'tracker') {
@@ -240,12 +265,13 @@ function removeWork(fs, path) {
 async function execute({ id, type, payload }) {
   let pyodide;
   let root;
+  const mounts = [];
   try {
     const validated = validateRequest(type, payload);
     pyodide = await initialize(id);
     root = `/work/request-${++sequence}`;
     pyodide.FS.mkdirTree(root);
-    const prepared = writeInputs(pyodide, root, type, validated);
+    const prepared = writeInputs(pyodide, root, type, validated, mounts);
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
     pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
     const full = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
@@ -264,6 +290,7 @@ async function execute({ id, type, payload }) {
   } catch (error) {
     self.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) });
   } finally {
+    for (const path of mounts.reverse()) pyodide.FS.unmount(path);
     if (pyodide && root) removeWork(pyodide.FS, root);
     if (pyodide) {
       pyodide.globals.delete('_autocheck_request');

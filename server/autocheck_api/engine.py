@@ -18,10 +18,21 @@ import tempfile
 import threading
 import unicodedata
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
-LIMITS = {"count": 1000, "file": 64 * 1024 * 1024, "total": 128 * 1024 * 1024}
-LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）"
+LIMITS = {"count": 1000, "file": 5 * 1024 ** 3, "total": 16 * 1024 ** 3}
+LIMIT_MESSAGE = "輸入超過限制（1000 份、單檔 5 GiB、合計 16 GiB）"
+Part = bytes | BinaryIO
+
+
+def _size(data: Part) -> int:
+    if isinstance(data, bytes):
+        return len(data)
+    length = data.seek(0, 2)
+    data.seek(0)
+    return length
+
+
 TEXT_LIMIT = 2 * 1024 * 1024
 ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
 KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export", "sku")
@@ -48,7 +59,7 @@ def valid_path(path: Any) -> str:
 class Inputs:
     """Resolves ``{"path": ..., "part": ...}`` references against the uploaded parts with the worker's limits."""
 
-    def __init__(self, parts: dict[str, bytes]):
+    def __init__(self, parts: dict[str, Part]):
         self.parts = parts
         self.count = 0
         self.bytes = 0
@@ -59,7 +70,7 @@ class Inputs:
         if (single and size > LIMITS["file"]) or self.bytes > LIMITS["total"] or self.count > LIMITS["count"]:
             raise RequestError(LIMIT_MESSAGE)
 
-    def files(self, value: Any, *, classification: bool = False) -> list[tuple[str, bytes]]:
+    def files(self, value: Any, *, classification: bool = False) -> list[tuple[str, Part]]:
         if not isinstance(value, list):
             raise RequestError("檔案清單格式無效")
         seen: set[str] = set()
@@ -73,10 +84,13 @@ class Inputs:
             if key in seen:
                 raise RequestError(f"重複檔案路徑：{path}")
             seen.add(key)
-            size = item.get("size", len(data)) if classification else len(data)
-            if type(size) is not int or size < len(data):
+            length = _size(data)
+            size = item.get("size", length) if classification else length
+            if type(size) is not int or size < length:
                 raise RequestError("檔案大小無效")
-            self._add(size)
+            if size > LIMITS["file"]:
+                raise RequestError(LIMIT_MESSAGE)
+            self._add(length)
             resolved.append((path, data))
         return resolved
 
@@ -88,14 +102,19 @@ class Inputs:
         return value
 
 
-def _write(root: Path, folder: str, path: str, data: bytes) -> str:
+def _write(root: Path, folder: str, path: str, data: Part) -> str:
     target = root / folder / path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
+    if isinstance(data, bytes):
+        target.write_bytes(data)
+    else:
+        data.seek(0)
+        with target.open("wb") as output:
+            shutil.copyfileobj(data, output, length=1024 * 1024)
     return str(target)
 
 
-def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) -> dict:
+def materialize(kind: str, payload: Any, parts: dict[str, Part], root: Path) -> dict:
     """Validates a request exactly like validateRequest() + writeInputs() in the worker and writes its files under root."""
     if not isinstance(payload, dict):
         raise RequestError("工作內容格式無效")
@@ -143,7 +162,7 @@ def materialize(kind: str, payload: Any, parts: dict[str, bytes], root: Path) ->
     if kind == "tracker":
         template = payload.get("template")
         data = parts.get(template.get("part")) if isinstance(template, dict) and isinstance(template.get("part"), str) else None
-        if data is None or len(data) > LIMITS["file"]:
+        if data is None or _size(data) > 64 * 1024 ** 2:
             raise RequestError("Excel 範本格式或大小無效")
         rows = payload.get("rows")
         if not isinstance(rows, list) or len(rows) > 100000:
@@ -227,7 +246,7 @@ class Engine:
             self._dispatch = namespace["autocheck_dispatch"]
             log.info("AutoCheck engine %s loaded from %s", self.info["revision"], self.dir)
 
-    def run(self, kind: str, payload: Any, parts: dict[str, bytes], progress: Callable[[str | dict], None] | None = None) -> Any:
+    def run(self, kind: str, payload: Any, parts: dict[str, Part], progress: Callable[[str | dict], None] | None = None) -> Any:
         if kind not in KINDS:
             raise RequestError("不支援的 AutoCheck 工作")
         if self._dispatch is None:

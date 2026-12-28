@@ -71,9 +71,10 @@ test("unsafe paths and invalid file metadata fail before any byte reads", () => 
 test("per-file and combined limits include previous PDFs and accept exact worker boundaries", () => {
   const first = pdf("first.pdf", DATASHEET_FILE_LIMIT);
   const second = pdf("second.pdf", DATASHEET_FILE_LIMIT);
-  assert.equal(mergeDatasheetFiles([first], [second]).totalBytes, DATASHEET_BATCH_LIMIT);
-  assert.throws(() => mergeDatasheetFiles([], [pdf("huge.pdf", DATASHEET_FILE_LIMIT + 1)]), /64 MiB/);
-  assert.throws(() => mergeDatasheetFiles([first, second], [pdf("extra.pdf", 1)]), /128 MiB/);
+  const full = [first, second, pdf("third.pdf", DATASHEET_FILE_LIMIT), pdf("last.pdf", 1024 ** 3)];
+  assert.equal(mergeDatasheetFiles([first], full.slice(1)).totalBytes, DATASHEET_BATCH_LIMIT);
+  assert.throws(() => mergeDatasheetFiles([], [pdf("huge.pdf", DATASHEET_FILE_LIMIT + 1)]), /5 GiB/);
+  assert.throws(() => mergeDatasheetFiles(full, [pdf("extra.pdf", 1)]), /16 GiB/);
   assert.equal(mergeDatasheetFiles([first, second], [pdf("FIRST.PDF", DATASHEET_FILE_LIMIT)]).files.length, 2);
 });
 
@@ -93,7 +94,7 @@ test("sequential library batches can hold a large folder without lifting per-fil
   assert.equal(result.totalBytes, options.maxTotalBytes);
   assert.equal(result.files.length, DATASHEET_COUNT_LIMIT);
   assert.ok(Number.isSafeInteger(result.totalBytes));
-  assert.throws(() => mergeDatasheetFiles([], [pdf("too-large.pdf", DATASHEET_FILE_LIMIT + 1)], options), /64 MiB/);
+  assert.throws(() => mergeDatasheetFiles([], [pdf("too-large.pdf", DATASHEET_FILE_LIMIT + 1)], options), /5 GiB/);
   assert.throws(() => mergeDatasheetFiles(files, [pdf("overflow.pdf")], options), /1000 份/);
   assert.throws(() => mergeDatasheetFiles([], [pdf("one.pdf")], { maxTotalBytes: 16 }), /批次上限/);
   for (const maxTotalBytes of [0, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {

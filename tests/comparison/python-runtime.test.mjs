@@ -95,8 +95,8 @@ test('worker prepares the five optional-input combinations and validates classif
   assert.throws(() => prepare([file('../x.csv')]), /路徑/);
   assert.throws(() => prepare([file('x.csv'), file('X.csv')]), /重複/);
   assert.throws(() => prepare(Array.from({ length: 1001 }, (_, i) => file(i + '.dat'))), /限制/);
-  assert.throws(() => prepare([{ ...file('x.pdf'), size: 64 * 1024 ** 2 + 1 }]), /限制/);
-  assert.throws(() => prepare(['a.pdf','b.dsn','c.pdf'].map(path => ({ ...file(path), size: 44 * 1024 ** 2 }))), /限制/);
+  assert.throws(() => prepare([{ ...file('x.pdf'), size: 5 * 1024 ** 3 + 1 }]), /限制/);
+  assert.doesNotThrow(() => prepare(['a.pdf','b.dsn','c.pdf','d.pdf'].map(path => ({ ...file(path), size: 5 * 1024 ** 3 }))));
 });
 
 test('worker forwards profile, live tracker switches, structured progress and both new request kinds', () => {

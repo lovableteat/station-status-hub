@@ -1,5 +1,7 @@
 import type { ProgressDetail } from "./types.ts";
 import { classificationReadsContent } from "./files.ts";
+import { ENGINE_LIMITS, LIMIT_MESSAGE, MiB, formatBytes, inputSize } from "./inputBytes.ts";
+export { ENGINE_LIMITS };
 
 /** The page talks to the AutoCheck engine through this interface, whether it runs in a worker here or on a server. */
 export interface EngineRuntime {
@@ -8,9 +10,6 @@ export interface EngineRuntime {
   cancel(message?: string): void;
 }
 
-/** Same limits as autocheck.worker.js and server/autocheck_api. */
-export const ENGINE_LIMITS = { count: 1000, file: 64 * 1024 * 1024, total: 128 * 1024 * 1024 };
-const LIMIT_MESSAGE = "輸入超過限制（1000 個檔案、單檔 64 MiB、總計 128 MiB）";
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const TIMEOUT = 600_000;
 /** The worker reports every schematic page it annotates. It is stopped after 10 minutes without any progress, or
@@ -31,7 +30,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-23&inputs=4`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-23&inputs=5`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
@@ -85,27 +84,32 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
   const form = new FormData();
   const totals = { count: 0, bytes: 0 };
   let parts = 0;
-  let omittedBytes = 0;
   const account = (size: number, single = true) => {
     totals.count += 1; totals.bytes += size;
     if ((single && size > ENGINE_LIMITS.file) || totals.bytes > ENGINE_LIMITS.total || totals.count > ENGINE_LIMITS.count) throw new Error(LIMIT_MESSAGE);
   };
-  const attach = (bytes: ArrayBuffer, name: string) => { const part = `f${parts++}`; form.append(part, new Blob([bytes]), name); return part; };
+  const attach = (bytes: ArrayBuffer | Blob, name: string) => {
+    const part = `f${parts++}`;
+    form.append(part, bytes instanceof Blob ? bytes : new Blob([bytes]), name);
+    return part;
+  };
   const files = (list: unknown, classification = false) => {
     if (!Array.isArray(list)) throw new Error("檔案清單格式無效");
     const seen = new Set<string>();
     return list.map(file => {
       const path = validPath((file as { path?: unknown } | null)?.path);
       const bytes = (file as { bytes?: unknown }).bytes;
-      if (!(bytes instanceof ArrayBuffer)) throw new Error(`${path} 缺少檔案內容`);
+      if (!(bytes instanceof ArrayBuffer || bytes instanceof Blob)) throw new Error(`${path} 缺少檔案內容`);
       const key = path.toLowerCase();
       if (seen.has(key)) throw new Error(`重複檔案路徑：${path}`);
       seen.add(key);
-      const size = classification ? file.size ?? bytes.byteLength : bytes.byteLength;
-      if (!Number.isSafeInteger(size) || size < bytes.byteLength) throw new Error("檔案大小無效");
-      account(size);
+      const byteLength = inputSize(bytes);
+      const size = classification ? file.size ?? byteLength : byteLength;
+      if (!Number.isSafeInteger(size) || size < byteLength) throw new Error("檔案大小無效");
+      if (size > ENGINE_LIMITS.file) throw new Error(LIMIT_MESSAGE);
       const content = classification && !classificationReadsContent(path) ? new ArrayBuffer(0) : bytes;
-      omittedBytes += size - content.byteLength;
+      if (content instanceof ArrayBuffer && content.byteLength > 64 * MiB) throw new Error("記憶體緩衝輸入超過限制，請重新整理網站後選擇原檔。");
+      account(inputSize(content));
       return { path, part: attach(content, path), ...(classification && { size }) };
     });
   };
@@ -145,7 +149,7 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     }
     request = { ...body, ...Object.fromEntries(roles.map((key, index) => [key, list[index]])) };
   } else if (type === "tracker") {
-    if (!(body.template instanceof ArrayBuffer) || body.template.byteLength > ENGINE_LIMITS.file) throw new Error("Excel 範本格式或大小無效");
+    if (!(body.template instanceof ArrayBuffer) || body.template.byteLength > 64 * MiB) throw new Error("Excel 範本格式或大小無效");
     if (!Array.isArray(body.rows) || body.rows.length > 100000) throw new Error("追蹤列格式或數量無效");
     account(body.template.byteLength);
     request = { ...body, template: { part: attach(body.template, "template.xlsx") } };
@@ -163,7 +167,7 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     request = body;
   } else throw new Error("不支援的 AutoCheck 工作");
   form.append("request", JSON.stringify(request));
-  return { form, count: totals.count, bytes: totals.bytes - omittedBytes };
+  return { form, count: totals.count, bytes: totals.bytes };
 }
 
 function fromBase64(text: unknown): ArrayBuffer {
@@ -192,7 +196,8 @@ function hostOf(url: string): string {
 }
 
 function formatSize(bytes: number): string {
-  return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+  if (bytes >= MiB) return formatBytes(bytes);
+  return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -228,10 +233,13 @@ export class RemoteRuntime implements EngineRuntime {
   async request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     const controller = new AbortController();
     this.controllers.add(controller);
-    const timeout = setTimeout(() => controller.abort(new Error("執行超過 10 分鐘，已停止；請縮小輸入或重新執行")), TIMEOUT);
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     const host = hostOf(this.server.url);
     try {
       const { form, count, bytes } = encodeRequest(type, payload);
+      // Allow for the transfer itself (down to 0.5 MiB/s), in addition to engine time.
+      const budget = TIMEOUT + Math.ceil(bytes / MiB) * 2000;
+      timeout = setTimeout(() => controller.abort(new Error(`上傳與比對超過 ${Math.ceil(budget / 60_000)} 分鐘，已停止，請檢查連線後重試。`)), budget);
       progress?.(count ? `上傳 ${count} 份檔案（${formatSize(bytes)}）到 ${host}，伺服器處理中…` : `${host} 處理中…`);
       const response = await fetch(`${this.server.url}/api/autocheck/${type}`, { method: "POST", body: form, headers: this.server.token ? { Authorization: `Bearer ${this.server.token}` } : {}, signal: controller.signal })
         .catch(error => {
@@ -258,6 +266,7 @@ export class RemoteRuntime implements EngineRuntime {
           }
         } finally { reader.releaseLock(); }
       }
+      if (response.status === 413) throw new Error("比對伺服器或代理拒絕了這次上傳。請檢查伺服器版本及請求大小上限，或改用瀏覽器模式。");
       const data = await readJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : `伺服器回應 HTTP ${response.status}`);
       return decodeResult(type, data) as T;

@@ -146,13 +146,13 @@ test("unrelated and unselected files in a picked folder never block the run and 
 });
 
 test("bounds every file that is actually selected before reading it", async () => {
-  const oversized = [...revision().filter(file => file.name !== "schematic.pdf"), input("board/schematic.pdf", 64 * MiB + 1)];
-  assert.match(validateRevision(inspectRevision(oversized)).join(" "), /schematic\.pdf：單一檔案不可超過 64 MiB/);
-  const heavy = [...revision().filter(file => !/bom\.csv|schematic\.pdf/.test(file.name)), input("board/bom.csv", 60 * MiB), input("board/schematic.pdf", 60 * MiB), input("board/main.dsn", 60 * MiB)];
-  assert.match(validateRevision(inspectRevision(heavy)).join(" "), /合計不可超過 128 MiB/);
+  const oversized = [...revision().filter(file => file.name !== "schematic.pdf"), input("board/schematic.pdf", 5 * 1024 * MiB + 1)];
+  assert.match(validateRevision(inspectRevision(oversized)).join(" "), /schematic\.pdf：單一檔案不可超過 5 GiB/);
+  const heavy = [...revision().filter(file => !/bom\.csv|schematic\.pdf/.test(file.name)), ...["bom.csv", "schematic.pdf", "main.dsn", "i2c_map_declared.csv"].map(name => input("board/" + name, 5 * 1024 * MiB))];
+  assert.match(validateRevision(inspectRevision(heavy)).join(" "), /合計不可超過 16 GiB/);
   for (const files of [oversized, heavy]) {
     for (const file of files) file.arrayBuffer = async () => { throw new Error("Preflight must not read file bytes"); };
-    await assert.rejects(readRevision(inspectRevision(files), {}), /MiB/);
+    await assert.rejects(readRevision(inspectRevision(files), {}), /GiB/);
   }
 });
 

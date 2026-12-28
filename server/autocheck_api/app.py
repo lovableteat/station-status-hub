@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
 
 from . import __version__
-from .engine import KINDS, LIMITS, Engine, RequestError
+from .engine import KINDS, LIMITS, LIMIT_MESSAGE, Engine, Part, RequestError
 
 DEFAULT_DIR = Path(__file__).resolve().parents[2] / "public" / "comparison"
 log = logging.getLogger("autocheck_api")
@@ -65,21 +65,33 @@ def create_app(engine_dir: Path | str | None = None, token: str | None = None, o
         authorize(request, required=True)
         if kind not in KINDS:
             raise HTTPException(404, "不支援的 AutoCheck 工作")
+        if int(request.headers.get("content-length", 0)) > LIMITS["total"] + 40 * 1024 ** 2:
+            raise HTTPException(413, LIMIT_MESSAGE)
         try:
             form = await request.form(max_files=LIMITS["count"] + 1, max_fields=16, max_part_size=32 * 1024 * 1024)
         except TypeError:  # older Starlette without max_part_size
             form = await request.form(max_files=LIMITS["count"] + 1, max_fields=16)
         raw = form.get("request")
         if not isinstance(raw, str):
+            await form.close()
             raise HTTPException(400, "缺少 request 欄位")
         try:
             payload = json.loads(raw)
         except ValueError:
+            await form.close()
             raise HTTPException(400, "request 欄位不是有效的 JSON")
-        parts: dict[str, bytes] = {}
+        # Starlette already spools large file parts to disk. Keep their handles alive until
+        # the engine finishes, including for the streamed progress response.
+        parts: dict[str, Part] = {}
+        total = 0
         for name, value in form.multi_items():
             if isinstance(value, UploadFile):
-                parts[name] = await value.read()
+                size = value.size or 0
+                total += size
+                if size > LIMITS["file"] or total > LIMITS["total"]:
+                    await form.close()
+                    raise HTTPException(413, LIMIT_MESSAGE)
+                parts[name] = value.file
         if kind in ("run", "single") and isinstance(payload, dict) and payload.get("structuredProgress") is True:
             # One NDJSON frame per progress event, then exactly one result or error frame.
             async def stream():
@@ -97,6 +109,8 @@ def create_app(engine_dir: Path | str | None = None, token: str | None = None, o
                     except Exception as error:
                         log.exception("%s failed", kind)
                         frames.put_nowait({"error": f"{type(error).__name__}: {error}"})
+                    finally:
+                        await form.close()
 
                 task = asyncio.create_task(produce())
                 try:
@@ -119,6 +133,8 @@ def create_app(engine_dir: Path | str | None = None, token: str | None = None, o
         except Exception as error:
             log.exception("%s failed", kind)
             raise HTTPException(500, f"{type(error).__name__}: {error}")
+        finally:
+            await form.close()
         log.info("%s finished in %.1fs (%d parts)", kind, time.monotonic() - started, len(parts))
         return JSONResponse(result)
 

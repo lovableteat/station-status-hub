@@ -1,5 +1,7 @@
 import type { InputFile, InputRole, RevisionInventory } from "./types.ts";
 import type { EngineRuntime } from "./runtime.ts";
+import { ENGINE_LIMITS, LIMIT_MESSAGE, MiB, fileSizeError, formatBytes, inputPrefix, readEngineFile } from "./inputBytes.ts";
+export { formatBytes };
 
 export const NETLIST_ROLES: InputRole[] = ["pstxnet", "pstxprt", "pstchip"];
 export const INPUT_ROLES: InputRole[] = [...NETLIST_ROLES, "bom", "dsn", "pdf", "i2c_declared"];
@@ -39,7 +41,6 @@ export interface RevisionSelection {
   classifying?: boolean;
   classificationError?: string;
 }
-const MiB = 1024 * 1024;
 // Validation messages surface next to the run button, so name each role the way
 // the input panel labels it (ComparisonInputs). Required netlists keep their
 // filename because that is what people search their export folder for.
@@ -120,11 +121,11 @@ export function validateRevision(inventory: RevisionInventory, selected: Partial
       const kind = NETLIST_ROLES.includes(role) ? "Netlist" : role === "dsn" ? "DSN" : INPUT_ROLE_DETAILS[role].label;
       errors.push(`${filePath(file)} 是空檔，請重新匯出此份 ${kind}。`);
     }
-    // The size limits bound what is actually read into the engine.
-    if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * MiB) errors.push(`${filePath(file)}：單一檔案不可超過 64 MiB`);
+    const sizeError = fileSizeError(file.size, filePath(file));
+    if (sizeError) errors.push(sizeError);
     else chosenBytes += file.size;
   }
-  if (chosenBytes > 128 * MiB) errors.push("每個版本實際使用的檔案合計不可超過 128 MiB");
+  if (chosenBytes > ENGINE_LIMITS.total) errors.push("每個版本實際使用的檔案合計不可超過 16 GiB");
   return errors;
 }
 
@@ -206,17 +207,15 @@ export function selectedRevisionFiles(inventory: RevisionInventory, selected: Pa
 export async function readRevision(inventory: RevisionInventory, selected: Partial<Record<InputRole, string>> = {}, required?: InputRole[]): Promise<InputFile[]> {
   const result: InputFile[] = [];
   for (const file of selectedRevisionFiles(inventory, selected, required)) {
-    const bytes = await file.arrayBuffer();
-    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength !== file.size) throw new Error(`檔案讀取大小不符：${filePath(file)}`);
-    result.push({ path: filePath(file), bytes });
+    result.push(await readEngineFile(file, filePath(file)));
   }
   return result;
 }
 
 /** Check the selected schematic before handing its bytes to either processing location. */
-export function checkSchematicPdf(files: InputFile[], side: string): void {
+export async function checkSchematicPdf(files: InputFile[], side: string): Promise<void> {
   const pdf = files.find(file => /\.pdf$/i.test(file.path));
-  if (pdf && new TextDecoder().decode(pdf.bytes.slice(0, 5)) !== "%PDF-") {
+  if (pdf && new TextDecoder().decode(await inputPrefix(pdf.bytes, 5)) !== "%PDF-") {
     throw new Error(`${side}：${pdf.path} 的檔頭不是有效的 PDF。請從 OrCAD 重新匯出 PDF，或改選另一份電路圖。`);
   }
 }
@@ -301,17 +300,18 @@ export async function readClassificationFiles(files: File[]) {
     const path = filePath(file);
     if (!isSafeRelativePath(path) || paths.has(path.toLowerCase())) throw new Error(`檔案路徑無效或重複：${path}`);
     paths.add(path.toLowerCase());
-    total += file.size;
-    if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > 64 * MiB || total > 128 * MiB || candidates.size > 1000) {
-      throw new Error("候選檔案超過限制（1000 份、單檔 64 MiB、合計 128 MiB）。");
-    }
+    const error = fileSizeError(file.size, path);
+    if (error) throw new Error(error);
+    // Path-only candidates cost no upload bytes. Recheck actual choices before running.
+    if (contents.has(file)) total += file.size;
+    if (total > ENGINE_LIMITS.total || candidates.size > ENGINE_LIMITS.count) throw new Error(LIMIT_MESSAGE);
   }
 
   const result = [];
   for (const file of candidates) {
-    const bytes = contents.has(file) ? await file.arrayBuffer() : new ArrayBuffer(0);
-    if (contents.has(file) && bytes.byteLength !== file.size) throw new Error(`檔案讀取大小不符：${filePath(file)}`);
-    result.push({ path: filePath(file), size: file.size, bytes });
+    const path = filePath(file);
+    const bytes = contents.has(file) ? (await readEngineFile(file, path)).bytes : new ArrayBuffer(0);
+    result.push({ path, size: file.size, bytes });
   }
   return result;
 }
@@ -338,7 +338,7 @@ export function fileModifiedMinute(file: File): string {
 }
 
 export function fileMetadata(file: File): string {
-  return `${fileModifiedMinute(file)} · ${(file.size / 1024).toFixed(1)} KB`;
+  return `${fileModifiedMinute(file)} · ${file.size >= MiB ? formatBytes(file.size) : (file.size / 1024).toFixed(1) + " KB"}`;
 }
 
 export function singleBoardFolder(files: File[]) {
@@ -359,9 +359,4 @@ export function comparisonNames(mode: "compare" | "single", labelA: string, labe
   else if (!single && a.toUpperCase() === b.toUpperCase()) error = "A、B 版本名稱必須不同，網站會用版本名稱分辨儲存的比對結果，英文大小寫視為相同。";
   else if (name !== suggested && name.length > 120) error = "自訂比對名稱最多可填 120 字。";
   return { a, b, name, suggested, error };
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return bytes < MiB ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / MiB).toFixed(1)} MiB`;
 }
