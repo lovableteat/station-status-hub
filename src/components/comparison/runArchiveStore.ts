@@ -1,15 +1,19 @@
-import { supabase } from "@/integrations/supabase/client";
 import { archiveRecord, archiveReview, readArchivedRun, summaryColumns, type RunSummary } from "./runArchive";
 import { parseReportManifest, reportManifest, uploadReports } from "./runReportFiles";
 import { runToken } from "./filters";
 import { readSession, type RunListItem } from "./storage";
 import type { ComparisonSession } from "./types";
 
-const runs = () => supabase.schema("workspace").from("comparison_runs");
+// Local-only browsers can open their history without initializing a cloud client.
+async function archiveClient() {
+  const { supabase } = await import("@/integrations/supabase/client");
+  return supabase.schema("workspace");
+}
 export async function listArchivedRuns(owner: string) {
+  const client = await archiveClient();
   const rows: RunSummary[] = [];
   for (;;) {
-    let query = runs().select(summaryColumns).eq("owner_id", owner).order("run_id", { ascending: false }).limit(200);
+    let query = client.from("comparison_runs").select(summaryColumns).eq("owner_id", owner).order("run_id", { ascending: false }).limit(200);
     if (rows.length) query = query.lt("run_id", rows.at(-1)!.run_id);
     const { data, error } = await query;
     if (error) throw error;
@@ -19,7 +23,8 @@ export async function listArchivedRuns(owner: string) {
 }
 
 export async function openArchivedRun(owner: string, code: string) {
-  const { data, error } = await runs().select("*").eq("owner_id", owner).eq("run_code", code).single();
+  const client = await archiveClient();
+  const { data, error } = await client.from("comparison_runs").select("*").eq("owner_id", owner).eq("run_code", code).single();
   if (error) throw error;
   return { session: readArchivedRun(data), files: parseReportManifest(data.files), ready: data.reports_ready, runId: data.run_id };
 }
@@ -39,6 +44,8 @@ export function needsArchive(owner: string, item: ComparisonSession) {
 
 export async function saveArchivedRun(owner: string, item: RunListItem, onReports: () => void) {
   const code = runToken(item.id);
+  const client = await archiveClient();
+  const runs = () => client.from("comparison_runs");
   if (receipt(owner, item)) {
     // A reply must never send the previous PDF or overwrite the original result.
     const { error } = await runs().update(archiveReview(item)).eq("owner_id", owner)
