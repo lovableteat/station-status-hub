@@ -8,9 +8,10 @@ import { Input } from "@/components/ui/input";
 import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
 import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
-import { findNvBomTable, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
+import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
-import { auditCodes, auditKinds, auditLabels, type CompanyAudit, type SourceMatch } from "./bomCompare69Audit";
+import { primaryDescription } from "./bomCompareExplanation";
+import { auditCodes, auditKinds, auditLabels, otherPartText, type CompanyAudit, type SourceMatch } from "./bomCompare69Audit";
 import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
@@ -145,33 +146,37 @@ function LayoutEditor({ source, onChange, onDone }: { source: NvSource; onChange
 }
 
 function Verdict({ row }: { row: BomCompareRow }) {
-  if (row.audit) return <span className="bc-verdict" data-audit={row.audit.kind} title={row.audit.reason}>{auditLabels[row.audit.kind]}</span>;
   return <span className="bc-verdict" data-verdict={row.verdict}>{bomCompareVerdictLabel(row.verdict, row.mode)}</span>;
 }
 
-function SourceSummary({ audit }: { audit: CompanyAudit }) {
+function Description({ row }: { row: BomCompareRow }) {
+  const text = primaryDescription(row);
+  const { audit } = row;
+  if (!audit) return <span title={text}>{text}</span>;
   const alternatives = auditCodes(audit.matches.filter(hit => hit.parent.line !== hit.line.line && (audit.kind !== "alternate" || !hit.caution)));
-  const candidates = auditCodes(audit.candidates);
-  const numbers = (label: string, parts: string[]) => parts.length > 0 && (
-    <strong title={parts.join("、")}><span>{label}</span>{parts.map(pn => <span key={pn}>{pn}</span>)}</strong>
-  );
-  return <span className="bc-source-summary" data-audit={audit.kind}>
-    {numbers("替代", alternatives)}
-    {numbers("他組", candidates)}
-    <span title={audit.reason}>{audit.reason}</span>
-  </span>;
+  const other = otherPartText(audit.candidates, 1);
+  const detail = [
+    audit.kind === "elsewhere" ? "這個位號沒找到符合的料。" : audit.kind !== "alternate" && auditLabels[audit.kind],
+    alternatives.length > 0 && "替代料 PEGA " + shown(alternatives, 2) + " 和 NV 的廠牌、料號一樣。",
+    other && (audit.kind === "elsewhere" ? other + "，換料前要先確認。" : other),
+  ].filter(Boolean).join(audit.kind === "elsewhere" ? "" : " · ");
+  return <>
+    <span className="bc-primary-diff" title={text}>{text}</span>
+    <span className="bc-source-summary" title={[detail, audit.reason, audit.action].join("\n")}>{detail}</span>
+  </>;
 }
 
 function MatchList({ hits, other = false }: { hits: SourceMatch[]; other?: boolean }) {
   if (!hits.length) return null;
   return <>
-      <h4>{other ? "他組候選 · 請核對適用性" : "本組符合 NV 廠牌與完整 MPN"}（{count(hits.length)} 筆）</h4>
+      <h4>{other ? "在哪些位號找到" : "這個位號有這些料，廠牌和完整料號都跟 NV 一樣"}（{count(hits.length)} 筆）</h4>
       <ul>{hits.map(({ line, parent, source, caution }) => <li key={line.line}>
         <div><b>{line.partNumber || "未填 PEGA 料號"}</b><small>69 第 {line.line} 列 · {parent.line === line.line ? "主料" : "替代料"}</small></div>
         <div>{source.manufacturer} {source.mpn}<small>NV 第 {source.row} 列 · {source.partNumber || "未填料號"}</small></div>
-        {other && <div>所屬主料 {parent.partNumber || "未填"}<small>69 第 {parent.line} 列 · {shown(parent.refs, 3)}</small></div>}
-        <div className={caution ? "bc-source-note" : undefined}>{line.approval || "承認欄空白"}
-          {caution && caution !== "承認欄空白" && <small>{caution}</small>}</div>
+        {other && <div>列在 {shown(parent.refs, 2)}<small>主料 {parent.partNumber || "未填"} · 69 第 {parent.line} 列</small>
+          {parent.refs.length > 2 && <details><summary>看全部 {parent.refs.length} 個位號</summary>{parent.refs.join("、")}</details>}</div>}
+        <div className={caution ? "bc-source-note" : undefined}>{line.approval || "沒填是否已核准"}
+          {caution && caution !== "沒填是否已核准" && <small>{caution}</small>}</div>
       </li>)}</ul>
   </>;
 }
@@ -179,7 +184,7 @@ function MatchList({ hits, other = false }: { hits: SourceMatch[]; other?: boole
 function SourceDetail({ audit }: { audit: CompanyAudit }) {
   return <section className="bc-source-detail" data-audit={audit.kind} aria-label="料源分析">
     <p><strong>{auditLabels[audit.kind]}</strong>{audit.reason}</p>
-    <p>{audit.action}</p>
+    <p><strong>接下來怎麼做</strong>{audit.action}</p>
     {audit.note && <p className="bc-source-note">{audit.note}</p>}
     <MatchList hits={audit.matches} />
     <MatchList hits={audit.candidates} other />
@@ -279,12 +284,12 @@ function CompanyDetail({ label, group, audit }: { label: string; group?: Company
 function RowDetail({ row }: { row: BomCompareRow }) {
   const { left, right } = compareModes[row.mode ?? "orcad-nv"];
   return <div className="bc-detail">
-    {row.audit && <SourceDetail audit={row.audit} />}
-    {row.audit && <p className="bc-detail-compared">原比對 · {bomCompareVerdictLabel(row.verdict, row.mode)} · {row.summary}</p>}
+    {row.mode !== "69-69" && <p className="bc-expanded-description">{primaryDescription(row)}</p>}
     <p className="bc-detail-refs"><strong>位號（{count(row.refs.length)}）</strong>{row.refs.join("、")}</p>
     {row.differences.length > 0 && <table className="bc-detail-diff"><thead><tr><th scope="col">不同的項目</th><th scope="col">{left}</th><th scope="col">{right}</th></tr></thead>
       <tbody>{row.differences.map(difference => <tr key={difference.label}><th scope="row">{difference.label}</th><td>{difference.own}</td><td>{difference.nv}</td></tr>)}</tbody></table>}
     {row.note && <p className="bc-detail-note"><TriangleAlert aria-hidden="true" />{row.note}</p>}
+    {row.audit && <SourceDetail audit={row.audit} />}
     <div className="bc-detail-sides">
       {row.mode ? <CompanyDetail label={left} group={row.companyA} audit={row.audit} /> : <dl><dt>我的 BOM</dt>{row.own ? <>
         <dd><span>料號</span>{row.own.partNumber || "（沒寫）"}</dd><dd><span>品名</span>{row.own.name || "（沒寫）"}</dd>
@@ -294,15 +299,15 @@ function RowDetail({ row }: { row: BomCompareRow }) {
       {row.mode === "69-69" ? <CompanyDetail label={right} group={row.companyB} /> : <dl><dt>NV 的 BOM{row.nv && <small>Excel 第 {row.nv.row} 列</small>}</dt>{row.nv ? <>
         <dd><span>料號</span>{row.nv.partNumber || "（沒寫）"}</dd><dd><span>描述</span>{row.nv.description || "（沒寫）"}</dd>
         <dd><span>安裝方式</span>{row.nv.mount || "（沒寫）"}</dd>{row.nv.notFitted && <dd><span>上件</span>不上件</dd>}
-        <dd><span>廠商料號</span><ul>{row.nv.sources.filter(source => source.mpn || source.manufacturer).map((source, index) => {
-          const matched = row.audit ? row.audit.matches.some(m => m.source === source) : row.mpnMatch && source.mpn === row.mpnMatch;
+        <dd><span>廠商料號</span><ul>{individualNvSources(row.nv.sources).filter(source => source.mpn || source.manufacturer).map((source, index) => {
+          const matched = row.mpnMatch && source.mpn === row.mpnMatch;
           return <li key={index} data-match={matched ? "" : undefined}>
-            {[source.manufacturer, source.mpn].filter(Boolean).join(" ")}{source.alternate && <small>替代料</small>}{matched && <small>對到這一個</small>}</li>;
+            {[source.manufacturer, source.mpn].filter(Boolean).join(" ")}{source.alternate && <small>替代料</small>}{matched && <small>{row.mpn === "near" ? "請確認料號結尾" : "主料的廠商料號"}</small>}</li>;
         })}
           {!row.nv.sources.some(source => source.mpn || source.manufacturer) && <li>（沒寫）</li>}</ul></dd>
       </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>}
     </div>
-    {row.compared.length > 0 && <p className="bc-detail-compared">兩邊都有寫、比過的項目：{row.compared.join("、")}</p>}
+    {row.compared.length > 0 && <p className="bc-detail-compared">已比對 {row.compared.join("、")}</p>}
   </div>;
 }
 
@@ -732,28 +737,21 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
   }
 
   const filterBar = result && <div className="bc-filter" role="search" aria-label="篩選比對結果">
-    <label className="bc-search"><Search aria-hidden="true" /><Input value={filter.query} placeholder={audit ? "位號、PEGA、MPN 或 NV 列號" : "搜尋位號、料號、品名、廠商料號"} aria-label="搜尋比對結果" title={audit ? "包含其他料組的候選 PEGA 料號，可輸入 NV 81 或 69 88 查原始列" : "多個字用空白隔開，要全部符合；位號、兩邊的料號、品名、描述、廠商料號都會找"}
+    <label className="bc-search"><Search aria-hidden="true" /><Input value={filter.query} placeholder={audit ? "位號、PEGA 料號、廠商料號" : "搜尋位號、料號、品名、廠商料號"} aria-label="搜尋比對結果" title={audit ? "也能查其他位號列的 PEGA 料號。輸入 NV 81 或 69 88 可查原始列。" : "多個字用空白隔開，要全部符合；位號、兩邊的料號、品名、描述、廠商料號都會找"}
       onChange={event => setFilter(current => ({ ...current, query: event.target.value }))} /></label>
     <div className="bc-tabrow">
-    {audit ? <label className="bc-raw-filter">原比對
-      <select aria-label="依原比對結果篩選" value={filter.verdict} onChange={event => {
-        const verdict = event.target.value as BomCompareFilter["verdict"];
-        setFilter(current => ({ ...current, verdict }));
-      }}>
-        {verdictOptions.map(option => <option key={option.key} value={option.key}>{option.label}（{count(option.total)}）</option>)}
-      </select>
-    </label> : <div className="bc-tabs" role="group" aria-label="依結果篩選">
+    <div className="bc-tabs" role="group" aria-label="依結果篩選">
       {verdictOptions.map(option => <button key={option.key} type="button" data-verdict={option.key} aria-pressed={filter.verdict === option.key} title={option.hint}
         onClick={() => setFilter(current => ({ ...current, verdict: option.key }))}>{option.label}<span>{count(option.total)}</span></button>)}
-    </div>}
+    </div>
     <div className="bc-tabs bc-review-tabs" role="group" aria-label="依打勾與留言篩選">
       {BOM_COMPARE_REVIEW_FILTERS.map(option => <button key={option.key} type="button" data-review={option.key} aria-pressed={review === option.key} title={`${option.hint}；再按一次回到全部`}
         onClick={() => setReview(current => current === option.key ? "all" : option.key)}>{option.label}<span>{count(reviewTotals[option.key])}</span></button>)}
     </div>
-    {audit && (candidateGroups > 0 || filter.audit === "candidates") && <div className="bc-tabs bc-review-tabs">
-      <button type="button" data-audit="elsewhere" aria-pressed={filter.audit === "candidates"} title="列出所有他組候選，包含本組也有符合來源的料組"
+    {audit && (candidateGroups > audit.elsewhere.rows || filter.audit === "candidates") && <div className="bc-tabs bc-review-tabs">
+      <button type="button" data-audit="elsewhere" aria-pressed={filter.audit === "candidates"} title="其他位號也列了 NV 要的料。這個位號有沒有列，都會顯示。"
         onClick={() => setFilter(current => ({ ...current, audit: current.audit === "candidates" ? undefined : "candidates" }))}>
-        含他組候選<span>{count(candidateGroups)}</span>
+        別處有列（含這裡也有）<span>{count(candidateGroups)}</span>
       </button>
     </div>}
     {since && baseRun && <div className="bc-tabs bc-delta-tabs" role="group" aria-label="和上一次比對比較">
@@ -762,8 +760,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         onClick={() => setChangedOnly(current => !current)}>這次才有<span>{count(newRows.length)}</span></button>
     </div>}
     </div>
-    {audit && <div className="bc-tabs bc-source-tabs" role="group" aria-label="料源分析分類">
-      <button type="button" aria-pressed={!filter.audit} onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>全部料源<span>{count(result.rows.length)}</span></button>
+    {audit && <div className="bc-tabs bc-source-tabs" role="group" aria-label="依廠牌和完整料號篩選">
+      <button type="button" aria-pressed={!filter.audit} onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>全部用料<span>{count(result.rows.length)}</span></button>
       {auditKinds.filter(kind => audit[kind].rows || filter.audit === kind).map(kind =>
         <button key={kind} type="button" data-audit={kind} aria-pressed={filter.audit === kind}
           title={`${auditLabels[kind]} · ${count(audit[kind].rows)} 組、${count(audit[kind].refs)} 個位號`}
@@ -772,7 +770,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         </button>)}
     </div>}
     {filtering && <div className="bc-chips" aria-label="作用中的篩選條件">
-      {filter.audit && <button type="button" className="bc-chip" title="清除料源分類" onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>料源：{filter.audit === "candidates" ? "含他組候選" : auditLabels[filter.audit]}<X aria-hidden="true" /></button>}
+      {filter.audit && <button type="button" className="bc-chip" title="清除用料篩選" onClick={() => setFilter(current => ({ ...current, audit: undefined }))}>用料：{filter.audit === "candidates" ? "別處有列（含這裡也有）" : auditLabels[filter.audit]}<X aria-hidden="true" /></button>}
       {filter.query.trim() && <button type="button" className="bc-chip" title="清除搜尋文字" onClick={() => setFilter(current => ({ ...current, query: "" }))}>搜尋：{filter.query.trim()}<X aria-hidden="true" /></button>}
       {filter.verdict !== "all" && <button type="button" className="bc-chip" title="清除結果篩選，回到全部" onClick={() => setFilter(current => ({ ...current, verdict: "all" }))}>結果：{verdictName(filter.verdict)}<X aria-hidden="true" /></button>}
       {review !== "all" && <button type="button" className="bc-chip" title="清除打勾／留言篩選，回到全部" onClick={() => setReview("all")}>打勾：{BOM_COMPARE_REVIEW_FILTERS.find(option => option.key === review)!.label}<X aria-hidden="true" /></button>}
@@ -787,12 +785,12 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
   const more = rows.length > limit && <button type="button" className="bc-more" title="一次多列出 200 組" onClick={() => setLimit(current => current + PAGE)}>再顯示 {count(Math.min(PAGE, rows.length - limit))} 組（還有 {count(rows.length - limit)} 組）</button>;
   const table = result && (compact
     ? <div className="bc-cards">
-        {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-audit={row.audit?.kind} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
+        {visible.map(row => <article key={row.id} className="bc-card" data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
           <button type="button" className="bc-card-head" aria-expanded={opened === row.id} title="看這一組的完整資料" onClick={() => toggle(row.id)}>
             <span className="bc-card-top"><Verdict row={row} />{sinceTag(row)}<strong>{shown(row.refs, 3)}</strong><em>{count(row.refs.length)} 個</em><ChevronDown aria-hidden="true" /></span>
             <span className="bc-card-line"><b>{labels.a}</b>{row.own ? row.own.name || row.own.partNumber : "沒有這個位號"}</span>
             <span className="bc-card-line"><b>{labels.b}</b>{row.nv ? row.nv.description || row.nv.partNumber : "沒有這個位號"}</span>
-            <span className="bc-card-summary">{row.audit ? <SourceSummary audit={row.audit} /> : row.summary}</span>
+            <span className="bc-card-summary"><Description row={row} /></span>
           </button>
           <div className="bc-card-review"><ReviewCell row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} /></div>
           {opened === row.id && <RowDetail row={row} />}
@@ -802,16 +800,16 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
       </div>
     : <div className="bc-table-wrap">
         <table className="bc-table">
-          <thead><tr><th scope="col">{audit ? "料源分析" : "結果"}</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">{audit ? "符合的 PEGA 料號／核對原因" : "差在哪"}</th><th scope="col">{company ? labels.a + " 料號" : "我的料號"}</th><th scope="col">{company ? labels.a + " 品名" : "我的品名"}</th><th scope="col">{labels.b} 料號</th><th scope="col">{both69 ? "B 品名" : "NV 描述"}</th>
+          <thead><tr><th scope="col">結果</th><th scope="col">位號</th><th scope="col" className="bc-num">數量</th><th scope="col">差在哪</th><th scope="col">{company ? labels.a + " 料號" : "我的料號"}</th><th scope="col">{company ? labels.a + " 品名" : "我的品名"}</th><th scope="col">{labels.b} 料號</th><th scope="col">{both69 ? "B 品名" : "NV 描述"}</th>
             <th scope="col" title={`想記下來的話寫在留言；看過、確定沒問題就在最右邊打勾。${shared ? "都跟著這個板子存，換一台電腦、同事打開都看得到" : "都記在這台電腦"}，匯出 Excel 也會帶出去`}>留言／看過沒問題</th></tr></thead>
           <tbody>
             {visible.map(row => [
-              <tr key={row.id} data-verdict={row.verdict} data-audit={row.audit?.kind} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined} onClick={() => toggle(row.id)}>
+              <tr key={row.id} data-verdict={row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined} onClick={() => toggle(row.id)}>
                 <td><button type="button" className="bc-row-toggle" aria-expanded={opened === row.id} title={company ? "展開全部位號、主料、替代料及原始列號" : "看這一組的完整資料：全部位號、NV 的每一個廠商料號、比過哪些項目"}
                   onClick={event => { event.stopPropagation(); toggle(row.id); }}><ChevronRight aria-hidden="true" /><Verdict row={row} /></button></td>
                 <td><RefsCell row={row} opened={opened === row.id} /></td>
                 <td className="bc-num">{count(row.refs.length)}</td>
-                <td title={[row.summary, row.note].filter(Boolean).join("｜")}>{sinceTag(row)}{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}{row.audit ? <SourceSummary audit={row.audit} /> : row.summary}</td>
+                <td className="bc-difference">{sinceTag(row)}{row.note && <TriangleAlert className="bc-note-mark" aria-label="另有提示" />}<Description row={row} /></td>
                 <td title={row.own?.partNumber}>{row.own?.partNumber ?? "—"}</td>
                 <td title={row.own ? [row.own.name, row.own.description].filter(Boolean).join("｜") : undefined}>{row.own ? row.own.name || "（沒寫）" : "—"}</td>
                 <td title={row.nv?.partNumber}>{row.nv?.partNumber ?? "—"}</td>
@@ -828,7 +826,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
 
   const exportButton = result && <><Button type="button" variant="outline" size="sm" className="bc-export" disabled={!!exporting} aria-busy={exporting === "all"} onClick={() => void download()}
     title={both69 ? "匯出全部結果，包含兩版主料、替代料、用量及原始列號" :
-      audit ? "匯出全部結果、逐位號、料源明細與讀檔資訊，包含本組替代及他組候選 PEGA 料號，不受篩選影響" :
+      audit ? "匯出全部結果、逐位號、料源明細與讀檔資訊，包含這個位號的替代料，以及別的位號列的 PEGA 料號" :
       `把全部結果存成 Excel（不受畫面篩選影響）：比對結果、逐位號、NV 沒有位號的項目、讀檔資訊${baseRun ? `；另有每一組是第幾次就有，和「和上次的差異」逐位號列出和第 ${runNumber(baseRun.id)} 次差在哪` : ""}`}>
     {exporting === "all" ? <Loader2 className="motion-safe:animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />}{exporting === "all" ? "產生中…" : "匯出 Excel"}</Button>
     {!both69 && <Button type="button" variant="outline" size="sm" className="bc-export" data-kind="nv" disabled={!!exporting} aria-busy={exporting === "nv"} onClick={() => void downloadNv()}
@@ -881,7 +879,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE</DialogTitle>
-          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "依插件位置核對規格、上件狀態及 NV 認可的廠商料號。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "主料比對規則和 OrCAD 相同。另列符合 NV 的替代料和其他位號。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
         <div className="bc-modes" role="group" aria-label="比對方式">
           {(Object.keys(compareModes) as CompareMode[]).map(id => <button type="button" key={id} aria-pressed={mode === id}
             onClick={() => onMode(id)}>{compareModes[id].title}</button>)}
@@ -915,8 +913,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
         </p>}
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
-            <p>{audit && "原比對 "}<strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
-              {extraChecks > 0 && <span className="bc-source-note">其中 {count(extraChecks)} 組經料源分析需再核對。</span>}
+            <p><strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
+              {extraChecks > 0 && <span className="bc-source-note">其中 {count(extraChecks)} 組還要確認廠牌、完整料號或是否核准。</span>}
               {progress.ok > 0 && <em className="bc-progress" data-done={toLook > 0 && progress.okToLook === toLook ? "" : undefined}>{toLook > 0 && progress.okToLook === toLook ? `要看的 ${count(toLook)} 組都打勾了。` : `已打勾 ${count(progress.okToLook)} 組，還有 ${count(toLook - progress.okToLook)} 組沒打勾。`}</em>}
               <span>位號：兩邊都有 {count(result.refs.both)} 個；{labels.left} 共 {count(result.refs.own)} 個，{company ? labels.right : "NV"} 共 {count(result.refs.nv)} 個。</span></p>
             {(result.warnings.length > 0 || result.unplaced.length > 0) && <button type="button" className="bc-link" aria-expanded={notesOpen} onClick={() => setNotesOpen(current => !current)}
@@ -946,9 +944,9 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", canEdit =
           {exported && <p className="bc-flash" role="status">{exported}</p>}
           {!shared && !kept && Object.keys(marks).length > 0 && <p className="bc-flash" data-tone="warn" role="status">這個瀏覽器現在不讓網站存資料，打勾和留言只留到你離開這一頁。要留下來請按「匯出 Excel」。</p>}
           {audit && <div className="bc-audit-totals">
-            <span>本組無相符來源 <b>{count(audit.missing.rows + audit.elsewhere.rows)}</b> 組，含他組有料 {count(audit.elsewhere.rows)} 組</span>
-            <span>替代料對到 NV <b>{count(audit.alternate.rows + audit.altCheck.rows)}</b> 組，含待核 {count(audit.altCheck.rows)} 組</span>
-            <small>依廠牌與完整 MPN 核對，實際備料需另確認</small>
+            <span>只在別的位號找到 <b>{count(audit.elsewhere.rows)}</b> 組，找不到符合的料 {count(audit.missing.rows)} 組</span>
+            <span>替代料和 NV 的廠牌、料號一樣 <b>{count(audit.alternate.rows + audit.altCheck.rows)}</b> 組，其中 {count(audit.altCheck.rows)} 組要再確認</span>
+            <small>點開一列可看 PEGA 料號和位號。這裡只查 BOM，沒有查庫存。</small>
           </div>}
           {filterBar}
           <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>

@@ -47,16 +47,16 @@ const verdictColours: Record<BomCompareVerdict, { fill: string; text: string } |
   mpn: gold, alternate: gold,
   ownOnly: { fill: "FFD9EEFC", text: "FF105B88" },
   nvOnly: { fill: "FFEDE1FB", text: "FF6B339C" },
-  unknown: grey, altMatch: grey,
+  unknown: grey,
   same: null,
 };
 const TICK_PROMPT = "✓ 代表已核對，原始比對結果及差異標示會保留。";
 
-const sourceColumns = ["料源分類", "符合 NV 的替代料", "他組候選 PEGA 料號", "核對依據", "處理建議"];
+const sourceColumns = ["廠牌和料號比對", "符合 NV 的替代料", "其他位號列的 PEGA 料號", "為什麼", "接下來怎麼做"];
 function sourceCells(row: BomCompareRow) {
   if (row.mode !== "69-nv") return [];
   const audit = row.audit;
-  if (!audit) return ["", row.matchedAlternate ?? "", "", "", ""];
+  if (!audit) return sourceColumns.map(() => "");
   return [auditLabels[audit.kind], auditPartNumbers(audit.matches.filter(m => m.line.line !== m.parent.line)),
     auditPartNumbers(audit.candidates), [audit.reason, audit.note].filter(Boolean).join("\n"), audit.action];
 }
@@ -233,15 +233,15 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
 
   if (result.audit) {
     const sheet = book.addWorksheet("料源明細");
-    const columns = ["比對結果列", "本組位號", "料源分類", "來源", "PEGA 料號", "廠牌", "完整 MPN", "承認狀態", "注意事項",
-      "69 Excel 列", "所屬主料", "所屬主料列", "NV 料號", "NV Excel 列"];
+    const columns = ["比對結果列", "本組位號", "廠牌和料號比對", "在哪裡找到", "PEGA 料號", "廠牌", "完整廠商料號", "承認狀態", "注意事項",
+      "69 Excel 列", "所屬主料", "所屬主料列", "NV 料號", "NV Excel 列", "69 BOM 哪些位號列了這顆料"];
     sheet.addRow(columns);
     result.rows.forEach(({ refs, audit }, i) => {
       if (!audit) return;
       for (const { line, parent, source: nv, caution } of [...audit.matches, ...audit.candidates]) {
-        const role = (result.rows[i].companyA?.line === parent.line ? "本組" : "他組候選 · ") + (line.line === parent.line ? "主料" : "替代料");
+        const role = (result.rows[i].companyA?.line === parent.line ? "這個位號的" : "其他位號的") + (line.line === parent.line ? "主料" : "替代料");
         sheet.addRow([i + 2, refs.join(", "), auditLabels[audit.kind], role, line.partNumber, nv.manufacturer, nv.mpn,
-          line.approval, caution, line.line, parent.partNumber, parent.line, nv.partNumber, nv.row]);
+          line.approval, caution, line.line, parent.partNumber, parent.line, nv.partNumber, nv.row, parent.refs.join(", ")]);
       }
     });
     head(sheet);
@@ -285,7 +285,8 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     }),
     ["看過沒問題", `打勾 ${review.ok} 組；要看的 ${toLook} 組裡打勾 ${review.okToLook} 組，還有 ${toLook - review.okToLook} 組；有留言 ${review.noted} 組`],
     ["怎麼比", result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
-      result.mode === "69-nv" ? "結果保留原逐位號比對。料源分類另核對廠牌、完整 MPN、替代料承認狀態及規格。料源明細每筆代表一個相符來源，他組候選需確認適用性。實際備料需另確認。" : "以位號對位號。兩邊都寫了的數值（容值、阻值、耐壓、尺寸、介質、誤差、功率、安裝方式）逐項比；我的 BOM 寫了廠商料號時，看它在不在 NV 列的廠商料號（含替代料）裡。只有一邊寫的資料不比。"],
+      "逐位號核對上件狀態、雙方都有的規格與安裝方式，並比對主料的廠商料號和 NV 所列來源（含替代料）。" +
+      (result.mode === "69-nv" ? "主料和 OrCAD 用同一套規則比。其他位號列了 NV 要的料，不代表這裡可以直接換。請看「料源明細」確認料號和位號。" : "")],
     ["顏色", `差異依「結果」整列標色，顏色對照上方統計。「相同」維持白底。${TICK_PROMPT}在 Excel 內變更勾選只影響這份檔案。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);

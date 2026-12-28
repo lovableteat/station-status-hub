@@ -6,17 +6,17 @@ import { bomSpecFieldLabel, compareBomSpecs, parseBomSpec, parseOwnBomSpec } fro
 
 // Keep the original verdict (part of the shared review key) separate from the source audit.
 export const auditLabels = {
-  placement: "上件／位號",
-  missing: "無符合來源",
-  elsewhere: "僅他組有料",
-  altCheck: "替代料待核",
-  verify: "規格／尾碼",
-  approval: "承認待核",
-  maker: "廠牌待核",
-  incomplete: "資料不足",
-  other: "板材／其他",
-  alternate: "替代料符合",
-  main: "主料相符",
+  placement: "位號或上件不同",
+  missing: "找不到符合的料",
+  elsewhere: "只在別的位號找到",
+  altCheck: "替代料要再確認",
+  verify: "查規格或料號結尾",
+  approval: "查料號或核准狀態",
+  maker: "查廠牌",
+  incomplete: "資料不夠",
+  other: "電路板或其他物品",
+  alternate: "替代料符合 NV",
+  main: "主料符合 NV",
 } as const;
 export type AuditKind = keyof typeof auditLabels;
 export const auditKinds = Object.keys(auditLabels) as AuditKind[];
@@ -76,25 +76,41 @@ function buildIndex(own: OwnBom) {
   return { byCode, byGroup };
 }
 
+const specText = (label: string, own: string, nv: string) => `${label}不同，69 寫 ${own}，NV 寫 ${nv}`;
+
 function cautionFor(entry: Entry, nvDescription: string, nvMount: string) {
   const { line, group } = entry;
   const flags: string[] = [];
-  if (!line.partNumber) flags.push("缺 PEGA 料號");
-  if (!/^(?:完全承認|已承認|APPROVED)$/i.test(line.approval)) flags.push(line.approval ? "承認狀態「" + line.approval + "」" : "承認欄空白");
-  if (group.notFitted) flags.push("原料組不上件");
+  if (!line.partNumber) flags.push("沒填 PEGA 料號");
+  if (!/^(?:完全承認|已承認|APPROVED)$/i.test(line.approval)) flags.push(line.approval ? "公司在「承認狀態」填了「" + line.approval + "」" : "沒填是否已核准");
+  if (group.notFitted) flags.push("原來的位號標了「不上件」");
   const left = parseOwnBomSpec(line.name, line.description), right = parseBomSpec(nvDescription);
   const spec = compareBomSpecs(left, right);
-  for (const diff of spec.differences) flags.push(`${bomSpecFieldLabel(diff.field, left.kind)} ${diff.own} → NV ${diff.nv}`);
-  if (spec.unsure.length) flags.push("阻值單位待核");
+  for (const diff of spec.differences) flags.push(specText(bomSpecFieldLabel(diff.field, left.kind), diff.own, diff.nv));
+  if (spec.unsure.length) flags.push("看不出電阻單位是 mΩ 還是 MΩ");
   const mount = (s: string) => /^(SMT|SMD)$/i.test(s) ? "SMT" : /^(DIP|TH|THT|PTH|THROUGH[ -]?HOLE)$/i.test(s) ? "DIP" : "";
   const ownMount = mount(line.mount || group.mount);
-  if (ownMount && mount(nvMount) && ownMount !== mount(nvMount)) flags.push("安裝方式不同");
-  return flags.join("、");
+  if (ownMount && mount(nvMount) && ownMount !== mount(nvMount)) flags.push(specText("安裝方式", line.mount || group.mount, nvMount));
+  return flags.join("。");
 }
 
 export const auditCodes = (matches: SourceMatch[]) =>
   [...new Set(matches.map(match => match.line.partNumber).filter(Boolean))];
 export const auditPartNumbers = (matches: SourceMatch[]) => auditCodes(matches).join("、");
+
+/** Keep each PEGA number next to the position(s) that actually list it, even for an alternate. */
+export function otherPartText(matches: SourceMatch[], limit = 2) {
+  const shown = matches.slice(0, Math.max(0, limit)).map(({ parent, line }) => {
+    const refs = parent.refs;
+    const where = refs.length > 2 ? `${refs[0]} 等 ${refs.length} 個位號` : refs.join("、") || `69 第 ${parent.line} 列`;
+    const fit = parent.notFitted ? "（不上件）" : refs.length > 0 && refs.length <= 2 ? " " : "";
+    const part = line.partNumber ? `列有 PEGA ${line.partNumber}` : `有符合的料（69 第 ${line.line} 列沒填 PEGA 料號）`;
+    return where + fit + part + (line.line === parent.line ? "" : "（替代料）");
+  });
+  if (matches.length > shown.length) shown.push(`另有 ${matches.length - shown.length} 筆`);
+  return shown.join("，");
+}
+
 const fitSuffix = (a: string, b: string) =>
   a.length >= 5 && b.length > a.length && b.length - a.length <= 6 && b.startsWith(a);
 const auxiliary = /(?:\b(?:LABEL|STICKER|SCREW|WASHER|CARTON|PACKAGING|BARE BOARD|BARE PCB|PCB(?!A))\b|標籤|螺絲|裸板|包材)/i;
@@ -119,11 +135,12 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
     }
     for (const entry of local) {
       if (!makerConflict && entry.maker !== maker && entry.codes.includes(code)) {
-        makerConflict = `${entry.line.partNumber} 的 ${source.mpn} 相同，廠牌 ${entry.maker || "未填"} 與 NV ${source.manufacturer} 未對上`;
+        const part = entry.line.partNumber ? "PEGA " + entry.line.partNumber : `69 第 ${entry.line.line} 列`;
+        makerConflict = `${part} 和 NV 都寫了廠商料號 ${source.mpn}。廠牌這一欄，69 ${entry.maker ? "寫 " + entry.maker : "沒填"}，NV 寫 ${source.manufacturer}。`;
       }
       if (entry.maker !== maker || suffix) continue;
       const short = entry.codes.find(c => fitSuffix(c, code) || fitSuffix(code, c));
-      if (short) suffix = `${entry.line === group ? "主料" : "替代料"} ${entry.line.partNumber} 的 ${short} 與 NV ${source.mpn} 尾碼不同`;
+      if (short) suffix = `${entry.line === group ? "主料" : "替代料"}${entry.line.partNumber ? " " + entry.line.partNumber : ""} 的廠商料號結尾不同。69 寫 ${short}，NV 寫 ${source.mpn}。`;
     }
   }
   const priority = (a: SourceMatch, b: SourceMatch) => Number(!!a.caution) - Number(!!b.caution) || a.line.line - b.line.line;
@@ -134,40 +151,45 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
   const answer = (kind: AuditKind, reason: string, action: string): CompanyAudit => ({
     kind, reason, action, matches, candidates, note,
   });
-  const diff = row.differences.map(d => `${d.label} ${d.own} → NV ${d.nv}`).join("、");
+  const diff = row.differences.map(d => specText(d.label, d.own, d.nv)).join("。");
   const other = auxiliary.test(nv?.description ?? "") || auxiliary.test(group?.name ?? "");
-  if (row.verdict === "fitted") return answer("placement", row.summary, "先核對上件狀態，來源相符也不能消除上件差異。");
+  if (row.verdict === "fitted") return answer("placement",
+    row.own?.notFitted ? "69 寫不用裝這顆料，NV 寫要裝。" : "69 寫要裝這顆料，NV 寫不用裝。",
+    "先看電路圖，確認這個位號到底要不要裝這顆料。");
   if (!group || !nv) {
-    return other ? answer("other", row.summary, "核對板材、機構或包材 BOM 的管理層級，避免重複列料。")
-      : answer("placement", row.summary, "核對是否新增、移除或改位號。其他位置的料不能直接補到此處。");
+    const reason = group ? "只有 69 列出這個位號，NV 沒列。" : "只有 NV 列出這個位號，69 沒列。";
+    return other ? answer("other", reason, "請看電路板、螺絲或包材是不是列在另一份清單裡。")
+      : answer("placement", reason, "請看電路圖，確認這個位號是新增、刪除，還是改了編號。");
   }
   const main = matches.find(m => m.line.line === group.line);
   const alternate = matches.filter(m => m !== main);
   if (main) {
-    if (diff || row.note || row.verdict === "unknown") return answer("verify", "主料廠牌與 MPN 相符，" + (diff || row.note || "規格待確認"), "核對受控規格與品名，先不要換料。");
-    if (!main.line.partNumber || (main.line.approval && main.caution)) return answer("approval", main.caution, "核對公司料號和承認狀態。");
-    return answer("main", "主料廠牌及完整 MPN 相符" + (main.caution ? "，" + main.caution : ""), "實際用料仍依承認及備料紀錄確認。");
+    const reason = "主料的廠牌和完整廠商料號都跟 NV 一樣。";
+    if (diff || row.note || row.verdict === "unknown") return answer("verify", reason + (diff || row.note || "規格還要再確認") + "。", "請看原廠規格書，確認兩邊的品名和規格有沒有寫錯。");
+    if (!main.line.partNumber || (main.line.approval && main.caution)) return answer("approval", reason + main.caution + "。", "請查 PEGA 料號，並確認公司有沒有核准這顆料。");
+    return answer("main", reason + (main.caution ? main.caution + "。" : ""), "請看備料單，確認要用的料已經核准。");
   }
   if (alternate.length) {
     const clean = alternate.filter(m => !m.caution);
     const why = diff || row.note || (row.verdict === "unknown" ? row.summary : "") ||
       (!clean.length ? alternate[0].caution : "");
-    if (why) return answer("altCheck", "替代料廠牌與 MPN 相符，" + why, "先核對差異與該替代料的承認狀態，再確認實際用料。");
-    return answer("alternate", listed.length === 1 ? "NV 僅列一個來源，請指定相符替代料" : `主料未對上，${clean.length} 顆替代料已承認且符合 NV`,
-      "核對備料單是否使用 " + auditPartNumbers(clean) + "。其他來源需另查核准。");
+    if (why) return answer("altCheck", "替代料的廠牌和廠商料號跟 NV 一樣。" + (diff ? "主料的" : "") + why + "。", "請再查替代料的規格，以及公司有沒有核准這個位號用它。");
+    return answer("alternate", `主料的廠牌和完整料號沒辦法同時對上 NV。有 ${clean.length} 顆已核准的替代料，廠牌和廠商料號都跟 NV 一樣。`,
+      "請看備料單的 PEGA 料號有沒有列在這裡（" + auditPartNumbers(clean) + "）。");
   }
-  const needed = note || (mcu && /\bFW\b/i.test(nv.description)) ? "確認客供範圍、預燒錄料號與韌體版本。" :
-    /\bASR\b/i.test(nv.description) ? "核對 ASR 要求及 NV 指定來源，請勿只看阻值。" : "查核准替用紀錄，或補入 NV 列名的來源。";
-  if (other) return answer("other", diff || "板材、標籤或機構料的來源未對上", "核對物料類別、料號及組裝層級。");
-  if (candidates.length) return answer("elsewhere", diff || "本組主替料未對上，其他料組有相符來源",
-    "只核對本組位號。候選尚未掛到本組，請確認規格、承認及分組後再採用。");
-  if (makerConflict) return answer("maker", makerConflict, "核對廠牌全名與別名，同碼不代表同一廠牌。");
-  if (suffix) return answer("verify", suffix, "查原廠完整訂購碼、封裝與等級，不能忽略尾碼。");
+  const needed = note || (mcu && /\bFW\b/i.test(nv.description)) ? "請確認這顆晶片由誰提供、是否要先燒錄程式，再查料號和韌體版本。" :
+    /\bASR\b/i.test(nv.description) ? "除了阻值，也要查 NV 指定的廠牌、料號和 ASR 要求。" : "請確認 NV 有沒有核准用這顆料，或請負責人找 NV 清單上的料。";
+  const specs = diff ? diff + "。" : "";
+  if (other) return answer("other", "這項可能是電路板、標籤、螺絲或包材，跟 NV 沒對上。" + specs, "請查這項的料號，以及它在哪一份清單裡。");
+  if (candidates.length) return answer("elsewhere", "查過這個位號的主料和替代料，沒找到廠牌和完整料號都跟 NV 一樣的料。" + otherPartText(candidates) + "。" + specs,
+    "先查規格，再確認公司有沒有核准這個位號用它。");
+  if (makerConflict) return answer("maker", makerConflict, "請查廠牌的全名，確認兩邊寫的是不是同一家。");
+  if (suffix) return answer("verify", suffix, "請看原廠規格書，查料號最後幾個字代表什麼，確認封裝和等級是否一樣。");
   if (!paired.length || paired.length !== listed.length || !local.every(e => e.maker && e.codes.length)) {
-    return answer("incomplete", diff || "廠牌或完整 MPN 缺漏，無法確認全部來源", "核對 69 的品名與規格、NV 廠牌與 MPN 欄位及排列順序。");
+    return answer("incomplete", "有些廠牌或廠商料號沒填完整，或看不出哪個料號是哪一家做的。" + specs, "請看 69 的品名和規格，再查 NV 的廠牌和廠商料號有沒有一一對上。");
   }
-  const target = paired.slice(0, 2).map(s => s.manufacturer + " " + s.mpn).join("、") + (paired.length > 2 ? ` 等 ${paired.length} 個來源` : "");
-  return answer("missing", diff || (note ? "MCU 來源未對上，需確認預燒錄" : "未對上 NV " + target), needed);
+  const target = paired.slice(0, 2).map(s => s.manufacturer + " " + s.mpn).join("、") + (paired.length > 2 ? ` 等 ${paired.length} 筆` : "");
+  return answer("missing", "NV 列了 " + target + "。在 69 清單裡，找不到廠牌和廠商料號都一樣的料。" + specs, needed);
 }
 
 export function auditCompanySources(rows: BomCompareRow[], own: OwnBom, sheets: NvBomSheet[] = []): AuditTotals {

@@ -214,7 +214,7 @@ test("Excel details list both values, exclude mismatches from matches, and keep 
   assert.match(detail("R4"), /【相同】\n• 阻值　0 Ω/);
   assert.doesNotMatch(detail("R4"), /誤差/);
   assert.match(detail("J1"), /^【差異】資料不足，無法判定/);
-  assert.match(detail("U2"), /【待確認】\n• 廠商料號尾碼待核.*DEMO7333DBVR.*DEMO7333DBVRG4/);
+  assert.match(detail("U2"), /【待確認】\n• 料號結尾不同，請確認完整料號.*DEMO7333DBVR.*DEMO7333DBVRG4/);
   const own = ownBom(ownLines(["R11"], "R-11", "SMD", "RES 10mΩ 0402"));
   const nv = { items: [{ row: 2, partNumber: "NV-11", description: "RES 10MOHM 0402", qty: "1", mount: "SMT", refs: ["R11"], sources: [], notFitted: false }], unplaced: [], warnings: [] };
   const uncertain = bomCompareExportRows(compareBoms(own, nv).rows)[0][3];
@@ -239,7 +239,7 @@ test("NV comma-separated MPNs stay with their original manufacturer and packing 
   assert.equal(result.rows[0].verdict, "same");
   const report = bomCompareExportRows(result.rows)[0][3];
   assert.match(report, /• 廠商料號　GRM155C81C105KE11D（NV 已列入）/);
-  assert.match(report, /【待確認】\n• 尺寸　我的 BOM 0402 ｜ NV 0402W（尺寸待核）/);
+  assert.match(report, /【待確認】\n• 尺寸　我的 BOM 0402 ｜ NV 0402W（請確認尺寸）/);
   assert.doesNotMatch(report, /未列入|NV 清單/);
   const other = ownBom(ownLines(["C1"], "P1", "SMD", "MLCC 1uF 16V 0402 X5R 10%", "MURATA/GRM155C81C105KE11D-X"));
   assert.equal(compareBoms(other, nv).rows[0].verdict, "mpn", "an explicit MPN with another suffix is not a full match");

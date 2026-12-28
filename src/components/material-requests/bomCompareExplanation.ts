@@ -1,10 +1,39 @@
 import type { BomCompareRow } from "./bomCompare.ts";
 import { type CompanyGroup, lineSignature } from "./bomCompare69.ts";
-import { auditPartNumbers } from "./bomCompare69Audit.ts";
+import { otherPartText } from "./bomCompare69Audit.ts";
 import { individualNvSources } from "./bomCompareSources.ts";
 import { BOM_SPEC_FIELDS, bomSpecFieldLabel, formatBomSpecField } from "./bomCompareSpec.ts";
 
 interface Details { differences: string[]; matches: string[]; review: string[] }
+
+// The saved review identity includes row.summary. Changing the displayed wording alone must not lose a review.
+export function primaryDescription(row: BomCompareRow) {
+  if (row.mode === "69-69") return row.summary;
+  const { own, nv, verdict, mpn, mpnMatch } = row;
+  const a = row.mode === "69-nv" ? "69 BOM" : "OrCAD";
+  if (!own) return `NV 列了這個位號，${a} 沒列。`;
+  if (!nv) return `${a} 列了這個位號，NV 沒列。`;
+  if (verdict === "fitted") return own.notFitted ? `${a} 說不用裝，NV 說要裝。` : `${a} 說要裝，NV 說不用裝。`;
+  const code = own.mpn || own.name;
+  const missing = `NV 沒列出主料的廠商料號 ${code}。`;
+  if (row.differences.length) {
+    const values = row.differences.map(d => `${d.label}不同，${a} 寫 ${d.own}，NV 寫 ${d.nv}。`);
+    if (mpn === "different") values.push(missing);
+    if (mpn === "same") values.push("兩邊的廠商料號對得上，請確認規格有沒有寫錯。");
+    return values.join("");
+  }
+  if (row.specs?.unsure.length) return "兩邊的阻值單位可能不同，請確認是毫歐姆（mΩ）還是百萬歐姆（MΩ）。";
+  if (mpn === "different") {
+    const codes = [...new Set(individualNvSources(nv.sources).map(s => s.mpn).filter(Boolean))];
+    return missing + `NV 列了 ${codes.slice(0, 2).join("、")}${codes.length > 2 ? " 等 " + codes.length + " 個料號" : ""}。`;
+  }
+  if (mpn === "near") return `料號開頭相同，結尾不同。${a} 寫 ${code}，NV 寫 ${mpnMatch}。請確認完整料號。`;
+  if (mpn === "same") return own.mpn && own.mpn.toUpperCase() !== mpnMatch?.toUpperCase()
+    ? `料號寫法不同，${a} 寫 ${own.mpn}，NV 寫 ${mpnMatch}。請確認完整料號。`
+    : `NV 清單裡有這顆主料的廠商料號 ${mpnMatch}。`;
+  if (verdict === "same") return `兩邊都有寫的規格相同（${row.compared.join("、")}）。資料不足，沒比到廠商料號。`;
+  return "兩邊沒有足夠的規格或廠商料號，還不能確定是不是同一顆料。";
+}
 
 const pair = (field: string, a: string, left: string, b: string, right: string) =>
   `${field}\u3000${a} ${left || "未提供"} ｜ ${b} ${right || "未提供"}`;
@@ -39,7 +68,7 @@ function nvDetails(row: BomCompareRow, { differences, matches, review }: Details
         if (key === "tolerance" && specs.own.kind === "resistor" && specs.own.value === 0 && specs.nv.value === 0) continue;
         const unread = (text: string) => {
           const code = key === "size" && text.match(/\b\d{4,5}[A-Za-z]\b/)?.[0];
-          return code ? `${code}（尺寸待核）` : "未辨識";
+          return code ? `${code}（請確認尺寸）` : "未辨識";
         };
         review.push(field(name, left || unread(own.name), right || unread(nv.description)));
       }
@@ -58,13 +87,13 @@ function nvDetails(row: BomCompareRow, { differences, matches, review }: Details
   } else if (row.mpn === "same") {
     const mpn = row.mpnMatch || own.mpn;
     if (own.mpn && own.mpn.toUpperCase() !== mpn.toUpperCase()) {
-      review.push(field("廠商料號寫法待核", own.mpn, mpn));
+      review.push(field("請確認兩種寫法是不是同一顆料", own.mpn, mpn));
     } else {
       matches.push(`廠商料號\u3000${mpn}（NV 已列入）`);
       if (row.differences.length) review.push("廠商料號相符，但規格或安裝方式不同，請核對兩份描述");
     }
   } else if (row.mpn === "near") {
-    review.push(field("廠商料號尾碼待核", primary || own.name, row.matchedAlternate ? nvList : row.mpnMatch ?? ""));
+    review.push(field("料號結尾不同，請確認完整料號", primary || own.name, row.mpnMatch ?? ""));
   } else {
     const missing = "未提供可比對的完整料號";
     const listed = codes.length > 2 ? `列有 ${codes.length} 筆，詳見「比對結果」的 NV 廠商料號欄` : nvList;
@@ -73,10 +102,8 @@ function nvDetails(row: BomCompareRow, { differences, matches, review }: Details
   const alternates = audit?.matches.filter(m => m.line.line !== m.parent.line) ?? [];
   if (alternates.length) {
     for (const m of alternates) matches.push(`替代料廠商料號\u3000PEGA ${m.line.partNumber || "未編號"} 對應 NV ${m.source.mpn}`);
-  } else if (row.matchedAlternate) {
-    matches.push(`替代料廠商料號\u3000PEGA ${row.matchedAlternate} 對應 NV ${row.mpnMatch}`);
   }
-  if (audit?.candidates.length) review.push(`他組候選\u3000PEGA ${auditPartNumbers(audit.candidates)}，尚未列入本組`);
+  if (audit?.candidates.length) review.push(`在其他位號找到 NV 列的料。\n  ${otherPartText(audit.candidates)}。請先確認這個位置能不能用。`);
   if (audit && ["approval", "maker", "incomplete", "altCheck"].includes(audit.kind)) review.push(audit.reason);
 }
 
@@ -128,7 +155,8 @@ export function differenceText(row: BomCompareRow): string {
   if (row.note) review.push(row.note);
   const section = (title: string, items: string[]) => `【${title}】\n${items.map(item => "• " + item).join("\n")}`;
   return [
-    differences.length ? section("差異", differences) : row.verdict === "unknown" || !matches.length ? "【差異】資料不足，無法判定" : "【差異】已比對項目無差異",
+    differences.length ? section("差異", differences) : row.mpn === "near" && row.verdict === "same" ? "【差異】料號結尾不同，依比對規則列為相同" :
+      row.verdict === "unknown" || !matches.length ? "【差異】資料不足，無法判定" : "【差異】已比對項目無差異",
     matches.length ? section("相同", matches) : "【相同】無可確認項目",
     review.length ? section("待確認", review) : "",
   ].filter(Boolean).join("\n");

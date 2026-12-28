@@ -7,7 +7,7 @@
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
 import { compareRefs, individualNvSources, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
-import { auditCompanySources, auditKinds, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
+import { auditCompanySources, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
 
 export const BOM_COMPARE_VERDICTS = [
@@ -30,15 +30,9 @@ const COMPANY_VERDICTS = [
   { key: "unknown", label: "要人工看", hint: "缺少主件料號，無法確認是否換料" },
   { key: "same", label: "相同", hint: "位號、主料、替代料與上件資料一致" },
 ] as const;
-const COMPANY_NV_VERDICTS = [
-  ...BOM_COMPARE_VERDICTS.slice(0, 3),
-  { key: "altMatch", label: "替代料符合", hint: "69 主料未對到，替代料的廠商料號在 NV 清單內，請核對" },
-  { key: "ownOnly", label: "只有 69 有", hint: "公司有上件，NV 沒列這個位號" },
-  ...BOM_COMPARE_VERDICTS.slice(4),
-] as const;
-export type BomCompareVerdict = (typeof COMPANY_VERDICTS[number] | typeof COMPANY_NV_VERDICTS[number])["key"];
+export type BomCompareVerdict = (typeof COMPANY_VERDICTS[number] | typeof BOM_COMPARE_VERDICTS[number])["key"];
 export function bomCompareVerdicts(mode: CompareMode = "orcad-nv") {
-  return mode === "69-69" ? COMPANY_VERDICTS : mode === "69-nv" ? COMPANY_NV_VERDICTS : BOM_COMPARE_VERDICTS;
+  return mode === "69-69" ? COMPANY_VERDICTS : BOM_COMPARE_VERDICTS;
 }
 export const bomCompareVerdictLabel = (verdict: BomCompareVerdict, mode?: CompareMode) =>
   bomCompareVerdicts(mode).find(entry => entry.key === verdict)?.label ?? verdict;
@@ -64,7 +58,6 @@ export interface BomCompareRow {
   /** same: an NV part number is written in the own BOM. near: one is the other with a packing suffix. */
   mpn: "same" | "near" | "different" | "none";
   mpnMatch?: string;
-  matchedAlternate?: string;
   /** One line a person can read without opening the row. */
   summary: string;
   /** Something worth a look that is not a difference between the two BOMs. */
@@ -104,10 +97,10 @@ function partInName(name: string) {
   }) ?? "";
 }
 
-function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: ReturnType<typeof individualNvSources>): Pick<BomCompareRow, "mpn" | "mpnMatch"> & { ownPart: string; maker: string } {
-  // 69 specifications can contain a space inside a manufacturer's part number, and a separate grade/tolerance annotation.
-  const description = own.company ? own.description.replace(/\s+(?:<[^>]+>|[\d.]+%)\s*$/, "").replace(/\s*\/\s*/, "/") : own.description;
-  const { maker, mpn } = ownMakerPart(description);
+// Both NV modes judge the primary part. The 69 source audit runs after verdicts and counts are final.
+type PrimaryPart = Omit<OwnBomPart, "company">;
+function compareParts(own: PrimaryPart, ownSpec: BomSpec, sources: ReturnType<typeof individualNvSources>): Pick<BomCompareRow, "mpn" | "mpnMatch"> & { ownPart: string; maker: string } {
+  const { maker, mpn } = ownMakerPart(own.description);
   const ownPart = mpn || (ownSpec.kind ? "" : partInName(own.name));
   const fields = [key(own.name), key(own.description)];
   const tokens = `${own.name} ${own.description}`.split(/[\s/]+/).map(key).filter(token => token.length >= 6 && /\d/.test(token) && /[A-Z]/.test(token));
@@ -120,12 +113,11 @@ function compareParts(own: OwnBomPart, ownSpec: BomSpec, sources: ReturnType<typ
     const value = key(part);
     if (value.length < 5 || !/\d/.test(value)) continue;
     // Preserve the historical single-MPN rules. A new list match must identify the entire part.
-    const written = own.company || (fromList && mpn) ? value === key(ownPart) :
+    const written = fromList && mpn ? value === key(ownPart) :
       fields.some(field => value.length >= 7 ? field.includes(value) : field === value);
     if (written || tokens.includes(value)) return { mpn: "same", mpnMatch: part, ownPart, maker };
     // 「DEMO6408AHK」 for 「DEMO6408AHKX」, 「DEMO1G07GW」 for 「DEMO1G07GW,125」: the same device with a packing suffix.
-    if (!near && tokens.some(token => value.startsWith(token) && token.length >= value.length * 0.7 ||
-      own.company && token.startsWith(value) && value.length >= token.length * 0.7)) near = part;
+    if (!near && tokens.some(token => value.startsWith(token) && token.length >= value.length * 0.7)) near = part;
   }
   if (near) return { mpn: "near", mpnMatch: near, ownPart, maker };
   return { mpn: listed.length && ownPart ? "different" : "none", ownPart, maker };
@@ -137,7 +129,7 @@ const listSources = (sources: NvBomSource[], limit = 3) => {
   return parts.length > limit ? `${parts.slice(0, limit).join("、")} 等 ${parts.length} 個` : parts.join("、");
 };
 
-function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompareRow, "id" | "refs"> {
+function judge(refs: string[], own: PrimaryPart, item: NvBomItem): Omit<BomCompareRow, "id" | "refs"> {
   const hint = bomSpecKindFromRef(refs[0]);
   const ownSpec = parseOwnBomSpec(own.name, own.description), nvSpec = parseBomSpec(item.description);
   // A description that names no kind (「0.1U 16V 0402」) is read as what the reference says it is.
@@ -175,16 +167,6 @@ function judge(refs: string[], own: OwnBomPart, item: NvBomItem): Omit<BomCompar
   const figures = spec.compared.filter(field => field !== "kind").map(label);
   if (spec.unsure.length) {
     return { ...side, verdict: "unknown", summary: "阻值一邊可能是 mΩ、一邊可能是 MΩ（大寫的 M 兩種都有人用），系統分不出來" };
-  }
-  if (own.company && parts.mpn !== "same") {
-    for (const alt of own.company.alternates) {
-      const match = compareParts({ ...own, ...alt }, left, sources);
-      if (match.mpn === "same") return { ...side, verdict: "altMatch", mpnMatch: match.mpnMatch, matchedAlternate: alt.partNumber,
-        summary: `主料未對到，替代料 ${alt.partNumber} 的 ${match.mpnMatch} 在 NV 清單內` };
-    }
-    // A suffix can mean another grade. Keep uncertain 69 matches visible for review.
-    if (parts.mpn === "near") return { ...side, verdict: "unknown",
-      summary: `廠商料號僅部分相符，請核對尾碼（69：${parts.ownPart || own.name}，NV：${parts.mpnMatch}）` };
   }
   if (parts.mpn === "different") {
     return { ...side, verdict: "mpn", summary: `${partNote}（NV：${listSources(item.sources)}）${figures.length ? `；${figures.join("、")}相同` : ""}` };
@@ -319,7 +301,7 @@ export function filterBomCompareRows(rows: readonly BomCompareRow[], filter: Bom
   const words = filter.query.normalize("NFKC").toUpperCase().split(/\s+/).filter(Boolean);
   // Explicit row queries must not swallow numeric PEGA or NV part numbers.
   const line = /^(69|NV)(?:\s+| *第 *|(?=\d+ *列$))(\d+) *列?$/.exec(words.join(" "));
-  const filtered = rows.filter(row => {
+  return rows.filter(row => {
     if (filter.audit === "candidates" ? !row.audit?.candidates.length : filter.audit && row.audit?.kind !== filter.audit) return false;
     if (filter.verdict === "different" ? row.verdict === "same" : filter.verdict !== "all" && row.verdict !== filter.verdict) return false;
     if (!words.length) return true;
@@ -333,8 +315,6 @@ export function filterBomCompareRows(rows: readonly BomCompareRow[], filter: Bom
       ...(row.nv?.sources.flatMap(source => [source.manufacturer, source.mpn, source.partNumber]) ?? [])].filter(Boolean).join(" ").toUpperCase();
     return words.every(word => haystack.includes(word));
   });
-  if (filtered[0]?.audit) filtered.sort((a, b) => auditKinds.indexOf(a.audit!.kind) - auditKinds.indexOf(b.audit!.kind));
-  return filtered;
 }
 
 export const bomCompareSourceList = listSources;

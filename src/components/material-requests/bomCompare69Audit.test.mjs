@@ -64,11 +64,15 @@ test("69/NV: only other groups have these Pega numbers; parent and actual matchi
   for (const name of ["比對結果", "逐位號"]) {
     const sheet = book.getWorksheet(name), head = sheet.getRow(1).values;
     const data = sheet.getSheetValues().find(r => r?.[head.indexOf("位號")] === "C1");
-    assert.equal(data[head.indexOf("他組候選 PEGA 料號")], "PEGA-B、PEGA-C");
+    assert.equal(data[head.indexOf("其他位號列的 PEGA 料號")], "PEGA-B、PEGA-C");
     assert.equal(data[head.indexOf("符合 NV 的替代料")], "");
+    assert.match(data[head.indexOf("差在哪")], /其他位號.*\n.*C2、C3.*PEGA PEGA-B/);
+    assert.match(data[head.indexOf("為什麼")], /主料和替代料.*廠牌和完整料號.*C2、C3.*PEGA-C/);
+    assert.match(data[head.indexOf("接下來怎麼做")], /確認/);
   }
   const detail = book.getWorksheet("料源明細").getSheetValues().find(r => r?.[5] === "PEGA-C");
-  assert.deepEqual([detail[4], detail[7], detail[10], detail[11], detail[12]], ["他組候選 · 替代料", "DEMO103", 4, "PEGA-B", 3]);
+  assert.equal(detail[15], "C2, C3");
+  assert.deepEqual([detail[4], detail[7], detail[10], detail[11], detail[12]], ["其他位號的替代料", "DEMO103", 4, "PEGA-B", 3]);
 });
 
 test("69/NV: a shared MPN alone, suffix, ambiguous ordering or missing company approval never authorizes a substitute", () => {

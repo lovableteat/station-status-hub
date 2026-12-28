@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compareBoardId, parse69Bom, read69Right, require69Table } from "./bomCompare69.ts";
-import { compareBoms, filterBomCompareRows } from "./bomCompare.ts";
+import { bomCompareVerdicts, compareBoms, filterBomCompareRows } from "./bomCompare.ts";
+import { primaryDescription } from "./bomCompareExplanation.ts";
 import { bomCompareFilePath, bomCompareIndexPath, bomCompareMarksPath } from "./bomCompareBoard.ts";
 import { bomCompareDelta, bomCompareDeltaExportRows } from "./bomCompareDelta.ts";
 import { bomCompareMarkKey, setBomCompareMark } from "./bomCompareReview.ts";
-import { bomCompareExportRows, buildBomComparisonWorkbook } from "./bomCompareExport.ts";
-import { findNvBomTable, readNvBomItems } from "./bomCompareSources.ts";
+import { bomCompareExportRows, bomCompareNvFormatRows, buildBomComparisonWorkbook } from "./bomCompareExport.ts";
+import { findNvBomTable, parseOwnBomText, readNvBomItems } from "./bomCompareSources.ts";
 
 const head = ["項次", "主件料號", "品名", "規格", "組成用量", "用量(*)", "插件位置", "承認狀態", "打件方式"];
 const main = (pn, refs, qty = "1/1", mount = "SMT", spec = "ACME/DEMO1000") =>
@@ -79,21 +80,51 @@ test("A to B distinguishes main/alternate exchange, additional sources, fitting,
   assert.equal(resultOf(b, a).rows.find(r => r.refs.includes("C8")).verdict, "ownOnly");
 });
 
-test("69 vs NV keeps direct, alternate, possible suffix, and incompatible spec matches separate", () => {
+test("69 vs NV reports primary discrepancies even when a substitute matches, and preserves the separate source audit", () => {
   const a = file(main("P1", "C1"), alt("P2"));
   const check = (mpn, text) => mixed(a, mpn, text).rows[0];
   assert.equal(check("DEMO1000").verdict, "same");
-  assert.equal(check("ALT2000").verdict, "altMatch");
-  assert.equal(check("ALT2000").matchedAlternate, "P2");
+  assert.equal(check("ALT2000").verdict, "mpn");
+  assert.match(primaryDescription(check("ALT2000")), /DEMO1000.*ALT2000/);
+  assert.equal(check("ALT2000").audit.matches[0].line.partNumber, "P2");
   const altMatch = check("ALT1000, ALT2000");
   assert.equal(altMatch.audit.kind, "alternate");
   const details = bomCompareExportRows([altMatch])[0][3];
   assert.match(details, /• 廠商料號　69 BOM ACME DEMO1000 未列入 NV 清單/);
   assert.match(details, /• 替代料廠商料號　PEGA P2 對應 NV ALT2000/);
-  assert.equal(check("DEMO1000A").verdict, "unknown");
+  assert.equal(check("DEMO1000A").verdict, "same");
+  assert.equal(check("DEMO1000A").mpn, "near");
+  assert.match(primaryDescription(check("DEMO1000A")), /結尾不同.*DEMO1000.*DEMO1000A/);
   assert.equal(check("OTHER3333").verdict, "mpn");
   assert.equal(check("ALT2000", "CAP 10nF 6.3V 0402").verdict, "spec");
   assert.equal(mixed(file(main("P1", "C1", "1/1", "SMT", "ACME/DEMO1000 G")), "DEMO1000G").rows[0].verdict, "same");
+});
+
+test("identical primary parts produce the same NV verdicts, order, filters and NV export in both formats", () => {
+  const parts = [
+    main("P1", "C1"), alt("P2"), main("P3", "C2"), main("P4", "C3", "0"),
+    main("P5", "C4"), main("P6", "C5"), main("P7", "C6"), main("P8", "C7", "1", "SMT", ""),
+    main("P9", "C9", "1", "SMT", "ACME/ABC12345X"),
+  ];
+  const orcad = parseOwnBomText([["Part Reference", "Part Number", "Component Name", "Description", "Package Type", "Optional"],
+    ...parts.filter(p => p[6]).map(p => [p[6], p[1].split("---")[1], p[2], p[3], p[8], p[4] === "0" ? "NI" : ""]),
+  ].map(row => row.join("\t")).join("\n"), "control.BOM");
+  const sheet = { name: "NV", rows: [
+    ["Number", "Name", "Ref Des", "Qty", "Manufacturer", "Manufacturer Part Number"],
+    ...["ALT2000", "DEMO1000X", "DEMO1000", "DEMO1000", "OTHER3333, DEMO1000", null, "", "NEW9999", "ABC12345"]
+      .flatMap((code, i) => code === null ? [] : [["N" + i, i === 3 ? "CAP 10nF 6.3V 0402" : i === 6 ? "CAP" : "CAP 10nF 16V 0402", "C" + (i + 1), "1", i ? "ACME" : "TEST", code]]),
+  ] };
+  const nv = readNvBomItems(sheet, findNvBomTable({ name: "NV.xlsx", sheets: [sheet] }).mapping);
+  const control = compareBoms(orcad, nv), company = compareBoms(parse69Bom(file(...parts)), nv);
+  assert.deepEqual(bomCompareVerdicts("69-nv"), bomCompareVerdicts("orcad-nv"));
+  assert.deepEqual(company.counts, control.counts);
+  const view = result => filterBomCompareRows(result.rows, { query: "", verdict: "all" })
+    .map(r => [r.refs, r.verdict, r.differences, r.mpn, r.mpnMatch]);
+  assert.deepEqual(view(company), view(control));
+  assert.equal(company.rows.find(r => r.refs.includes("C1")).audit.kind, "alternate");
+  assert.equal(company.rows.find(r => r.refs.includes("C2")).audit.kind, "verify");
+  assert.deepEqual(bomCompareNvFormatRows(company.rows), bomCompareNvFormatRows(control.rows));
+  assert.deepEqual(filterBomCompareRows(company.rows, { query: "", verdict: "mpn", audit: "alternate" }).map(r => r.refs), [["C1"]]);
 });
 
 test("69 history is separate and changing only an alternate invalidates review and appears in the delta", () => {
@@ -130,7 +161,8 @@ test("69 XLSX reports have mode-specific headings, source rows, alternate number
     assert.equal(header.some(name => name.startsWith("NV")), !both);
     assert.equal(book.getWorksheet("逐位號").getCell("A2").value, "C1");
     for (const sheet of [main, book.getWorksheet("逐位號")]) {
-      const fill = both ? "FFFFF0BF" : "FFE6EAF0"; // 替代料異動 / 替代料符合
+      assert.equal(sheet.getCell(2, sheet === main ? 1 : 2).value, both ? "替代料異動" : "廠商料號不同");
+      const fill = "FFFFF0BF"; // 替代料異動 / 廠商料號不同
       for (let col = 1; col <= sheet.columnCount; col++) {
         assert.equal(sheet.getCell(2, col).fill.fgColor.argb, fill, `${result.mode} ${sheet.name} column ${col}`);
       }
