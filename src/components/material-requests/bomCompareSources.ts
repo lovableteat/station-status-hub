@@ -5,6 +5,7 @@
  */
 import { placementRefs, type NvBomFile, type NvBomMapping, type NvBomSheet } from "./nvBomCompare.ts";
 import { inferNvBomMappingAt, validateNvBomHeaderMapping } from "./nvBomMapping.ts";
+import { amlColumns, readAml } from "./bomCompareAml.ts";
 import type { CompanyGroup, CompanyInfo } from "./bomCompare69.ts";
 
 const text = (value: unknown) => String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ");
@@ -105,10 +106,13 @@ export interface NvBomSource {
 }
 export interface NvBomItem {
   company?: CompanyGroup;
+  /** Two subsets of the same row may be covered by different AML lists. */
+  placementKey?: string;
+  conflict?: string;
   row: number; partNumber: string; description: string; qty: string; mount: string;
   refs: string[]; sources: NvBomSource[]; notFitted: boolean;
 }
-export interface NvBomRead { items: NvBomItem[]; unplaced: NvBomItem[]; warnings: string[]; company?: CompanyInfo }
+export interface NvBomRead { items: NvBomItem[]; unplaced: NvBomItem[]; warnings: string[]; company?: CompanyInfo; aml?: { skipped: number; rows: number } }
 
 const META = {
   level: ["LEVEL", "LVL", "BOM LEVEL"],
@@ -164,26 +168,45 @@ function metaColumns(header: string[]) {
   return { level: find(META.level), mount: find(META.mount), population: find(META.population), populationLabel: headings[find(META.population)] ?? "" };
 }
 
+function isNotFitted(cells: string[], meta: ReturnType<typeof metaColumns>) {
+  const population = meta.population >= 0 ? upper(cells[meta.population]) : "";
+  const flagColumn = /^(?:DNP|DNI|DNM|DO NOT )/.test(meta.populationLabel);
+  return /^(?:DNP|DNI|DNM|NI|NOPOP|NO POP|NOT FITTED|NOT POPULATED|UNPOPULATED|DO NOT (?:POPULATE|MOUNT|INSTALL))$/.test(population)
+    || flagColumn && /^(?:TRUE|YES|Y|1|X|✓)$/.test(population);
+}
+
 export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomRead {
   if (!mapping.refs) throw new Error("還不知道 NV BOM 的位號在哪一欄。請在「調整欄位」指出位號（Ref Des／Location）那一欄。");
   const header = sheet.rows[mapping.headerRow - 1] ?? [];
   const meta = metaColumns(header);
+  const aml = amlColumns(header);
   const mapped = (["partNumber", "mpn", "manufacturer", "description", "qty", "refs"] as const).flatMap(key => mapping[key] ? [mapping[key]! - 1] : []);
+  function* decodedRows() {
+    for (let row = mapping.headerRow; row < sheet.rows.length; row++) {
+      const cells = sheet.rows[row];
+      if (!cells.some(value => text(value)) || mapped.every(column => upper(cells[column]) === upper(header[column]))) continue;
+      const cell = (key: "partNumber" | "mpn" | "manufacturer" | "description" | "qty" | "refs") => {
+        const column = mapping[key];
+        if (!column) return "";
+        let raw = String(cells[column - 1] ?? "").trim();
+        // AML ordering codes can be separated by a comma and a hard line break.
+        if (aml && key === "mpn") raw = raw.replace(/[,，][ \t]*\r?\n(?=\s*[\w.+/-]{5,})/g, "\n");
+        return text(key === "mpn" || key === "manufacturer" ? raw.replace(/([;；|])\s*\r?\n/g, "$1").replace(/\r\n?|\n/g, ";") : raw);
+      };
+      const { refs, odd } = expandBomRefs(cell("refs"));
+      const partNumber = cell("partNumber"), mpn = cell("mpn"), manufacturer = cell("manufacturer");
+      const item: NvBomItem = { row: row + 1, partNumber, description: cell("description"), qty: cell("qty"), refs,
+        mount: meta.mount >= 0 ? text(cells[meta.mount]) : "", sources: rowSources(partNumber, manufacturer, mpn, row + 1, false),
+        notFitted: isNotFitted(cells, meta) };
+      yield { cells, row, item, odd, mpn };
+    }
+  }
+  if (aml) return readAml(decodedRows(), aml, compareRefs);
   const items: NvBomItem[] = [], unplaced: NvBomItem[] = [], warnings: string[] = [];
   let current: NvBomItem | undefined, previousRow = -1, assumed = 0, oddRefs = 0;
   const quantityMismatch: string[] = [];
-  for (let row = mapping.headerRow; row < sheet.rows.length; row++) {
-    const cells = sheet.rows[row];
-    if (!cells.some(value => text(value)) || mapped.every(column => upper(cells[column]) === upper(header[column]))) continue;
-    const cell = (key: "partNumber" | "mpn" | "manufacturer" | "description" | "qty" | "refs") => {
-      const column = mapping[key];
-      if (!column) return "";
-      const raw = cells[column - 1] ?? "";
-      // Preserve list boundaries before text() collapses the line breaks into spaces.
-      return text(key === "mpn" || key === "manufacturer" ? String(raw).trim().replace(/([;；|])\s*\r?\n/g, "$1").replace(/\r\n?|\n/g, ";") : raw);
-    };
-    const partNumber = cell("partNumber"), mpn = cell("mpn"), description = cell("description"), qty = cell("qty");
-    const { refs, odd } = expandBomRefs(cell("refs"));
+  for (const { cells, row, item, odd, mpn } of decodedRows()) {
+    const { partNumber, description, qty, refs, mount } = item;
     const level = meta.level >= 0 ? upper(cells[meta.level]) : "";
     if (!partNumber && !mpn && !description) {
       // A long reference list sometimes runs over onto lines of its own.
@@ -198,21 +221,15 @@ export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomR
     const alternate = ALTERNATE_LEVEL.test(level) || !refs.length && !qty && Boolean(current) && previousRow === row - 1 && (meta.level < 0 || sameItem);
     if (alternate && current) {
       if (!ALTERNATE_LEVEL.test(level) && !sameItem) assumed++;
-      const mount = meta.mount >= 0 ? text(cells[meta.mount]) : "";
-      current.sources.push(...rowSources(partNumber, cell("manufacturer"), mpn, row + 1, true).map(source => ({
-        ...source, ...(description && description !== current!.description ? { description } : {}),
+      current.sources.push(...item.sources.map(source => ({
+        ...source, alternate: true, ...(description && description !== current!.description ? { description } : {}),
         ...(mount && mount !== current!.mount ? { mount } : {}),
       })));
       previousRow = row;
       continue;
     }
     if (odd.length) oddRefs++;
-    const population = meta.population >= 0 ? upper(cells[meta.population]) : "";
-    const flagColumn = /^(?:DNP|DNI|DNM|DO NOT )/.test(meta.populationLabel);
-    // A not-fitted word means not fitted in any such column; a column that is itself called 「DNP」 also takes a plain yes.
-    const notFitted = /^(?:DNP|DNI|DNM|NI|NOPOP|NO POP|NOT FITTED|NOT POPULATED|UNPOPULATED|DO NOT (?:POPULATE|MOUNT|INSTALL))$/.test(population)
-      || flagColumn && /^(?:TRUE|YES|Y|1|X|✓)$/.test(population);
-    current = { row: row + 1, partNumber, description, qty, mount: meta.mount >= 0 ? text(cells[meta.mount]) : "", refs, sources: rowSources(partNumber, cell("manufacturer"), mpn, row + 1, false), notFitted };
+    current = item;
     (refs.length ? items : unplaced).push(current);
     previousRow = row;
   }
@@ -284,7 +301,7 @@ function referenceColumn(sheet: NvBomSheet, belowRow: number, taken: Set<number>
       filled++;
       const found = expandBomRefs(value);
       // Manufacturer part numbers are letters and digits too; a reference is a short prefix and a number.
-      if (found.refs.length && !found.odd.length && found.refs.every(ref => /^[A-Z]{1,7}_?\d{1,5}[A-Z]?$/.test(ref))) { hits++; if (found.refs.length > 1) several++; }
+      if (found.refs.length && !found.odd.length && found.refs.every(ref => /^[A-Z]{1,7}_?\d{1,5}[A-Z]?(?:_[A-Z0-9]+)*$/.test(ref))) { hits++; if (found.refs.length > 1) several++; }
     }
     // A real reference column also lists several per cell, or is long.
     if (hits >= 3 && hits >= filled * 0.8 && (several || hits >= 20) && hits > best.hits) best = { column, hits };
@@ -345,6 +362,9 @@ const OTHER_NAMES = Object.fromEntries(Object.entries({
 function nameNvBomLayoutAt(sheet: NvBomSheet, headerRow: number): NvBomMapping {
   const mapping = inferNvBomMappingAt(sheet, headerRow);
   const header = (sheet.rows[headerRow - 1] ?? []).map(headingName);
+  if (!mapping.partNumber && amlColumns(header) && header.indexOf("NUMBER") === header.lastIndexOf("NUMBER")) {
+    mapping.partNumber = header.indexOf("NUMBER") + 1 || null;
+  }
   const taken = new Set(FIELD_KEYS.flatMap(key => mapping[key] ? [mapping[key]! - 1] : []));
   for (const key of FIELD_KEYS) {
     if (mapping[key]) continue;
@@ -386,7 +406,10 @@ export function findNvBomTable(file: NvBomFile): NvBomTableGuess | null {
       const mapping = fillFromContent(sheet, named);
       if (!usable(mapping)) continue;
       // A real header line has a label over every column that was found; a title line above the table does not.
-      const score = names + FIELD_KEYS.reduce((total, key) => total + (!mapping[key] ? 0 : header[mapping[key]! - 1] ? 10 : 3), 0);
+      const aml = amlColumns(header);
+      const hasParts = aml && sheet.rows.slice(headerRow, headerRow + 100).some(row =>
+        headingName(row[aml.type]) === "LIBRARYPART" && expandBomRefs(text(row[mapping.refs! - 1])).refs.length);
+      const score = (hasParts ? 20 : 0) + names + FIELD_KEYS.reduce((total, key) => total + (!mapping[key] ? 0 : header[mapping[key]! - 1] ? 10 : 3), 0);
       if (!best || score > best.score) best = { sheet: index, mapping, basis, score };
     }
     if (best) continue;

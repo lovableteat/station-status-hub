@@ -44,7 +44,37 @@ export interface CompanyAudit {
 export type AuditTotals = Record<AuditKind, { rows: number; refs: number }>;
 
 const normalized = (s: string) => s.normalize("NFKC").trim().toUpperCase();
-const makerKey = (s: string) => normalized(s).replace(/[\s.-]/g, "");
+const makerName = (s: string) => normalized(s).replace(/[\s.-]/g, "");
+const aliasKey = (key: string) => key.replace(/,(?=LTD$)/, "");
+// The CPU AML uses legal names where 69 uses brand codes. Match only complete,
+// known names. A common prefix or website is not evidence of the same maker.
+const makerAliases = new Map([
+  ["Darfon Electronic Corp", "DARFON"],
+  ["Guangdong Viiyong Electronic Technology Co., Ltd.", "VIIYONG"],
+  ["Guangdong Viiyong Electronics Technology Co., Ltd.", "VIIYONG"],
+  ["Kemet Corporation", "KEMET"],
+  ["KOA Corporation", "KOA"],
+  ["Murata Manufacturing", "MURATA"],
+  ["Murata Manufacturing Co., Ltd.", "MURATA"],
+  ["Ralec Electronic Corporation", "RALEC"],
+  ["Rohm Co., Ltd.", "ROHM"],
+  ["Samsung Electro-Mechanics", "SAMSUNG"],
+  ["Samsung Electro-Mechanics Co., Ltd.", "SAMSUNG"],
+  ["TA-I Technology Co., Ltd.", "TAI"],
+  ["Taiyo Yuden", "TAIYO"],
+  ["Taiyo Yuden Co., Ltd.", "TAIYO"],
+  ["Taiyo Yuden (U.S.A.) Inc.", "TAIYO"],
+  ["TDK Corporation", "TDK"],
+  ["Vishay Companies Inc.", "VISHAY"],
+  ["Walsin Technology", "WALSIN"],
+  ["Walsin Technology Corporation", "WALSIN"],
+  ["Walsin Technology Corporation USA", "WALSIN"],
+  ["Yageo Corporation", "YAGEO"],
+].map(([name, code]) => [aliasKey(makerName(name)), code] as const));
+function makerKey(s: string) {
+  const key = makerName(s);
+  return makerAliases.get(aliasKey(key)) ?? key;
+}
 // Keep punctuation and ordering suffixes. "MFG/X123-4" and "MFG/X1234" can be different parts.
 const codeKey = (s: string) => normalized(s).replace(/\s+/g, "");
 const valid = (s: string) => !!s && !/^(?:N\/?A|TBD|NONE|UNKNOWN|未提供|[-?]+)$/.test(normalized(s));
@@ -120,6 +150,7 @@ export { entryOf, valid, makerKey, codeKey, fitSuffix };
 const auxiliary = /(?:\b(?:LABEL|STICKER|SCREW|WASHER|CARTON|PACKAGING|BARE BOARD|BARE PCB|PCB(?!A))\b|標籤|螺絲|裸板|包材)/i;
 
 function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNote?: string): CompanyAudit {
+  if (row.nvConflict) return { kind: "incomplete", reason: row.nvConflict, action: "請核對 NV 原表的子組件及位號。", matches: [], candidates: [] };
   const { nv, companyA: group } = row;
   const local = group ? index.byGroup.get(group.line) ?? [] : [];
   const matches: SourceMatch[] = [], candidates: SourceMatch[] = [];

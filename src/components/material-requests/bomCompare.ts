@@ -42,6 +42,7 @@ export interface BomCompareDifference { label: string; own: string; nv: string }
 export interface BomCompareOwnSide { partNumber: string; name: string; description: string; mount: string; maker: string; mpn: string; notFitted: boolean; optional: string }
 export interface BomCompareNvSide { row: number; partNumber: string; description: string; mount: string; qty: string; notFitted: boolean; sources: NvBomSource[] }
 export interface BomCompareRow {
+  nvConflict?: string;
   /** Present on 69/NV group results. Primary-only comparisons are retained for review identities. */
   group69?: Group69Decision;
   audit?: CompanyAudit;
@@ -67,6 +68,7 @@ export interface BomCompareRow {
   note?: string;
 }
 export interface BomCompareResult {
+  aml?: NvBomRead["aml"];
   audit?: AuditTotals;
   mode?: CompareMode;
   companyA?: CompanyInfo;
@@ -248,18 +250,26 @@ export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): 
   for (const part of own.parts) {
     const item = nvByRef.get(part.ref);
     const ownId = part.company ? "69:" + part.line : JSON.stringify([part.partNumber, part.name, part.description, part.mount, part.optional]);
-    if (item) { both++; add(`${item.row}|${ownId}`, part.ref, part, item); }
+    if (item) { both++; add(`${item.placementKey ?? item.row}|${ownId}`, part.ref, part, item); }
     // Drawn but not fitted, and NV does not list it either: the two agree, there is nothing to show.
     else if (part.notFitted && !nv.company) idle++;
     else add(`own|${ownId}`, part.ref, part);
   }
-  for (const item of nv.items) for (const ref of item.refs) if (!ownByRef.has(ref) && (!item.notFitted || nv.company)) add(`nv|${item.row}`, ref, undefined, item);
+  for (const item of nv.items) for (const ref of item.refs) if (!ownByRef.has(ref) && (!item.notFitted || nv.company)) add(`nv|${item.placementKey ?? item.row}`, ref, undefined, item);
 
   const rows: BomCompareRow[] = [];
   const ownOnly: Array<{ row: BomCompareRow; part: OwnBomPart }> = [], nvOnly: Array<{ row: BomCompareRow; item: NvBomItem }> = [];
   for (const [id, group] of groups) {
     const refs = group.refs.sort(compareRefs);
     const company = own.company ? { mode, companyA: group.own?.company, companyB: group.item?.company } : {};
+    if (group.item?.conflict) {
+      const { row, partNumber, description, mount, qty, notFitted, sources, conflict } = group.item;
+      const own = group.own;
+      rows.push({ id, refs, ...company, verdict: "unknown", nvConflict: conflict, summary: conflict, mpn: "none",
+        differences: [], compared: [], nv: { row, partNumber, description, mount, qty, notFitted, sources },
+        own: own && { ...own, ...ownMakerPart(own.description) } });
+      continue;
+    }
     if (group.own && group.item) {
       const judged = group.own.company && group.item.company ? judge69(group.own.company, group.item.company) : judge(refs, group.own, group.item);
       rows.push({ id, refs, ...company, ...judged }); continue;
@@ -295,7 +305,8 @@ export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): 
   const warnings = [...own.warnings.map(s => own.company ? compareModes[mode].left + " · " + s : s), ...nv.warnings.map(s => nv.company ? compareModes[mode].right + " · " + s : s)];
   if (idle) warnings.push(`我的 BOM 有 ${idle} 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。`);
   const audit = mode === "69-nv" ? auditCompanySources(rows, own, sheets) : undefined;
-  return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company, audit } : {}), rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
+  return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company, audit } : {}), ...(nv.aml && { aml: nv.aml }),
+    rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
 }
 
 export interface BomCompareFilter { query: string; verdict: BomCompareVerdict | "all" | "different"; audit?: AuditKind | "candidates" }

@@ -98,12 +98,16 @@ export function parseBomSpec(source: string, options: { sizeOnly?: boolean } = {
 
   // A power rating goes first: its 「1/16」 would otherwise read as two numbers, and 「1/16W0402」 hides the size.
   const fraction = /(?<![0-9.])(\d+)\s*\/\s*(\d+)\s*W(?![A-Z])/.exec(upper);
+  // CPU AML expresses e.g. 1/16 W as 62.5 mW. Read the lowercase milli prefix before case folding.
+  const milliwatts = /(?<![A-Za-z0-9./])(\d+(?:\.\d+)?)\s*m[Ww](?![A-Za-z])/.exec(original);
   const watts = /(?<![A-Z0-9./])(\d+(?:\.\d+)?)\s*W(?![A-Z])/.exec(upper);
   if (kind === "resistor") {
     if (fraction) spec.power = number(fraction[1]) / number(fraction[2]);
+    else if (milliwatts) spec.power = number(milliwatts[1]) / 1000;
     else if (watts) spec.power = number(watts[1]);
   }
   if (fraction) upper = upper.replace(fraction[0], " ");
+  else if (milliwatts && kind === "resistor") upper = upper.replace(milliwatts[0].toUpperCase(), " ");
   else if (watts && kind === "resistor") upper = upper.replace(watts[0], " ");
   upper = upper.replace(/[/(),;]/g, " ");
 

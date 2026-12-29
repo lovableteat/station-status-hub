@@ -87,7 +87,7 @@ export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomC
     return [
       pass ? "PASS" : bomCompareVerdictLabel(row.verdict, row.mode), row.refs.length, row.refs.join(", "), pass?.reason ?? differenceText(row),
       ...(row.mode ? companyCells(row.companyA) : [row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? ""]),
-      ...(row.mode === "69-69" ? companyCells(row.companyB) : [row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? ""]),
+      ...(row.mode === "69-69" ? companyCells(row.companyB) : [row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", winner?.nvSource?.row ?? row.nv?.row ?? ""]),
       ...sourceCells(row),
       winner ? ["廠牌", "完整廠商料號", ...winner.equal].join("、") : row.compared.join("、"),
       mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
@@ -315,6 +315,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const review = countBomCompareReview(result.rows, marks), toLook = result.rows.length - result.counts.same.rows;
   info.addRows([
     ...bomCompareExportOrigin(source, result.mode),
+    ...(result.aml ? [["NV 格式", "多階 BOM（AML）｜按完整位號合併廠商清單，略過 " + result.aml.skipped + " 列子組件與文件。"]] : []),
     ...(result.companyA ? [["比對方式", compareModes[result.mode!].title], [a + " 工作表", result.companyA.sheet], [a + " 表頭列", result.companyA.header]] : []),
     ...[result.companyA, result.companyB].flatMap((group, i) => group ? [[(i ? b : a) + " 內容", [group.root, group.mains + " 組主料", group.alternates + " 筆替代料"].filter(Boolean).join(" · ")]] : []),
     ...(result.mode === "69-69" ? [] : source.nvColumns).map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),

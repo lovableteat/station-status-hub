@@ -8,6 +8,7 @@ interface Details { differences: string[]; matches: string[]; review: string[] }
 
 // The saved review identity includes row.summary. Changing the displayed wording alone must not lose a review.
 export function primaryDescription(row: BomCompareRow) {
+  if (row.nvConflict) return row.nvConflict;
   if (row.mode === "69-69") return row.summary;
   const { own, nv, verdict, mpn, mpnMatch } = row;
   const a = row.mode === "69-nv" ? "69 BOM" : "OrCAD";
@@ -147,6 +148,7 @@ function companyDetails(a: CompanyGroup, b: CompanyGroup, { differences, matches
 
 /** Keep the compact on-screen summary and the saved review identity independent of the report layout. */
 export function differenceText(row: BomCompareRow): string {
+  if (row.nvConflict) return "【待確認】" + row.nvConflict;
   const details: Details = { differences: [], matches: [], review: [] };
   const { differences, matches, review } = details;
   if (!row.own || !row.nv) {

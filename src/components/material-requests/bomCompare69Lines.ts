@@ -60,6 +60,7 @@ function mountKind(value: string) {
 
 /** Keep the primary verdict and review key intact. Each alternate has its own name, specifications and identity. */
 export function compare69Lines(row: BomCompareRow): ComparedLine[] {
+  if (row.nvConflict) return [];
   const { companyA: group, nv } = row;
   if (row.mode !== "69-nv" || !group || !nv) return [];
   const sources = individualNvSources(nv.sources);

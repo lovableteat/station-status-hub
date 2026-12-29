@@ -288,13 +288,14 @@ function RowDetail({ row, lines, since }: { row: BomCompareRow; lines?: Finding[
         <dd><span>Description</span>{row.own.description || "（沒寫）"}</dd><dd><span>安裝方式</span>{row.own.mount || "（沒寫）"}</dd>
         {row.own.notFitted && <dd><span>上件</span>不上件（Optional = {row.own.optional}）</dd>}
       </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>}
-      {row.mode === "69-69" ? <CompanyDetail label={right} group={row.companyB} /> : <dl><dt>NV 的 BOM{row.nv && <small>Excel 第 {row.nv.row} 列</small>}</dt>{row.nv ? <>
+      {row.mode === "69-69" ? <CompanyDetail label={right} group={row.companyB} /> : <dl><dt>NV 的 BOM{row.nv && <small>Excel 第 {row.group69?.winner?.nvSource?.row ?? row.nv.row} 列</small>}</dt>{row.nv ? <>
         <dd><span>料號</span>{row.nv.partNumber || "（沒寫）"}</dd><dd><span>描述</span>{row.nv.description || "（沒寫）"}</dd>
         <dd><span>安裝方式</span>{row.nv.mount || "（沒寫）"}</dd>{row.nv.notFitted && <dd><span>上件</span>不上件</dd>}
         <dd><span>廠商料號</span><ul>{individualNvSources(row.nv.sources).filter(source => source.mpn || source.manufacturer).map((source, index) => {
-          const matched = row.mpnMatch && source.mpn === row.mpnMatch;
+          const winner = row.group69?.winner;
+          const matched = winner ? winner.nvSource?.row === source.row && winner.nvSource.mpn === source.mpn : row.mpnMatch && source.mpn === row.mpnMatch;
           return <li key={index} data-match={matched ? "" : undefined}>
-            {[source.manufacturer, source.mpn].filter(Boolean).join(" ")}{source.alternate && <small>替代料</small>}{matched && <small>{row.mpn === "near" ? "請確認料號結尾" : "主料的廠商料號"}</small>}</li>;
+            {[source.manufacturer, source.mpn].filter(Boolean).join(" ")}{source.alternate && <small>替代料</small>}{matched && <small>{winner ? (winner.main ? "主料符合" : "替代料符合") : row.mpn === "near" ? "請確認料號結尾" : "主料的廠商料號"}</small>}</li>;
         })}
           {!row.nv.sources.some(source => source.mpn || source.manufacturer) && <li>（沒寫）</li>}</ul></dd>
       </> : <dd className="bc-absent">沒有這個位號</dd>}</dl>}
@@ -920,7 +921,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
             <History aria-hidden="true" />{showFiles ? "收起" : board ? "檔案與紀錄" : "比對檔案"}<ChevronDown aria-hidden="true" />
           </button>
           <div className="b69-pair">
-            <span title={own?.name}><b>69</b>{own?.name}</span><span title={nv?.file.name}><b>NV</b>{nv?.file.name}</span>
+            <span title={own?.name}><b>69</b>{own?.name}</span><span title={nv?.file.name}><b>{result?.aml ? "NV 多階 AML" : "NV"}</b>{nv?.file.name}</span>
           </div>
           {board && !showFiles && <span className="b69-state" role="status">{shownRun && "第 " + runNumber(shownRun.id) + " 次 · "}{status?.tone === "ok" ? "已儲存" : status?.tone === "info" ? "唯讀" : status?.tone === "warn" ? "請檢查" : status?.text}</span>}
           {!compact && exportButton}
@@ -932,7 +933,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         {boardBar}
         <div className="bc-slots">
           <FileSlot mode={mode} side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
-          <FileSlot mode={mode} side="nv" name={nv?.file.name} detail={rightCount !== undefined ? `${count(rightCount)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
+          <FileSlot mode={mode} side="nv" name={nv?.file.name} detail={rightCount !== undefined ? `${result?.aml ? "多階 AML · " : ""}${count(rightCount)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
         </div>
         {(own?.company || compared.nvRead?.company) && <div className="bc-company-info">
           {[own?.company, compared.nvRead?.company].map((info, index) => info && <span key={index}>
@@ -940,7 +941,9 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           </span>)}
         </div>}
         {!both69 && nv && sheet && !layoutOpen && <p className="bc-read">
-          <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>
+          {result?.aml ? <span title={sheet.name + " · " + nvColumns.map(([label, heading]) => label + " " + heading).join("、")}>
+            <strong>NV 多階 BOM（AML）</strong> · {count(result.aml.rows)} 列依位號合併，略過 {count(result.aml.skipped)} 列子組件與文件 · 第 {nv.mapping.headerRow} 列表頭 · {nvColumns.map(([label, heading]) => label + " " + heading.split(" ")[0]).join("、")}
+          </span> : <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>}
           <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>
         </p>}
         </div>

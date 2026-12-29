@@ -31,6 +31,7 @@ function describe(line: Finding, row: BomCompareRow) {
 }
 
 export function overviewFor(row: BomCompareRow, lines: Finding[]): Overview {
+  if (row.nvConflict) return { queue: "main", topics: ["position"], label: "NV 位號重複", text: row.nvConflict, tone: "unknown" };
   const { verdict, audit } = row;
   const main = lines.find(f => f.item.main);
   const subs = lines.filter(f => !f.item.main);
