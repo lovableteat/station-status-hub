@@ -1,10 +1,11 @@
 import { supabase } from "@/integrations/supabase/client";
 import { bomCompareObjectMissing, createBomCompareStore, type BomCompareBucket, type BomCompareBucketError } from "./bomCompareBoard";
 import { MATERIAL_SPEC_BUCKET } from "./materialSpecDocuments";
+import { archiveStore } from "./bomCompareArchiveStorage";
 
 /**
- * Where BOM COMPARE keeps each board's comparisons, without a new table, bucket or policy (no migration can be applied
- * from here): the 料號申請 SPEC file store, under bom-compare/<board>/. It is private: 料號申請 view to read, edit to
+ * Where BOM COMPARE keeps each board's files: the 料號申請 SPEC file store,
+ * under bom-compare/<board>/. It is private: 料號申請 view to read, edit to
  * write, 50 MB a file. The two files, the list of comparisons and the ticks and notes all live there.
  */
 const files = () => supabase.storage.from(MATERIAL_SPEC_BUCKET);
@@ -36,4 +37,4 @@ const bucket: BomCompareBucket = {
   },
 };
 
-export const bomCompareStore = createBomCompareStore(() => bucket);
+export const bomCompareStore = { ...createBomCompareStore(() => bucket), archive: archiveStore };

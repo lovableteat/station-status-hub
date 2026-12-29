@@ -13,6 +13,7 @@ import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, 
 import { summarize69, queueLabels, topicLabels, type Queue, type Topic, type Overview } from "./bom69Overview";
 import { resolve69Groups } from "./bom69Decision";
 import { useLineChecks } from "./useLineChecks";
+import { useBomCompareArchive } from "./useBomCompareArchive";
 import { LineChecks, LookupControls } from "./BomLineChecks";
 import type { Finding } from "./bomManufacturerEvidence";
 import { primaryDescription } from "./bomCompareExplanation";
@@ -672,6 +673,17 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   // A comparison on screen is saved with the board by itself: the two files (only the ones the board does not hold
   // yet), how the NV table was read, and who compared when. The same two files are one comparison, however often chosen.
   const savable = record === "ready" && canEdit && Boolean(result) && !layoutOpen && !reading.own && !reading.nv && !restoring;
+  // Record the original comparison immediately, then the final evidence once
+  // lookups finish. An individual search update must not archive the whole BOM.
+  const includeEvidence = !checks.pending && Boolean(checks.done || checks.error);
+  const archiveRun = savable && shownRun && nv && shownRun.own.hash === session.held.own?.hash
+    && shownRun.nv.hash === session.held.nv?.hash && sameBomCompareLayout(shownRun.layout, { sheet: nv.sheet, mapping: nv.mapping })
+    ? shownRun : undefined;
+  const archive = useBomCompareArchive({
+    store: savable ? store.archive : undefined, board, mode, runs, active: archiveRun,
+    result: includeEvidence ? result : compared.result, findings: includeEvidence ? findings : undefined,
+    historyBusy: Boolean(earlier.length && (!historyNow || historyNow.loading)), readHistory: snapshotOf,
+  });
   useEffect(() => {
     const ownHeld = session.held.own, nvHeld = session.held.nv;
     if (!savable || !result || !nv || !ownHeld || !nvHeld) return;
@@ -694,6 +706,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           return same ? { ...same, layout, counts } : { id: bomCompareStamp(), createdAt: new Date().toISOString(), by: userName, own: ownHeld.stored!, nv: nvHeld.stored!, layout, counts };
         });
         session.runs = done.runs;
+        // The live effect observes this same job and exposes errors with a retry.
+        void archive.save(done.run, done.runs, twin ? "recalculated" : "comparison").catch(() => undefined);
         if (!live.current) return;
         setRuns(done.runs);
         if (tried.current === signature) { setRunId(done.run.id); setSaving("saved"); }
@@ -867,7 +881,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     : saving === "failed" ? { tone: "warn", text: `${saveError}結果還在畫面上，也可以先匯出 Excel。`, action: { label: "再存一次", hint: "再把這次比對存進這個板子一次", run: () => { tried.current = ""; setSaveTry(value => value + 1); } } }
     : markError ? { tone: "warn", text: `${markError}這台電腦先幫你記著，不會不見。`, action: { label: "再存一次", hint: "再把打勾和留言存進這個板子一次", run: () => void flushMarks() } }
     : !canEdit ? { tone: "info", text: result && !shownRun ? "這個帳號只能看：這次比對不會存進板子，打勾和留言也不能改。要存需要料號申請的編輯權限。" : "這個帳號只能看：可以打開以前的比對、匯出 Excel；要存新的比對、打勾或留言，需要料號申請的編輯權限。" }
-    : shownRun ? { tone: "ok", text: "已存在這個板子" }
+    : store.archive && archiveRun && archive.error ? { tone: "warn", text: archive.error, action: { label: "重試同步", hint: "只補存缺少的明細，不必再上傳檔案", run: archive.retry } }
+    : store.archive && archiveRun && archive.state === "saving" ? { tone: "busy", text: "正在儲存比對明細…" }
+    : store.archive && archiveRun && archive.filling ? { tone: "busy", text: "正在補存舊紀錄明細…" }
+    : shownRun ? { tone: "ok", text: store.archive && archiveRun ? "原檔及明細已存至雲端" : "已存在這個板子" }
     : !runs.length && !result ? { tone: "info", text: "這個板子還沒比過。放進兩份檔案，比完會自動存起來，下次打開就在。" }
     : null;
   const boardBar = board && <div className="bc-board" data-testid="bom-compare-board">
@@ -923,7 +940,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           <div className="b69-pair">
             <span title={own?.name}><b>69</b>{own?.name}</span><span title={nv?.file.name}><b>{result?.aml ? "NV 多階 AML" : "NV"}</b>{nv?.file.name}</span>
           </div>
-          {board && !showFiles && <span className="b69-state" role="status">{shownRun && "第 " + runNumber(shownRun.id) + " 次 · "}{status?.tone === "ok" ? "已儲存" : status?.tone === "info" ? "唯讀" : status?.tone === "warn" ? "請檢查" : status?.text}</span>}
+          {board && !showFiles && <span className="b69-state" role="status">{shownRun && "第 " + runNumber(shownRun.id) + " 次 · "}{status?.tone === "ok" ? store.archive && archiveRun ? "明細已儲存" : "已儲存" : status?.tone === "info" ? "唯讀" : status?.tone === "warn" ? "請檢查" : status?.text}</span>}
           {!compact && exportButton}
         </div>}
         {!showFiles && fileWarning && <p className="bc-error" role="alert">{fileWarning}

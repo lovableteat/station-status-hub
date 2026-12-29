@@ -1,7 +1,7 @@
 // BOM COMPARE kept with each board (2026-12-05): 「不要每次都讓我一直上傳，每個板子都要有自己的這個功能，像是 PDF 比對
 // 一樣我可以一直不斷地上傳比對，並且可以讓我匯出」.
 // A board keeps every comparison made for it (the two files as they were chosen, how the NV table was read, who and when)
-// and one set of ticks and notes. Everything lives in the 料號申請 file store, which only signed-in accounts with 料號申請
+// and one set of ticks and notes. These files live in the 料號申請 file store, which only signed-in accounts with 料號申請
 // rights can read; nothing of it goes into ui_table_preferences, which the database lets anyone read.
 // This file has no network in it: the store is handed a bucket, so a test can give it one that lives in memory.
 import type { NvBomMapping } from "./nvBomCompare.ts";
@@ -128,6 +128,7 @@ export interface BomCompareBucket {
 }
 
 export interface BomCompareStore {
+  archive?: import("./bomCompareArchive.ts").ArchiveStore;
   /** Everything kept for a board; empty when nothing was ever saved for it. */
   load(boardId: string): Promise<BomCompareBoard>;
   /** Reads the list as it is now, lets the caller decide the run from it, writes it back and checks it is there. */

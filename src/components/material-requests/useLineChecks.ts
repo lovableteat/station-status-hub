@@ -68,5 +68,6 @@ export function useLineChecks(result: BomCompareResult | undefined, account: str
     try { if (pref) localStorage.setItem(pref, enabled ? "no" : "yes"); } catch { /* Use in memory only. */ }
     setEnabledFor(enabled ? undefined : pref);
   };
-  return { findings, toggle, enabled, done, found, total: requests.size, error: status.error, retry: () => setAttempt(n => n + 1) };
+  const pending = [...sources.values()].includes("pending");
+  return { findings, toggle, enabled, done, found, pending, total: requests.size, error: status.error, retry: () => setAttempt(n => n + 1) };
 }
