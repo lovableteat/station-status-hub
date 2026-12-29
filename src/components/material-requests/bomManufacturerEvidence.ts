@@ -156,12 +156,11 @@ export function explainLine(item: ComparedLine, sources?: Sources): Finding {
 
 export const lineRole = (item: ComparedLine) => item.main ? "主料" : "替代料";
 export function summaryFor(lines: Finding[]) {
-  const flags = lines.filter(f => f.category !== "ok");
-  const first = flags.find(f => f.category === "mismatch") ?? flags.find(f => f.category === "name" || f.category === "nv")
-    ?? flags.find(f => f.differences.length) ?? flags[0];
-  if (!first) return "";
-  const what = first.category === "review" ? (first.differences[0] || first.identity) : first.title;
-  return lineRole(first.item) + " " + first.item.line.partNumber + "　" + what + (flags.length > 1 ? "，另有 " + (flags.length - 1) + " 顆待確認" : "");
+  return lines.filter(line => line.category !== "ok").map(({ item, category, title, differences, identity }) => {
+    const number = item.line.partNumber || "69 第 " + item.line.line + " 列";
+    const reasons = [category !== "review" && title, ...differences, item.match !== "exact" && identity, ...item.uncertain].filter(Boolean);
+    return lineRole(item) + " " + number + "　" + (reasons.join("、") || title);
+  }).join("\n");
 }
 
 export function checkGroups(rows: readonly BomCompareRow[]) {

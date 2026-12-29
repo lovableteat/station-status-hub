@@ -1,20 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { BomCompareResult } from "./bomCompare";
-import { checkGroups, explainLine, readCitations, type Finding, type Status } from "./bomManufacturerEvidence";
-
-export const checkLabels = {
-  any: "主料或替代料有疑問", spec: "逐顆規格有差異", name: "品名可能寫錯", mismatch: "料的規格不同", review: "待查證",
-} as const;
-export type CheckFilter = keyof typeof checkLabels;
-export function includesCheck(lines: Finding[], filter: CheckFilter) {
-  return lines.some(f => {
-    if (filter === "any") return f.category !== "ok";
-    if (filter === "spec") return f.differences.length > 0 || ["name", "nv", "mismatch"].includes(f.category);
-    if (filter === "name") return f.category === "name" || f.category === "nv";
-    if (filter === "review") return f.category === "review" || f.category === "unlisted";
-    return f.category === filter;
-  });
-}
+import { checkGroups, explainLine, readCitations, type Status } from "./bomManufacturerEvidence";
 
 // Only the preference is persistent. Cache public part lookups in this tab, scoped to one account.
 const cache = new Map<string, Map<string, Status>>();
@@ -74,12 +60,6 @@ export function useLineChecks(result: BomCompareResult | undefined, account: str
 
   const findings = useMemo(() => new Map(Array.from(groups, ([id, items]) =>
     [id, items.map(item => explainLine(item, sources))] as const)), [groups, sources]);
-  const totals = useMemo(() => {
-    const all = [...findings.values()];
-    return (Object.keys(checkLabels) as CheckFilter[]).map(key => ({
-      key, total: all.filter(lines => includesCheck(lines, key)).length,
-    }));
-  }, [findings]);
   const done = [...sources.values()].filter(value => value !== "pending" && value !== "error").length;
   const found = [...sources.values()].filter(value => typeof value === "object").length;
   const toggle = () => {
@@ -88,5 +68,5 @@ export function useLineChecks(result: BomCompareResult | undefined, account: str
     try { if (pref) localStorage.setItem(pref, enabled ? "no" : "yes"); } catch { /* Use in memory only. */ }
     setEnabledFor(enabled ? undefined : pref);
   };
-  return { findings, totals, toggle, sources, enabled, done, found, total: requests.size, error: status.error, retry: () => setAttempt(n => n + 1) };
+  return { findings, toggle, enabled, done, found, total: requests.size, error: status.error, retry: () => setAttempt(n => n + 1) };
 }
