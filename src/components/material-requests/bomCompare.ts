@@ -9,6 +9,7 @@ import { compareRefs, individualNvSources, type NvBomItem, type NvBomSource, typ
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
 import { auditCompanySources, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
+import type { Group69Decision } from "./bom69Decision.ts";
 
 export const BOM_COMPARE_VERDICTS = [
   { key: "spec", label: "規格不同", hint: "兩邊都寫了的數值對不上：容值、阻值、耐壓、尺寸、介質、誤差、功率或安裝方式" },
@@ -41,6 +42,8 @@ export interface BomCompareDifference { label: string; own: string; nv: string }
 export interface BomCompareOwnSide { partNumber: string; name: string; description: string; mount: string; maker: string; mpn: string; notFitted: boolean; optional: string }
 export interface BomCompareNvSide { row: number; partNumber: string; description: string; mount: string; qty: string; notFitted: boolean; sources: NvBomSource[] }
 export interface BomCompareRow {
+  /** Present on 69/NV group results. Primary-only comparisons are retained for review identities. */
+  group69?: Group69Decision;
   audit?: CompanyAudit;
   mode?: CompareMode;
   companyA?: CompanyGroup;

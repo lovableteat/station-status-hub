@@ -41,11 +41,11 @@ function GroupSpec({ item, primary }: { item: Finding["item"]; primary?: BomSpec
   </>;
 }
 
-export function LineChecks({ lines }: { lines: Finding[] }) {
+export function LineChecks({ lines, winnerLine }: { lines: Finding[]; winnerLine?: number }) {
   const listing = { exact: "NV 有列", missing: "NV 沒列", maker: "廠牌不同", suffix: "尾碼不同", unknown: "待確認" };
   const primary = lines.find(({ item }) => item.main)?.item.ownSpec;
   return <section className="bom69-lines" aria-label="每顆料的比對結果">
-    {lines.length > 1 && <p className="bom69-guide">69 BOM 列了 1 筆主料、{lines.length - 1} 筆替代料。每個位號只裝一顆，替代料是備選。</p>}
+    {lines.length > 1 && <p className="bom69-guide">1 筆主料、{lines.length - 1} 筆替代料。只要有一筆完整符合這個位號的 NV 要求，整組就 PASS。</p>}
     <div className="bom69-head" aria-hidden="true">
       <span>用料</span><span>PEGA 料號</span><span>廠牌與完整料號</span><span>69 表內規格</span><span>NV 清單</span><span>和 NV 比</span>
     </div>
@@ -53,11 +53,13 @@ export function LineChecks({ lines }: { lines: Finding[] }) {
       const { line, nvSource, match } = item;
       const [diff, ...others] = item.differences;
       const detail = diff && `${diff.label} 69 寫 ${diff.own}，NV 寫 ${diff.nv}${others.length ? " 等 " + item.differences.length + " 項" : ""}`;
-      const result = category === "ok" ? (item.equal.some(s => !s.startsWith("安裝方式")) ? "已比項目相同" : "僅核對料號")
+      const selected = winnerLine === line.line;
+      const result = selected ? "PASS · 符合 NV"
+        : category === "ok" ? (item.equal.some(s => !s.startsWith("安裝方式")) ? "已比項目相同" : "僅核對料號")
         : category === "unlisted" ? "已查項目相同"
-        : category === "review" ? detail || (pending ? "查詢中" : "待核對")
+        : category === "review" ? detail || (pending ? "查詢中" : winnerLine && match === "missing" && !item.uncertain.length && item.equal.some(s => !s.startsWith("安裝方式")) ? "已比規格相同" : "待核對")
         : title;
-      return <li key={line.line} data-finding={category}>
+      return <li key={line.line} data-finding={category} data-winner={selected ? "" : undefined}>
         <details>
           <summary>
             <span className="bom69-role" data-main={item.main}>{lineRole(item)}</span>

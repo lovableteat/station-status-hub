@@ -48,6 +48,9 @@
 .bom69-listed, .bom69-outcome { color: hsl(var(--bc-mpn)); }
 .bom69-listed[data-match="exact"], .bom69-lines [data-finding="ok"] .bom69-outcome { color: hsl(var(--foreground) / .82); }
 .bom69-lines [data-finding="mismatch"] .bom69-outcome { color: hsl(var(--bc-spec)); font-weight: 600; }
+.bom69-lines li[data-winner] { background: hsl(var(--bc-same) / .075); }
+.bom69-lines li[data-winner] :is(strong, .bom69-outcome) { color: hsl(var(--bc-same)); font-weight: 700; }
+.bom69-lines:has([data-winner]) li:not([data-winner]):has([data-match="missing"]) .bom69-listed { color: hsl(var(--muted-foreground)); }
 .bom69-outcome span { color: hsl(var(--foreground)); font-weight: 400; }
 .bom69-lines li > a {
   position: absolute;

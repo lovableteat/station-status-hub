@@ -6,6 +6,7 @@ import { differenceText } from "./bomCompareExplanation.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 import { compare69Lines } from "./bomCompare69Lines.ts";
 import { explainLine, lineRole, summaryFor, type Finding } from "./bomManufacturerEvidence.ts";
+import { resolve69Groups } from "./bom69Decision.ts";
 
 export interface BomCompareExportSource {
   lineChecks?: ReadonlyMap<string, Finding[]>;
@@ -60,7 +61,7 @@ function sourceCells(row: BomCompareRow) {
   if (row.mode !== "69-nv") return [];
   const audit = row.audit;
   if (!audit) return sourceColumns.map(() => "");
-  return [auditLabels[audit.kind], auditPartNumbers(audit.matches.filter(m => m.line.line !== m.parent.line)),
+  return [auditLabels[audit.kind], row.group69?.alternatives.join("、") ?? auditPartNumbers(audit.matches.filter(m => m.line.line !== m.parent.line)),
     auditPartNumbers(audit.candidates), [audit.reason, audit.note].filter(Boolean).join("\n"), audit.action];
 }
 
@@ -81,12 +82,15 @@ const companyCells = (group?: CompanyGroup) => [group?.partNumber ?? "", group?.
 export function bomCompareExportRows(rows: readonly BomCompareRow[], marks: BomCompareMarks = {}, since?: (row: BomCompareRow) => string) {
   return rows.map(row => {
     const mark = bomCompareMarkOf(marks, row);
+    const pass = row.mode === "69-nv" && row.verdict === "same" ? row.group69 : undefined;
+    const winner = pass?.winner;
     return [
-      bomCompareVerdictLabel(row.verdict, row.mode), row.refs.length, row.refs.join(", "), differenceText(row),
+      pass ? "PASS" : bomCompareVerdictLabel(row.verdict, row.mode), row.refs.length, row.refs.join(", "), pass?.reason ?? differenceText(row),
       ...(row.mode ? companyCells(row.companyA) : [row.own?.partNumber ?? "", row.own?.name ?? "", row.own?.description ?? "", row.own?.mount ?? "", row.own?.maker ?? "", row.own?.mpn ?? ""]),
       ...(row.mode === "69-69" ? companyCells(row.companyB) : [row.nv?.partNumber ?? "", row.nv?.description ?? "", row.nv?.mount ?? "", row.nv?.qty ?? "", row.nv ? sources(row.nv.sources) : "", row.nv?.row ?? ""]),
       ...sourceCells(row),
-      row.compared.join("、"), mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
+      winner ? ["廠牌", "完整廠商料號", ...winner.equal].join("、") : row.compared.join("、"),
+      mark?.ok ? "✓" : "", mark?.note ?? "", ...(since ? [since(row)] : []),
     ];
   });
 }
@@ -202,6 +206,7 @@ function markRows(sheet: Sheet, headers: readonly string[], verdicts: readonly B
 /** The whole file; kept apart from the download so it can be read back in a test. */
 export async function buildBomComparisonWorkbook(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
   const book = await newBook();
+  const grouped69 = result.mode === "69-nv" && result.rows.some(row => row.group69);
 
   const since = source.delta?.since, sinceHead = source.delta ? [`和${source.delta.against}比`] : [];
   const main = book.addWorksheet("比對結果", { properties: { tabColor: { argb: BOM_COMPARE_EXPORT_COLOURS.tab } } });
@@ -214,6 +219,8 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const checks = result.rows.map((row, index) => {
     if (row.mode !== "69-nv") return [];
     const lines = source.lineChecks?.get(row.id) ?? compare69Lines(row).map(item => explainLine(item));
+    // A PASS is based on the named winner. Preserve the other parts' discrepancies on 逐顆查證 only.
+    if (row.group69 && row.verdict === "same") return lines;
     const summary = summaryFor(lines);
     if (summary) {
       const detail = groups[index].getCell(detailColumn);
@@ -315,7 +322,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   ]);
   for (const { key, label } of bomCompareVerdicts(result.mode)) {
     const count = result.counts[key];
-    const row = info.addRow([label, `${count.rows} 組，${count.refs} 個位號`]);
+    const row = info.addRow([grouped69 && key === "same" ? "PASS" : label, `${count.rows} 組，${count.refs} 個位號`]);
     shadeVerdict(row, key, 1);
   }
   info.addRows([
@@ -324,10 +331,11 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
       return stat?.rows ? [["料源 · " + auditLabels[key], `${stat.rows} 組，${stat.refs} 個位號`]] : [];
     }),
     ["看過沒問題", `打勾 ${review.ok} 組；要看的 ${toLook} 組裡打勾 ${review.okToLook} 組，還有 ${toLook - review.okToLook} 組；有留言 ${review.noted} 組`],
-    ["怎麼比", result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
+    ["怎麼比", grouped69 ? "同一組位號的主料或替代料只要有一筆完整符合 NV，整組就標為 PASS。符合的 PEGA 料號與廠商料號見「差在哪」，其他料的差異保留在「逐顆查證」。" :
+      result.mode === "69-69" ? "以 A 為基準，依插件位置對照 B 的主料、用量、上件、規格和替代料。替代料順序不影響結果。" :
       "逐位號核對上件狀態、雙方都有的規格與安裝方式，並比對主料的廠商料號和 NV 所列來源（含替代料）。" +
       (result.mode === "69-nv" ? "主料和 OrCAD 用同一套規則比。其他位號列了 NV 要的料，不代表這裡可以直接換。請看「料源明細」確認料號和位號。" : "")],
-    ["顏色", `差異依「結果」整列標色，顏色對照上方統計。「相同」維持白底。${TICK_PROMPT}在 Excel 內變更勾選只影響這份檔案。`],
+    ["顏色", `差異依「結果」整列標色，顏色對照上方統計。「${grouped69 ? "PASS" : "相同"}」維持白底。${TICK_PROMPT}在 Excel 內變更勾選只影響這份檔案。`],
     ...result.warnings.map(note => ["提醒", note]),
   ]);
   const [labels, texts] = [info.getColumn(1), info.getColumn(2)];
@@ -423,11 +431,13 @@ async function download(book: import("exceljs").Workbook, name: string) {
 }
 
 export async function exportBomComparison(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
+  result = resolve69Groups(result, source.lineChecks);
   await download(await buildBomComparisonWorkbook(result, source, marks), bomCompareExportName(source.boardName, today(), result.mode));
 }
 
 /** The NV layout; returns how many rows it holds. */
 export async function exportBomComparisonNv(result: BomCompareResult, boardName?: string) {
+  result = resolve69Groups(result);
   await download(await buildBomComparisonNvWorkbook(result), bomCompareExportName(boardName, today(), "NV格式"));
   return bomCompareNvFormatRows(result.rows).length;
 }

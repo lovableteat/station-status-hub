@@ -95,10 +95,14 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
     } else if (!ownSpec.kind && nvSpec.kind) uncertain.push("看不出 69 品名的規格，無法核對。");
     else if (ownSpec.kind && !nvSpec.kind) uncertain.push("看不出 NV 品名的規格，無法核對。");
 
-    const ownMount = mountKind(line.mount), nvMount = mountKind(source?.mount || nv.mount);
+    const mount = line.mount || group.mount;
+    const ownMount = mountKind(mount), nvMount = mountKind(source?.mount || nv.mount);
     if (ownMount && nvMount) {
       if (ownMount === nvMount) equal.push(`安裝方式 ${ownMount}`);
-      else differences.push({ label: "安裝方式", own: line.mount, nv: source?.mount || nv.mount });
+      else differences.push({ label: "安裝方式", own: mount, nv: source?.mount || nv.mount });
+    } else if (nvMount && !ownMount) uncertain.push("69 沒寫清楚安裝方式，無法核對。");
+    if (index && /^(?:NI|DNI|DNP|DNM|NC|NO\s*POP|不上件|不打件)$/i.test(line.mount) && !nv.notFitted) {
+      differences.push({ label: "上件", own: "不上件", nv: "上件" });
     }
     return { line, main: index === 0, ...identity, differences, equal, ownSpec, nvSpec, uncertain };
   });

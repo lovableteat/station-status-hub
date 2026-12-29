@@ -1,8 +1,8 @@
 import type { BomCompareRow, BomCompareVerdict } from "./bomCompare.ts";
 import type { Finding } from "./bomManufacturerEvidence.ts";
 
-// One place in the queue per group. The original BOM verdict remains the key for reviews and exports.
-export const queueLabels = { all: "全部", main: "主料待查", alt: "僅替代料待查", clear: "未見差異" };
+// The board shows a single decision per group. Only a primary-only audit can have an alt-only warning.
+export const queueLabels = { all: "全部", main: "待確認", clear: "PASS" };
 export type Queue = keyof typeof queueLabels;
 export const topicLabels = {
   spec: "規格不同", typo: "品名可能寫錯", mismatch: "原廠規格與 NV 不同",
@@ -10,7 +10,7 @@ export const topicLabels = {
 };
 export type Topic = keyof typeof topicLabels;
 export type Overview = {
-  queue: Exclude<Queue, "all">; topics: Topic[]; tone: BomCompareVerdict; label: string;
+  queue: Exclude<Queue, "all"> | "alt"; topics: Topic[]; tone: BomCompareVerdict; label: string;
   text: string; detail?: string;
 };
 
@@ -34,6 +34,15 @@ export function overviewFor(row: BomCompareRow, lines: Finding[]): Overview {
   const { verdict, audit } = row;
   const main = lines.find(f => f.item.main);
   const subs = lines.filter(f => !f.item.main);
+  const winner = row.group69?.winner;
+  if (winner) {
+    const topics: Topic[] = [];
+    if (subs.some(f => f.item.match === "exact")) topics.push("substitute");
+    if (audit?.candidates.length) topics.push("elsewhere");
+    return { topics, queue: "clear", tone: "same", label: "PASS",
+      text: (winner.main ? "主料 " : "替代料 ") + winner.line.partNumber + " 符合 NV",
+      detail: [winner.maker, winner.mpn].join(" ") };
+  }
   const caution = ({ item }: Finding) => {
     // Use the line's own matched NV source for specs, even when the primary has different requirements.
     if (!item.line.partNumber) return "未填 PEGA 料號";
@@ -84,7 +93,7 @@ export function overviewFor(row: BomCompareRow, lines: Finding[]): Overview {
     detail = "替代料 " + alt.item.line.partNumber + " 的規格也有差異";
   }
   const label = isTypo(focus) ? (focus.category === "name" ? "69 品名待查" : "NV 描述待查") :
-    spec ? "規格不同" : identity ? focus.item.match === "maker" ? "廠牌不同" : "料號不同" : "待確認";
+    spec ? "規格不同" : identity ? focus.item.match === "maker" ? "廠牌不同" : focus.item.match === "suffix" ? "尾碼不同" : "NV 沒列" : "待確認";
   return { topics, queue: primary ? "main" : "alt", label, text, detail,
     tone: isTypo(focus) ? "mpn" : spec ? "spec" : identity ? "mpn" : "unknown" };
 }

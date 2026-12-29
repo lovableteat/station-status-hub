@@ -135,7 +135,7 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
       seen.add(candidate.line.line);
       const dest = candidate.group.line === group?.line ? matches : candidates;
       dest.push({ line: candidate.line, parent: candidate.group, source,
-        caution: cautionFor(candidate, nv!.description, nv!.mount) });
+        caution: cautionFor(candidate, source.description || nv!.description, source.mount || nv!.mount) });
     }
     for (const entry of local) {
       if (!makerConflict && entry.maker !== maker && entry.codes.includes(code)) {

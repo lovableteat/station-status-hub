@@ -66,7 +66,8 @@ const standings = (result: BomCompareResult) => {
   for (const row of result.rows) for (const ref of row.refs) byRef.set(ref, row.verdict);
   return byRef;
 };
-const standingLabel = (standing: BomCompareStanding, mode?: CompareMode) => standing === "none" ? "沒有列入" : bomCompareVerdictLabel(standing, mode);
+const standingLabel = (standing: BomCompareStanding, mode?: CompareMode) => standing === "none" ? "沒有列入" :
+  mode === "69-nv" && standing === "same" ? "PASS" : bomCompareVerdictLabel(standing, mode);
 
 export function bomCompareDelta(before: BomCompareSnapshot, after: BomCompareSnapshot): BomCompareDelta {
   const own = side(ownEntries(before.own), ownEntries(after.own)), nv = side(nvEntries(before.nv), nvEntries(after.nv));

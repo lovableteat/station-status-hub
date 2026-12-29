@@ -34,7 +34,7 @@ function hash(text: string) {
 
 /** What the user looked at when ticking: the same content gives the same key, anything else a different one. */
 export function bomCompareMarkKey(row: BomCompareRow) {
-  if (row.mode) return hash([row.mode, row.verdict, row.summary, row.companyA && groupSignature(row.companyA),
+  if (row.mode) return hash([row.mode, row.group69?.primaryVerdict ?? row.verdict, row.summary, row.companyA && groupSignature(row.companyA),
     row.companyB && groupSignature(row.companyB), row.nv?.partNumber, row.nv?.description,
     row.nv?.sources.map(s => [s.manufacturer, s.mpn, s.partNumber].join("|")).sort().join("\n"), [...row.refs].sort().join(",")].join("\u001f"));
   return hash([row.verdict, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", row.summary, [...row.refs].sort().join(",")].join("\u001f"));

@@ -11,6 +11,7 @@ import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compa
 import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
 import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
 import { summarize69, queueLabels, topicLabels, type Queue, type Topic, type Overview } from "./bom69Overview";
+import { resolve69Groups } from "./bom69Decision";
 import { useLineChecks } from "./useLineChecks";
 import { LineChecks, LookupControls } from "./BomLineChecks";
 import type { Finding } from "./bomManufacturerEvidence";
@@ -305,10 +306,10 @@ function RowDetail({ row, lines, since }: { row: BomCompareRow; lines?: Finding[
     {!lines && row.differences.length > 0 && <table className="bc-detail-diff"><thead><tr><th scope="col">不同的項目</th><th scope="col">{left}</th><th scope="col">{right}</th></tr></thead>
       <tbody>{row.differences.map(difference => <tr key={difference.label}><th scope="row">{difference.label}</th><td>{difference.own}</td><td>{difference.nv}</td></tr>)}</tbody></table>}
     {row.note && <p className="bc-detail-note"><TriangleAlert aria-hidden="true" />{row.note}</p>}
-    {lines && <LineChecks lines={lines} />}
+    {lines && <LineChecks lines={lines} winnerLine={row.group69?.winner?.line.line} />}
     {lines ? <div className="b69-more">
       {row.audit && <details><summary>核對建議{row.audit.candidates.length > 0 && "及其他位號的 PEGA 料號"}</summary><SourceDetail audit={row.audit} /></details>}
-      <details><summary>查看兩份 BOM 原文</summary><p>{primaryDescription(row)}</p>{originals}</details>
+      <details><summary>查看兩份 BOM 原文</summary>{!row.group69?.winner && <p>{primaryDescription(row)}</p>}{originals}</details>
       {since && <span>{since}</span>}
     </div> : <>{row.audit && <SourceDetail audit={row.audit} />}{originals}</>}
     {!lines && row.compared.length > 0 && <p className="bc-detail-compared">已比對 {row.compared.join("、")}</p>}
@@ -446,7 +447,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     const { bom, read, layout, found } = await readRun(entry);
     const mapping = layout?.mapping ?? found?.mapping, sheetOf = read.sheets[layout?.sheet ?? found?.sheet ?? 0];
     if (!mapping?.refs || !sheetOf) throw new Error(labels.right + " 讀不出位號");
-    const items = both69 ? read69Right(sheetOf, mapping.headerRow) : readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: compareBoms(bom, items, read.sheets) };
+    const items = both69 ? read69Right(sheetOf, mapping.headerRow) : readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: resolve69Groups(compareBoms(bom, items, read.sheets)) };
     session.snaps.set(snapKey(entry), snap);
     return snap;
   }
@@ -571,9 +572,9 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     }
     catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
   }, [own, nv, sheet, both69]);
-  const result = compared.result;
-  const checks = useLineChecks(result, accountId, open && !layoutOpen && !reading.own && !reading.nv && !restoring);
+  const checks = useLineChecks(compared.result, accountId, open && !layoutOpen && !reading.own && !reading.nv && !restoring);
   const { findings } = checks;
+  const result = useMemo(() => compared.result && resolve69Groups(compared.result, findings), [compared.result, findings]);
   const overview = useMemo(() => result?.audit ? summarize69(result.rows, findings) : null, [result, findings]);
   const summaryOf = (row: BomCompareRow) => overview?.summaries.get(row.id);
   const rightCount = result?.refs.nv ?? compared.nvRead?.items.reduce((total, item) => total + item.refs.length, 0);
@@ -753,7 +754,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     <label className="bc-search"><Search aria-hidden="true" /><Input value={filter.query} placeholder={audit ? "位號、PEGA 料號、廠商料號" : "搜尋位號、料號、品名、廠商料號"} aria-label="搜尋比對結果" title={audit ? "也能查其他位號列的 PEGA 料號。輸入 NV 81 或 69 88 可查原始列。" : "多個字用空白隔開，要全部符合；位號、兩邊的料號、品名、描述、廠商料號都會找"}
       onChange={event => setFilter(current => ({ ...current, query: event.target.value }))} /></label>
     {overview ? <>
-      <div className="b69-queues" role="group" aria-label="依主料和替代料篩選">
+      <div className="b69-queues" role="group" aria-label="依整組比對結果篩選">
         {(Object.keys(queueLabels) as Queue[]).map(key => <button key={key} type="button" data-queue={key} aria-pressed={(filter.queue ?? "all") === key}
           onClick={() => setFilter(current => ({ ...current, queue: current.queue === key || key === "all" ? undefined : key }))}>
           {queueLabels[key]} <span>{count(overview.counts[key])}</span>
@@ -903,7 +904,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE{overview && board && <span className="b69-board" title={board.name}>{board.name}</span>}</DialogTitle>
-          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "主料沿用 OrCAD 規則。展開可看每顆替代料的差異和原廠資料。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
+          <DialogDescription>{company ? <>{both69 ? "以 A 為基準，查看 B 新增、移除或更換的主料與替代料。" : "同一位號的主料或任一替代料完整符合 NV，整組就 PASS。"}{board ? "各模式分開保留比對紀錄。" : "檔案只在本機讀取。"}</> : board ? "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。兩份檔案和結果存在這個板子，下次打開就在，不用再上傳。" : "把我的 BOM 和 NV 給的 BOM 逐個位號對一次。檔案只在這台電腦的瀏覽器裡讀，不會上傳。"}</DialogDescription></div>
         <div className="bc-modes" role="group" aria-label="比對方式">
           {(Object.keys(compareModes) as CompareMode[]).map(id => <button type="button" key={id} aria-pressed={mode === id}
             onClick={() => onMode(id)}>{compareModes[id].title}</button>)}
