@@ -14,6 +14,13 @@ test("CPU AML legal names map to 69 brand codes only for known full spellings", 
     ["TAIYO", "Taiyo Yuden (U.S.A.) Inc."],
     ["SAMSUNG", "Samsung Electro-Mechanics Co., Ltd."],
     ["TDK", "TDK Corporation"],
+    ["TDK", "TDK Corporation of America"],
+    ["PANASONIC", "Panasonic Corporation"],
+    ["TFT", "Thin Film Technology Corporation"],
+    ["VISHAY", "Vishay Americas Inc."],
+    ["VISHAY", "Vishay Intertechnology, Inc."],
+    ["HOLY STONE", "Holy Stone Enterprise (Hong Kong) Co., Ltd."],
+    ["NIC", "NIC COMPONENTS CORP."],
     ["YAGEO", "Yageo Corporation"],
     ["WALSIN", "Walsin Technology Corporation USA"],
     ["ROHM", "ROHM Co. Ltd."],
@@ -22,6 +29,8 @@ test("CPU AML legal names map to 69 brand codes only for known full spellings", 
     ["VIIYONG", "Guangdong Viiyong Electronics Technology Co., Ltd."],
   ]) assert.equal(makerKey(name), makerKey(brand));
   assert.notEqual(makerKey("TA-I"), makerKey("TAI-TECH"));
+  assert.notEqual(makerKey("Kyocera Corporation"), makerKey("AVX Corporation"));
+  assert.notEqual(makerKey("Thin Film Technology Corporation USA"), makerKey("TFT"));
   assert.notEqual(makerKey("Samsung Electronics Co., Ltd."), makerKey("SAMSUNG"));
   assert.notEqual(makerKey("Murata Manufacturing Co., Ltd. Distributor"), makerKey("MURATA"));
 });
