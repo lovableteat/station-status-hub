@@ -28,6 +28,23 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont, defaultUnicodeEncodings
 CID_FACE = 'MSung-Light'
 
 
+class _ReportCIDFont(UnicodeCIDFont):
+    # UniCNS-UCS2-H has Greek mu but no micro sign, fullwidth tilde or
+    # bidirectional arrow. Measure the same glyphs that we put in the PDF.
+    _symbols = str.maketrans({'µ': 'μ', '～': '~', '↔': '<->'})
+
+    def _printable(self, text):
+        if isinstance(text, bytes):
+            text = text.decode('utf-8')
+        return text.translate(self._symbols)
+
+    def stringWidth(self, text, size, encoding=None):
+        return super().stringWidth(self._printable(text), size, encoding)
+
+    def formatForPdf(self, text):
+        return super().formatForPdf(self._printable(text))
+
+
 def _pdf_font():
     """Chinese font for the PDF report and the annotated schematic: 'embedded' = the TrueType font the engine found
     (same as the desktop), 'cid' = ReportLab's Traditional Chinese CID face (not embedded; the browser and slim server
@@ -42,7 +59,7 @@ def _pdf_font():
         # ReportLab ships this face with a GB encoding in some versions. Match CNS1 glyphs to their own CMap;
         # otherwise PDF.js displays different characters.
         defaultUnicodeEncodings[CID_FACE] = ('cht', 'UniCNS-UCS2-H')
-        pdfmetrics.registerFont(UnicodeCIDFont(CID_FACE))
+        pdfmetrics.registerFont(_ReportCIDFont(CID_FACE))
     except Exception:  # noqa: BLE001  (CID data unavailable)
         return 'none'
     font.update(name=CID_FACE, bold=CID_FACE, cjk=True)

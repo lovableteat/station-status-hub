@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 from pdfminer.high_level import extract_text
+from reportlab.pdfgen.canvas import Canvas
 
 from autocheck_api.engine import ADAPTERS
 
@@ -123,6 +124,21 @@ def test_the_notice_is_whole_in_the_fallback_font(bridge, tmp_path, monkeypatch)
     assert printed_notice(result['inputIssues'][0][1]) in report
     assert 'PowerTree、I2CMap、控制訊號PU／PD都沒有檢查。' in report
     assert 'ICMap' not in report
+
+
+def test_cid_report_preserves_micro_units_ranges_and_pin_swaps(bridge, tmp_path, monkeypatch):
+    monkeypatch.setattr(pdf_report, '_CJK_CANDIDATES', [])
+    monkeypatch.setattr(pdf_report, '_FONT', dict(name='Helvetica', bold='Helvetica-Bold', cjk=False))
+    assert bridge['_pdf_font']() == 'cid'
+    path = tmp_path / 'units.pdf'
+    canvas = Canvas(str(path))
+    canvas.setFont(pdf_report._FONT['name'], 12)
+    source = '去耦 0.1µF 10nF～1µF SDA ↔ SCL 4.7Ω'
+    printed = '去耦 0.1μF 10nF~1μF SDA <-> SCL 4.7Ω'
+    assert canvas.stringWidth(source) == canvas.stringWidth(printed)
+    canvas.drawString(20, 720, source)
+    canvas.save()
+    assert report_text(path) == printed.replace(' ', '')
 
 
 def test_reader_parity_and_mixed_inputs(bridge, tmp_path):
