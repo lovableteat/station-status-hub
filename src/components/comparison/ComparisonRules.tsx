@@ -43,7 +43,7 @@ function effectText(before: ReturnType<typeof ruleImpact>, impact: ReturnType<ty
   const lowered = impact.reasons.Power;
   return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆`,
     ...(["ERROR", "WARN", "INFO"] as const).map(level => before.severity[level] !== impact.severity[level] && `${level} ${before.severity[level]} → ${impact.severity[level]}`),
-    lowered > 0 && `${lowered} 筆降為 INFO`,
+    lowered > 0 && `其中 ${lowered} 筆電源件降為 INFO`,
     waiting && `「${waiting}」重新比對後才會反映`].filter(Boolean).join("，") || "審查清單筆數不變";
 }
 const reason = (e: unknown) => e instanceof Error ? e.message : "請重新讀取後再試。";
