@@ -12,15 +12,15 @@ const fmt = (n: number) => String(Number(n.toPrecision(4)));
 
 function priorCaption(x: ResistorRisk) {
   if (x.previousSymbolOhms != null && x.previousBomOhms != null && x.previousSymbolOhms !== x.previousBomOhms)
-    return x.ref + "　圖面 " + x.previousSymbolOhms + " Ω · BOM " + x.previousBomOhms + " Ω";
-  return x.previousOhms != null ? x.ref + "　" + x.previousOhms + " Ω" : x.ref;
+    return x.ref + " 圖面 " + x.previousSymbolOhms + " Ω · BOM " + x.previousBomOhms + " Ω";
+  return x.previousOhms != null ? x.ref + " " + x.previousOhms + " Ω" : x.ref;
 }
 
 function RiskExplanation({ item }: { item: ResistorRisk }) {
   const { volts: [v1, v2], watts, rating, ohms, voltageSource, source } = item;
   return <>
     <h3><span className="ca-critical">預估超額 {Number(((watts / rating - 1) * 100).toPrecision(3))}%</span>
-      {item.ref}　約 {fmt(watts)} W，額定 {fmt(rating)} W</h3>
+      {item.ref} 約 {fmt(watts)} W，額定 {fmt(rating)} W</h3>
     <p>若兩端持續在 {v1} V 和 {v2} V，這顆 {ohms} Ω 電阻會超過額定功率。</p>
     <div className="ca-formula">({v1} V − {v2 < 0 ? "(" + v2 + " V)" : v2 + " V"})² ÷ {ohms} Ω ≈ {fmt(watts)} W</div>
     <p>額定功率來自{source}。兩端電壓依據為{[...new Set(voltageSource)].join("、")}。</p>
@@ -57,8 +57,8 @@ function Detail({ result, start, close, onReview }: {
     {entry && <div className="ca-step">
       <Button size="icon" variant="outline" aria-label="上一筆分析" disabled={!index} onClick={() => setIndex(index - 1)}><ChevronLeft /></Button>
       <select aria-label="選擇分析項目" value={index} onChange={event => setIndex(Number(event.target.value))}>
-        {errors.map((x, i) => <option key={i} value={i}>{i+1} / {total}　{x.ref || x.rule} · {level[x.level]}　{x.summary}</option>)}
-        {risks.map((x, i) => <option key={i + errors.length} value={i + errors.length}>{i + errors.length + 1} / {total}　{x.ref} · 功率可能超額　{fmt(x.watts)} W / {fmt(x.rating)} W</option>)}
+        {errors.map((x, i) => <option key={i} value={i}>{i+1} / {total} {x.ref || x.rule} · {level[x.level]} {x.summary}</option>)}
+        {risks.map((x, i) => <option key={i + errors.length} value={i + errors.length}>{i + errors.length + 1} / {total} {x.ref} · 功率可能超額 {fmt(x.watts)} W / {fmt(x.rating)} W</option>)}
       </select>
       <Button size="icon" variant="outline" aria-label="下一筆分析" disabled={index >= total-1} onClick={() => setIndex(index + 1)}><ChevronRight /></Button>
     </div>}
@@ -69,16 +69,16 @@ function Detail({ result, start, close, onReview }: {
           {!single && <CircuitDrawing result={result} evidence={entry.a} side="a" caption={"key" in entry ? entry.before :
             priorCaption(entry)} />}
           <CircuitDrawing result={result} evidence={entry.b} side="b" caption={"key" in entry ? entry.after :
-            entry.nets.join(" ↔ ") + (page ? "　圖紙第 " + page + " 頁" : "")} />
+            entry.nets.join(" ↔ ") + (page ? " 圖紙第 " + page + " 頁" : "")} />
         </div>
         {"key" in entry && onReview && result.rows.some(r => r.key === entry.key) &&
           <Button variant="outline" onClick={() => { close(); onReview(entry.key); }}>前往這筆審查</Button>}
       </>}
       {notes.map((s, i) => <p key={i} className="ca-warning">{s}</p>)}
       {power && <details className="ca-coverage" open={!entry}>
-        <summary>電阻功率檢查範圍　已估算 {power.checked} / {power.total} 顆</summary>
+        <summary>電阻功率檢查範圍 已估算 {power.checked} / {power.total} 顆</summary>
         <p>只計算有明確阻值、額定功率和兩端直流電壓的電阻。未計算的項目不代表通過。</p>
-        <ul>{Object.entries(power.skipped).map(([label, n]) => <li key={label}>{label}　{n} 顆</li>)}</ul>
+        <ul>{Object.entries(power.skipped).map(([label, n]) => <li key={label}>{label} {n} 顆</li>)}</ul>
       </details>}
     </div>
   </DialogContent>;
