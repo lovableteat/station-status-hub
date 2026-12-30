@@ -11,6 +11,7 @@ export interface InputEntry { name: string; size: number; sha256: string }
 export type InputManifest = Record<"a" | "b", { files: Record<string, InputEntry> }>;
 export interface DowngradeSnapshot {
   downgrade_version?: number;
+  not_listed?: Partial<Record<"TP" | "Coupon", number>>;
   switches?: ReviewSwitches;
   tp?: { schema: number; regex: string; refdes: string[] };
   coupon?: { schema: number; excludable: string[]; a: string[]; b: string[]; [field: string]: unknown };
@@ -36,7 +37,12 @@ export interface RulePoolSummary {
   };
   findings_before?: number; findings_hidden?: number;
 }
+/** The compare-time value and, when available, all findings and rows for the opposite value. */
+export type LiveVariant = { on: boolean; why: string } & ({ ok: false } | {
+  ok: true; rows: TrackRow[]; findings: Record<string, unknown>[]; findingWording: FindingWording[];
+});
 export interface Engine051 {
+  liveVariants?: Partial<Record<"gp" | "pc", LiveVariant>>;
   ruleFileSkip?: boolean;
   ruleFile?: {
     file?: { version?: string; file_sha256?: string; sha256?: string; loaded?: boolean; rules?: number };
@@ -119,7 +125,7 @@ export interface TrackRow {
 }
 
 export interface ReviewReply { disp: string; owner: string; target_rev: string; note: string; filled: string }
-export interface ReviewChange { key: string; field: keyof ReviewReply; old: string; value: string; at: string }
+export interface ReviewChange { key: string; field: keyof ReviewReply; old: string; value: string; at: string; via?: string; host?: string }
 export interface Artifact { key: string; name: string; mime: string; bytes: ArrayBuffer }
 
 /** One row of a 控制訊號 PU／PD table: the desktop tool's column names, plus _key (tracking key) and _status. */
@@ -217,6 +223,8 @@ export interface ComparisonSession {
   id: string;
   result: ComparisonResult;
   replies: Record<string, ReviewReply>;
+  /** Answers to different engineering statements sharing a tracking key with the original row. */
+  variantReplies?: Record<string, { fingerprint: string; reply: ReviewReply }>;
   history: ReviewChange[];
   savedAt: string;
   libraryYaml?: string;

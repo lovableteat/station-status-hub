@@ -1,6 +1,7 @@
 import { NB_ORDER, noBomCounts, noBomRows, prefix, search, stats, view, type BomLookup, type BomPart, type NoBomRow, type Side } from "./bomLookup.ts";
-import { profileSignature } from "./ruleProfileModel.ts";
-import { liveHidden, type RuleProfile } from "./rulePool.ts";
+import { profileSignature, switchesOf } from "./ruleProfileModel.ts";
+import { selectVariants } from "./liveVariants.ts";
+import { liveHidden, liveJudge, type RuleProfile } from "./rulePool.ts";
 import { runToken, writeComparisonFilter } from "./filters.ts";
 import type { BomExportRequest, ComparisonResult, ComparisonSession } from "./types.ts";
 
@@ -13,7 +14,17 @@ export function bomModel(result: ComparisonResult, profile: RuleProfile | null, 
   const { bomLookup: data, engine051 } = result;
   if (!data || result.mode === "single") return;
   const rows = [...result.rows, ...(result.heldRows ?? [])];
-  const review = view(data, rows, row => liveHidden(row, profile, engine051));
+  // ui_bom._settings keeps every review number, including rows absent under the current switches.
+  const selected = selectVariants(result, profile);
+  const active = selected.rows === selected.all ? undefined : new Set(selected.rows.map(row => row.key));
+  const judge = liveJudge(engine051?.downgradeSnapshot, switchesOf(profile));
+  const review = view(data, selected.all, row => {
+    if (active && !active.has(row.key)) return "state";
+    const reason = liveHidden(row, profile, engine051);
+    if (reason) return reason;
+    const [, lowered] = judge(row);
+    return lowered === "TP" || lowered === "Coupon" ? lowered.toLowerCase() : "";
+  });
   const missing = noBomRows(data.parts, data.sides, review.odd);
   const counts = noBomCounts(missing);
   const byRef = new Map(data.parts.map(p => [p.refdes, p]));
@@ -65,13 +76,15 @@ function valueTable(map: unknown): Map<string, string> {
 /** lookup.dnp_of over stuffing.spec: the drawing marks the engine classifies with now. dnp is the block of an uploaded config,
  * laid over the engine's own as config.load_config does (dictionaries merge, lists replace); none = the built-in settings.
  * Throws when the engine would refuse the block. */
-export function marksOf(dnp: Record<string, unknown> = {}): DrawingSettings {
+export function marksOf(dnp: Record<string, unknown> = {}, notPopulated?: string[] | null): DrawingSettings {
   const given = dnp.dsn_property;
   const names: unknown[] = given === undefined ? builtinDnp.dsn_property : typeof given === "string" ? [given] : Array.isArray(given) ? given : [];
   const props = new Map<string, string>();        // normalised name -> the name as configured, in the configured order
   for (const name of names) if (upper(name)) props.set(upper(name), String(name).trim());
   const map: Record<string, unknown> = { ...builtinDnp.value_map, ...plain(dnp.value_map) };
   if (Array.isArray(dnp.dsn_values) ? dnp.dsn_values.length : dnp.dsn_values) map.not_populated = dnp.dsn_values;   // the key of 0.5.1 is the list itself
+  // stuffing.with_list replaces both value_map.not_populated and the legacy dsn_values, even with an empty list.
+  if (notPopulated != null) map.not_populated = notPopulated;
   const values = valueTable(map);
   const merged: Record<string, unknown> = { ...builtinDnp.property_overrides };
   for (const [prop, own] of Object.entries(plain(dnp.property_overrides))) {

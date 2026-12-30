@@ -134,6 +134,20 @@ test("account-scoped IndexedDB retains desktop profile, draft and directory hand
     }, profile.profile_id);
     assert.deepEqual(state, { profiles: [profile], activeId: profile.profile_id, draft: { ...profile, name: "修改中" },
       handle: true, count: 30, first: "30", remaining: [], deleted: other });
+    const switched = await page.evaluate(async profile => {
+      const api = await import("/store.js");
+      const draft = { ...profile, name: "未儲存" };
+      await api.saveProfile("a", profile, true);
+      const first = await api.saveDraft("a", draft);
+      const second = await api.applyProfileEdit("a", first, { activeId: null, draft: null });
+      const undo = { ...second.previous, undo: true };
+      const back = await api.applyProfileEdit("a", second, undo);
+      const saved = await api.applyProfileEdit("a", back, { activeId: null, draft: null, save: { ...draft, revision: 2 } });
+      const stale = await api.applyProfileEdit("a", second, undo).then(() => false, () => true);
+      const again = await api.applyProfileEdit("a", saved, { ...saved.previous, undo: true });
+      return [back.draft?.name, stale, again.activeId, again.draft, again.profiles[0].revision, !!again.previous];
+    }, profile);
+    assert.deepEqual(switched, ["未儲存", true, profile.profile_id, null, 2, false]);
   } finally { await browser.close(); }
 });
 test("server progress frames may split across UTF-8 bytes", async t => {

@@ -358,7 +358,7 @@ def _about(book):
 def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
     """The page sends its current set with the download. A row that set takes off the review list stays in the sheet as 不適用
     under the column 目前設定適用 and is left out of the counts; with the settings of the compare the stored copy is handed out
-    as it is. The -GP and PC capacitor switches need a new compare on the website: the copy says which state its rows have."""
+    as it is. Older web results did not keep the alternate -GP and PC capacitor states."""
     from autocheck import livestate, review, rulepool
     from autocheck.checks import input_notes
     engine = app.state.engine
@@ -432,9 +432,13 @@ def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
             expected["PDF"] = review._renumber(expected["PDF"], positions[key], j)
         assert expected == line, key
 
-    # -GP and PC capacitor: the rows stay those of the compare, and the copy says so.
+    # The new web snapshot follows both switches. Older snapshots keep the original rows and say why.
     other = rulepool.new_profile("審查", options=dict(gp_keep_warn=False, pc_decouple=False))
-    book = _download(engine, first, other)
+    about = _about(_download(engine, first, other))
+    assert "-GP 符號名變更：分級，多數列為 INFO；PC 電容：不算去耦證據" in about["審核開關"]
+    assert NOT_FOLLOWED not in about
+    legacy_info = {k: v for k, v in first["engine051"].items() if k != "liveVariants"}
+    book = _download(engine, first, other, engine051=legacy_info)
     names, lines = _tracked(book)
     assert {key: line["嚴重度"] for key, line in lines.items()} == {key: line["嚴重度"] for key, line in stored.items()}
     about = _about(book)
@@ -447,10 +451,13 @@ def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
     graded = engine.run("run", payload, parts)
     assert graded["engine051"]["gpSuffix"] and input_notes.pc_line(False) in graded["engine051"]["inputNotes"]["lines"]
     about = _about(_download(engine, graded, None))
+    assert "-GP 符號名變更：維持 WARN；PC 電容：算去耦證據" in about["審核開關"]
+    assert NOT_FOLLOWED not in about
+    about = _about(_download(engine, graded, None, engine051={k: v for k, v in graded["engine051"].items() if k != "liveVariants"}))
     assert "-GP 符號名變更：分級，多數列為 INFO；PC 電容：不算去耦證據" in about["審核開關"]
     assert "還是比對當時的「分級，多數列為 INFO」" in about[NOT_FOLLOWED] and "還是比對當時的「不算去耦證據」" in about[NOT_FOLLOWED]
     assert NOT_FOLLOWED not in _about(_download(engine, graded, other))
-    by_config = dict(first["engine051"], inputNotes=dict(first["engine051"]["inputNotes"], lines=[
+    by_config = dict(legacy_info, inputNotes=dict(first["engine051"]["inputNotes"], lines=[
         input_notes.pc_line(False) if line == input_notes.pc_line(True) else line for line in first["engine051"]["inputNotes"]["lines"]]))
     assert by_config["inputNotes"]["lines"] != first["engine051"]["inputNotes"]["lines"]
     assert "PC 電容：這份 Excel 還是比對當時的「不算去耦證據」" in _about(_download(engine, first, None, engine051=by_config))[NOT_FOLLOWED]
@@ -470,12 +477,12 @@ def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
     assert livestate.OPTION.keys() == {"gp", "pc"}, "a third switch of this kind needs its own line in the bridge"
 
 
-# The sets the desktop parity below downloads with. None of them touches the -GP or PC capacitor switch: the desktop stores the
-# other state of those two and follows them, the website does not yet (docs/autocheck-0540-integration.md).
+# Sets used for desktop download parity, including switches that change the statement itself.
 def _download_sets():
     from autocheck import rulepool
     new = rulepool.new_profile
     return {"same": None, "rule": new("審查", ["PART_ADDED"]), "rules": new("審查", ["PART_ADDED", "NET_RENAMED", "SINGLE_PIN_NET"]),
+            "variants": new("審查", options=dict(gp_keep_warn=False, pc_decouple=False)),
             "lowered": new("審查", options=dict(tp_review=False, coupon_review=False)),
             "power": new("審查", options=dict(include_power=True)),
             "mixed": new("審查", ["NET_RENAMED"], options=dict(tp_review=False, include_power=True, power_net_review=False))}
@@ -490,6 +497,21 @@ def _add_power_part(root):
             stream.write(text)
 
 
+def _add_switch_cases(root):
+    """U5 moved libraries without changing MPN. PC2 is the only capacitor on the IC supply."""
+    for name in ("pstchip.dat", "pstxprt.dat"):
+        path = root / "a" / name
+        path.write_text(path.read_text().replace("ZZ9000GF", "ZZ9000GF-GP"))
+    for side in "ab":
+        folder = root / side
+        net, part, bom = (folder / name for name in ("pstxnet.dat", "pstxprt.dat", "assembly_bom.csv"))
+        text = net.read_text().replace("NODE_NAME C2 1\n\n '1':;\n", "")
+        text = text.replace("NODE_NAME C2 2", "NODE_NAME PC2 2")
+        net.write_text(text.replace("'P3V3'\n", "'P3V3'\nNODE_NAME PC2 1\n\n '1':;\n"))
+        part.write_text(part.read_text().replace("C2 'QA_CAP2'", "PC2 'QA_CAP2'"))
+        bom.write_text(bom.read_text().replace(",C2\n", ",PC2\n"))
+
+
 @pytest.mark.parametrize("compared_with", ["built_in", "rule"])
 def test_the_downloaded_copy_is_the_desktop_download(app, tmp_path, compared_with):
     """Cell by cell: the copy the website hands out under a set is the one the desktop's review page hands to its download
@@ -499,9 +521,17 @@ def test_the_downloaded_copy_is_the_desktop_download(app, tmp_path, compared_wit
     for side in "ab":
         build(tmp_path / side, side == "b", True)
     _add_power_part(tmp_path)
+    _add_switch_cases(tmp_path)
     payload, parts = inputs(tmp_path)
     payload["options"]["ruleProfile"] = sets[compared_with] if compared_with != "built_in" else None
     web = engine.run("run", payload, parts)
+    variants = web["engine051"]["liveVariants"]
+    assert all(v["on"] and v["ok"] for v in variants.values())
+    assert any(r["key"] == "DECOUPLE_MISSING|P3V3" for r in variants["pc"]["rows"])
+    assert all(r["key"] != "DECOUPLE_MISSING|P3V3" for r in web["rows"])
+    gp = next(r for r in web["rows"] if r["key"] == "PART_SYMBOL_CHANGED|U5")
+    alt = next(r for r in variants["gp"]["rows"] if r["key"] == gp["key"])
+    assert gp["severity"] == "WARN" and alt["severity"] == "INFO" and alt["fingerprint"] == gp["fingerprint"]
     (tmp_path / "sets.json").write_text(json.dumps(sets, ensure_ascii=False), encoding="utf8")
     profile = []
     if payload["options"]["ruleProfile"]:
@@ -535,6 +565,7 @@ def test_the_downloaded_copy_is_the_desktop_download(app, tmp_path, compared_wit
         levels[name] = {key: line["嚴重度"] for key, line in _tracked(wanted)[1].items()}
         said[name] = _about(wanted).get(review.VALID_COL, "")
     # What was compared is the real thing: rows marked 不適用, severities the switches moved, rows the list has more.
+    assert levels["variants"][gp["key"]] == "INFO" and "筆不在這份 Excel" in said["variants"]
     if compared_with == "built_in":
         assert review.NOT_VALID in levels["rule"].values() and "列目前設定下不適用" in said["rules"]
         assert levels["lowered"] != levels["same"] and levels["power"] != levels["same"] and levels["mixed"] != levels["power"]

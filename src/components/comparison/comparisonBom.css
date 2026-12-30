@@ -13,6 +13,7 @@
 .bom-page .comparison-notice details { display: inline; margin-inline-start: 6px; color: var(--bom-muted); }
 .bom-page .comparison-notice summary { display: inline; text-decoration: underline; text-underline-offset: 3px; }
 .bom-page .comparison-notice button { margin-left: auto; flex: none; }
+.bom-sku { display: inline-block; color: hsl(var(--foreground)); font-weight: 600; max-width: 100%; }
 .bom-overview, .bom-filters, .bom-kinds, .bom-conditions, .bom-location, .bom-detail header, .bom-related > div, .bom-links {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
@@ -55,11 +56,12 @@
   color: hsl(var(--bom-tone)); border-color: hsl(var(--bom-tone) / .55); background: hsl(var(--bom-tone) / .08);
 }
 .bom-split { flex: 1 0 260px; min-height: 0; display: grid; grid-template-columns: minmax(0,58fr) minmax(0,42fr); grid-template-rows: minmax(0,1fr); gap: 10px; }
-[data-missing=true] .bom-split { grid-template-columns: minmax(0,60fr) minmax(0,40fr); }
+[data-missing=true] .bom-split { grid-template-columns: minmax(0,70fr) minmax(340px,30fr); }
 .bom-split > *, .bom-card, .bom-cards > div:has(> .bom-detail) {
   background: hsl(var(--card)); border: var(--bom-line); border-radius: 12px; overflow: auto; min-width: 0;
 }
 .bom-grid { padding: 0 5px; scroll-padding-top: 42px; }
+[data-missing=true] .bom-grid { padding-inline: 0; }
 .bom-grid:only-child { grid-column: 1 / -1; }
 .bom-grid:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
 .bom-page table { width: 100%; border-spacing: 0; border-collapse: separate; text-align: left; line-height: 1.5; }
@@ -69,7 +71,16 @@
 .bom-grid td:first-child { width: 10%; }
 .bom-grid table[data-mode=passive] td { min-width: 58px; padding-inline: 4px; }
 .bom-grid table:not([data-mode=missing]) td:nth-last-child(2) { min-width: 115px; width: 22%; }
-.bom-grid table[data-mode=missing] td:not(:first-child) { min-width: 76px; }
+.bom-grid table[data-mode=missing] { table-layout: fixed; min-width: 780px; }
+.bom-grid table[data-mode=missing] :is(th,td) { padding-inline: 4px; }
+.bom-grid table[data-mode=missing] th:is(:first-child,:nth-child(3),:nth-child(8),:last-child) { width: 8%; }
+.bom-grid table[data-mode=missing] th:is(:nth-child(4),:nth-child(5)) { width: 115px; }
+.bom-grid table[data-mode=missing] .bom-mark:is([data-tone=set],[data-tone=install],[data-tone=other]) { padding-inline: 3px; }
+.bom-grid table[data-mode=missing] th:first-child { left: 0; z-index: 2; }
+.bom-grid table[data-mode=missing] tr[aria-selected] td:first-child { position: sticky; left: 0; background: hsl(var(--card)); }
+.bom-grid table[data-mode=missing] tr[aria-selected=true] td:first-child {
+  background: color-mix(in srgb, hsl(var(--primary)) 12%, hsl(var(--card))); box-shadow: inset 3px 0 hsl(var(--primary));
+}
 .bom-grid tr[aria-selected] { cursor: pointer; }
 .bom-grid tr[aria-selected]:hover { background: hsl(var(--secondary)); }
 .bom-grid tr[aria-selected=true] { background: hsl(var(--primary) / .12); box-shadow: inset 3px 0 hsl(var(--primary)); }
@@ -126,6 +137,8 @@
   .bom-card > button[aria-expanded=true] svg { transform: rotate(90deg); }
   .bom-card .bom-detail { border-top: var(--bom-line); padding: 9px 10px; }
   .bom-card .bom-links { padding-inline: 8px; }
+  .bom-card-review { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px; color: var(--bom-muted); font-size: 13px; }
+  .bom-card-review .bom-links { flex: 1; padding: 0; min-width: 0; }
   .bom-return.app-button { font-size: 12px; padding-inline: 6px; gap: 4px; max-width: 110px; }
   .bom-page .comparison-notice { flex-wrap: wrap; align-items: flex-start; }
   .bom-page .comparison-notice > div { flex: 1 0 80%; }

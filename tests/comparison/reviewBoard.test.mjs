@@ -8,6 +8,25 @@ import { parseSessionSnapshot } from "../../src/components/comparison/storage.ts
 import { importBackup, exportBackup } from "../../src/components/comparison/backup.ts";
 import { drawingSpots, locate, linkedPage } from "../../src/components/comparison/reviewViewer.ts";
 
+test("review edits retain the actual input method and device through backup without inventing old values", async () => {
+  const s = reviewSession();
+  const patch = { [shortKey]: { note: "已核對" } };
+  const saved = checkedReview(s, s, patch, reviewVersions(s, [shortKey]), "批次填寫");
+  const change = saved.history.at(-1);
+  assert.equal(change.via, "批次填寫");
+  assert.match(change.host, /^瀏覽器-[A-F0-9]{8}$/);
+  assert.equal(applyReplyPatches(saved, patch), saved);
+  const copy = await importBackup(new File([await exportBackup(saved)], "test.autocheck.zip"));
+  assert.deepEqual(copy.history, saved.history);
+  const legacy = { ...change };
+  delete legacy.via;
+  delete legacy.host;
+  assert.deepEqual(parseSessionSnapshot({ ...saved, history: [legacy] }).history, [legacy]);
+  for (const extra of [{ host: {} }, { via: "a".repeat(65) }]) {
+    assert.throws(() => parseSessionSnapshot({ ...saved, history: [{ ...change, ...extra }] }));
+  }
+});
+
 const old = () => applyReplyPatches(reviewSession(), { [shortKey]: { disp: "修改", note: "舊回覆" }, [longKey]: { owner: "覆核組" } });
 function run(id, hash, refs = ["U1", "J1"]) {
   const session = reviewSession();
@@ -16,6 +35,23 @@ function run(id, hash, refs = ["U1", "J1"]) {
   session.result.rows.forEach((r, i) => { r.fingerprint = "v1:" + String(i).repeat(64); });
   return session;
 }
+test("only an I2C missing-library folder change can carry a reply across differing v1 fingerprints", () => {
+  const before = run("A", "a"), after = run("B", "a");
+  const detail = "symbol IC9 | ADDR=0\n把 datasheet PDF 放進 datasheets (檔名用料號，例 MP5926GF.pdf)，請核對";
+  const old = before.result.rows[0], current = after.result.rows[0];
+  Object.assign(old, { rule: "I2C_LIB_MISSING", detail: detail.replace("datasheets", "C:\\my board\\datasheets") });
+  Object.assign(current, { rule: old.rule, detail, fingerprint: "v1:" + "e".repeat(64) });
+  const answered = applyReplyPatches(before, { [old.key]: { note: "等規格書" } });
+  assert.equal(prepareReview(after, answered).replies[old.key].note, "等規格書");
+  for (const change of [{ detail: detail.replace("ADDR=0", "ADDR=1") }, { detail: old.detail },
+    { pins: ["P9"] }, { fingerprint: "rf1:" + "f".repeat(64) }]) {
+    const saved = { ...current };
+    Object.assign(current, change);
+    assert.equal(reviewScope(answered, after.result).changed, 1);
+    Object.assign(current, saved);
+  }
+});
+
 const first = () => ({ ...old(), result: run("first", "a").result });
 
 test("same-name and same-size replacement requires a fresh decision, even with identical labels and tracking keys", () => {

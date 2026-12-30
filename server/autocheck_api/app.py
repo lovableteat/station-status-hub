@@ -3,11 +3,12 @@
 Routes (all under ``/api/autocheck``):
 
 * ``GET /health`` — engine revision, limits and whether a token is required.
-* ``POST /{classify|run|single|tracker|library|datasheet|rulepool|bom_export|sku}`` — multipart form: a ``request`` JSON field whose file entries are
+* ``POST /{classify|run|single|tracker|library|datasheet|rulepool|bom_export|sku|dnp}`` — multipart form: a ``request`` JSON field whose file entries are
   ``{"path": ..., "part": "f0"}`` references, plus one file part per reference. The JSON response is the bridge
   result; binary artifacts carry base64 ``bytes``. ``sku`` reads one side's DSN (``dsn``, optional ``pstxprt`` / ``bom``,
   ``choice``) before a compare and answers the 上件組合（SKU） picker as plain JSON; ``run`` / ``single`` take the
-  columns chosen there as ``skuA`` / ``skuB``.
+  columns chosen there as ``skuA`` / ``skuB``. ``dnp`` takes the same inputs as ``sku`` and reports any extra
+  unpopulated parts that need confirmation before the website submits a comparison.
 
 Environment: ``AUTOCHECK_ENGINE_DIR`` (defaults to the repository's ``public/comparison``), ``AUTOCHECK_API_TOKEN``
 (when set, requests need ``Authorization: Bearer <token>``) and ``AUTOCHECK_ALLOWED_ORIGINS`` (comma list, default ``*``).

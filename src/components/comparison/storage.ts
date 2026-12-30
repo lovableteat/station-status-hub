@@ -2,6 +2,7 @@ import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
 import { byCheckTime, previousReplyContext, relinkReplies, validRunId } from "./reviewTools.ts";
 import type { ComparisonSession } from "./types.ts";
+import { variantRules } from "./liveVariants.ts";
 
 const DATABASE = "work-platform:comparison:v1";
 const STORE = "sessions";
@@ -106,7 +107,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   function require(condition: unknown, detail: string): asserts condition {
     if (!condition) throw new Error(`工作階段資料無效：${detail}`);
   }
-  require(record(value) && keys(value, ["version", "projectName", "id", "result", "replies", "history", "savedAt"], ["libraryYaml", "lastReviewKey", "reviewState"]), "缺少欄位或含有未知欄位");
+  require(record(value) && keys(value, ["version", "projectName", "id", "result", "replies", "history", "savedAt"], ["libraryYaml", "lastReviewKey", "reviewState", "variantReplies"]), "缺少欄位或含有未知欄位");
   require(value.lastReviewKey === undefined || text(value.lastReviewKey, false, 1024), "上次審查位置");
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
@@ -173,9 +174,9 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(strings(result.warnings), "警告清單");
   require(Array.isArray(result.inputIssues) && result.inputIssues.length <= MAX_ROWS && result.inputIssues.every(item => Array.isArray(item) && item.length === 2 && item.every(value => text(value))), "輸入問題清單");
   require(Array.isArray(result.rows) && result.rows.length <= MAX_ROWS, "追蹤列數不可超過 100000");
-  const rowKeys = new Set<string>();
+  const rowKeys = new Map<string, string>();
   require(result.heldRows === undefined || (Array.isArray(result.heldRows) && result.heldRows.length + result.rows.length <= MAX_ROWS), "隱藏追蹤列");
-  for (const row of [...result.rows, ...(Array.isArray(result.heldRows) ? result.heldRows : [])]) {
+  function checkRow(row: unknown): asserts row is Record<string, unknown> {
     // The 2026-10-27 engine adds evidence / parent / children; sessions saved by earlier engines have none of them.
     require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording", "refdesAll", "fingerprint", "dgReason", "toolSeverity", "verdict", "verdict_reasons", "links"]), "追蹤列結構");
     require(row.links === undefined || (Array.isArray(row.links) && row.links.length === 2 && text(row.links[0]) && strings(row.links[1])), "原始關聯列");
@@ -192,8 +193,35 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     require(["category", "status", "severity"].every(field => text(row[field], true, 120) && !["__proto__", "constructor", "prototype"].includes(row[field] as string)), "追蹤列分類、狀態或嚴重度");
     require(row.page === null || (Number.isSafeInteger(row.page) && (row.page as number) > 0), "追蹤列頁碼");
     require(["refdes", "pins", "nets", "related"].every(field => strings(row[field])), "追蹤列接腳／網路清單");
+  }
+  for (const row of [...result.rows, ...(Array.isArray(result.heldRows) ? result.heldRows : [])]) {
+    checkRow(row);
     require(!rowKeys.has(row.key as string), "追蹤 Key 重複");
-    rowKeys.add(row.key as string);
+    rowKeys.set(row.key as string, row.rule as string);
+  }
+  const variants = record(result.engine051) && result.engine051.liveVariants;
+  if (variants) {
+    require(record(variants) && keys(variants, [], ["gp", "pc"]), "審查開關");
+    for (const [sw, variant] of Object.entries(variants)) {
+      require(record(variant) && typeof variant.on === "boolean" && typeof variant.ok === "boolean" && text(variant.why)
+        && keys(variant, ["on", "ok", "why"], variant.ok ? ["rows", "findings", "findingWording"] : []), "審查開關狀態");
+      if (!variant.ok) continue;
+      const rules = variantRules[sw as keyof typeof variantRules];
+      require(Array.isArray(variant.rows) && variant.rows.length <= MAX_ROWS && records(variant.findings)
+        && (variant.findings as Record<string, unknown>[]).every(f => rules.includes(f.rule as string)), "審查開關檢查結果");
+      const indexes = new Set((variant.findings as unknown[]).map((_, index) => index));
+      require(Array.isArray(variant.findingWording) && variant.findingWording.length === indexes.size
+        && variant.findingWording.every(row => toolWording(row, true) && indexes.delete(row.index)), "審查開關顯示文字");
+      const seen = new Set();
+      for (const row of variant.rows) {
+        checkRow(row);
+        require(rules.includes(row.rule as string) && row.fingerprint && !seen.has(row.key)
+          && (!rowKeys.has(row.key as string) || rowKeys.get(row.key as string) === row.rule), "審查開關追蹤列");
+        seen.add(row.key);
+        rowKeys.set(row.key as string, row.rule as string);
+      }
+    }
+    require(rowKeys.size <= MAX_ROWS, "審查開關追蹤列數不可超過 100000");
   }
   for (const [mapping, targetsRows] of [[result.replyAliases, true], [result.replyEvidence, false]] as const) {
     if (mapping === undefined) continue;
@@ -204,6 +232,14 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     }), "舊回覆的追蹤 Key 對照");
   }
   require(record(value.replies) && Object.keys(value.replies).length <= MAX_ROWS, "回覆清單");
+  if (value.variantReplies !== undefined) {
+    require(record(value.variantReplies) && Object.keys(value.variantReplies).length <= MAX_ROWS, "另一種設定的回覆");
+    for (const [key, entry] of Object.entries(value.variantReplies)) {
+      require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key)
+        && record(entry) && keys(entry, ["fingerprint", "reply"]) && text(entry.fingerprint) && /^(?:v\d+|rf1):[a-f0-9]{64}$/.test(entry.fingerprint)
+        && record(entry.reply) && keys(entry.reply, [...REPLY_FIELDS]) && REPLY_FIELDS.every(field => text((entry.reply as Record<string, unknown>)[field])), "另一種設定的回覆欄位");
+    }
+  }
   for (const [key, reply] of Object.entries(value.replies)) {
     require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key), "回覆 Key");
     require(record(reply) && keys(reply, [...REPLY_FIELDS]) && REPLY_FIELDS.every(field => text(reply[field])), "回覆欄位");
@@ -212,7 +248,7 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
     const state = value.reviewState;
     require(record(state) && keys(state, ["baseName", "pending", "changed"], ["previous", "answered"]) && text(state.baseName, true, 163)
       && typeof state.pending === "boolean" && record(state.changed) && Object.keys(state.changed).length <= MAX_ROWS, "審查接續狀態");
-    require(!state.pending || (!Object.keys(value.replies).length && !Object.keys(state.changed).length
+    require(!state.pending || (!Object.keys(value.replies).length && !Object.keys(value.variantReplies ?? {}).length && !Object.keys(state.changed).length
       && Array.isArray(value.history) && !value.history.length), "待確認的審查不能含有回覆");
     for (const extra of [state.previous, state.answered]) {
       if (extra !== undefined) require(jsonRecord(extra) && Object.values(extra).every(v => jsonRecord(v)
@@ -226,7 +262,8 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   }
   require(Array.isArray(value.history) && value.history.length <= MAX_ROWS, "修改紀錄清單");
   for (const change of value.history) {
-    require(record(change) && keys(change, ["key", "field", "old", "value", "at"]), "修改紀錄結構");
+    require(record(change) && keys(change, ["key", "field", "old", "value", "at"], ["via", "host"]), "修改紀錄結構");
+    require((change.via === undefined || text(change.via, true, 64)) && (change.host === undefined || text(change.host, true, 64)), "修改紀錄途徑或電腦");
     require(text(change.key, true) && REPLY_FIELDS.includes(change.field as typeof REPLY_FIELDS[number]) && text(change.old) && text(change.value) && timestamp(change.at), "修改紀錄欄位");
   }
   require(Array.isArray(result.artifacts) && result.artifacts.length <= 999, "報表清單");
@@ -474,7 +511,8 @@ export async function readLibrary(accountId: string): Promise<string> {
 }
 
 function validEngine(x: unknown): boolean {
-  if (!jsonRecord(x) || !keys(x, ["runId", "manifest", "refdes", "inputNotes", "downgradeSnapshot", "gpSuffix", "rulePool", "settings", "powerParts"], ["ruleFile", "ruleFileSkip"])
+  if (!jsonRecord(x) || !keys(x, ["runId", "manifest", "refdes", "inputNotes", "downgradeSnapshot", "gpSuffix", "rulePool", "settings", "powerParts"], ["ruleFile", "ruleFileSkip", "liveVariants"])
+      || (x.liveVariants !== undefined && !record(x.liveVariants))
       || (x.ruleFileSkip !== undefined && typeof x.ruleFileSkip !== "boolean")
       || !text(x.runId) || !/^[a-f0-9]{32}$/.test(x.runId)) return false;
   if (x.ruleFile != null && (!jsonRecord(x.ruleFile)
@@ -491,7 +529,9 @@ function validEngine(x: unknown): boolean {
   }
   if (!record(notes) || !keys(notes, ["lines", "alerts", "skuAlert"]) || !strings(notes.lines)
       || !strings(notes.alerts) || !text(notes.skuAlert)) return false;
-  if (!record(snap) || !keys(snap, [], ["tp", "coupon", "switches", "downgrade_version", "power"])) return false;
+  if (!record(snap) || !keys(snap, [], ["tp", "coupon", "switches", "downgrade_version", "power", "not_listed"])) return false;
+  if (snap.not_listed !== undefined && (!record(snap.not_listed) || !keys(snap.not_listed, [], ["TP", "Coupon"])
+      || !Object.values(snap.not_listed).every(nonnegativeInt))) return false;
   if (snap.downgrade_version !== undefined && (snap.downgrade_version !== 1 || !record(snap.switches)
       || typeof snap.switches.tp_review !== "boolean" || typeof snap.switches.coupon_review !== "boolean"
       || !record(snap.tp) || !strings(snap.tp.refdes) || !text(snap.tp.regex))) return false;

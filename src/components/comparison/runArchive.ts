@@ -8,8 +8,8 @@ type Run = Database["workspace"]["Tables"]["comparison_runs"]["Row"];
 export type RunSummary = Omit<Run, "owner_id" | "report" | "review" | "files">;
 export const summaryColumns = "run_code,run_id,project_name,label_a,label_b,mode,generated,created_at,saved_at,issue_count,partial,reports_ready";
 
-export function archiveReview({ replies, history, reviewState, savedAt }: ComparisonSession) {
-  return { review: { replies, history, reviewState } as unknown as Json, saved_at: savedAt };
+export function archiveReview({ replies, variantReplies, history, reviewState, savedAt }: ComparisonSession) {
+  return { review: { replies, history, reviewState, ...(variantReplies && { variantReplies }) } as unknown as Json, saved_at: savedAt };
 }
 
 // Keep the queryable comparison separate from files and mutable review history.

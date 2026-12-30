@@ -62,7 +62,9 @@ test("review resumes the folded child, shows details, saves just its edited cell
     assert.equal(control(root, "審查項目").props.value, "pin-two");
     assert.match(text(side), /已儲存 2 格（\d\d:\d\d:\d\d）/);
     const changes = history().findByType("tbody").findAllByType("tr").map(tr => tr.findAllByType("td").map(text));
-    assert.deepEqual(changes.map(cells => cells.slice(1)), [
+    assert.match(changes[0][7], /^瀏覽器-[A-F0-9]{8}$/);
+    assert.ok(changes.every(cells => cells[6] === "並排瀏覽" && cells[7] === changes[0][7]));
+    assert.deepEqual(changes.map(cells => cells.slice(1, 6)), [
       ["#3", "pin-two", "備註", "空白", "子項獨立回覆"], ["#3", "pin-two", "負責人", "空白", "覆核組"],
     ]);
     assert.ok(changes.every(([time]) => time.includes("14:05:09") || time.includes("2:05:09")));

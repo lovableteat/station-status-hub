@@ -3,6 +3,7 @@ import type { useComparisonRules } from "./useRuleProfile";
 import type { RuleEvaluation, RuleProfile } from "./rulePool";
 import { needLabels, projectReview, rerunNeeds } from "./ruleProfileModel";
 import type { ComparisonSession } from "./types";
+import { liveSession } from "./liveVariants";
 
 // Use the workspace's single useRuleProfile subscription, also used for runs and exports.
 export function useLiveReview(session: ComparisonSession | null, rules: ReturnType<typeof useComparisonRules>) {
@@ -35,9 +36,10 @@ export function useLiveReview(session: ComparisonSession | null, rules: ReturnTy
     if (!result || result.mode === "single") return;
     const unavailable = loading || !!error;
     const projection = projectReview(result, unavailable ? undefined : profile);
-    return { ...projection, name: name + (dirty ? "（未儲存）" : ""), loading, error, profile,
-      waiting: unavailable || profile === undefined ? "" : needLabels(rerunNeeds(result, profile)) };
+    const waiting = unavailable || profile === undefined ? "" : needLabels(rerunNeeds(result, profile));
+    return { ...projection, changed: projection.changed || !!waiting, name: name + (dirty ? "（未儲存）" : ""), loading, error, profile,
+      waiting };
   }, [result, profile, loading, error, name, dirty]);
-  return useMemo(() => session && data ? { ...data, session: { ...session, result: data.result } } : undefined, [data, session]);
+  return useMemo(() => session && data ? { ...data, session: liveSession(session, data.result) } : undefined, [data, session]);
 }
 export type LiveReview = ReturnType<typeof useLiveReview>;

@@ -35,7 +35,7 @@ def _size(data: Part) -> int:
 
 TEXT_LIMIT = 2 * 1024 * 1024
 ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
-KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export", "sku")
+KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export", "sku", "dnp")
 SKU_ROLES = ("dsn", "pstxprt", "bom")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library")
 TEXT_OPTIONS = ("config", "library")
@@ -153,8 +153,8 @@ def materialize(kind: str, payload: Any, parts: dict[str, Part], root: Path) -> 
     if kind == "datasheet":
         (path, data), = inputs.files([payload.get("file")])
         return {**payload, "file": _write(root, "datasheets", path, data), "root": str(root)}
-    if kind == "sku":
-        # One side's DSN (plus its part list and BOM) read before a compare, for the 上件組合（SKU） picker.
+    if kind in ("sku", "dnp"):
+        # SKU selection and the pre-run DNP check read the same files and settings.
         roles = [key for key in SKU_ROLES if key == "dsn" or payload.get(key) is not None]
         written = {key: _write(root, "sku", path, data) for key, (path, data) in zip(roles, inputs.files([payload.get(key) for key in roles]))}
         options = payload.get("options") or {}

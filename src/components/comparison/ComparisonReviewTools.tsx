@@ -86,7 +86,7 @@ export function ComparisonBatchReview({ session, rows, folded, matchKeys, canEdi
     const base = reviewVersions(retry ?? session, Object.keys(values));
     if (!retry) for (const key of Object.keys(values)) base[key] = versions.current.get(key) ?? base[key];
     try {
-      setMessage(savedCellsMessage(await onSave(values, base)));
+      setMessage(savedCellsMessage(await onSave(values, base, retry ? "批次填寫（覆寫）" : "批次填寫")));
       for (const key of Object.keys(values)) versions.current.delete(key);
       setConflict(undefined);
     } catch (error) {

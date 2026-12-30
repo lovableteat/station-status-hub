@@ -62,6 +62,7 @@ export interface RuleDescription {
   powerParts: PowerParts;
 }
 export interface RuleEvaluation {
+  customDnp?: boolean;
   effective: Record<string, { category: string; setting: "enabled" | "hidden" | "yaml_off"; by: string; policy: RulePolicy; force?: string }>;
   gaps: RulePoolSummary["gaps"];
   unconfirmed: (RulePoolSummary["gaps"][number] & { kind?: string; usr?: boolean; message?: string })[];

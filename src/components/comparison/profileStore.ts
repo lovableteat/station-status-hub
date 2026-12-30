@@ -15,6 +15,7 @@ export interface ComparisonRecord {
   bHandle?: FileSystemDirectoryHandle;
 }
 export interface ProfileState {
+  previous?: { activeId: string | null; draft: RuleProfile | null };
   ruleFiles?: RuleFileHistory;
   profiles: RuleProfile[];
   activeId: string | null;
@@ -56,6 +57,7 @@ function transaction(accountId: string, edit?: (state: ProfileState) => void): P
 export const readProfiles = (accountId: string) => transaction(accountId);
 export function saveProfile(accountId: string, profile: RuleProfile, activate = false, confirmations: Confirmations = {}) {
   return transaction(accountId, state => {
+    if (activate || state.previous?.activeId === profile.profile_id) delete state.previous;
     state.profiles = [...state.profiles.filter(p => p.profile_id !== profile.profile_id), profile];
     Object.assign(state.confirmations, confirmations);
     if (activate) state.activeId = profile.profile_id;
@@ -64,6 +66,7 @@ export function saveProfile(accountId: string, profile: RuleProfile, activate = 
 }
 export function deleteProfile(accountId: string, id: string) {
   return transaction(accountId, state => {
+    if (state.activeId === id || state.previous?.activeId === id) delete state.previous;
     state.profiles = state.profiles.filter(p => p.profile_id !== id);
     if (state.activeId === id) state.activeId = null;
     if (state.draft?.profile_id === id) state.draft = null;
@@ -73,7 +76,11 @@ export function deleteProfile(accountId: string, id: string) {
 export function setActiveProfile(accountId: string, id: string | null) {
   return transaction(accountId, state => {
     if (id !== null && !state.profiles.some(p => p.profile_id === id)) throw new Error("找不到這個設定組，請重新選擇。");
-    state.activeId = id;
+    if (id !== state.activeId) {
+      state.previous = { activeId: state.activeId, draft: state.draft };
+      state.draft = null;
+      state.activeId = id;
+    }
   });
 }
 export function saveDraft(accountId: string, draft: RuleProfile | null) {
@@ -95,11 +102,13 @@ export function clearComparisonRecords(accountId: string) {
 /** Commit an editor action and its active selection together. A stale tab must not replace another draft. */
 export function applyProfileEdit(accountId: string, expected: ProfileState, edit: {
   draft: RuleProfile | null; activeId: string | null; save?: RuleProfile; confirmations?: Confirmations;
+  undo?: boolean;
   ruleFiles?: RuleFileHistory;
 }) {
   return transaction(accountId, state => {
     if (state.activeId !== expected.activeId || JSON.stringify(state.draft) !== JSON.stringify(expected.draft)
         || JSON.stringify(state.profiles) !== JSON.stringify(expected.profiles)
+        || JSON.stringify(state.previous) !== JSON.stringify(expected.previous)
         || state.ruleFiles?.revision !== expected.ruleFiles?.revision
         || JSON.stringify(state.confirmations) !== JSON.stringify(expected.confirmations))
       throw new Error("另一個分頁已修改設定組，請重新讀取後再試。");
@@ -113,6 +122,17 @@ export function applyProfileEdit(accountId: string, expected: ProfileState, edit
     if (edit.ruleFiles) state.ruleFiles = edit.ruleFiles;
     if (edit.activeId !== null && !state.profiles.some(p => p.profile_id === edit.activeId))
       throw new Error("找不到這個設定組，請重新選擇。");
+    if (edit.undo) {
+      if (!state.previous || state.draft || state.previous.activeId !== edit.activeId ||
+          JSON.stringify(state.previous.draft) !== JSON.stringify(edit.draft))
+        throw new Error("設定已變更，無法復原。請重新讀取後再試。");
+      delete state.previous;
+    } else if (edit.activeId !== state.activeId) {
+      // Save-and-switch uses the just-saved revision. A discarded draft is restored only on undo.
+      state.previous = { activeId: state.activeId, draft: profile?.profile_id === state.activeId ? null : state.draft };
+    } else if (profile && profile.profile_id === state.previous?.activeId) {
+      delete state.previous;
+    }
     state.activeId = edit.activeId;
     state.draft = edit.draft;
   });

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, Download, Info, PackageSearch, Search, TriangleAlert, X } from "lucide-react";
+import { ChevronRight, Download, Info, PackageSearch, RefreshCw, Search, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ComparisonEmptyPage } from "./ComparisonShell";
 import { BomDetail, BomItems, BomTags, DrawingMarks } from "./BomDetail";
 import {
-  CAT_ZH, FIELD_ZH, NB_ORDER, NB_SHORT, NB_ZH, TAG_ZH, mpns, specOf, type BomPart, type NoBomRow, type Side,
+  CAT_ZH, FIELD_ZH, NB_ORDER, NB_SHORT, NB_ZH, TAG_ZH, clsText, mpns, specOf, type BomPart, type NoBomRow, type Side,
 } from "./bomLookup";
 import { bomList, bomUrl, clearBomLocation, defaultMarks, fields, sides, type BomModel, type BomTab, type CommitBom } from "./bomPage";
 import { useDrawingChange } from "./useBomWorkspace";
@@ -34,7 +34,7 @@ export function BomReviewLink({ session, model, commit, filters }: Context & { f
     <PopoverContent className="ac-menu ac-exports">{parts.map(p => <Button key={p.refdes} variant="ghost" title={`到 BOM 對照看 ${p.refdes}`} onClick={() => open(p)}>{p.refdes}</Button>)}</PopoverContent></Popover>;
 }
 
-type Props = Context & { tab: BomTab; config?: File; busy: boolean; compact: boolean; error?: string;
+type Props = Context & { tab: BomTab; config?: File; busy: boolean; compact: boolean; error?: string; onRerun?: () => void;
   onReview: (key: string) => void; onExport: () => void; onSetup: () => void; urls: Record<string, string> };
 export function ComparisonBom(props: Props) {
   const { model, session, tab, onSetup, error, commit } = props;
@@ -63,11 +63,11 @@ function Metrics({ model, nb, category, choose }: { model: BomModel; nb: boolean
 }
 
 type Changes = Record<string, string | string[]>;
-function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compact, onReview, onExport, urls }: Props) {
+function BomBrowser({ tab, session, model, commit, config, onSetup, onRerun, busy, compact, onReview, onExport, urls }: Props) {
   const { totals, counts, data, prefixes } = model;
   const nb = tab === "nobom";
   const dnp = data.sides.A.dnp;
-  const warning = useDrawingChange(dnp, nb ? config : undefined);
+  const drawing = useDrawingChange(dnp, nb ? config : undefined, model.payload.ruleProfile?.options?.not_populated);
   const urlSearch = window.location.search;
   const list = useMemo(() => bomList(model, tab, new URLSearchParams(urlSearch), session.id), [model, tab, urlSearch, session.id]);
   const { query, category, pres, abnormal, mode, parts, hint, total, target, side } = list;
@@ -144,7 +144,7 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
     if (mode !== "all") chips.push(["類別：" + (mode === "active" ? "主動件與其他" : "被動件"), () => modify({ bomKind: "all" })]);
     if (abnormal) chips.push(["只列異常零件", () => modify({ bomOdd: "all" })]);
   }
-  const headers = nb ? ["位號", "圖面分類", "零件歸類", "A 版標示", "B 版標示", "值", "其他異常"] :
+  const headers = nb ? ["位號", "圖面分類", "零件歸類", "A 版圖面標示", "B 版圖面標示", "A 版值", "B 版值", "其他異常", "其他結果", "審查項次"] :
     ["位號", ...mode === "passive" ? fields.flatMap(f => sides.map(s => s + " 版" + FIELD_ZH[f])) :
       mode === "active" ? ["A 版 MPN", "B 版 MPN"] : ["分頁", "A 版", "B 版"], "結果", "審查項次"];
   const summary = (p: BomPart, s: Side) => p.kind ? fields.map(f => specOf(p, s, f)).filter(Boolean).join("、") : mpns(p, s).join("、");
@@ -153,11 +153,14 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
   return <section className="bom-page" data-missing={nb} aria-label={nb ? TAG_ZH.NO_BOM : "BOM 對照"}>
     {nb && <div className="comparison-notice" data-tone="info"><Info /><div>
       這些零件在圖上有，但兩版 BOM 都沒列，請確認是不是刻意的。未列入 BOM 不代表已確認不上件。
+        {(data.sides.A.sku || data.sides.B.sku) && <span className="bom-sku">上件組合 A 版 {data.sides.A.sku || "未指定"}、B 版 {data.sides.B.sku || "未指定"}</span>}
         <details><summary title="展開看比對時用哪些屬性與字樣判斷上件、不上件">圖面分類依比對當時的設定</summary>{data.generated} · 屬性 {dnp.props.join("、")} · 不上件 {dnp.values.join("、")} · 上件 {(dnp.install ?? defaultMarks.install).join("、")}</details>
     </div></div>}
-    {(model.changed || (nb && warning)) && <div role="status" className="comparison-notice" data-tone="warning"><TriangleAlert /><div>
-      {model.changed && "設定組已變更。審查項次與異常數依目前設定顯示，零件判定仍依比對當時的設定。"}{nb && warning}
-    </div><Button variant="outline" onClick={onSetup} disabled={busy} title="回到比對檢查重新比對，零件判定改用目前的設定">重新比對</Button></div>}
+    {nb && drawing.error && <p role="status" className="ac-warning">{drawing.error}</p>}
+    {(model.changed || (nb && drawing.warning)) && <div role="status" className="comparison-notice" data-tone="warning"><TriangleAlert /><div>
+      {nb && drawing.warning ? drawing.warning : "設定組已變更。審查項次與異常數依目前設定顯示，零件判定仍依比對當時的設定。"}
+    </div>{nb ? <Button onClick={onRerun} disabled={busy || !onRerun} title={onRerun ? "用目前設定重跑這個比對，若無法讀取原始檔會請你重新選檔" : "唯讀帳號無法重跑比對"}><RefreshCw />重跑這個比對</Button> :
+      <Button variant="outline" onClick={onSetup} disabled={busy} title="回到比對檢查重新比對，零件判定改用目前的設定">重新比對</Button>}</div>}
     {data.cross_design && <p className="ac-warning">跨設計比對依位號對照，兩版的零件功能可能不同。</p>}
     <div className="bom-overview">
       <Metrics model={model} nb={nb} category={category} choose={choose} />
@@ -197,11 +200,12 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
         const row = nb && model.missingByRef.get(p.refdes);
         return <div className="bom-card" key={p.refdes} ref={current === p ? card : undefined}>
           <Button variant="ghost" aria-expanded={current === p} title={current === p ? "收起這顆零件的詳情" : "展開這顆零件的兩版對照"} onClick={() => pick(p)}>
-            <span><b>{p.refdes}</b>{row ? NB_SHORT[row.cls] + " · " + CAT_ZH[row.cat] : <BomTags tags={p.results} />}<ChevronRight /></span>
+            <span><b>{p.refdes}</b>{row ? clsText(row) + " · " + CAT_ZH[row.cat] : <BomTags tags={p.results} />}<ChevronRight /></span>
             {sides.map(s => <span key={s}>{s} {row ? <><DrawingMarks side={s} row={row} short /> {row.value[s]}</> : summary(p, s) || "—"}</span>)}
-            {row && <span>其他異常 {row.odd ? "有" : "無"}</span>}
+            {row && <span>其他異常 {row.odd ? "有" : "無"} · 其他結果 <OtherResults row={row} /></span>}
           </Button>
-          {p === current ? detail : <BomItems items={model.items(p.refdes)} onReview={reviewPart(p)} />}
+          {p === current ? detail : row ? <div className="bom-card-review">審查項次 <MissingItems row={row} model={model} onReview={reviewPart(p)} /></div> :
+            <BomItems items={model.items(p.refdes)} onReview={reviewPart(p)} />}
         </div>;
       })}
     </div> : <div className="bom-split">
@@ -211,7 +215,7 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
             {parts.map(p => <tr key={p.refdes} aria-selected={current === p} ref={current === p ? selected : undefined}
               onClick={() => { pick(p); table.current?.focus({ preventScroll: true }); }}>
               <td><Button variant="ghost" tabIndex={current === p ? 0 : -1} title="在右邊顯示這顆零件的兩版對照">{p.refdes}</Button></td>
-              {nb ? <MissingCells row={model.missingByRef.get(p.refdes)} /> : <>
+              {nb ? <MissingCells row={model.missingByRef.get(p.refdes)} model={model} onReview={reviewPart(p)} /> : <>
                 {mode === "all" && <td>{p.kind ? "被動件" : "主動件與其他"}</td>}
                 {mode === "passive" ? fields.flatMap(f => sides.map(s => <td key={s + f}>{specOf(p, s, f) || "—"}</td>)) :
                   sides.map(s => <td key={s}>{summary(p, s) || "—"}</td>)}
@@ -226,9 +230,21 @@ function BomBrowser({ tab, session, model, commit, config, onSetup, busy, compac
   </section>;
 }
 
-function MissingCells({ row }: { row: NoBomRow }) {
-  return <><td>{NB_SHORT[row.cls]}</td><td>{CAT_ZH[row.cat]}</td>
+function OtherResults({ row }: { row: NoBomRow }) {
+  return row.other.length ? <BomTags tags={row.other} /> : <>—</>;
+}
+
+type MissingProps = { row: NoBomRow; model: BomModel; onReview: (key: string) => void };
+function MissingItems({ row, model, onReview }: MissingProps) {
+  const items = model.items(row.refdes);
+  return items.length ? <BomItems items={items} onReview={onReview} /> : <>—</>;
+}
+
+function MissingCells({ row, model, onReview }: MissingProps) {
+  return <><td>{clsText(row)}</td><td>{CAT_ZH[row.cat]}</td>
     {sides.map(s => <td key={s}><DrawingMarks side={s} row={row} short /></td>)}
-    <td>{row.value.A === row.value.B ? row.value.A || "—" : "A " + (row.value.A || "—") + "／B " + (row.value.B || "—")}</td>
-    <td>{row.odd ? "有" : "無"}</td></>;
+    {sides.map(s => <td key={s}>{row.value[s] || "—"}</td>)}
+    <td>{row.odd ? "有" : "無"}</td>
+    <td><OtherResults row={row} /></td>
+    <td><MissingItems row={row} model={model} onReview={onReview} /></td></>;
 }

@@ -1,4 +1,5 @@
 import type { ComparisonResult, ComparisonSession, InputManifest, TrackRow } from "./types.ts";
+import { alignLiveReplies, storedRows } from "./liveVariants.ts";
 
 /** Compare only the portable file identity. Request-specific temporary folders never identify a board. */
 export function sameInput(a?: InputManifest, b?: InputManifest): boolean {
@@ -15,7 +16,7 @@ export function jaccard(x: Iterable<string> = [], y: Iterable<string> = []): num
   const n = [...a].filter(r => b.has(r)).length;
   return n / (a.size + b.size - n);
 }
-export function allRows(result: ComparisonResult) { return [...result.rows, ...result.heldRows ?? []]; }
+export function allRows(result: ComparisonResult) { return storedRows(result); }
 type Identity = Pick<TrackRow, "key" | "fingerprint">;
 export function classifyReplies(replies: Identity[], current: Identity[]) {
   const by = new Map(current.map(r => [r.key, r.fingerprint]));
@@ -41,6 +42,16 @@ function sameStatement(a: TrackRow, b: TrackRow) {
     r.refdes.join(", "), r.pins.join(", "), r.nets.join(", "), groupTitles[r.rule] ? r.title.replace(groupTitles[r.rule], "") : r.title, r.detail];
   return JSON.stringify(fields(a)) === JSON.stringify(fields(b));
 }
+// Desktop includes its working folder, while web and server use the portable "datasheets" name.
+// Ignore only that directory in the engine's instruction, never the part, address or actual diagnosis.
+function sameDatasheetHint(a: TrackRow, b: TrackRow) {
+  if (a.rule !== "I2C_LIB_MISSING" || b.rule !== a.rule || a.detail === b.detail ||
+      (a.fingerprint && !a.fingerprint.startsWith("v1:")) || !b.fingerprint?.startsWith("v1:")) return false;
+  const portable = (detail: string) => detail.replace(
+    /^(把 datasheet PDF 放進 )(?:[^\r\n]*[\\/])datasheets(?= \(檔名用料號，例 MP5926GF\.pdf\))/m, "$1datasheets");
+  return sameStatement({ ...a, detail: portable(a.detail) }, { ...b, detail: portable(b.detail) });
+}
+
 const recordedRoles = ["pstxnet", "pstxprt", "pstchip", "bom", "dsn"];
 function sameRecordedSources(old: ComparisonResult, manifest?: InputManifest) {
   return !!manifest && (["a", "b"] as const).every(side => {
@@ -50,17 +61,19 @@ function sameRecordedSources(old: ComparisonResult, manifest?: InputManifest) {
       && recordedRoles.every(role => before.has(role) ? !!before.get(role) && before.get(role) === now[role]?.sha256 : !now[role]);
   });
 }
-export function reviewScope(previous: ComparisonSession, next: ComparisonResult) {
+export function reviewScope(source: ComparisonSession, next: ComparisonResult) {
+  const incoming = new Map(allRows(next).map(row => [row.key, row]));
+  const previous = alignLiveReplies(source, next, incoming);
   const old = previous.result, a = old.engine051, b = next.engine051;
   const sameName = old.meta.a.label === next.meta.a.label && old.meta.b.label === next.meta.b.label;
-  const incoming = new Map(allRows(next).map(row => [row.key, row]));
   const by = new Map(allRows(old).map(row => {
-    const same = !row.fingerprint && incoming.get(row.key);
-    return [row.key, same && sameStatement(row, same) ? same.fingerprint : row.fingerprint];
+    const target = incoming.get(row.key);
+    const equivalent = target && ((!row.fingerprint && sameStatement(row, target)) || sameDatasheetHint(row, target));
+    return [row.key, equivalent ? target.fingerprint : row.fingerprint];
   }));
   const replies = Object.entries(previous.replies).filter(([, r]) => r.disp || r.owner || r.target_rev || r.note)
     .map(([key]) => ({ key, fingerprint: by.get(key) }));
   return { sameName, sameInput: sameName && (a ? sameInput(a.manifest, b?.manifest) : sameRecordedSources(old, b?.manifest)),
     overlapA: jaccard(a?.refdes.a, b?.refdes.a), overlapB: jaccard(a?.refdes.b, b?.refdes.b),
-    ...classifyReplies(replies, allRows(next)) };
+    ...classifyReplies(replies, [...incoming.values()]) };
 }

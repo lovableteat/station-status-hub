@@ -30,7 +30,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-29&inputs=6`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-29&inputs=7`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
@@ -143,8 +143,8 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     request = { ...body, a: files(type === "single" ? [] : body.a), b: files(body.b), options: out };
   } else if (type === "datasheet") {
     request = { ...body, file: files([body.file])[0] };
-  } else if (type === "sku") {
-    // One side's DSN (plus its part list and BOM) for the 上件組合（SKU） picker; the same checks as autocheck.worker.js.
+  } else if (type === "sku" || type === "dnp") {
+    // One side's DSN, part list and BOM for SKU selection or the pre-run DNP check.
     const roles = ["dsn", "pstxprt", "bom"].filter(key => key === "dsn" || body[key] != null);
     const list = files(roles.map(key => body[key]));
     const options = (body.options ?? {}) as Record<string, unknown>;

@@ -16,6 +16,7 @@ const olderPage = pageRevision !== null && pageRevision < '2026-12-15';
 // their own Power setting hides or lists them as it did with 0.5.1 (2026-12-23).
 const before054 = pageRevision !== null && pageRevision < '2026-12-23';
 const before060 = pageRevision !== null && pageRevision < '2026-12-29';
+const beforeVariants = pageRevision !== null && Number(new URL(self.location.href).searchParams.get('inputs')) < 7;
 function legacyLinks(result) {
   // 0.5.4 validates row keys strictly. The old UI only reads parent and children.
   for (const row of [...result.rows, ...(result.heldRows || [])]) delete row.links;
@@ -134,8 +135,8 @@ function validateRequest(type, payload) {
     return { ...payload, a, b, options: out };
   }
   if (type === 'datasheet') return { ...payload, file: validateFiles([payload.file], totals)[0] };
-  if (type === 'sku') {
-    // One side's DSN (plus its part list and BOM) read before a compare, for the 上件組合（SKU） picker.
+  if (type === 'sku' || type === 'dnp') {
+    // One side's DSN, part list and BOM for SKU selection or the pre-run check for extra unpopulated parts.
     const roles = SKU_ROLES.filter(key => key === 'dsn' || payload[key] != null);
     const files = validateFiles(roles.map(key => payload[key]), totals);
     const options = payload.options || {};
@@ -253,7 +254,7 @@ function writeInputs(pyodide, root, type, payload, mounts = []) {
     return { ...payload, a: writeGroup(payload.a, 'a'), b: writeGroup(payload.b, 'b'), options, root };
   }
   if (type === 'datasheet') return { ...payload, file: write(payload.file, 'datasheets'), root };
-  if (type === 'sku') {
+  if (type === 'sku' || type === 'dnp') {
     const out = { ...payload, root };
     const keys = SKU_ROLES.filter(key => payload[key]);
     const paths = writeGroup(keys.map(key => payload[key]), 'sku');
@@ -290,6 +291,10 @@ async function execute({ id, type, payload }) {
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
     pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
     const full = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
+    if (beforeVariants && full.engine051) {
+      delete full.engine051.liveVariants;
+      if (full.engine051.downgradeSnapshot) delete full.engine051.downgradeSnapshot.not_listed;
+    }
     if (before060 && (type === 'run' || type === 'single')) legacyLinks(full);
     const compared = before054 && (type === 'run' || type === 'single') ? withoutPower(full) : full;
     const result = olderPage && (type === 'run' || type === 'single') ? forOlderPage(compared) : compared;

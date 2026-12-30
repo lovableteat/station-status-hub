@@ -77,7 +77,7 @@ export function ArchivedRunDetail({ session }: { session: ComparisonSession }) {
     <Section title="規則篩除的項目" rows={result.heldRows ?? []} render={issue} />
     <Section title="檢查明細" rows={readFindings(result.findings, result.findingWording)} render={issue} expanded={!result.rows.length} />
     <Section title="回覆歷程" rows={history} render={change =>
-      <><p>{change.key} · {fields[change.field]} · {change.at}</p><p>{change.old || "空白"} → {change.value || "空白"}</p></>} />
+      <><p>{change.key} · {fields[change.field]} · {change.at}</p><p>途徑 {change.via || "未記錄"} · 電腦 {change.host || "未記錄"}</p><p>{change.old || "空白"} → {change.value || "空白"}</p></>} />
     <Section title="結果摘要" rows={result.overview} render={attributes} />
   </div>;
 }

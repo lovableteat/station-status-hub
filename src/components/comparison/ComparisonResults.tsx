@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getReviewDevice, setReviewDevice } from "./reviewDevice";
 import { Search, X, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { FILTER_HINTS } from "./comparisonHints";
 import { Button } from "@/components/ui/button";
@@ -101,6 +102,25 @@ function useSameRows(rows: TrackRow[]) {
   return rows;
 }
 
+function ReviewDeviceName() {
+  const [name, setName] = useState(getReviewDevice);
+  const [message, setMessage] = useState("");
+  return <form className="ac-row my-2" onSubmit={event => {
+    event.preventDefault();
+    try {
+      setName(setReviewDevice(name));
+      setMessage("已儲存，之後的修改會用這個名稱。");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "無法儲存名稱。"); }
+  }}>
+    <label className="flex items-center gap-2">這台電腦
+      <Input value={name} maxLength={64} className="w-44" onChange={event => { setMessage(""); setName(event.target.value); }}
+        title="網頁無法讀取電腦名稱。可以填入實際名稱，之後會和回覆一起記錄。" />
+    </label>
+    <Button type="submit" variant="outline" disabled={!name.trim()} title="儲存在這個瀏覽器，保留先前的修改紀錄">儲存名稱</Button>
+    <span role="status">{message || "預設使用瀏覽器代號。可改填電腦名稱，隨新回覆一起記錄。"}</span>
+  </form>;
+}
+
 export function ComparisonResults({ session, liveReview, sessions, onDecide, onRerun, filters, update, clear, onReviewGroup, onReviewKey, canEdit, pdfUrl, pdfUrlA, busy, review = false, reviewMode: controlledMode, changeReviewMode, previousRun, onSaveReplies, onRemember }: ResultsProps) {
   const compact = useIsCompactLayout();
   const { ruleNames, rows: tracking } = session.result;
@@ -143,6 +163,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   useEffect(() => { setPage(0); setFindingIndex(undefined); }, [filters, session.result.meta.generated]);
   useEffect(() => { setFoldByMode(last => ({ ...last, side: !group })); }, [group]);
   const all = liveReview?.all ?? tracking;
+  const total = tracking.length + (liveReview?.hidden ?? 0);
   const numbers = useMemo(() => new Map(all.map((row, i) => [row.key, i + 1])), [all]);
   const [pendingJump, setPendingJump] = useState("");
   const [jumpError, setJumpError] = useState("");
@@ -221,7 +242,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const side = review && reviewMode === "side";
   const chips = !!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>;
   const context = <div className="rv-context">
-    <span className="whitespace-nowrap">顯示 {visible.length}／{all.length} 筆</span>
+    <span className="whitespace-nowrap">顯示 {visible.length}／{total} 筆</span>
     {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}</span>}
     {previousRun && <details className="ac-previous"><summary title="展開看這份結果是什麼時候比對的">歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
   </div>;
@@ -295,7 +316,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
     {!side && notices}
     {(review || visitedReview) && <>
       <div ref={reviewAnchor} className="comparison-review-anchor" hidden={!review || reviewMode !== "side"}><ReviewBench notices={side ? notices : null} controls={phone && <>{filterbar}{foldToggle}</>}
-        overview={<>顯示 {visible.length}／{all.length} 筆{conditions && ` · ${conditions}`}</>} original={liveReview?.original ?? session.result} all={all} numbers={numbers} pick={pick} compact={compact} onBom={onBom} chips={<>{context}{chips}</>} session={session} rows={rows} onReviewKey={onReviewKey} selectedKey={wanted} resumeKey={resumableKey(matches, session.lastReviewKey) || resumableKey(rows, session.lastReviewKey)} onSelect={setReviewKey} locationsA={locationsA} locationsB={locationsB} urls={{ a: pdfUrlA, b: pdfUrl }} canEdit={canEdit && !locked} busy={busy} onSave={onSaveReplies} onRemember={onRemember} /></div>
+        overview={<>顯示 {visible.length}／{total} 筆{conditions && ` · ${conditions}`}</>} original={liveReview?.original ?? session.result} all={all} numbers={numbers} pick={pick} compact={compact} onBom={onBom} chips={<>{context}{chips}</>} session={session} rows={rows} onReviewKey={onReviewKey} selectedKey={wanted} resumeKey={resumableKey(matches, session.lastReviewKey) || resumableKey(rows, session.lastReviewKey)} onSelect={setReviewKey} locationsA={locationsA} locationsB={locationsB} urls={{ a: pdfUrlA, b: pdfUrl }} canEdit={canEdit && !locked} busy={busy} onSave={onSaveReplies} onRemember={onRemember} /></div>
       <div hidden={!review || reviewMode !== "batch"}><ComparisonBatchReview session={session} rows={rows} folded={fold} matchKeys={matchKeys} canEdit={canEdit && !locked} busy={busy} onSave={onSaveReplies} onOpen={openInReview} /></div>
     </>}
     <div hidden={review && reviewMode !== "list"}>
@@ -345,8 +366,22 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
       <Button variant="outline" size="sm" title={reviewTitle(selectedFinding.id)} onClick={() => onReviewGroup(selectedFinding.id)}>審查</Button>
     </section>}
     {review && <details className="comparison-history" hidden={side}><summary title="展開看最近 200 筆回覆修改：什麼時候把哪一欄從什麼改成什麼">全部修改紀錄（最近 200 筆）</summary>
-      {session.history.length ? <Table><TableHeader><TableRow>{["時間", "項次", "追蹤 Key", "欄位", "原值", "新值"].map(name => <TableHead key={name}>{name}</TableHead>)}</TableRow></TableHeader><TableBody>
-        {session.history.slice(-200).reverse().map((change, index) => <TableRow key={`${change.at}-${index}`}><TableCell><time dateTime={change.at}>{new Date(change.at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time></TableCell><TableCell>#{numbers.get(change.key) ?? "舊項目"}</TableCell><TableCell>{change.key}</TableCell><TableCell>{fieldLabels[change.field]}</TableCell><TableCell>{change.old || "空白"}</TableCell><TableCell>{change.value || "空白"}</TableCell></TableRow>)}
+      {canEdit && <ReviewDeviceName />}
+      {compact && session.history.length ? <div className="comparison-result-cards">
+        {session.history.slice(-200).reverse().map((change, index) => (
+          <MobileRecordCard key={`${change.at}-${index}`} title={`#${numbers.get(change.key) ?? "舊項目"} · ${fieldLabels[change.field]}`}
+            subtitle={new Date(change.at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}
+            meta={[
+              { key: "key", label: "追蹤 Key", value: change.key, mono: true, wide: true },
+              { key: "old", label: "原值", value: change.old || "空白" },
+              { key: "new", label: "新值", value: change.value || "空白" },
+              { key: "via", label: "途徑", value: change.via || "未記錄" },
+              { key: "host", label: "電腦", value: change.host || "未記錄" },
+            ]} />
+        ))}
+      </div> : session.history.length ? <Table><TableHeader><TableRow>{["時間", "項次", "追蹤 Key", "欄位", "原值", "新值", "途徑", "電腦"].map(name => <TableHead key={name}>{name}</TableHead>)}</TableRow></TableHeader><TableBody>
+        {session.history.slice(-200).reverse().map((change, index) => <TableRow key={`${change.at}-${index}`}><TableCell><time dateTime={change.at}>{new Date(change.at).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}</time></TableCell><TableCell>#{numbers.get(change.key) ?? "舊項目"}</TableCell><TableCell>{change.key}</TableCell><TableCell>{fieldLabels[change.field]}</TableCell><TableCell>{change.old || "空白"}</TableCell><TableCell>{change.value || "空白"}</TableCell>
+          <TableCell>{change.via || "未記錄"}</TableCell><TableCell>{change.host || "未記錄"}</TableCell></TableRow>)}
       </TableBody></Table> : <p>還沒有修改紀錄</p>}</details>}
   </section>;
 }

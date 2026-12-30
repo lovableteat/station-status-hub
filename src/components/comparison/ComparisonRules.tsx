@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, Plus, Upload } from "lucide-react";
+import { Download, Plus, Undo2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -7,7 +7,7 @@ import { Switch } from "@/components/ui/switch";
 import { downloadLocal } from "./downloads";
 import { applyProfileEdit, type ProfileState } from "./profileStore";
 import { defaultOptions, type ImportedProfile, type ProfileResult, type RuleDescription, type RuleEvaluation, type RuleOptions, type RuleProfile } from "./rulePool";
-import { builtinName, changeCount, needLabels, newConfirmations, rerunNeeds, ruleImpact, switchesChanged } from "./ruleProfileModel";
+import { builtinName, changeCount, needLabels, newConfirmations, rerunNeeds, ruleImpact, switchesChanged, switchChangeLabels } from "./ruleProfileModel";
 import { notifyRuleProfile, type useComparisonRules } from "./useRuleProfile";
 import { RuleList } from "./RuleList";
 import { RuleFileManager } from "./RuleFileManager";
@@ -22,8 +22,8 @@ const options: [keyof RuleOptions, string, string?][] = [
   ["tp_review", "測試點（TP）", "關閉後收起一般提醒，保留 ERROR 和受保護的項目"],
   ["pair_test_points", "配對改名的測試點", "同一條線上能確定對應時，避免重複報新增和移除"],
   ["coupon_review", "Coupon（阻抗測試結構）", "關閉後收起一般提醒，保留 ERROR 和受保護的項目"],
-  ["gp_keep_warn", "-GP 符號名變更維持 WARN", "關閉後，沒有讀到數值或料號差異的改名降為 INFO，重新比對後生效"],
-  ["pc_decouple", "PC 電容算去耦電容", "重新比對後生效"],
+  ["gp_keep_warn", "-GP 符號名變更維持 WARN", "關閉後，若只改名稱且沒發現數值或料號差異，降為 INFO"],
+  ["pc_decouple", "PC 電容算去耦電容", "開啟後，檢查去耦時也計入已上件、可讀出容值的 PC 電容"],
   ["protected_power_scope", "不可停用的規則套用到自訂 Power 範圍", "進階 · 0.5.4 以前的結果要重新比對"],
 ];
 /** Hover text of each 比對選項 switch: what on and off do. */
@@ -34,14 +34,16 @@ const optionHints: Partial<Record<keyof RuleOptions, string>> = {
   tp_review: "關閉後收起只涉及測試點的 WARN、INFO，仍顯示 ERROR 和受保護的項目。",
   pair_test_points: "同一條線上有名稱依據，或只剩一對測試點時才配對。重新比對後生效。",
   coupon_review: "關閉後收起只涉及阻抗測試結構的 WARN、INFO，仍顯示 ERROR 和受保護的項目。不影響 COUPON_NETLIST 自動填入。",
-  gp_keep_warn: "開：-GP 符號名變更維持 WARN。關：沒有數值或料號差異的改名降為 INFO；重新比對後生效",
-  pc_decouple: "開：PC 開頭的電容算去耦電容。關：不算；重新比對後生效",
+  gp_keep_warn: "開啟時保留警告，關閉後純改名降為 INFO。審查清單立即更新，舊紀錄缺少另一組結果時需重新比對。",
+  pc_decouple: "開啟時計入 PC 電容，關閉時只算 C 電容。審查清單立即更新，舊紀錄缺少另一組結果時需重新比對。",
   protected_power_scope: "開：不可停用的規則也套用到自訂 Power 範圍。關：不套用；進階設定，0.5.4 以前的比對結果要重新比對才生效",
 };
 /** What the unsaved changes do to the open comparison, so a switch never looks as if nothing happened. */
 function effectText(before: ReturnType<typeof ruleImpact>, impact: ReturnType<typeof ruleImpact>, waiting: string) {
   const lowered = impact.reasons.Power;
-  return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆`, lowered > 0 && `${lowered} 筆降為 INFO`,
+  return [impact.visible !== before.visible && `審查清單 ${before.visible} → ${impact.visible} 筆`,
+    ...(["ERROR", "WARN", "INFO"] as const).map(level => before.severity[level] !== impact.severity[level] && `${level} ${before.severity[level]} → ${impact.severity[level]}`),
+    lowered > 0 && `${lowered} 筆降為 INFO`,
     waiting && `「${waiting}」重新比對後才會反映`].filter(Boolean).join("，") || "審查清單筆數不變";
 }
 const reason = (e: unknown) => e instanceof Error ? e.message : "請重新讀取後再試。";
@@ -59,6 +61,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
   const [agreed, setAgreed] = useState(false);
   const [dialog, setDialog] = useState<"new" | "copy" | "switch" | null>(null);
   const [destination, setDestination] = useState<RuleProfile | null>(null);
+  const [switchState, setSwitchState] = useState<ProfileState>();
   const [name, setName] = useState("");
   const [activate, setActivate] = useState(true);
   const [formError, setFormError] = useState("");
@@ -135,9 +138,10 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     activeId: state.activeId, draft: changeCount(base, next.profile) ? next.profile : null,
   }, next.note);
   const select = (next: RuleProfile | null) => {
+    setSwitchState(state);
     setDestination(next); setDialog("switch"); setFormError("");
   };
-  const save = async (copy: boolean, empty = false) => {
+  const save = async (copy: boolean, empty = false, switchAfter = false) => {
     const title = name.trim();
     if (copy && (!title || [builtinName, catalog.builtin.name, ...state.profiles.map(p => p.name)].includes(title)))
       throw new Error("請填寫尚未使用的設定組名稱。");
@@ -156,6 +160,11 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
     }
     const validated = await request<ProfileResult>({ action: "validate", profile: next, save: true,
       confirm: copy ? !!reviewed && copyAgreed : agreed, confirmIds: (copy ? reviewed?.pending ?? [] : unconfirmed).map(g => g.id) });
+    if (switchAfter) {
+      return commit({ save: validated.profile, activeId: destination?.profile_id ?? null,
+        draft: null, confirmations: validated.confirmations },
+      `已儲存「${next.name}」，並切換至「${destination?.name ?? builtinName}」。`, willRun);
+    }
     const use = !copy || activate;
     await commit({ save: validated.profile, activeId: use ? next.profile_id : state.activeId,
       draft: empty && !use ? state.draft : null, confirmations: validated.confirmations },
@@ -188,7 +197,15 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
   };
   const next = dialog === "switch" ? destination : dialog === "new" ? catalog.builtin : shown;
   const willRun = (dialog === "switch" || activate) && reruns(next ?? catalog.builtin);
-  const runReason = [switchesChanged(saved, next) && "測試點或 Coupon", result && needLabels(rerunNeeds(result, next))].filter(Boolean).join("、");
+  const runReason = [...switchChangeLabels(saved, next), result && needLabels(rerunNeeds(result, next))].filter(Boolean).join("、");
+  const staleSwitch = dialog === "switch" && switchState !== state;
+  const cannotSave = shown.type === "builtin" ? "內建設定不能直接儲存。要保留修改，請先另存新設定組。"
+    : confirm ? "有規則需要確認，請先回到這一組，確認後再儲存。" : "";
+  const previous = state.previous;
+  const previousBase = previous?.activeId === null ? catalog.builtin : state.profiles.find(p => p.profile_id === previous?.activeId);
+  const restorable = previous && !dirty && previousBase && (!previous.draft ||
+    (previous.draft.profile_id === previousBase.profile_id && previous.draft.revision === previousBase.revision))
+    && (isAdmin || ![previousBase, previous.draft].some(p => p?.options?.dev_unlock || p?.force_on?.length));
   const confirmCopy = dialog !== "switch" && copyCheck?.request === request && copyCheck.profile.name === name.trim();
   const confirmCurrent = async () => {
     const answer = await request<ProfileResult>({ action: "validate", profile: shown, confirm: true, confirmIds: unconfirmed.map(g => g.id) });
@@ -202,6 +219,11 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
         <option value="">{builtinName}</option>
         {state.profiles.map(p => <option key={p.profile_id} value={p.profile_id} disabled={!isAdmin && p.options?.dev_unlock}>{p.name}</option>)}
       </select></label>
+      {restorable && <Button variant="outline" disabled={disabled}
+        title={`換回「${previousBase.name}」${previous.draft ? "，一併復原未儲存的修改" : ""}`}
+        onClick={() => void act(() => commit({ ...previous, undo: true },
+          `已復原「${previousBase.name}」${previous.draft ? "，未儲存的修改也已帶回" : ""}。`))}>
+        <Undo2 />復原{previous.draft ? "上一組和草稿" : "上一組"}</Button>}
       {dirty && <strong className="rp-confirm" title="畫面上的開關改過了但還沒儲存；按下方「儲存」或「另存新設定組」保留">未儲存</strong>}
       <Button variant="outline" disabled={disabled} title={!canEdit ? "這個帳號只能檢視，不能新增設定組" : "從內建的開關建立一組新的規則設定組並命名"} onClick={() => newName("new")}><Plus />新增</Button>
       <Button variant="outline" disabled={disabled} title={!canEdit ? "這個帳號只能檢視，不能匯入設定組" : "讀入別人匯出的設定組 JSON，加進設定組清單"} onClick={() => file.current?.click()}><Upload />匯入</Button>
@@ -296,7 +318,7 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
       {incoming && <DialogContent className="rp-dialog">
         <DialogHeader><DialogTitle>匯入設定組「{incoming.data.profile.name}」</DialogTitle>
           <DialogDescription>下一次比對會使用這組規則開關。比對選項會恢復預設值，舊結果不會改變。</DialogDescription></DialogHeader>
-        {dirty && <p className="rp-confirm">切換會放棄目前未儲存的修改。</p>}
+        {dirty && <p className="rp-confirm">匯入後可按「復原上一組和草稿」找回目前的修改。</p>}
         {!!incoming.data.newRules?.length && <div>這份設定組沒提到以下規則，會照常檢查
           <ul>{incoming.data.newRules.map((name, i) => <li key={i}>{name}</li>)}</ul></div>}
         {!!incoming.data.importChecks?.length && <div className="rf-holds">
@@ -318,15 +340,19 @@ export function ComparisonRules({ rules, session, canEdit, busy, rerun, setup }:
             : dialog === "new" ? "從內建的開關設定開始。" : "儲存目前畫面上的開關與規則。"}</DialogDescription></DialogHeader>
         {dialog !== "switch" && <><label>名稱（1 到 60 個字）<Input title="新設定組的名字，不能和現有的重複" maxLength={60} value={name} onChange={e => setName(e.target.value)} /></label>
           <label><input type="checkbox" title="勾選：下一次比對改用這組。不勾：只儲存，使用中的設定組不變" checked={activate} onChange={e => setActivate(e.target.checked)} />下一次比對使用這組</label></>}
-        {dirty && (dialog === "switch" || (dialog === "new" && activate)) && <p className="rp-confirm">切換會放棄目前未儲存的修改。</p>}
+        {dirty && (dialog === "switch" || (dialog === "new" && activate)) && <p className="rp-confirm">
+          「{rules.name}」還有未儲存的修改。切換後可按「復原上一組和草稿」找回。{dialog === "switch" && cannotSave}</p>}
+        {staleSwitch && <p role="alert">設定已更新，請取消後重新選擇設定組。</p>}
         {confirmCopy && <div className="rf-holds">{copyCheck.pending.map(g => <p key={g.id}>{g.message || g.gap}</p>)}
           <label><input type="checkbox" checked={copyAgreed} onChange={e => setCopyAgreed(e.target.checked)} />同意新設定組套用以上變更</label></div>}
         {willRun && <p className="rp-confirm">「{runReason}」重新比對後才會完整更新，將重新比對「{session.projectName}」。若原檔不在此頁，需允許讀取或重選檔案。</p>}
         {formError && <p role="alert">{formError}</p>}
-        <div className="ac-row"><Button variant="outline" disabled={working} title="關閉視窗，不做任何變更" onClick={() => setDialog(null)}>取消</Button>
-          <Button disabled={disabled || (confirmCopy && !copyAgreed)} title={dialog === "switch" ? "改用選的設定組" + (willRun ? "，並重新比對" : "") : "用上面的名稱儲存設定組" + (willRun ? "，並重新比對" : "")} onClick={() => void act(() => dialog === "switch"
+        <div className="ac-row"><Button variant="outline" disabled={working} title="關閉視窗，不做任何變更" onClick={() => setDialog(null)}>{dialog === "switch" && dirty ? "留在這一組" : "取消"}</Button>
+          {dialog === "switch" && dirty && <Button disabled={disabled || staleSwitch || !!cannotSave}
+            title={cannotSave || "先儲存目前的修改，成功後才切換設定組"} onClick={() => void act(() => save(false, false, true))}>儲存後切換</Button>}
+          <Button variant={dialog === "switch" && dirty ? "outline" : "default"} disabled={disabled || staleSwitch || (confirmCopy && !copyAgreed)} title={dialog === "switch" ? "改用選的設定組" + (willRun ? "，並重新比對" : "") : "用上面的名稱儲存設定組" + (willRun ? "，並重新比對" : "")} onClick={() => void act(() => dialog === "switch"
             ? commit({ activeId: destination?.profile_id ?? null, draft: null }, "已切換設定組。", willRun)
-            : save(true, dialog === "new"))}>{dialog === "switch" ? "確定切換" : dialog === "new" ? "建立" : "另存"}{willRun && "並重新比對"}</Button></div>
+            : save(true, dialog === "new"))}>{dialog === "switch" ? dirty ? "放棄修改並切換" : "確定切換" : dialog === "new" ? "建立" : "另存"}{willRun && "並重新比對"}</Button></div>
       </DialogContent>
     </Dialog>
   </section>;

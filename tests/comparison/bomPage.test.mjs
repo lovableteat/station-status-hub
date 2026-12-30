@@ -104,6 +104,81 @@ test("the drawing marks of the page are the ones the engine classifies with", as
   assert.deepEqual(marksDiff(cases[0].marks, marksOf()), []);
   // Only the per-property table differs: said as a change of the install values, as lookup.dnp_diff does.
   assert.deepEqual(marksDiff(marksOf(), marksOf({ property_overrides: { Optional: { no_bom: ["X"] } } })), ["install"]);
+  // stuffing.with_list gives the active profile precedence over both the current and legacy file keys.
+  const override = { dsn_values: ["OLD"], value_map: { not_populated: ["FILE"] } };
+  assert.deepEqual(marksOf(override, null).values, ["OLD"]);
+  assert.deepEqual(marksOf(override, ["CUSTOM"]).values, ["CUSTOM"]);
+  assert.deepEqual(marksOf(override, []).values, []);
+});
+
+test("TP and Coupon switches keep hidden review numbers without flagging those parts as other anomalies", () => {
+  const { result } = fixture();
+  result.engine051.downgradeSnapshot = { downgrade_version: 1, tp: { refdes: ["TP4"] }, coupon: { excludable: ["J2"] } };
+  result.rows[0].refdes = ["TP4"];
+  result.heldRows[0].refdes = ["J2"];
+  result.bomLookup.parts.find(p => p.refdes === "TP4").row_keys = ["visible"];
+  result.bomLookup.parts.find(p => p.refdes === "J2").row_keys = ["held"];
+  const hidden = bomModel(result, { disabled_rule_ids: [], options: { tp_review: false, coupon_review: false } }, true);
+  assert.deepEqual(["TP4", "J2"].map(r => hidden.items(r).map(i => [i.n, i.hidden])), [[[1, "tp"]], [[2, "coupon"]]]);
+  assert.equal(hidden.counts.odd, 0);
+  assert.equal(bomModel(result, null, true).counts.odd, 2);
+  result.rows[0].severity = "ERROR";
+  const error = bomModel(result, { disabled_rule_ids: [], options: { tp_review: false, coupon_review: false } }, true);
+  assert.equal(error.items("TP4")[0].hidden, "");
+  assert.equal(error.counts.odd, 1);
+});
+
+test("missing BOM shows result tags and original review numbers on desktop and mobile, including hidden rows", async () => {
+  const { React, create, act, browser, loader } = harness;
+  const window = browser();
+  const { ComparisonBom } = loader({ window })("src/components/comparison/ComparisonBom.tsx");
+  const session = fixture(), { result } = session;
+  const lookup = result.bomLookup;
+  lookup.sides.A = { ...lookup.sides.A, sku: "SKU_A" };
+  const part = lookup.parts.find(p => p.refdes === "J1");
+  part.results.push("UNKNOWN");
+  part.row_keys = ["held"];
+  part.dup_keys = ["visible"];
+  result.rows[0].rule = "BOM_DUP_REFDES";
+  const profile = { disabled_rule_ids: ["PART_ADDED"], profile_id: "one", revision: 3, options: { not_populated: ["CUSTOM"] } };
+  const calls = [];
+  const render = (extra = {}) => React.createElement(ComparisonBom, {
+    tab: "nobom", session, model: bomModel(result, profile, true), urls: {}, commit() {},
+    onReview: key => calls.push(key), onRerun: () => calls.push("rerun"), ...extra,
+  });
+  const text = n => typeof n === "string" ? n : n.children.map(text).join("");
+  const rerun = () => tree.root.find(n => n.type === "stub" && text(n) === "重跑這個比對");
+  let tree;
+  try {
+    await act(async () => { tree = create(render()); });
+    const table = tree.root.findByProps({ "data-mode": "missing" });
+    assert.deepEqual(table.findAllByType("th").map(text), ["位號", "圖面分類", "零件歸類", "A 版圖面標示", "B 版圖面標示", "A 版值", "B 版值", "其他異常", "其他結果", "審查項次"]);
+    const cells = table.findByType("tbody").findAllByType("tr")[0].findAllByType("td");
+    assert.equal(text(cells[0]), "J1");
+    assert.equal(text(cells[8]), "無法判定");
+    assert.equal(text(cells[9]), "#1#2（設定隱藏）");
+    assert.equal(cells[9].findAllByType("stub").length, 1);
+    assert.match(text(tree.root), /上件組合 A 版 SKU_A、B 版 未指定/);
+    assert.match(text(tree.root), /算不上件的值 CUSTOM/);
+    await act(async () => cells[9].findByType("stub").props.onClick({ stopPropagation() {} }));
+    await act(async () => rerun().props.onClick());
+    assert.deepEqual(calls, ["visible", "rerun"]);
+    lookup.sides.B = { ...lookup.sides.B, sku: "SKU_B" };
+    await act(async () => tree.update(render({ compact: true, busy: true })));
+    const card = tree.root.findAllByProps({ className: "bom-card" })[0];
+    assert.match(text(card), /其他結果 無法判定/);
+    assert.match(text(card), /審查項次 #1#2（設定隱藏）/);
+    assert.match(text(tree.root), /上件組合 A 版 SKU_A、B 版 SKU_B/);
+    assert.equal(rerun().props.disabled, true);
+    await act(async () => tree.update(render({ onRerun: undefined })));
+    assert.equal(rerun().props.disabled, true);
+    const original = bomModel(result, null, true);
+    await act(async () => tree.update(render({ model: original, config: new File(["dnp: ["], "invalid.yaml") })));
+    assert.match(text(tree.root), /無法確認圖面標記設定是否已變更/);
+    assert.doesNotMatch(text(tree.root), /重跑這個比對/);
+    await act(async () => tree.update(render({ model: original })));
+    assert.doesNotMatch(text(tree.root), /無法確認圖面標記設定是否已變更|重跑這個比對/);
+  } finally { await act(async () => tree?.unmount()); }
 });
 
 test("rendered BOM keeps empty headers, clears all conditions, jumps to the exact review key and opens the missing page", async () => {

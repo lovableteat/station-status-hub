@@ -86,7 +86,8 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
     try {
       const versions = reviewVersions(retry ?? session, multi ? chosen.map(r => r.key) : [key]);
       if (!retry) for (const k of Object.keys(versions)) versions[k] = (multi ? base : bases.current)[k] ?? versions[k];
-      const cells = await onSave(multi ? changes : { [key]: drafts[key] ?? {} }, versions);
+      const via = multi ? "勾選多筆" : "並排瀏覽";
+      const cells = await onSave(multi ? changes : { [key]: drafts[key] ?? {} }, versions, retry ? via + "（覆寫）" : via);
       const saved = savedCellsMessage(cells);
       if (multi) clear();
       else {

@@ -88,6 +88,7 @@ export function useComparisonRules(runtime: EngineRuntime, config: File | undefi
   const profile = evaluation?.appliedProfile === undefined ? editorProfile : evaluation.appliedProfile;
   return { ...selection, profile, editorProfile, request, pending, blocker, switches: switchesOf(profile),
     activeFile, skipFile, skipNext, waitingFor: evaluation?.unconfirmed ?? [],
+    customDnp: evaluation?.customDnp ?? Boolean(editorProfile?.options?.not_populated || config),
     options: { ruleProfile: editorProfile, isAdmin, confirmations: state?.confirmations,
       ...(activeFile && { ruleFile: activeFile.raw, ruleFileSkip: skipFile }) } };
 }

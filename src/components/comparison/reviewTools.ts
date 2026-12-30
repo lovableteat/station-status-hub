@@ -1,5 +1,6 @@
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
 import { undetermined } from "./reviewRuleFile.ts";
+import { getReviewDevice } from "./reviewDevice.ts";
 
 export function reviewCounts({ result, replies }: ComparisonSession) {
   const { rows, findings } = result;
@@ -151,7 +152,9 @@ export function createReviewQueue() {
 }
 
 /** Apply only edited cells to the latest snapshot, once, so batch saves cannot erase other replies. */
-export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatches, now = new Date()): ComparisonSession {
+export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatches, now = new Date(),
+  via = Object.keys(patches).length > 1 ? "批次填寫" : "並排瀏覽"): ComparisonSession {
+  const host = getReviewDevice();
   const replies = { ...current.replies };
   const answered = current.reviewState?.answered && { ...current.reviewState.answered };
   const history = [...current.history];
@@ -167,7 +170,7 @@ export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatc
       if (typeof patch[field] !== "string") throw new Error("回覆欄位必須是文字。");
       const value = patch[field].trim();
       if (value === old[field]) continue;
-      history.push({ key, field, old: old[field], value, at: now.toISOString() });
+      history.push({ key, field, old: old[field], value, at: now.toISOString(), via, host });
       next[field] = value; changed = true;
     }
     if (changed) {

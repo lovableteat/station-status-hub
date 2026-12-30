@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { readProfiles } from "./profileStore";
 import { bomModel, marksDiff, marksOf, type DrawingSettings } from "./bomPage";
 import type { ComparisonResult } from "./types";
 import type { RuleSelection } from "./useRuleProfile";
@@ -11,8 +10,8 @@ export function useBomWorkspace(result: ComparisonResult | undefined, rules: Rul
   return { model, error };
 }
 
-export function useDrawingChange(then: DrawingSettings, config?: File) {
-  const [settings, setSettings] = useState<{ file: File; marks?: DrawingSettings }>();
+export function useDrawingChange(then: DrawingSettings, config?: File, notPopulated?: string[] | null): { error?: string; warning?: string } {
+  const [settings, setSettings] = useState<{ file: File; dnp?: Record<string, unknown> }>();
   useEffect(() => {
     if (!config) return;
     let active = true;
@@ -20,16 +19,19 @@ export function useDrawingChange(then: DrawingSettings, config?: File) {
       if (config.size > 2 * 1024 * 1024) throw new Error();
       const { parse } = await import("yaml");
       const dnp = parse(await config.text(), { maxAliasCount: 100, version: "1.1" })?.dnp;
-      const marks = marksOf(dnp && typeof dnp === "object" && !Array.isArray(dnp) ? dnp : {});
-      if (active) setSettings({ file: config, marks });
+      if (active) setSettings({ file: config, dnp: dnp && typeof dnp === "object" && !Array.isArray(dnp) ? dnp : {} });
     })().catch(() => { if (active) setSettings({ file: config }); });
     return () => { active = false; };
   }, [config]);
-  if (config && settings?.file !== config) return "";
-  const now = config ? settings.marks : marksOf();
-  if (!now) return "讀不到規則設定檔，無法確認圖面標記設定是否已變更。";
-  // lookup.dnp_changed: the engine reads more properties and spellings since 0.5.2, so a result of 0.5.1 differs from now.
+  if (config && settings?.file !== config) return {};
+  const unreadable = { error: "讀不到規則設定檔，無法確認圖面標記設定是否已變更。" };
+  if (config && !settings.dnp) return unreadable;
+  let now: DrawingSettings;
+  try { now = marksOf(config ? settings.dnp : undefined, notPopulated); }
+  catch { return unreadable; }
   const names = { props: "屬性", values: "算不上件的值", install: "算上件的值" };
   const diff = marksDiff(then, now);
-  return diff.length ? `目前的上件與不上件標記設定和比對當時不同（${diff.map(key => names[key]).join("、")}），圖面分類仍依比對當時的設定，重新比對後才會更新。` : "";
+  if (!diff.length) return {};
+  const changes = diff.map(key => names[key] + " " + (now[key]?.join("、") || "（沒有）")).join("；");
+  return { warning: `設定已變更，請重跑比對。這一頁仍照比對當時的設定分類，現在${changes}。` };
 }

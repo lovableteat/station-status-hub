@@ -260,6 +260,45 @@ def test_sku_peek_over_http_and_unknown_kinds_still_refused(client, monkeypatch)
     assert post(client, "skus", {}).status_code == 404
 
 
+def test_custom_dnp_growth_with_and_without_sku(client, monkeypatch):
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    from dsn_revisions import revision_dsn
+    assert post(client, "rulepool", {"action": "evaluate"}).json()["customDnp"] is False
+    from autocheck import rulepool
+    profile = rulepool.new_profile("自訂", options={"not_populated": ["NI", "OMIT"]})
+    assert post(client, "rulepool", {"action": "evaluate", "profile": profile}).json()["customDnp"] is True
+
+    def growth(items, *, choice=None, bom=False, parts=False, options=None):
+        board = revision_dsn(parts=False, extra=items)
+        files = [("f0", ("board.dsn", board))]
+        request = {"dsn": {"path": "board.dsn", "part": "f0"}, "choice": choice,
+                   "options": options if options is not None else {"ruleProfile": profile}}
+        if bom:
+            files.append(("f1", ("bom.csv", b"Part Number,Description,Spec,Qty,Reference\nR,abc,cde,1,R9\n")))
+            request["bom"] = {"path": "bom.csv", "part": "f1"}
+        if parts:
+            prt = "".join(f"PART_NAME\n{ref} 'QA':;\nP_PATH=':page1_QA';\n" for ref, _ in items)
+            files.append(("f2", ("pstxprt.dat", prt.encode())))
+            request["pstxprt"] = {"path": "pstxprt.dat", "part": "f2"}
+        response = post(client, "dnp", request, files)
+        assert response.status_code == 200, response.text
+        return response.json()["growth"]
+
+    general = [("R9", {"Optional": "OMIT"})]
+    assert growth(general) == {"default": 0, "now": 1, "added": ["OMIT"], "sku": "", "more": ["R9"]}
+    assert growth(general, options={}) is None
+    assert growth(general, bom=True) is None
+    sku = [("U5", {"SKU_A": "OMIT", "SKU_B": ""})]
+    assert growth(sku, choice="SKU_B") is None
+    assert growth(sku, choice="") is None
+    assert growth(sku, choice="SKU_A", parts=True) == growth(sku) == {
+        "default": 0, "now": 1, "added": ["OMIT"], "sku": "SKU_A", "more": ["U5"]}
+    base = [(f"C{i}", {"Optional": "NI"}) for i in range(1, 11)]
+    assert growth(base + general, parts=True) is None  # exactly 10%
+    assert growth(base[:-1] + general, parts=True)["now"] == 10
+    assert growth(base + general, options={"config": "dnp: {growth_confirm_pct: 9}", "ruleProfile": profile})["now"] == 11
+
+
 def test_materialize_applies_the_worker_limits(tmp_path):
     parts = {f"f{i}": b"x" for i in range(1001)}
     refs = [{"path": f"{i}.dat", "part": f"f{i}"} for i in range(1001)]

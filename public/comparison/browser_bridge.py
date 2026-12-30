@@ -536,12 +536,16 @@ def _track_data(row, cfg):
                 wording={'tag': label, 'title': title, 'detail': detail})
 
 
+def _finding_text(findings, cfg):
+    # Finding IDs are shortened hashes. Use position to retain separate displays even when two IDs coincide.
+    positions = {id(finding): index for index, finding in enumerate(findings)}
+    return [{'index': positions[id(row['_f'])], 'tag': row['標籤'], 'title': row['說明'], 'detail': row['_detail']}
+            for row in ui_results.result_rows(findings, cfg)]
+
+
 def _result_text(result, rows, artifacts, font):
     zh, _ = wording_zh.enabled(result.cfg)
-    # Finding IDs are shortened hashes. Use position to retain separate displays even when two IDs coincide.
-    positions = {id(finding): index for index, finding in enumerate(result.findings)}
-    finding_text = [{'index': positions[id(row['_f'])], 'tag': row['標籤'], 'title': row['說明'], 'detail': row['_detail']}
-                    for row in ui_results.result_rows(result.findings, result.cfg)]
+    finding_text = _finding_text(result.findings, result.cfg)
     tracking = [_track_data(row, result.cfg) for row in rows]
     pdf = {}
     if any(artifact['mime'] == 'application/pdf' for artifact in artifacts):
@@ -1117,7 +1121,7 @@ def _tracker(payload, root):
                 d['比對時隱藏'] = True          # hidden by the compare's own settings: not a row of this sheet
                 if raw.get('dgReason') in downgrade.HIDE:
                     d['比對時隱藏原因'] = raw['dgReason']
-            view = _live_view(payload, info)
+            view = _live_view(payload, info, stored)
             live = view.rows(stored)
             judge = view if view.behind(live) else None
             hidden = {d['追蹤 Key'] for d in live if d.get('比對時隱藏原因') in downgrade.HIDE
@@ -1154,26 +1158,24 @@ def _tracker(payload, root):
     return _artifact(out, 'xlsx')
 
 
-# Why the -GP / PC capacitor switches are not live for a website result: the reason a run's live_state carries for such a switch.
+# Results saved before the web adapter kept the desktop's second pass.
 _STATE_NOT_KEPT = '網站沒有保存另一種設定的結果，要重新比對'
 NOT_FOLLOWED = '尚未套用的設定'      # 版本資訊 of the downloaded copy: the switches of today it does not show
 
 
 def _not_followed(view):
-    """One sentence per -GP / PC capacitor switch whose setting of today the rows do not show: the website has the compare's state only."""
+    """Only mention switches the stored comparison really cannot follow."""
     lines = []
     for sw, option in livestate.OPTION.items():
         then, now = livestate.was(view.snap, sw), bool(view.opts[option])
-        if then is not None and then != now:
+        if then is not None and then != now and sw not in view.flip:
             lines.append(f'{livestate.NAME[sw]}：這份 Excel 還是比對當時的「{livestate.TEXT[sw][then]}」，'
                          f'目前設定是「{livestate.TEXT[sw][now]}」，重新比對後才會換過來。')
     return lines
 
 
-def _live_view(payload, info):
-    """livestate.LiveView of a stored website result under the page's current set, as the desktop review page builds it for its
-    Excel download. The website keeps neither the rows of the other -GP / PC capacitor state nor the run's live_state, so both
-    switches are given as not live, with the setting the compare ran with: those rows and the state line stay the compare's."""
+def _live_view(payload, info, stored):
+    """Merge the supplied rows exactly as review.sync_run does before evaluating the requested profile."""
     profile = _review_profile(payload)
     cfg = load_config(None)
     if info.get('powerParts'):
@@ -1184,8 +1186,22 @@ def _live_view(payload, info):
     said = (info.get('inputNotes') or {}).get('lines') or []
     pc = next((x for x in (True, False) if input_notes.pc_line(x) in said), then['pc_decouple'])
     on = {'gp': False if info.get('gpSuffix') else then['gp_keep_warn'], 'pc': pc}
+    states = {sw: {'on': on[sw], 'ok': False, 'why': _STATE_NOT_KEPT} for sw in livestate.OPTION}
+    for sw, rules in livestate.RULES.items():
+        variant = (info.get('liveVariants') or {}).get(sw)
+        if not isinstance(variant, dict) or type(variant.get('on')) is not bool:
+            continue
+        states[sw]['on'] = variant['on']
+        rows = variant.get('rows')
+        if variant.get('ok') is not True or not isinstance(rows, list):
+            continue
+        if len(rows) > 100000 or any(not isinstance(r, dict) or r.get('rule') not in rules for r in rows):
+            raise ValueError('另一種設定的追蹤列格式或數量無效')
+        other = {'on': not variant['on'], 'rows': _review_rows(rows)}
+        livestate.merge(stored, {sw: other}, review_store.fingerprint)
+        states[sw].update(ok=True, why='')
     snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'), rulefile=info.get('ruleFile'),
-                live_state={sw: {'on': on[sw], 'ok': False, 'why': _STATE_NOT_KEPT} for sw in livestate.OPTION})
+                live_state=states)
     return livestate.LiveView(snap, profile, cfg)
 
 
@@ -1197,24 +1213,50 @@ def _sku_value(value):
 SKU_OPEN_LIMIT = 500
 
 
-def _sku(payload, root):
-    """The 上件組合（SKU） picker of one side before a compare: ui_sku.choice() + block() of the desktop tool, without Streamlit.
-    {'available': False} = no picker, the compare runs with the engine's own choice."""
+def _mark_inputs(payload, root):
+    """Use the same YAML and profile spellings for the SKU picker, DNP check and comparison."""
     files = {'dsn': Path(payload['dsn'])}
     for key in ('pstxprt', 'bom'):
         if payload.get(key):
             files[key] = Path(payload[key])
     options = payload.get('options') or {}
+    config = root / 'sku-effective.yaml'
+    config.write_text(yaml.safe_dump(_web_config(options), allow_unicode=True), encoding='utf-8')
+    profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
+    cfg = stuffing.with_list(load_config(config), rulepool.options_of(profile)['not_populated'])
+    stuffing.spec(cfg)
+    return files, cfg
+
+
+def _dnp(payload, root):
+    """Desktop ui_sku.ask_growth, including general marks on boards with no SKU columns."""
+    files, cfg = _mark_inputs(payload, root)
+    peek = stuffing.peek
+    design = None
+
+    def read_side(files, cfg):
+        nonlocal design
+        if 'pstxprt' in files:
+            design = peek(files, cfg)
+        else:
+            # DSN-only compares include all placed parts, even those without a PCB Footprint.
+            parts = dsn_placed_parts(files['dsn'])
+            design = stuffing.Design(label='', parts=parts)
+            design.dsn_props = {ref: part.props for ref, part in parts.items()}
+        return design
+
+    with _override(stuffing, peek=read_side):
+        growth = stuffing.to_confirm(files, cfg, _sku_value(payload.get('choice')))
+    if not growth:
+        return {'growth': None}
+    return {'growth': dict(sku=design.sku, **{key: growth[key] for key in ('default', 'now', 'added', 'more')})}
+
+
+def _sku(payload, root):
+    """The 上件組合（SKU） picker of one side before a compare: ui_sku.choice() + block() of the desktop tool, without Streamlit.
+    {'available': False} = no picker, the compare runs with the engine's own choice."""
     try:
-        # The same settings a compare reads (_prepare_context + pipeline.run); a bad config is reported by the compare itself.
-        custom = _web_config(options)
-        config = root / 'sku-effective.yaml'
-        config.write_text(yaml.safe_dump(custom, allow_unicode=True), encoding='utf-8')
-        cfg = load_config(config)
-        profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
-        if profile is not None:
-            cfg = stuffing.with_list(cfg, rulepool.options_of(profile)['not_populated'])
-        stuffing.spec(cfg)
+        files, cfg = _mark_inputs(payload, root)
     except Exception:  # noqa: BLE001
         return {'available': False}
     try:
@@ -1270,6 +1312,8 @@ def autocheck_dispatch(request_json, progress):
                 annotation_progress['report'] = None
     elif kind == 'sku':
         result = _sku(payload, root)
+    elif kind == 'dnp':
+        result = _dnp(payload, root)
     elif kind == 'rulepool':
         result = _rulepool(payload, root)
     elif kind == 'bom_export':
@@ -1314,6 +1358,23 @@ def _snapshots(result, output, profile):
             'downgradeSnapshot': output['snapshot'], 'gpSuffix': cov.get('GP_SUFFIX'),
             'rulePool': cov.get('RULE_POOL') or rulepool.summary(result.cfg, profile),
             'settings': profile, 'powerParts': result.cfg['compare']['power_parts']}
+    # The engine has already run the affected checks both ways. Keep the exact expanded rows and
+    # corresponding grouped findings. An empty successful pass is different from an unavailable one.
+    if getattr(result, 'live_state', None):
+        variants = info['liveVariants'] = {}
+        for sw, state in result.live_state.items():
+            variant = variants[sw] = dict(state)
+            other = output.get('other', {}).get(sw)
+            if not state['ok'] or not other or other['on'] == state['on']:
+                variant['ok'] = False
+                continue
+            try:
+                findings = result.other[sw]['findings']
+                variant.update(rows=[_track_data(r, result.cfg) for r in other['rows']],
+                               findings=[_fd(f) for f in findings], findingWording=_finding_text(findings, result.cfg))
+            except Exception as error:
+                variant.update(ok=False, why=f'{type(error).__name__}: {error}')
+                result.warnings.append(f'{livestate.NAME[sw]} 的另一種設定沒有存下來，切換後請重新比對。')
     if rf := cli._rulefile_snap(result):
         from autocheck.rulefile import host
         info['ruleFile'] = dict(rf, tunes=host.catalog_then(rf).tune)
@@ -1341,6 +1402,11 @@ def _override(module, **replacements):
 def _capture_outputs(output, progress):
     from autocheck.report import viewer_data, xlsx_tracker
     original, hide, viewer, tracker = cli._downgrade, downgrade.hide_rows, viewer_data.write, xlsx_tracker.write_tracker
+    expand_other = cli._other_rows
+
+    def capture_other(res, expand):
+        output['other'] = expand_other(res, expand)
+        return output['other']
 
     def capture(res, rows, held, run_id):
         snapshot = original(res, rows, held, run_id)
@@ -1363,7 +1429,7 @@ def _capture_outputs(output, progress):
         progress.step(5, '產生 Excel 追蹤表與儲存結果')
         return tracker(*args, **kwargs)
 
-    with _override(cli, _downgrade=capture), _override(downgrade, hide_rows=hide_rows), _override(viewer_data, write=write_viewer), \
+    with _override(cli, _downgrade=capture, _other_rows=capture_other), _override(downgrade, hide_rows=hide_rows), _override(viewer_data, write=write_viewer), \
             _override(xlsx_tracker, write_tracker=write_tracker):
         yield
 
@@ -1551,7 +1617,9 @@ def _rulepool(payload, root):
                 setting, by = rp.YAML_OFF, '這版引擎無法執行這條規則'
             reasons[r['id']] = _usr_reasons(r)
             effective[r['id']] = dict(category='USR', policy='free', setting=setting, by=by)
-        return dict(effective=effective, summary=summary, gaps=summary['gaps'], appliedProfile=applied,
+        marks = stuffing.with_list(cfg, rp.options_of(applied)['not_populated'])
+        custom_dnp = set(stuffing.not_populated(marks)) != {stuffing.norm(v) for v in stuffing.DEFAULT_MAP['not_populated']}
+        return dict(effective=effective, summary=summary, gaps=summary['gaps'], appliedProfile=applied, customDnp=custom_dnp,
                     unconfirmed=[dict(g, message=''.join(_pending_lines([g]))) for g in pending], needs_confirm=reasons)
     if action == 'validate':
         rp.check_spellings(rp.options_of(profile)['not_populated'], cfg)
@@ -1609,9 +1677,10 @@ def _bom_export(payload, root):
     if info.get('powerParts'):
         cfg['compare']['power_parts'] = info['powerParts']
     profile = _review_profile(payload)
-    live = _live_view(payload, info)
-    rows = [dict(d, **{'說明 (工具)': d['說明 (無標記)']}) for d in live.rows(_review_rows(payload['rows']))]
-    hidden = {d['追蹤 Key']: d[livestate.HID] for d in rows}
+    stored = _review_rows(payload['rows'])
+    live = _live_view(payload, info, stored)
+    rows = [dict(d, **{'說明 (工具)': d['說明 (無標記)']}) for d in live.rows(stored)]
+    hidden = {d['追蹤 Key']: (d[livestate.HID] or 'state') if d[livestate.OFF] else '' for d in rows}
     view = lookup.view(data, rows, lambda d: hidden[d['追蹤 Key']])
     per = Counter(d['規則'] for d in rows if hidden[d['追蹤 Key']] == 'rule')
     other = Counter(hidden.values())
@@ -1622,7 +1691,8 @@ def _bom_export(payload, root):
                 'hidden_rules': [dict(rule=x['rule'], name=x['name'], rows=x['findings']) for x in summary['hidden_rules']],
                 'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關（0.5.2 以前的比對）'),
                                  ('tp', '測試點（TP）開關'), ('coupon', 'Coupon 開關'), ('replaced', '被規則檔取代'),
-                                 ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
+                                 ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則'),
+                                 ('state', '-GP / PC 電容目前的設定下沒有的項目')) if other[k]],
                 'gaps': [g['gap'] for g in summary['gaps']]}
     name = bom_xlsx.file_name(data['sides']['A']['label'], data['sides']['B']['label'], data['generated'])
     path = root / name

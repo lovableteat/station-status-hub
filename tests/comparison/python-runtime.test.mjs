@@ -276,9 +276,14 @@ from pathlib import Path
 from autocheck.fakeschem import make_fake_schematic
 Path('/dsn-a').write_bytes(revision_dsn())
 Path('/dsn-b').write_bytes(revision_dsn(True))
+Path('/dsn-dnp').write_bytes(revision_dsn(extra=[('R7', {'Optional': 'OMIT'}), ('U5', {'SKU_A': 'OMIT'})]))
 make_fake_schematic(Path('/dsn.pdf'), {1:'Parts'}, {1:[('R1','Sample'), ('C1','3u'), ('TP1','Sample')]}, nets=['SampleNet'])
 `);
   const dsnFile = path => ({ path: 'Kit/drawing.dsn', bytes: python.FS.readFile(path).slice().buffer });
+  const dnp = await bridge.dispatch('dnp', { dsn: dsnFile('/dsn-dnp'), choice: 'SKU_A',
+    options: { config: 'dnp: {value_map: {not_populated: [NI, OMIT]}}' } });
+  assert.equal(dnp.type, 'result', dnp.message);
+  assert.deepEqual(dnp.result.growth, { default: 0, now: 2, added: ['OMIT'], more: ['R7', 'U5'], sku: 'SKU_A' });
   const reduced = await bridge.dispatch('run', { a: [dsnFile('/dsn-a')], b: [dsnFile('/dsn-b'),
     { path: 'Kit/drawing.pdf', bytes: python.FS.readFile('/dsn.pdf').slice().buffer }], options: {} });
   assert.equal(reduced.type, 'result', reduced.message);

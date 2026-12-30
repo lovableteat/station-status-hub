@@ -23,6 +23,8 @@ import { toast } from "@/components/ui/sonner";
 import { ComparisonEngineVersion } from "./ComparisonEngineVersion";
 import { ComparisonInputs, type RevisionInput } from "./ComparisonInputs";
 import { SkuBothNote, type SkuSideState } from "./ComparisonSkuPicker";
+import { DnpGrowthDialog } from "./DnpGrowthDialog";
+import { dnpWarnings, type DnpWarning } from "./dnpGrowth";
 import { ComparisonResults } from "./ComparisonResults";
 import { ComparisonLibrary } from "./ComparisonLibrary";
 import { DatasheetFiles } from "./DatasheetFiles";
@@ -55,6 +57,7 @@ import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from ".
 import "./comparison.css";
 import "./comparisonLegend.css";
 import { legacyDiagramPages } from "./diagramViews";
+import { saveLiveReview, selectLiveSession } from "./liveVariants";
 import { boardCandidate, checkedReview, earlierReplies, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
 import type { RuleEvaluation } from "./rulePool";
 import { useLiveReview } from "./useLiveReview";
@@ -449,6 +452,20 @@ export default function ComparisonWorkspace() {
   };
   type MixedSources = { paths: string[]; filesA: File[]; filesB: File[] };
   const [mixedSources, setMixedSources] = useState<MixedSources | null>(null);
+  // Consent is for one pending job only. Replacing even a same-named File, a SKU or the active profile invalidates it.
+  const dnpSource = useMemo(() => ({
+    accountId, canEdit, mode, aFiles: a.files, bFiles: b.files, selectedA: a.selected, selectedB: b.selected,
+    config: optional.config, profile: rules.editorProfile,
+  }), [accountId, canEdit, mode, a.files, b.files, a.selected, b.selected, optional.config, rules.editorProfile]);
+  const dnpInputs = useMemo(() => ({ source: dnpSource, skuA: skuSides.A?.send, skuB: skuSides.B?.send }),
+    [dnpSource, skuSides.A?.send, skuSides.B?.send]);
+  const latestDnpInputs = useRef(dnpInputs);
+  latestDnpInputs.current = dnpInputs;
+  const [dnpPrompt, setDnpPrompt] = useState<{ inputs: typeof dnpInputs; warnings: DnpWarning[]; resolve: (ok: boolean) => void }>();
+  useEffect(() => {
+    if (dnpPrompt && dnpPrompt.inputs !== dnpInputs) setDnpPrompt(undefined);
+    return () => dnpPrompt?.resolve(false);
+  }, [dnpPrompt, dnpInputs]);
   const explainBlocked = () => {
     // One short line that fits a phone; the full reasons stay in the hover text and on each side's step.
     const brief = (text: string) => text.startsWith("還沒放 Netlist 三份") ? "還沒放 Netlist 三份（沒有 Netlist 可只放 DSN）" : text;
@@ -460,9 +477,7 @@ export default function ComparisonWorkspace() {
   };
   const start = async (confirmed?: MixedSources) => {
     if (busyRef.current || ruleBlocker) return;
-    const startTime = Date.now();
     const currentEpoch = epoch.current;
-    setStarted(startTime);
     await runJob(async () => {
       jobStage.current = "input";
       const token = scope.capture();
@@ -516,6 +531,27 @@ export default function ComparisonWorkspace() {
       options.datasheets = await Promise.all(datasheets.map(file => readEngineFile(file, filePath(file))));
       scope.assertCurrent(token);
       checkSource();
+      // Automatic reruns may restore a remembered SKU while reading the files. Freeze that choice for both requests.
+      const inputs = latestDnpInputs.current;
+      const skuA = mode === "single" ? undefined : inputs.skuA;
+      const skuB = mode === "single" ? skuSides.single?.send ?? null : inputs.skuB;
+      if (mode === "compare" && rules.customDnp) {
+        if (inputs.source !== dnpSource) throw new Error("來源或上件設定已變更，請核對後重新開始。");
+        showProgress("正在核對 A、B 版的不上件數量…");
+        const warnings = await dnpWarnings(runtime, [
+          { side: "A", label: names.a, files: a.files, selected: runAChoices, inputs: aFiles, choice: skuA },
+          { side: "B", label: names.b, files: b.files, selected: selectedB, inputs: bFiles, choice: skuB ?? undefined },
+        ], useDsn, rules.options, optional.config);
+        checkSource();
+        if (latestDnpInputs.current !== inputs) throw new Error("來源或上件設定已變更，請核對後重新開始。");
+        if (warnings.length) {
+          const agreed = await new Promise<boolean>(resolve => setDnpPrompt({ inputs, warnings, resolve }));
+          if (!agreed || latestDnpInputs.current !== inputs) return;
+          checkSource();
+        }
+      }
+      const startTime = Date.now();
+      setStarted(startTime);
       // From here on a message is a failure of the job, not a prompt about what was picked.
       jobStage.current = "work";
       await mutations.settled();
@@ -524,10 +560,6 @@ export default function ComparisonWorkspace() {
       checkSource();
       const pickedSource = { a: selectedNetlistFolder(aFiles, useDsn), b: selectedNetlistFolder(bFiles, useDsn) };
       const previous = changedRunSources(old?.result.source, pickedSource).length ? undefined : old;
-      // Only a column chosen by hand for the current DSN is sent; without it the engine picks, as before.
-      const skuA = mode === "single" ? undefined : skuSides.A?.send;
-      // The single-board check always names skuB (null = the tool picks): that is how the engine knows this page has the picker.
-      const skuB = mode === "single" ? skuSides.single?.send ?? null : skuSides.B?.send;
       if (mode === "compare" && rules.skipFile) rules.skipNext(false);
       const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { structuredProgress: true, a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(skuA !== undefined && { skuA }), ...(skuB !== undefined && { skuB }) }, showProgress);
       checkSource();
@@ -628,8 +660,9 @@ export default function ComparisonWorkspace() {
       return cells;
     });
   };
-  const saveReplies = (patches: ReplyPatches, base?: ReviewBase) => mutateCurrent(current =>
-    checkedReview(current, session!, patches, base ?? reviewVersions(session!, Object.keys(patches))));
+  const saveReplies = (patches: ReplyPatches, base?: ReviewBase, via?: string) => mutateCurrent(current =>
+    saveLiveReview(current, displayed!, latest =>
+      checkedReview(latest, displayed!, patches, base ?? reviewVersions(displayed!, Object.keys(patches)), via)));
   const decideReview = (from?: ComparisonSession) => mutateCurrent((current, source) =>
     resolveReview(current, session!, from, source), from?.id);
   // Every write stores the whole result again, so the place is written once the user stays on an item.
@@ -670,9 +703,10 @@ export default function ComparisonWorkspace() {
     const ruleProfile = historical ? (await rules.request<RuleEvaluation>({ action: "evaluate",
       profile: rules.editorProfile, catalog: file?.catalog ?? [], tunes: file?.tunes ?? [] })).appliedProfile : rules.profile;
     if (ruleProfile === undefined || (!historical && rules.blocker)) throw new Error(rules.blocker || "無法核對比對當時的規則，請確認引擎版本。");
-    const follow = { ruleProfile, isAdmin: rules.isAdmin, heldRows: current.result.heldRows ?? [], earlierReplies: earlierReplies(current) };
+    const selected = selectLiveSession(current, ruleProfile);
+    const follow = { ruleProfile, isAdmin: rules.isAdmin, heldRows: current.result.heldRows ?? [], earlierReplies: earlierReplies(selected) };
     const levels = { switches: rules.switches, engine051: info, generated: current.result.meta.generated, ...follow };
-    return runtimeRef.current.request<Artifact>("tracker", { template: template.bytes, ...levels, replies: current.replies, ...previousReplyContext(current), rows: current.result.rows, aLabel: current.result.meta.a.label, bLabel: current.result.meta.b.label }, showProgress);
+    return runtimeRef.current.request<Artifact>("tracker", { template: template.bytes, ...levels, replies: selected.replies, ...previousReplyContext(selected), rows: current.result.rows, aLabel: current.result.meta.a.label, bLabel: current.result.meta.b.label }, showProgress);
   };
   const exportSession = async () => {
     const current = sessionRef.current;
@@ -898,6 +932,8 @@ export default function ComparisonWorkspace() {
   </div>;
 
   return <div ref={workspace} className="comparison-workspace" data-comparison-workspace="true" onDragOver={guardFileDrag} onDrop={guardFileDrag}>
+    {dnpPrompt && dnpPrompt.inputs === dnpInputs && <DnpGrowthDialog warnings={dnpPrompt.warnings}
+      finish={ok => { dnpPrompt.resolve(ok); setDnpPrompt(undefined); }} />}
     <Dialog open={Boolean(mixedSources)} onOpenChange={open => { if (!open) setMixedSources(null); }}><DialogContent>
       <DialogHeader><DialogTitle>確認跨資料夾的三份 Netlist</DialogTitle><DialogDescription>這些資料夾各有一整組三檔。請核對本次要一起使用的來源路徑。</DialogDescription></DialogHeader>
       <ul>{mixedSources?.paths.map(path => <li className="comparison-source-path" key={path}>{path}</li>)}</ul>
@@ -905,7 +941,7 @@ export default function ComparisonWorkspace() {
     </DialogContent></Dialog>
     <ComparisonShell tab={filters.tab} navigate={navigate} compact={compact} canEdit={canEdit} busy={busy}
       owner={canRecordFailures && restoredAccountId === accountId ? accountId : undefined}
-      session={editorSession} sessions={restoredAccountId === accountId ? sessions : []} title={sessionTitle} choose={chooseSession} counts={counts}
+      session={displayed} sessions={restoredAccountId === accountId ? sessions : []} title={sessionTitle} choose={chooseSession} counts={counts}
       bomCount={bom?.review.odd.size} noBomCount={bom?.counts.all} onBomExport={exportBom}
       bomLink={bom && filters.tab === "review" && <BomReviewLink session={displayed} model={bom} filters={filters} commit={commit} />}
       running={started !== null ? progress : undefined} profileName={rules.name} profileDirty={rules.dirty}
@@ -926,7 +962,7 @@ export default function ComparisonWorkspace() {
     {failure && <ComparisonFailureNotice failure={failure} onClose={() => setFailure(null)} />}
     {notice && !(compact && notice.shownInToast) && <div className="comparison-notice" data-tone={notice.tone} role="status">{notice.tone === "success" ? <CheckCircle2 aria-hidden="true" /> : <Info aria-hidden="true" />}<p>{notice.message}</p></div>}
     {started !== null && <ComparisonRun hidden={filters.tab !== "compare"} name={names.name} single={mode === "single"} progress={progress} started={started} cancel={() => runtimeRef.current.cancel()} />}
-    {busy && started === null && <div className="comparison-progress"><div role="status"><span className="comparison-progress-indicator" aria-hidden="true" /><p>{(typeof progress === "string" ? progress : progress.message) || "正在處理…"}</p></div><Button variant="outline" title="停止目前的處理，已選的檔案會保留" onClick={() => runtimeRef.current.cancel()}><Square aria-hidden="true" />取消</Button></div>}
+    {busy && started === null && !dnpPrompt && <div className="comparison-progress"><div role="status"><span className="comparison-progress-indicator" aria-hidden="true" /><p>{(typeof progress === "string" ? progress : progress.message) || "正在處理…"}</p></div><Button variant="outline" title="停止目前的處理，已選的檔案會保留" onClick={() => runtimeRef.current.cancel()}><Square aria-hidden="true" />取消</Button></div>}
     {restoring ? <div className="comparison-loading" role="status"><span className="comparison-progress-indicator" aria-hidden="true" />正在讀取本機比對紀錄…</div> : <>
       {inSetup && <section className="comparison-run-settings">
         <div className="comparison-setup-heading">
@@ -944,7 +980,7 @@ export default function ComparisonWorkspace() {
       {filters.tab === "rules" && <ComparisonRules key={accountId} rules={rules} session={ruleTarget} canEdit={canEdit} busy={busy} rerun={history.rerun} setup={() => { focusOptions.current = true; setup(); }} />}
       {(filters.tab === "bom" || filters.tab === "nobom") && <ComparisonBom key={filters.tab} tab={filters.tab} model={bom} error={bomError}
         session={session} config={optional.config} compact={compact} busy={busy} commit={commit} onReview={reviewControlRow} onExport={exportBom}
-        onSetup={() => { setMode("compare"); setup(); }} urls={urls} />}
+        onRerun={canEdit ? () => history.rerun(false) : undefined} onSetup={() => { setMode("compare"); setup(); }} urls={urls} />}
       {(filters.tab === "power" || filters.tab === "i2c") && (!session || session.result.scope) && chartSource}
       {session && <>
         {overview && counts && <div className="ac-overview">
