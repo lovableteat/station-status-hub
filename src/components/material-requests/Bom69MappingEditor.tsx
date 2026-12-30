@@ -1,9 +1,11 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronDown, TriangleAlert, WandSparkles } from "lucide-react";
+import { Check, ChevronDown, SlidersHorizontal, Table2, TriangleAlert, WandSparkles } from "lucide-react";
 import type { NvBomFile, NvBomMapping, NvBomSheet } from "./nvBomCompare";
 import { findNvBomTable, readNvBomItems, readNvBomLayoutAt } from "./bomCompareSources";
 import { guessManual69, readManual69, type Manual69 } from "./bomCompare69";
 import { check69Scope } from "./bom69Scope";
+import { Bom69Grid } from "./Bom69Grid";
+import { Bom69PairPreview } from "./Bom69PairPreview";
 import "./bom69MappingEditor.css";
 
 type NvLayout = { sheet: number; mapping: NvBomMapping; scope?: string };
@@ -31,6 +33,10 @@ const short = (s = "", max = 40) => {
 function letter(n: number): string {
   return n > 0 ? letter(Math.floor((n - 1) / 26)) + String.fromCharCode(65 + (n - 1) % 26) : "";
 }
+
+const targets = { refs: "位號", partNumber: "料號", description: "品名", manufacturer: "廠牌", mpn: "廠商料號" };
+type Target = keyof typeof targets;
+const keys = Object.keys(targets) as Target[];
 
 // Prefer a real placement over a CPU sub-board name or a document in the first data row.
 // Keep unnamed columns selectable, including those beyond the last named header.
@@ -84,10 +90,10 @@ function headerValid(sheet: NvBomSheet, row: number) {
   return Number.isInteger(row) && row > 0 && row < sheet.rows.length;
 }
 
-function Panel<K extends string>({ side, book, sheet, mapping, names, refs, example, error, warning, onDetect, onHeader, onColumn, children }: {
+function Panel<K extends string>({ side, book, sheet, mapping, names, refs, example, error, warning, gridKey, onDetect, onHeader, onColumn, children }: {
   side: "69" | "nv"; book: NvBomFile; sheet: number;
   mapping: Record<NoInfer<K>, number | null> & { headerRow: number }; names: Record<K, string>;
-  refs: string[]; example?: number; error: string; warning: string;
+  refs: string[]; example?: number; gridKey?: NoInfer<K>; error: string; warning: string;
   onDetect: (sheet?: number) => void; onHeader: (row: number) => void;
   onColumn: (key: K, column: number | null) => void;
   children: (field: (key: K, label?: string) => ReactNode) => ReactNode;
@@ -135,10 +141,12 @@ function Panel<K extends string>({ side, book, sheet, mapping, names, refs, exam
         </datalist>
       </label>
     </div>
-    <div className="b69-map-fields">{children(field)}</div>
-    <div className="b69-map-preview" aria-live="polite">
+    {gridKey ? <Bom69Grid title={title} sheet={active} header={headerRow} example={example} letters={options.map((_, i) => letter(i + 1))}
+      label={gridKey === "spec" ? "廠牌／料號" : names[gridKey]} selected={mapping[gridKey]}
+      onPick={col => onColumn(gridKey, col)} /> : <div className="b69-map-fields">{children(field)}</div>}
+    <div className="b69-map-preview" aria-live="polite" hidden={!!gridKey && !error && !warning}>
       {error ? <p role="alert">{error}</p> : <>
-        <strong>{count(refs.length)} 個位號</strong> {refs.slice(0, 4).join("、")}{refs.length > 4 && "…"}
+        {!gridKey && <><strong>{count(refs.length)} 個位號</strong> {refs.slice(0, 4).join("、")}{refs.length > 4 && "…"}</>}
         {warning && <p><TriangleAlert size={14} />{warning}</p>}
       </>}
     </div>
@@ -155,6 +163,11 @@ export function Bom69MappingEditor({ ownBook, nvBook, ownLayout, nvLayout, allow
     sheet: nvLayout.sheet, mapping: nvLayout.mapping, ...(nvLayout.scope && { scope: nvLayout.scope }),
   }));
   const [split, setSplit] = useState(!!(own.maker || own.mpn));
+  const [target, setTarget] = useState<Target>("refs");
+  const [full, setFull] = useState(false);
+  const ownTarget = ({
+    refs: "refs", partNumber: "pn", description: "name", manufacturer: split ? "maker" : "spec", mpn: split ? "mpn" : "spec",
+  } as const)[target];
   const left = useMemo(() => preview(ownBook.sheets[own.sheet], own, () => readManual69(ownBook, own)), [ownBook, own]);
   const right = useMemo(() => {
     const sheet = nvBook.sheets[nv.sheet];
@@ -190,9 +203,13 @@ export function Bom69MappingEditor({ ownBook, nvBook, ownLayout, nvLayout, allow
     : !nv.mapping.partNumber ? "沒選 NV 料號，結果中會留白。"
     : b && !b.items.some(item => item.sources.some(s => s.mpn && s.manufacturer && !s.ambiguousMaker))
       ? "沒有讀到能配對的廠牌和廠商料號，請確認這兩欄。" : "";
-  return <div className="b69-map">
+  const splitControl = <label className="b69-map-split"><input type="checkbox" checked={split} onChange={e => {
+    setSplit(e.target.checked);
+    if (!e.target.checked) setOwn({ ...own, maker: null, mpn: null });
+  }} />廠牌與廠商料號分欄</label>;
+  return <div className="b69-map" data-grid={!full || undefined}>
     <div className="b69-map-head">
-      <div><h3>手動調整比對</h3><p>先看兩邊的「位號」範例。選錯欄就點選單更換，再確認共同位號數。</p></div>
+      <div><h3>手動調整比對</h3><p>{full ? "選擇每個欄位，確認右側範例。" : "先選要調整的項目，再點兩張表中對應的欄位。"}</p></div>
       <div className="b69-map-match" aria-live="polite">
         <span>69 位號 <b>{a ? count(ownRefs.length) : "—"}</b></span>
         <span>NV 位號 <b>{b ? count(nvRefs.length) : "—"}</b></span>
@@ -200,22 +217,29 @@ export function Bom69MappingEditor({ ownBook, nvBook, ownLayout, nvLayout, allow
       </div>
     </div>
     {check?.warning && <p className="b69-map-warning"><TriangleAlert size={16} />{check.warning}，請確認選到同一張板子和正確的位號欄。</p>}
+    <div className="b69-map-tools">
+      {!full && <div role="group" aria-label="要調整的項目">
+        {keys.map(key => <button key={key} type="button" data-field={key}
+          aria-pressed={key === target} onClick={() => setTarget(key)}>{targets[key]}</button>)}
+      </div>}
+      {!full && (target === "manufacturer" || target === "mpn") && splitControl}
+      <button type="button" className="b69-map-toggle" onClick={() => setFull(!full)}>
+        {full ? <><Table2 size={16} />回到表格選欄</> : <><SlidersHorizontal size={16} />完整設定</>}
+      </button>
+    </div>
     <div className="b69-map-scroll">
-      <Panel side="69" book={ownBook} sheet={own.sheet} mapping={own} names={ownFields}
+      <Panel side="69" book={ownBook} sheet={own.sheet} mapping={own} names={ownFields} gridKey={full ? undefined : ownTarget}
         example={a?.parts[0]?.line} refs={ownRefs} error={left.error} warning={ownWarning} onDetect={detect69}
         onHeader={n => headerValid(ownBook.sheets[own.sheet], n) ? detect69(own.sheet, n) : setOwn({ ...own, headerRow: n })}
         onColumn={(k, v) => setOwn({ ...own, [k]: v })}>
         {field => <>
           {field("refs")}{field("pn")}{field("name")}
           {split ? <>{field("maker")}{field("mpn")}</> : field("spec", "廠牌／料號")}
-          <label className="b69-map-split"><input type="checkbox" checked={split} onChange={e => {
-            setSplit(e.target.checked);
-            if (!e.target.checked) setOwn({ ...own, maker: null, mpn: null });
-          }} />廠牌與廠商料號分欄</label>
+          {splitControl}
           <More>{split && field("spec")}{field("qty")}{field("mount")}{field("fitted")}{field("approval")}</More>
         </>}
       </Panel>
-      <Panel side="nv" book={nvBook} sheet={nv.sheet} mapping={nv.mapping} names={nvFields}
+      <Panel side="nv" book={nvBook} sheet={nv.sheet} mapping={nv.mapping} names={nvFields} gridKey={full ? undefined : target}
         example={b?.items[0]?.row} refs={nvRefs} error={right.error} warning={nvWarning} onDetect={detectNv}
         onHeader={n => updateNv(nv.sheet, headerValid(nvBook.sheets[nv.sheet], n)
           ? readNvBomLayoutAt(nvBook.sheets[nv.sheet], n) : { ...nv.mapping, headerRow: n })}
@@ -225,6 +249,7 @@ export function Bom69MappingEditor({ ownBook, nvBook, ownLayout, nvLayout, allow
           <More>{field("qty")}</More>
         </>}
       </Panel>
+      {!full && a && b && <Bom69PairPreview own={ownRefs} nv={nvRefs} />}
     </div>
     <footer>
       <span>{!check ? "請先補齊必選欄位並確認有讀到位號。" : previewing ? "目前是預覽，套用後才會重新比對。" : "尚未變更欄位。"}</span>
