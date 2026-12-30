@@ -1,5 +1,8 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, MessageSquareText, X } from "lucide-react";
+import {
+  ArrowDown, ArrowUp, Check, ChevronLeft, CircleCheck, CircleHelp, CircleMinus, FileQuestion,
+  MessageSquareText, PanelLeft, PanelRight, Power, TriangleAlert, X,
+} from "lucide-react";
 import { Bom69SpecPanel } from "./Bom69SpecPanel";
 import type { QueueResult69 } from "./bom69Queue";
 import type { BomCompareRow } from "./bomCompare";
@@ -25,7 +28,11 @@ type Props = {
 };
 
 function Badge({ answer }: { answer: QueueResult69 }) {
-  return <span className="b69-badge" data-status={answer.label}>{answer.label}</span>;
+  const Icon = answer.bucket === "pass" ? CircleCheck
+    : answer.label === "只有 69" ? PanelLeft : answer.label === "只有 NV" ? PanelRight
+    : answer.label === "上件不同" ? Power : answer.bucket === "diff" ? TriangleAlert
+    : answer.label === "料號未列" ? CircleMinus : answer.label === "缺資料" ? FileQuestion : CircleHelp;
+  return <span className="b69-badge" data-status={answer.label}><Icon size={14} aria-hidden="true" />{answer.label}</span>;
 }
 
 export function Bom69Workbench({ rows, answers, findings, marks, canMark, onMark, opened, onSelect, compact,
@@ -81,7 +88,7 @@ export function Bom69Workbench({ rows, answers, findings, marks, canMark, onMark
               <td><button type="button" className="b69-pick" aria-current={i === current}
                 aria-label={ref + " " + info.label + "，查看明細"}><Badge answer={info} /></button></td>
               <td title={row.refs.join("、")}><b>{ref}</b>{row.refs.length > 1 && <small>等 {row.refs.length} 個</small>}</td>
-              <td title={row.own?.name}>{pn || "—"}{winner && !winner.main && <small>替代料</small>}</td>
+              <td title={row.own?.name}>{pn || "—"}{winner && !winner.main && <small className="b69-substitute">替代料</small>}</td>
               <td title={[info.text, info.detail].filter(Boolean).join("。")}><span>{info.text}</span></td>
               <td onClick={event => event.stopPropagation()}>
                 {saved?.note && <button type="button" title={saved.note} aria-label={"查看 " + ref + " 的留言"} onClick={() => select(i)}><MessageSquareText /></button>}

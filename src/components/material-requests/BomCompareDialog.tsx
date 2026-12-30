@@ -9,6 +9,7 @@ import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
 import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
 import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
+import { Bom69PairPreview } from "./Bom69PairPreview";
 import { Bom69MappingEditor } from "./Bom69MappingEditor";
 import { guessManual69, readManual69, type Manual69, compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
 import { summarize69, topicLabels, type Topic, type Overview } from "./bom69Overview";
@@ -989,7 +990,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   const fetching = !result && (Boolean(restoring) || record === "loading" && !own && !nv);
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent hideCloseButton className="bom-compare-dialog" data-testid="bom-compare" data-compact-results={overview ? "" : undefined} data-ready={own && nv ? "" : undefined}
+    <DialogContent hideCloseButton className="bom-compare-dialog" data-testid="bom-compare" data-compare69={mode === "69-nv" ? "" : undefined} data-compact-results={overview ? "" : undefined} data-ready={own && nv ? "" : undefined}
       onOpenAutoFocus={event => {
         const selected = (event.target as HTMLElement).querySelector<HTMLButtonElement>('.bc-modes button[aria-pressed="true"]');
         if (selected) { event.preventDefault(); selected.focus(); }
@@ -1064,11 +1065,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         {!both69 && nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={next => setNv(next.sheet === nv.sheet && next.mapping.headerRow === nv.mapping.headerRow ? next : { ...next, scope: undefined })} onDone={closeLayout} /></>}
         {blocked && check && !layoutOpen && !restoring && !reading.own && !reading.nv && <section className="b69-gate" role="alert">
           <h3><TriangleAlert aria-hidden="true" />{check.warning}</h3>
-          <p>69 有 {count(check.own)} 個位號，NV 有 {count(check.nv)} 個，兩邊都有 {count(check.both)} 個。</p>
-          <p>請確認板子、工作表和位號欄。只有一邊出現的位號會分開列出，不會判成用錯料。</p>
-          <p>只有 69 有 {count(check.own - check.both)} 個，只有 NV 有 {count(check.nv - check.both)} 個。共同位號只代表名稱相同。</p>
+          <p>先確認兩份檔案是同一張板子，再檢查位號欄。只在一邊出現的位號會分開列出。</p>
+          {own && input.nvRead && <Bom69PairPreview own={own.parts.map(p => p.ref)} nv={input.nvRead.items.flatMap(p => p.refs)} />}
           {(!nv?.mapping.mpn || !nv.mapping.manufacturer) && <p>目前未指定 NV 的{!nv?.mapping.manufacturer && !nv?.mapping.mpn ? "廠牌和廠商料號" : !nv?.mapping.mpn ? "廠商料號" : "廠牌"}欄，無法判定哪顆料符合 NV。</p>}
-          <div>{scopePicker}{adjustButton}
+          <div className="b69-gate-actions">{scopePicker}{adjustButton}
             <button type="button" onClick={() => setAccepted(check)}>仍要比對</button></div>
         </section>}
         {!result && !blocked && <p className="bc-wait" role="status">
@@ -1082,7 +1082,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
             {overview ? <>
-              <span className="b69-count"><strong>{count(result.rows.length)}</strong> 組用料<span>已核對 {count(progress.ok)} 組</span></span>
+              <span className="b69-count"><strong>{count(result.rows.length)}</strong> 組用料<progress aria-label="已核對組數" value={progress.ok} max={result.rows.length || 1} /><span>已核對 {count(progress.ok)} 組</span></span>
               <span className="b69-coverage" data-warn={check?.warning ? "" : undefined} title={check?.warning || undefined}>共同位號 {count(result.refs.both)} · 69 共 {count(result.refs.own)} · NV 共 {count(result.refs.nv)}</span>
               {(!nv?.mapping.mpn || !nv?.mapping.manufacturer) && <span className="b69-missing">NV 未指定{!nv?.mapping.mpn ? "廠商料號" : "廠牌"}欄，無法確認型號</span>}
               <LookupControls checks={checks} />

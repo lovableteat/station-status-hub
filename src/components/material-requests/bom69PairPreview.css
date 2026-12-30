@@ -46,3 +46,8 @@
 }
 
 .b69-pair-title b { margin-left:4px; color:hsl(var(--foreground)); font-weight:600; }
+
+.b69-pair-total { display:none; }
+.b69-gate .b69-pair-total { display:block; margin-bottom:5px; color:var(--map-muted); font-size:12px; }
+.b69-pairs > div { border-top:3px solid var(--pair-color); }
+.b69-pairs { overflow:hidden; }

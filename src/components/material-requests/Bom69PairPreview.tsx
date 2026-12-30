@@ -8,6 +8,7 @@ export function Bom69PairPreview({ own, nv }: { own: string[]; nv: string[] }) {
     { side: "own", title: "只有 69", Icon: PanelLeft, refs: [...left].filter(ref => !right.has(ref)) },
     { side: "nv", title: "只有 NV", Icon: PanelRight, refs: [...right].filter(ref => !left.has(ref)) },
   ];
+  const both = groups[0].refs.length;
   return <section className="b69-pairs" aria-label="位號配對預覽">
     {groups.map(({ side, title, Icon, refs }) => (
       <div key={side} data-side={side}>
@@ -16,6 +17,7 @@ export function Bom69PairPreview({ own, nv }: { own: string[]; nv: string[] }) {
           <strong>{title} <b>{refs.length.toLocaleString("zh-TW")} 個</b></strong>
           {side === "both" && <span>位號相同，用料需另行比對</span>}
         </div>
+        {side !== "both" && <p className="b69-pair-total">{side === "own" ? "69 BOM" : "NV BOM"} 共 {(refs.length + both).toLocaleString("zh-TW")} 個位號</p>}
         {refs.slice(0, 2).map(ref => (
           <div key={ref} className="b69-pair-example">
             <span>{ref}</span>

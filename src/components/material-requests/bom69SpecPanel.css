@@ -2,7 +2,7 @@
   --b69-rule: hsl(var(--foreground) / .14);
   min-width: 0;
   color: hsl(var(--foreground));
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -83,8 +83,9 @@
 .b69-spec-line small { display: block; }
 .b69-spec-line [data-state] { color: var(--b69-status, hsl(var(--muted-foreground))); font-weight: 600; }
 @container (max-width: 420px) {
+  .b69-spec-panel { font-size: 13px; }
   .b69-spec-table th, .b69-spec-table td { padding: 6px; }
-  .b69-spec-table th:first-child { width: 88px; }
+  .b69-spec-table th:first-child { width: 94px; }
   .b69-spec-table small { display: block; margin: 0; }
   .b69-spec-line { grid-template-columns: 56px 1fr; gap: 3px 6px; padding: 8px; align-items: start; }
   .b69-spec-line [data-state] { grid-column: 2; }
