@@ -19,7 +19,7 @@ test("two Chrome tabs use one atomic version check for single and checked writes
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const context = await browser.newContext();
-    const modules = new Map(["storage", "reviewBoard", "reviewScope", "controlSignals", "files", "inputBytes", "reviewTools", "reviewRuleFile", "reviewDevice", "liveVariants"].map(name =>
+    const modules = new Map(["storage", "reviewBoard", "reviewScope", "controlSignals", "files", "inputBytes", "reviewTools", "reviewRuleFile", "reviewDevice", "liveVariants", "circuitAudit"].map(name =>
       ["/" + name + ".ts", stripTypeScriptTypes(readFileSync(new URL("../../src/components/comparison/" + name + ".ts", import.meta.url), "utf8"))]));
     await context.route("**/*", route => {
       const file = new URL(route.request().url()).pathname;
