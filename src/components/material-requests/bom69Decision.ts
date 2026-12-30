@@ -12,7 +12,7 @@ export interface Group69Decision {
 
 // Check a complete 69 line against its own paired NV source. Never combine different
 // alternatives, use another reference's candidate, or treat a partial MPN as exact.
-function complete({ item, category, pending }: Finding) {
+export function complete({ item, category, pending }: Finding) {
   return item.match === "exact" && !!item.nvSource && valid(item.line.partNumber)
     && !item.differences.length && !item.uncertain.length && !pending && category === "ok";
 }

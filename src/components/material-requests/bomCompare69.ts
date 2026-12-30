@@ -60,6 +60,92 @@ export function require69Table(file: NvBomFile) {
   return table;
 }
 
+const manualLabels = {
+  pn: "PEGA 料號", refs: "位號", name: "品名", spec: "規格", qty: "用量", mount: "安裝方式",
+  approval: "承認狀態", fitted: "上件狀態", maker: "廠牌", mpn: "廠商料號",
+};
+type ManualField = keyof typeof manualLabels;
+const manualFields = Object.keys(manualLabels) as ManualField[];
+/** Sheet is zero-based. Header row and column numbers follow the original Excel coordinates. */
+export type Manual69 = { sheet: number; headerRow: number } & Record<ManualField, number | null>;
+
+// Keep flexible headings confined to manual 69 ↔ NV import. The strict automatic
+// recognizer is also used to distinguish a 69 workbook from an NV workbook.
+const extraHeaders: Record<ManualField, string[]> = {
+  pn: ["PEGA 料號", "PEGA PN", "PEGA P/N", "PEGA Part Number", "Part Number", "Part No", "P/N", "PN", "料号"],
+  refs: ["Ref Designator", "Reference Designator", "Part Reference", "Location", "Locations", "位号"],
+  name: ["Part Name", "Name", "Description", "Part Description", "品名規格"],
+  spec: ["Spec", "Specification", "廠牌/料號", "廠牌/廠商料號", "Manufacturer/MPN"],
+  qty: ["Quantity", "數量", "数量"], mount: ["Mount", "Mounting", "S/D"],
+  approval: ["Approval", "Approval Status"], fitted: ["Fitted", "Populate", "上件"],
+  maker: ["Manufacturer", "Maker", "MFR", "MFG", "Brand", "廠商", "廠牌", "製造商", "製造廠商", "品牌"],
+  mpn: ["Manufacturer Part Number", "Manufacturer Part No", "MFR Part Number", "MPN", "廠商料號", "製造商料號", "原廠料號"],
+};
+
+function suggestManual(row: string[], sheet: number, headerRow: number): Manual69 {
+  const standard = { ...columns(row), maker: -1, mpn: -1 }, headings = row.map(key);
+  const mapping = { sheet, headerRow } as Manual69;
+  for (const field of manualFields) {
+    const index = standard[field] >= 0 ? standard[field]
+      : extraHeaders[field].map(label => headings.indexOf(key(label))).find(n => n >= 0);
+    mapping[field] = index === undefined ? null : index + 1;
+  }
+  return mapping;
+}
+
+export function guessManual69(book: NvBomFile, sheet?: number, headerRow?: number): Manual69 {
+  const automatic = sheet === undefined && headerRow === undefined ? find69Table(book) : null;
+  if (automatic) return suggestManual(book.sheets[automatic.sheet].rows[automatic.mapping.headerRow - 1],
+    automatic.sheet, automatic.mapping.headerRow);
+  let guess = suggestManual([], 0, 1), best = -1;
+  book.sheets.forEach(({ rows }, index) => {
+    if (sheet !== undefined && sheet !== index) return;
+    const from = headerRow === undefined ? 0 : headerRow - 1;
+    const end = headerRow ?? Math.min(rows.length, 100);
+    for (let i = from; i < end; i++) {
+      const suggestion = suggestManual(rows[i] ?? [], index, i + 1);
+      const score = (suggestion.refs ? 20 : 0) + (suggestion.pn ? 20 : 0)
+        + manualFields.filter(field => suggestion[field] !== null).length + (i + 1 < rows.length ? 0.5 : 0);
+      if (score > best) { best = score; guess = suggestion; }
+    }
+  });
+  return guess;
+}
+
+function checkedManual(value: unknown, book?: NvBomFile): Manual69 {
+  const raw = value as Partial<Manual69> | null;
+  const index = raw?.sheet, headerRow = raw?.headerRow;
+  if (!raw || typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || (book && !book.sheets[index]))
+    throw new Error("請重新選擇 69 BOM 工作表。");
+  const sheet = book?.sheets[index];
+  if (typeof headerRow !== "number" || !Number.isSafeInteger(headerRow) || headerRow < 1 || (sheet && headerRow >= sheet.rows.length))
+    throw new Error("請選擇 69 BOM 的表頭列，表頭下方至少要有一列資料。");
+  const mapping = { sheet: index, headerRow } as Manual69;
+  // A blank heading can precede a valid placement column, particularly in CSV exports.
+  const width = sheet?.rows.reduce((max, row) => Math.max(max, row.length), 0) ?? 16384;
+  const assigned = new Map<number, string>();
+  for (const field of manualFields) {
+    const column = raw[field], label = manualLabels[field];
+    if (column == null) {
+      if (field === "pn" || field === "refs") throw new Error("請選擇 69 BOM 的「" + label + "」欄。");
+      mapping[field] = null;
+      continue;
+    }
+    if (!Number.isSafeInteger(column) || column < 1 || column > width)
+      throw new Error("69 BOM 的「" + label + "」欄超出範圍，請重新選擇。");
+    const previous = assigned.get(column);
+    if (previous) throw new Error("69 BOM 的「" + previous + "」和「" + label + "」重複選到同一欄，請分開選擇。");
+    assigned.set(column, label);
+    mapping[field] = column;
+  }
+  return mapping;
+}
+
+export function normalizeManual69(value: unknown): Manual69 | undefined {
+  try { return checkedManual(value); }
+  catch { return undefined; }
+}
+
 function quantity(value: string) {
   const m = /^\*?\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?$/.exec(value);
   return m && Number(m[2] ?? 1) > 0 ? String(Number(m[1]) / Number(m[2] ?? 1)) : value;
@@ -67,8 +153,11 @@ function quantity(value: string) {
 
 // The ERP tree stores alternatives below their parent, with no placements of their own.
 // Keep one shared source record per main row when expanding hundreds of references.
-function readGroups(sheet: NvBomSheet, header: number) {
+function readGroups(sheet: NvBomSheet, header: number, manual?: Manual69) {
   const col = columns(sheet.rows[header - 1] ?? []);
+  if (manual) {
+    for (const field of Object.keys(col) as (keyof typeof col)[]) col[field] = (manual[field] ?? 0) - 1;
+  }
   const groups: CompanyGroup[] = [], warnings: string[] = [];
   const seen = new Map<string, number>();
   const parents = new Map<number, CompanyGroup>();
@@ -84,6 +173,15 @@ function readGroups(sheet: NvBomSheet, header: number) {
     const partNumber = raw.slice(tree?.[0].length ?? 0).trim();
     const entry = { partNumber, name: cell(col.name), description: cell(col.spec), line,
       mount: cell(col.mount), approval: cell(col.approval) };
+    if (manual && (manual.maker || manual.mpn)) {
+      // The legacy reader expects maker/code in description. A separate spec column
+      // can instead carry the voltage, tolerance etc. that are missing from the name.
+      const maker = cell((manual.maker ?? 0) - 1), mpn = cell((manual.mpn ?? 0) - 1);
+      const pair = maker || mpn ? maker + "/" + mpn : "";
+      if (entry.description && entry.description !== pair && entry.description !== entry.name)
+        entry.name = [entry.name, entry.description].filter(Boolean).join(" ");
+      entry.description = pair;
+    }
     if (tree && /S/i.test(tree[2])) {
       const parent = depth ? parents.get(depth - 1) : last;
       if (!parent || !partNumber) { warnings.push("第 " + line + " 列替代料未找到對應主料，未列入位號。"); continue; }
@@ -123,14 +221,20 @@ function readGroups(sheet: NvBomSheet, header: number) {
   return { groups, warnings, company: { sheet: sheet.name, header, root, mains: groups.length, alternates } };
 }
 
-export function parse69Bom(file: NvBomFile): OwnBom {
-  const table = require69Table(file);
-  const { groups, warnings, company } = readGroups(file.sheets[table.sheet], table.mapping.headerRow);
+function asOwnBom(file: NvBomFile, { groups, warnings, company }: ReturnType<typeof readGroups>): OwnBom {
   const parts: OwnBomPart[] = groups.flatMap(group => group.refs.map(ref => ({
     ref, partNumber: group.partNumber, name: group.name, description: group.description, mount: group.mount,
     optional: group.optional, notFitted: group.notFitted, line: group.line, company: group,
   })));
   return { name: file.name, parts, warnings, company };
+}
+export function parse69Bom(file: NvBomFile): OwnBom {
+  const table = require69Table(file);
+  return asOwnBom(file, readGroups(file.sheets[table.sheet], table.mapping.headerRow));
+}
+export function readManual69(book: NvBomFile, mapping: Manual69): OwnBom {
+  const selected = checkedManual(mapping, book);
+  return asOwnBom(book, readGroups(book.sheets[selected.sheet], selected.headerRow, selected));
 }
 export const read69BomFile = async (file: File) => parse69Bom(await readNvBomFile(file));
 

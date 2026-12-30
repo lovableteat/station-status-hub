@@ -5,14 +5,14 @@
 // rights can read; nothing of it goes into ui_table_preferences, which the database lets anyone read.
 // This file has no network in it: the store is handed a bucket, so a test can give it one that lives in memory.
 import type { NvBomMapping } from "./nvBomCompare.ts";
-import { compareModes, type CompareMode } from "./bomCompare69.ts";
+import { compareModes, normalizeManual69, type Manual69, type CompareMode } from "./bomCompare69.ts";
 import { newestBomCompareMarks, normalizeBomCompareMarks, setBomCompareMark, type BomCompareMark, type BomCompareMarks } from "./bomCompareReview.ts";
 
 export const BOM_COMPARE_FOLDER = "bom-compare";
 export const BOM_COMPARE_FILE_LIMIT = 50 * 1024 * 1024;
 export type BomCompareSide = "own" | "nv";
 export interface BomCompareStoredFile { /** The name the user's file had. */ name: string; path: string; size: number; hash: string }
-export interface BomCompareLayout { sheet: number; mapping: NvBomMapping }
+export interface BomCompareLayout { sheet: number; mapping: NvBomMapping; scope?: string; own69?: Manual69 }
 export interface BomCompareRunCounts { toLook: number; same: number; ownRefs: number; nvRefs: number }
 /** One comparison: which two files, how the NV table was read, and enough figures to tell the runs apart in a list. */
 export interface BomCompareRun { id: string; createdAt: string; by: string; own: BomCompareStoredFile; nv: BomCompareStoredFile; layout: BomCompareLayout | null; counts: BomCompareRunCounts }
@@ -31,12 +31,15 @@ function storedFile(value: unknown): BomCompareStoredFile | null {
 
 function layout(value: unknown): BomCompareLayout | null {
   if (!value || typeof value !== "object") return null;
-  const entry = value as { sheet?: unknown; mapping?: unknown };
+  const entry = value as { sheet?: unknown; mapping?: unknown; scope?: unknown; own69?: unknown };
   if (!entry.mapping || typeof entry.mapping !== "object") return null;
   const source = entry.mapping as Record<string, unknown>;
   const mapping = { headerRow: whole(source.headerRow) || 1, ...Object.fromEntries(FIELDS.map(field => [field, whole(source[field]) || null])) } as NvBomMapping;
   // A table without its reference column cannot be compared: such a layout is no layout.
-  return mapping.refs ? { sheet: whole(entry.sheet), mapping } : null;
+  const scope = typeof entry.scope === "string" && /^\d+(?:\/\d+)*$/.test(entry.scope) ? entry.scope : undefined;
+  const own69 = normalizeManual69(entry.own69);
+  if (entry.own69 && !own69) return null;
+  return mapping.refs ? { sheet: whole(entry.sheet), mapping, ...(scope && { scope }), ...(own69 && { own69 }) } : null;
 }
 
 function run(value: unknown): BomCompareRun | null {
@@ -61,7 +64,8 @@ export const withBomCompareRun = (runs: readonly BomCompareRun[], next: BomCompa
 
 export function sameBomCompareLayout(left: BomCompareLayout | null, right: BomCompareLayout | null) {
   if (!left || !right) return left === right;
-  return left.sheet === right.sheet && left.mapping.headerRow === right.mapping.headerRow && FIELDS.every(field => (left.mapping[field] ?? null) === (right.mapping[field] ?? null));
+  return left.scope === right.scope && JSON.stringify(normalizeManual69(left.own69)) === JSON.stringify(normalizeManual69(right.own69))
+    && left.sheet === right.sheet && left.mapping.headerRow === right.mapping.headerRow && FIELDS.every(field => (left.mapping[field] ?? null) === (right.mapping[field] ?? null));
 }
 export const sameBomCompareCounts = (left: BomCompareRunCounts, right: BomCompareRunCounts) =>
   left.toLook === right.toLook && left.same === right.same && left.ownRefs === right.ownRefs && left.nvRefs === right.nvRefs;

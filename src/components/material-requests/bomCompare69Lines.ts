@@ -1,3 +1,4 @@
+import { electricalDescription69 } from "./bom69Scope.ts";
 import type { BomCompareDifference, BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
 import { codeKey, entryOf, fitSuffix, makerKey, valid } from "./bomCompare69Audit.ts";
@@ -20,6 +21,7 @@ export interface ComparedLine {
   ownSpec: BomSpec;
   nvSpec: BomSpec;
   uncertain: string[];
+  sourceConflict?: string;
 }
 
 type Identity = Pick<ComparedLine, "maker" | "mpn" | "match" | "nvSource">;
@@ -58,6 +60,26 @@ function mountKind(value: string) {
   return /^(?:SMD|SMT)$/i.test(value) ? "SMT" : /^(?:DIP|THT|TH|PTH|THROUGH[ -]?HOLE)$/i.test(value) ? "DIP" : "";
 }
 
+// A CPU AML may repeat the same ordering code. Do not let the order of two
+// conflicting rows decide whether the part passes, or combine unrelated MPNs.
+function repeatedConflict(identity: Identity, sources: NvBomSource[], nv: NonNullable<BomCompareRow["nv"]>,
+  readSpec: (name: string) => BomSpec) {
+  if (identity.match !== "exact" || sources.length < 2) return;
+  const same = sources.filter(s => !s.ambiguousMaker && makerKey(s.manufacturer) === identity.maker && codeKey(s.mpn) === identity.mpn);
+  if (same.length < 2) return;
+  const distinct = new Map(same.map(s => [JSON.stringify([s.description, s.mount]), s]));
+  if (distinct.size < 2) return;
+  const rows = [...distinct.values()].map(s => ({ row: s.row, spec: readSpec(s.description || nv.description), mount: mountKind(s.mount || nv.mount) }));
+  for (const [i, a] of rows.entries()) {
+    for (const b of rows.slice(i + 1)) {
+      const d = compareBomSpecs(a.spec, b.spec).differences[0];
+      const reason = d ? bomSpecFieldLabel(d.field, a.spec.kind) + "分別為 " + d.own + " 和 " + d.nv
+        : a.mount && b.mount && a.mount !== b.mount ? "安裝方式分別為 " + a.mount + " 和 " + b.mount : "";
+      if (reason) return `NV 第 ${a.row}、${b.row} 列都列了 ${identity.mpn}，但${reason}。`;
+    }
+  }
+}
+
 /** Keep the primary verdict and review key intact. Each alternate has its own name, specifications and identity. */
 export function compare69Lines(row: BomCompareRow): ComparedLine[] {
   if (row.nvConflict) return [];
@@ -81,7 +103,10 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
     }
     // A listed NV substitute may have different requirements from the primary at this location.
     const source = identity.match === "exact" ? identity.nvSource : undefined;
-    const nvSpec = readSpec(source?.description || nv.description);
+    const nvText = source?.description || nv.description;
+    const nvSpec = readSpec(electricalDescription69(nvText));
+    const sourceConflict = repeatedConflict(identity, sources, nv, text => readSpec(electricalDescription69(text)));
+    if (sourceConflict) uncertain.push(sourceConflict);
     const spec = compareBomSpecs(ownSpec, nvSpec);
     const differences: BomCompareDifference[] = spec.differences.map(({ field, own, nv }) => ({
       label: bomSpecFieldLabel(field, ownSpec.kind), own, nv,
@@ -105,6 +130,6 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
     if (index && /^(?:NI|DNI|DNP|DNM|NC|NO\s*POP|不上件|不打件)$/i.test(line.mount) && !nv.notFitted) {
       differences.push({ label: "上件", own: "不上件", nv: "上件" });
     }
-    return { line, main: index === 0, ...identity, differences, equal, ownSpec, nvSpec, uncertain };
+    return { line, main: index === 0, ...identity, differences, equal, ownSpec, nvSpec, uncertain, ...(sourceConflict && { sourceConflict }) };
   });
 }

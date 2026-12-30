@@ -9,8 +9,9 @@ import { useIsCompactLayout } from "@/hooks/use-mobile";
 import { NV_BOM_FIELDS, readNvBomFile, type NvBomField, type NvBomFile, type NvBomMapping } from "./nvBomCompare";
 import { bomCompareVerdicts, bomCompareSourceList, bomCompareVerdictLabel, compareBoms, filterBomCompareRows, type BomCompareFilter, type BomCompareResult, type BomCompareRow } from "./bomCompare";
 import { findNvBomTable, individualNvSources, looksLikeOwnBom, readNvBomItems, readNvBomLayoutAt, readOwnBomFile as readOrcadFile, rememberNvBomLayout, type NvBomRead, type NvBomTableGuess, type OwnBom } from "./bomCompareSources";
-import { compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
-import { summarize69, queueLabels, topicLabels, type Queue, type Topic, type Overview } from "./bom69Overview";
+import { Bom69MappingEditor } from "./Bom69MappingEditor";
+import { guessManual69, readManual69, type Manual69, compareModes, compareBoardId, find69Table, require69Table, parse69Bom, read69BomFile, read69Right, type CompanyGroup, type CompareMode } from "./bomCompare69";
+import { summarize69, topicLabels, type Topic, type Overview } from "./bom69Overview";
 import { resolve69Groups } from "./bom69Decision";
 import { useLineChecks } from "./useLineChecks";
 import { useBomCompareArchive } from "./useBomCompareArchive";
@@ -21,19 +22,25 @@ import { auditLabels, type CompanyAudit, type SourceMatch } from "./bomCompare69
 import { exportBomComparison, exportBomComparisonNv } from "./bomCompareExport";
 import { BOM_COMPARE_NOTE_LIMIT, BOM_COMPARE_REVIEW_FILTERS, bomCompareMarkKey, countBomCompareReview, filterBomCompareByReview, readBomCompareMarks, setBomCompareMark, writeBomCompareMarks,
   type BomCompareMark, type BomCompareMarks, type BomCompareReviewFilter } from "./bomCompareReview";
-import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel as runLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun, sameBomCompareCounts,
+import { applyBomCompareMarkPatches, bomCompareFileHash, bomCompareRunLabel as runLabel, bomCompareRunRecord, bomCompareRunTime, bomCompareStamp, findBomCompareFile, findBomCompareRun as findPair, sameBomCompareCounts,
   sameBomCompareLayout, sayBomCompareStoreFailure, type BomCompareMarkPatch, type BomCompareRun, type BomCompareStore, type BomCompareStoredFile } from "./bomCompareBoard";
 import { bomCompareDelta, bomCompareDeltaExportRows, bomCompareDeltaLines, bomCompareDeltaSummary, bomCompareRowChange, bomCompareSince, type BomCompareSnapshot } from "./bomCompareDelta";
 import { bomCompareStore } from "./bomCompareStorage";
 import "./bomCompare.css";
 import "./bom69Overview.css";
+import { classify69, type Bucket69 } from "./bom69Queue";
+import { check69Scope } from "./bom69Scope";
+import { Bom69Workbench } from "./Bom69Workbench";
+import "./bom69Workbench.css";
 
-type ResultsFilter = BomCompareFilter & { queue?: Queue; topic?: Topic };
+const queueLabels = { diff: "有差異", review: "待確認", single: "單邊位號", pass: "PASS" };
 
-type NvSource = { file: NvBomFile; sheet: number; mapping: NvBomMapping; basis: NvBomTableGuess["basis"] | "manual" | "saved" | "none" };
+type ResultsFilter = BomCompareFilter & { queue?: Bucket69; topic?: Topic };
+
+type NvSource = { scope?: string; file: NvBomFile; sheet: number; mapping: NvBomMapping; basis: NvBomTableGuess["basis"] | "manual" | "saved" | "none" };
 type Side = "own" | "nv";
 /** A file on screen, for saving: what it holds, the file itself when it was just chosen, where it is kept once the board has it. */
-interface Held { hash: string; file?: File; stored?: BomCompareStoredFile }
+interface Held { book?: NvBomFile; manual?: Manual69; hash: string; file?: File; stored?: BomCompareStoredFile }
 /**
  * What a board's window holds while the page is open, so closing the window throws nothing away and a save that is still
  * on its way when the window closes is finished and seen by the next one.
@@ -46,7 +53,7 @@ interface Session {
   /** Ticks and notes the board does not have yet. */
   queue: BomCompareMarkPatch[]; flight: Promise<unknown> | null; saves: Promise<unknown>;
   /** Files this window has read, by what they hold, and comparisons worked out from them: setting one against the one before fetches nothing twice. */
-  files: { own: Map<string, OwnBom>; nv: Map<string, NvBomFile> }; snaps: Map<string, BomCompareSnapshot>;
+  files: { books69: Map<string, NvBomFile>; own: Map<string, OwnBom>; nv: Map<string, NvBomFile> }; snaps: Map<string, BomCompareSnapshot>;
 }
 type MarkPatch = Partial<Pick<BomCompareMark, "ok" | "note">>;
 export interface BomCompareDialogProps {
@@ -83,7 +90,7 @@ const sessions = new Map<string, Session>();
 const lastMode = new Map<string, CompareMode>();
 const modeSessions = { "orcad-nv": sessions, "69-nv": new Map<string, Session>(), "69-69": new Map<string, Session>() };
 const newSession = (boardId: string): Session => ({ own: null, nv: null, filter: EMPTY_FILTER, review: "all", open: "", marks: boardId ? {} : readBomCompareMarks(), changed: false,
-  runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve(), files: { own: new Map(), nv: new Map() }, snaps: new Map() });
+  runs: [], runId: "", held: { own: null, nv: null }, queue: [], flight: null, saves: Promise.resolve(), files: { books69: new Map(), own: new Map(), nv: new Map() }, snaps: new Map() });
 
 const columnLetter = (column: number) => { let name = ""; for (let value = column; value > 0; value = Math.floor((value - 1) / 26)) name = String.fromCharCode(65 + (value - 1) % 26) + name; return name; };
 const count = (value: number) => value.toLocaleString();
@@ -434,7 +441,14 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
    */
   async function readRun(entry: BomCompareRun) {
     // The readers tell the kind of file by its name: the files get back the names they were chosen with.
-    const ownOf = async () => session.files.own.get(entry.own.hash) ?? readOwnBomFile(new File([await store.getFile(entry.own)], entry.own.name));
+    const ownOf = async () => {
+      if (mode === "69-nv") {
+        const book = session.files.books69.get(entry.own.hash) ?? await readNvBomFile(new File([await store.getFile(entry.own)], entry.own.name));
+        session.files.books69.set(entry.own.hash, book);
+        return entry.layout?.own69 ? readManual69(book, entry.layout.own69) : parse69Bom(book);
+      }
+      return session.files.own.get(entry.own.hash) ?? readOwnBomFile(new File([await store.getFile(entry.own)], entry.own.name));
+    };
     const nvOf = async () => session.files.nv.get(entry.nv.hash) ?? readNvBomFile(new File([await store.getFile(entry.nv)], entry.nv.name));
     const [bom, read] = await Promise.all([ownOf(), nvOf()]);
     session.files.own.set(entry.own.hash, bom); session.files.nv.set(entry.nv.hash, read);
@@ -449,7 +463,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     const { bom, read, layout, found } = await readRun(entry);
     const mapping = layout?.mapping ?? found?.mapping, sheetOf = read.sheets[layout?.sheet ?? found?.sheet ?? 0];
     if (!mapping?.refs || !sheetOf) throw new Error(labels.right + " 讀不出位號");
-    const items = both69 ? read69Right(sheetOf, mapping.headerRow) : readNvBomItems(sheetOf, mapping), snap = { own: bom, nv: items, result: resolve69Groups(compareBoms(bom, items, read.sheets)) };
+    const items = both69 ? read69Right(sheetOf, mapping.headerRow) : readNvBomItems(sheetOf, mapping, mode === "69-nv" ? { scope: layout?.scope } : undefined), snap = { own: bom, nv: items, result: resolve69Groups(compareBoms(bom, items, read.sheets)) };
     session.snaps.set(snapKey(entry), snap);
     return snap;
   }
@@ -462,9 +476,9 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     try {
       const { bom, read, layout, found } = await readRun(entry);
       if (!mine()) return;
-      session.held = { own: { hash: entry.own.hash, stored: entry.own }, nv: { hash: entry.nv.hash, stored: entry.nv } };
+      session.held = { own: { hash: entry.own.hash, stored: entry.own, book: session.files.books69.get(entry.own.hash), manual: layout?.own69 }, nv: { hash: entry.nv.hash, stored: entry.nv } };
       setOwn(bom);
-      setNv(layout ? { file: read, sheet: layout.sheet, mapping: layout.mapping, basis: "saved" } : { file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
+      setNv(layout ? { file: read, sheet: layout.sheet, mapping: layout.mapping, scope: layout.scope, basis: "saved" } : { file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
       setRunId(entry.id); setSaving(""); setLayoutOpen(!layout && (!found || found.basis === "content")); setOpened(""); setLimit(PAGE);
     } catch (failure) {
       if (mine()) setOpenError({ text: sayBomCompareStoreFailure(failure, `打開 ${bomCompareRunTime(entry.createdAt)} 那一次比對`), run: entry });
@@ -513,10 +527,19 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         if (both69) return index || (!second && own && !nv) ? "nv" : "own";
         return find69Table(books[index]) ? "own" : "nv";
       });
+      if (second && mode === "69-nv" && sides[0] === "nv" && sides[1] === "nv") {
+        const hinted = books.map(raw => guessManual69(raw));
+        const match = hinted.map((item,i) => !!item.pn && !!item.refs && /pega|69\s*bom/i.test(books[i].sheets[item.sheet]?.rows[item.headerRow - 1]?.[item.pn - 1] ?? ""));
+        if (match[0] !== match[1]) sides[match[0] ? 0 : 1] = "own";
+        else throw new Error("無法分辨兩份檔案。請分別放到 69 和 NV 的選檔區，再按「手動調整比對」。");
+      }
       if (second && sides[0] === sides[1]) throw new Error("請放入一份公司 69 BOM 和一份 NV BOM。兩份公司檔請切換到「69 BOM ↔ 69 BOM」。");
       const apply = await Promise.all(files.map((input, index) => prepare(sides[index], input, books[index])));
       if (!live.current || !targets.every(current)) return;
       apply.forEach(commit => commit());
+      if (mode === "69-nv") {
+        setFilter(EMPTY_FILTER); setReview("all"); setChangedOnly(false); setLimit(PAGE);
+      }
       setOpened(""); setRunId(""); setSaving("");
     } catch (failure) {
       if (live.current && targets.every(current)) setErrors(previous => ({ ...previous, [side === "auto" ? "own" : side]:
@@ -529,11 +552,24 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   // Stage both sides before applying a two-file drop. A failed read must never save a new A against the previous B.
   async function prepare(side: Side, file: File, book?: NvBomFile) {
     if (side === "own") {
-      const [bom, hash] = await Promise.all([book ? parse69Bom(book) : readOwnBomFile(file), bomCompareFileHash(file)]);
+      async function readLeft(): Promise<{ bom: OwnBom | null; raw?: NvBomFile }> {
+        if (mode !== "69-nv") return { bom: book ? parse69Bom(book) : await readOwnBomFile(file) };
+        const raw = book ?? await readNvBomFile(file);
+        try { return { raw, bom: parse69Bom(raw) }; }
+        catch {
+          // Keep a readable workbook even with unfamiliar headings. No result is saved until the user maps it.
+          if (!raw.sheets.length) throw new Error("69 BOM 中找不到工作表。");
+          return { raw, bom: null };
+        }
+      }
+      const [{ bom, raw }, hash] = await Promise.all([readLeft(), bomCompareFileHash(file)]);
       return () => {
-        session.files.own.set(hash, bom);
-        session.held.own = { hash, file }; tried.current = "";
+        if (raw) session.files.books69.set(hash, raw);
+        if (bom) session.files.own.set(hash, bom);
+        session.held.own = { hash, file, book: raw }; tried.current = "";
         setOwn(bom);
+        if (raw && nv && (!nv.mapping.refs || nv.basis === "content")) setLayoutOpen(true);
+        if (!bom) setErrors(current => ({ ...current, own: "尚未讀到 69 位號。選好兩份檔案後，請按「手動調整比對」。" }));
       };
     }
     if (await looksLikeOwnBom(file)) throw new Error(company ? "這份是 OrCAD 的 BOM，請切換到「OrCAD ↔ NV」。" : `「${file.name}」是 OrCAD 匯出的 BOM。我的 BOM 請放左邊那一格；這一格放 NV 給的 Excel。`);
@@ -544,7 +580,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
       session.files.nv.set(hash, read);
       session.held.nv = { hash, file }; tried.current = "";
       setNv({ file: read, sheet: found?.sheet ?? 0, mapping: found?.mapping ?? { ...BLANK }, basis: found?.basis ?? "none" });
-      setLayoutOpen(!found || found.basis === "content");
+      setLayoutOpen(mode !== "69-nv" ? !found || found.basis === "content" : !!session.held.own?.book && (!found || found.basis === "content"));
     };
   }
 
@@ -565,19 +601,44 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
     await Promise.all(files.slice(0, 2).map((file, index) => take(sides[index], file)));
   }
 
+  const ownBook = mode === "69-nv" ? session.held.own?.book : undefined;
+  const own69 = mode === "69-nv" ? session.held.own?.manual : undefined;
+  const editorLayout = useMemo(() => layoutOpen && ownBook ? own69 ?? guessManual69(ownBook) : undefined, [layoutOpen, ownBook, own69]);
+  const editing69 = !!(editorLayout && nv);
   const sheet = nv?.file.sheets[nv.sheet];
-  const compared = useMemo<{ result?: BomCompareResult; nvRead?: NvBomRead; error?: string }>(() => {
+  const [accepted, setAccepted] = useState<ReturnType<typeof check69Scope>>();
+  const input = useMemo<{ nvRead?: NvBomRead; check?: ReturnType<typeof check69Scope>; error?: string }>(() => {
     if (!nv || !sheet || !nv.mapping.refs || (!own && !both69)) return {};
     try {
-      const nvRead = both69 ? read69Right(sheet, nv.mapping.headerRow) : readNvBomItems(sheet, nv.mapping);
-      return { result: own ? compareBoms(own, nvRead, nv.file.sheets) : undefined, nvRead };
-    }
-    catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
-  }, [own, nv, sheet, both69]);
+      const nvRead = both69 ? read69Right(sheet, nv.mapping.headerRow) : readNvBomItems(sheet, nv.mapping, mode === "69-nv" ? { scope: nv.scope } : undefined);
+      const check = mode === "69-nv" && own ? check69Scope(own, nvRead, nv.file.name + " " + sheet.name, board?.name) : undefined;
+      return { nvRead, check };
+    } catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
+  }, [own, nv, sheet, both69, mode, board?.name]);
+  const check = input.check;
+  const blocked = !!check?.warning && check !== accepted;
+  const scopes = input.nvRead?.aml?.scopes;
+  const scopeName = scopes?.find(entry => entry.id === nv?.scope)?.name;
+  const compared = useMemo<{ result?: BomCompareResult; nvRead?: NvBomRead; error?: string }>(() => {
+    if (blocked || !input.nvRead || !own || !nv) return input;
+    try {
+      return { result: compareBoms(own, input.nvRead, nv.file.sheets), nvRead: input.nvRead };
+    } catch (failure) { return { error: failure instanceof Error ? failure.message : "NV 的 BOM 讀不出位號，請調整欄位。" }; }
+  }, [blocked, input, own, nv]);
   const checks = useLineChecks(compared.result, accountId, open && !layoutOpen && !reading.own && !reading.nv && !restoring);
   const { findings } = checks;
   const result = useMemo(() => compared.result && resolve69Groups(compared.result, findings), [compared.result, findings]);
   const overview = useMemo(() => result?.audit ? summarize69(result.rows, findings) : null, [result, findings]);
+  const analysis = useMemo(() => {
+    if (!result || !overview) return null;
+    const counts = { diff: 0, review: 0, single: 0, pass: 0 };
+    const byId = new Map(result.rows.map(row => {
+      const answer = classify69(row, findings.get(row.id) ?? [], overview.summaries.get(row.id)!);
+      counts[answer.bucket]++;
+      return [row.id, answer] as const;
+    }));
+    return { counts, byId };
+  }, [overview, findings, result]);
   const summaryOf = (row: BomCompareRow) => overview?.summaries.get(row.id);
   const rightCount = result?.refs.nv ?? compared.nvRead?.items.reduce((total, item) => total + item.refs.length, 0);
   const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;
@@ -635,12 +696,15 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   const rows = useMemo(() => {
     if (!result) return [];
     const reviewed = filterBomCompareByReview(filterBomCompareRows(result.rows, filter), marks, review);
-    const picked = overview ? reviewed.filter(row => {
+    const picked = overview && analysis ? reviewed.filter(row => {
       const entry = overview.summaries.get(row.id)!;
-      return (!filter.queue || entry.queue === filter.queue) && (!filter.topic || entry.topics.includes(filter.topic));
+      return (!filter.queue || analysis.byId.get(row.id)?.bucket === filter.queue) && (!filter.topic || entry.topics.includes(filter.topic));
+    }).sort((a, b) => {
+      const order = { diff: 0, review: 1, single: 2, pass: 3 };
+      return order[analysis.byId.get(a.id)!.bucket] - order[analysis.byId.get(b.id)!.bucket];
     }) : reviewed;
     return changedOn && since ? picked.filter(row => !since.has(bomCompareMarkKey(row))) : picked;
-  }, [result, filter, marks, review, changedOn, since, overview]);
+  }, [result, filter, marks, review, changedOn, since, overview, analysis]);
   const progress = useMemo(() => countBomCompareReview(result?.rows ?? [], marks), [result, marks]);
   const toLook = result ? result.rows.length - result.counts.same.rows : 0;
   const header = sheet?.rows[(nv?.mapping.headerRow ?? 1) - 1] ?? [];
@@ -677,7 +741,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   // lookups finish. An individual search update must not archive the whole BOM.
   const includeEvidence = !checks.pending && Boolean(checks.done || checks.error);
   const archiveRun = savable && shownRun && nv && shownRun.own.hash === session.held.own?.hash
-    && shownRun.nv.hash === session.held.nv?.hash && sameBomCompareLayout(shownRun.layout, { sheet: nv.sheet, mapping: nv.mapping })
+    && shownRun.nv.hash === session.held.nv?.hash && sameBomCompareLayout(shownRun.layout, { sheet: nv.sheet, mapping: nv.mapping, ...(nv.scope && { scope: nv.scope }), ...(own69 && { own69 }) })
     ? shownRun : undefined;
   const archive = useBomCompareArchive({
     store: savable ? store.archive : undefined, board, mode, runs, active: archiveRun,
@@ -687,7 +751,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   useEffect(() => {
     const ownHeld = session.held.own, nvHeld = session.held.nv;
     if (!savable || !result || !nv || !ownHeld || !nvHeld) return;
-    const layout = { sheet: nv.sheet, mapping: nv.mapping };
+    const layout = { sheet: nv.sheet, mapping: nv.mapping, ...(nv.scope && { scope: nv.scope }), ...(own69 && { own69 }) };
+    // Re-reading the same files with a different 69/NV layout or sub-board must keep both runs.
+    const findBomCompareRun = mode !== "69-nv" ? findPair : (entries: BomCompareRun[], left: string, right: string) =>
+      findPair(entries.filter(entry => sameBomCompareLayout(entry.layout, layout)), left, right);
     const counts = { toLook: result.rows.length - result.counts.same.rows, same: result.counts.same.rows, ownRefs: result.refs.own, nvRefs: result.refs.nv };
     const signature = [ownHeld.hash, nvHeld.hash, JSON.stringify(layout), JSON.stringify(counts)].join("|");
     if (tried.current === signature) return;
@@ -733,7 +800,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   }, [record, canEdit, result]);
 
   function closeLayout() {
-    if (nv && sheet && nv.basis === "manual" && nv.mapping.refs) rememberNvBomLayout(sheet, nv.mapping);
+    if (mode !== "69-nv" && nv && sheet && nv.basis === "manual" && nv.mapping.refs) rememberNvBomLayout(sheet, nv.mapping);
     setLayoutOpen(false);
   }
   async function download() {
@@ -746,7 +813,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         rows: bomCompareDeltaExportRows(delta),
         since: (row: BomCompareRow) => { const found = sinceOf(row); return found ? found.fresh ? `這次才有：${bomCompareRowChange(row, delta)}` : found.label : ""; },
       } : undefined;
-      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
+      await exportBomComparison(result, { ownName: own.name, nvName: nv.file.name, nvSheet: scopeName ? sheet.name + " · 子板 " + scopeName : sheet.name, nvHeaderRow: nv.mapping.headerRow, nvColumns,
         lineChecks: findings, boardName: board?.name, runRecord: shownRun ? bomCompareRunRecord(shownRun, runNumber(shownRun.id)) : undefined, delta: against }, marks);
       setExported(both69 ? "已匯出 69 BOM 比對結果、逐位號明細、讀檔資訊及留言。" :
         audit ? "已匯出目前結果及留言。請看「逐顆查證」核對主料、替代料和原廠資料。" :
@@ -768,11 +835,12 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   const filterBar = result && <div className="bc-filter" role="search" aria-label="篩選比對結果">
     <label className="bc-search"><Search aria-hidden="true" /><Input value={filter.query} placeholder={audit ? "位號、PEGA 料號、廠商料號" : "搜尋位號、料號、品名、廠商料號"} aria-label="搜尋比對結果" title={audit ? "也能查其他位號列的 PEGA 料號。輸入 NV 81 或 69 88 可查原始列。" : "多個字用空白隔開，要全部符合；位號、兩邊的料號、品名、描述、廠商料號都會找"}
       onChange={event => setFilter(current => ({ ...current, query: event.target.value }))} /></label>
-    {overview ? <>
+    {overview && analysis ? <>
       <div className="b69-queues" role="group" aria-label="依整組比對結果篩選">
-        {(Object.keys(queueLabels) as Queue[]).map(key => <button key={key} type="button" data-queue={key} aria-pressed={(filter.queue ?? "all") === key}
-          onClick={() => setFilter(current => ({ ...current, queue: current.queue === key || key === "all" ? undefined : key }))}>
-          {queueLabels[key]} <span>{count(overview.counts[key])}</span>
+        <button type="button" data-queue="all" aria-pressed={!filter.queue} onClick={() => setFilter(current => ({ ...current, queue: undefined }))}>全部 <span>{count(result.rows.length)}</span></button>
+        {(Object.keys(queueLabels) as Bucket69[]).map(key => <button key={key} type="button" data-queue={key} aria-pressed={(filter.queue ?? "all") === key}
+          onClick={() => setFilter(current => ({ ...current, queue: current.queue === key ? undefined : key }))}>
+          {queueLabels[key]} <span>{count(analysis.counts[key])}</span>
         </button>)}
       </div>
       <div className="b69-options">
@@ -819,7 +887,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   const visible = rows.slice(0, limit);
   const toggle = (id: string) => setOpened(current => current === id ? "" : id);
   const more = rows.length > limit && <button type="button" className="bc-more" title="一次多列出 200 組" onClick={() => setLimit(current => current + PAGE)}>再顯示 {count(Math.min(PAGE, rows.length - limit))} 組（還有 {count(rows.length - limit)} 組）</button>;
-  const table = result && (compact
+  const table = result && !overview && (compact
     ? <div className="bc-cards">
         {visible.map(row => <article key={row.id} className="bc-card" data-verdict={summaryOf(row)?.tone ?? row.verdict} data-open={opened === row.id ? "" : undefined} data-ok={marks[bomCompareMarkKey(row)]?.ok ? "" : undefined}>
           <button type="button" className="bc-card-head" aria-expanded={opened === row.id} title="看這一組的完整資料" onClick={() => toggle(row.id)}>
@@ -903,6 +971,19 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
       {status.action && <button type="button" className="bc-link" title={status.action.hint} onClick={status.action.run}>{status.action.label}</button>}
     </p>}
   </div>;
+  const scopePicker = nv && scopes?.length ? <label className="b69-scope">NV 範圍
+    <select value={nv.scope ?? ""} title={scopeName ?? "全部子板"} onChange={event => {
+      setNv({ ...nv, scope: event.currentTarget.value || undefined });
+      setRunId(""); setSaving(""); tried.current = "";
+      setOpened(""); setLimit(PAGE); setExported(""); setFilter(EMPTY_FILTER); setReview("all"); setChangedOnly(false);
+    }}>
+      <option value="">全部子板</option>
+      {scopes.map(entry => <option key={entry.id} value={entry.id}>{entry.name}（{count(entry.refs)} 個位號，第 {entry.row} 列）</option>)}
+    </select>
+  </label> : null;
+  const adjustButton = mode === "69-nv" && ownBook && nv &&
+    <button type="button" className="b69-files b69-adjust" disabled={!!restoring || reading.own || reading.nv}
+      onClick={() => setLayoutOpen(true)}><SlidersHorizontal aria-hidden="true" />手動調整比對</button>;
   const showFiles = !overview || filesOpen || layoutOpen || reading.own || reading.nv || !!restoring;
   const fileWarning = errors.own || errors.nv || (status?.tone === "warn" ? status.text : "");
   const fetching = !result && (Boolean(restoring) || record === "loading" && !own && !nv);
@@ -917,8 +998,10 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         // Esc in a note leaves the note; it does not throw the whole window away.
         const active = document.activeElement;
         if (active instanceof HTMLElement && active.matches(".bc-note")) { event.preventDefault(); active.blur(); }
+        else if (editing69) { event.preventDefault(); setLayoutOpen(false); }
+        else if (compact && overview && opened) { event.preventDefault(); setOpened(""); }
       }}
-      onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void accept([...event.dataTransfer.files]); }}>
+      onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); if (!editing69) void accept([...event.dataTransfer.files]); }}>
       <header className="bc-head">
         {compact && <Button type="button" variant="ghost" className="bc-back" onClick={() => onOpenChange(false)} title={board ? "關閉 BOM COMPARE，回到料號申請；這個板子的比對紀錄都留著" : "關閉 BOM COMPARE，回到料號申請；比對結果會留到你離開這一頁"}><ChevronLeft aria-hidden="true" />返回料號申請</Button>}
         <div><DialogTitle><ArrowLeftRight aria-hidden="true" />BOM COMPARE{overview && board && <span className="b69-board" title={board.name}>{board.name}</span>}</DialogTitle>
@@ -929,7 +1012,18 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         </div>
         {!compact && <Button type="button" variant="ghost" size="icon" className="bc-close" aria-label="關閉 BOM COMPARE" title={board ? "關閉（Esc）；這個板子的比對紀錄都留著" : "關閉（Esc）；比對結果會留到你離開這一頁"} onClick={() => onOpenChange(false)}><X /></Button>}
       </header>
-      <div className="bc-body">
+      <div className="bc-body" data-editing69={editing69 ? "" : undefined}>
+        {editorLayout && ownBook && nv ? <Bom69MappingEditor ownBook={ownBook} nvBook={nv.file} ownLayout={editorLayout}
+          nvLayout={nv} allowUnchanged={!own} onCancel={() => setLayoutOpen(false)}
+          onApply={(left, right) => {
+            const parsed = readManual69(ownBook, left);
+            if (!session.held.own) return;
+            session.held.own.manual = left;
+            setOwn(parsed); setNv({ file: nv.file, ...right, basis: "manual" });
+            setLayoutOpen(false); setFilesOpen(false); setErrors({ own: "", nv: "" }); setExported("");
+            setOpened(""); setLimit(PAGE); setFilter(EMPTY_FILTER); setReview("all"); setChangedOnly(false);
+            setRunId(""); setSaving(""); tried.current = "";
+          }} /> : <>
         {overview && <div className="b69-tools">
           <button type="button" className="b69-files" aria-expanded={showFiles} aria-controls="b69-files" onClick={() => {
             if (layoutOpen) closeLayout();
@@ -940,6 +1034,8 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           <div className="b69-pair">
             <span title={own?.name}><b>69</b>{own?.name}</span><span title={nv?.file.name}><b>{result?.aml ? "NV 多階 AML" : "NV"}</b>{nv?.file.name}</span>
           </div>
+          {scopePicker}
+          {adjustButton}
           {board && !showFiles && <span className="b69-state" role="status">{shownRun && "第 " + runNumber(shownRun.id) + " 次 · "}{status?.tone === "ok" ? store.archive && archiveRun ? "明細已儲存" : "已儲存" : status?.tone === "info" ? "唯讀" : status?.tone === "warn" ? "請檢查" : status?.text}</span>}
           {!compact && exportButton}
         </div>}
@@ -949,7 +1045,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
         <div id={overview ? "b69-files" : undefined} className={overview ? "b69-files-panel" : "contents"} hidden={!showFiles}>
         {boardBar}
         <div className="bc-slots">
-          <FileSlot mode={mode} side="own" name={own?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
+          <FileSlot mode={mode} side="own" name={own?.name ?? ownBook?.name} detail={own ? `${count(own.parts.length)} 個位號` : undefined} reading={reading.own} error={errors.own} kept={shared && canEdit} onFiles={files => void accept(files, "own")} />
           <FileSlot mode={mode} side="nv" name={nv?.file.name} detail={rightCount !== undefined ? `${result?.aml ? "多階 AML · " : ""}${count(rightCount)} 個位號` : undefined} reading={reading.nv} error={errors.nv || (layoutOpen ? "" : nvLayoutError)} kept={shared && canEdit} onFiles={files => void accept(files, "nv")} />
         </div>
         {(own?.company || compared.nvRead?.company) && <div className="bc-company-info">
@@ -961,23 +1057,34 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           {result?.aml ? <span title={sheet.name + " · " + nvColumns.map(([label, heading]) => label + " " + heading).join("、")}>
             <strong>NV 多階 BOM（AML）</strong> · {count(result.aml.rows)} 列依位號合併，略過 {count(result.aml.skipped)} 列子組件與文件 · 第 {nv.mapping.headerRow} 列表頭 · {nvColumns.map(([label, heading]) => label + " " + heading.split(" ")[0]).join("、")}
           </span> : <span>{nv.mapping.refs ? <>NV 工作表「{sheet.name}」第 {nv.mapping.headerRow} 列表頭：{nvColumns.map(([label, heading]) => `${label}＝${heading}`).join("、")}。{BASIS[nv.basis]}</> : "NV 工作表的位號欄尚未指定"}</span>}
-          <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>
+          {mode === "69-nv" && ownBook ? !overview && !blocked && adjustButton : <button type="button" className="bc-link" onClick={() => setLayoutOpen(true)} title="NV 換了表格格式、或讀錯欄位時，在這裡指出每一欄是什麼"><SlidersHorizontal aria-hidden="true" />調整 NV 欄位</button>}
         </p>}
         </div>
         {!both69 && nv && sheet && !layoutOpen && nv.mapping.refs && !nv.mapping.partNumber && <p className="bc-read-missing" role="status">{NV_PART_NUMBER_MISSING}</p>}
-        {!both69 && nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={setNv} onDone={closeLayout} /></>}
-        {!result && <p className="bc-wait" role="status">
+        {!both69 && nv && layoutOpen && <>{nvLayoutError && <p className="bc-error" role="alert">{nvLayoutError}</p>}<LayoutEditor source={nv} onChange={next => setNv(next.sheet === nv.sheet && next.mapping.headerRow === nv.mapping.headerRow ? next : { ...next, scope: undefined })} onDone={closeLayout} /></>}
+        {blocked && check && !layoutOpen && !restoring && !reading.own && !reading.nv && <section className="b69-gate" role="alert">
+          <h3><TriangleAlert aria-hidden="true" />{check.warning}</h3>
+          <p>69 有 {count(check.own)} 個位號，NV 有 {count(check.nv)} 個，兩邊都有 {count(check.both)} 個。</p>
+          <p>請確認板子、工作表和位號欄。只有一邊出現的位號會分開列出，不會判成用錯料。</p>
+          <p>只有 69 有 {count(check.own - check.both)} 個，只有 NV 有 {count(check.nv - check.both)} 個。共同位號只代表名稱相同。</p>
+          {(!nv?.mapping.mpn || !nv.mapping.manufacturer) && <p>目前未指定 NV 的{!nv?.mapping.manufacturer && !nv?.mapping.mpn ? "廠牌和廠商料號" : !nv?.mapping.mpn ? "廠商料號" : "廠牌"}欄，無法判定哪顆料符合 NV。</p>}
+          <div>{scopePicker}{adjustButton}
+            <button type="button" onClick={() => setAccepted(check)}>仍要比對</button></div>
+        </section>}
+        {!result && !blocked && <p className="bc-wait" role="status">
           {fetching ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />{restoring ? "打開這個板子上次的比對，不用重新上傳…" : "讀取這個板子的比對紀錄…"}</>
             : reading.own || reading.nv ? <><Loader2 className="motion-safe:animate-spin" aria-hidden="true" />讀取檔案…</>
             : !own && !nv && both69 ? "請將舊版放入 A、新版放入 B。兩份一起拖入時，第一份為 A，第二份為 B。"
             : !own && !nv ? compact ? "選好上面兩份檔案，就會自動比對。" : "把兩份檔案放進上面兩格（也可以兩份一起拖進這個視窗），放好就會自動比對。"
             : both69 ? !own ? "請選擇 69 BOM A 作為基準。" : !nv ? "請選擇新版 69 BOM B。" : "請確認兩份檔案的插件位置。"
-            : company && !own ? "請選擇公司的 69 BOM Excel。" : !own ? "還差我的 BOM：放 OrCAD 匯出的 .BOM 文字檔。" : !nv ? "還差 NV 的 BOM：放 NV 給的 Excel。" : "NV 的 BOM 還讀不出位號，請先在上面調整欄位。"}
+            : ownBook && !own ? nv ? "請手動指定 69 的位號和 PEGA 料號欄。" : "請選擇 NV BOM，再設定 69 欄位。" : company && !own ? "請選擇公司的 69 BOM Excel。" : !own ? "還差我的 BOM：放 OrCAD 匯出的 .BOM 文字檔。" : !nv ? "還差 NV 的 BOM：放 NV 給的 Excel。" : "NV 的 BOM 還讀不出位號，請先在上面調整欄位。"}
         </p>}
         {result && <section className="bc-result" aria-label="比對結果">
           <div className="bc-summary">
             {overview ? <>
               <span className="b69-count"><strong>{count(result.rows.length)}</strong> 組用料<span>已核對 {count(progress.ok)} 組</span></span>
+              <span className="b69-coverage" data-warn={check?.warning ? "" : undefined} title={check?.warning || undefined}>共同位號 {count(result.refs.both)} · 69 共 {count(result.refs.own)} · NV 共 {count(result.refs.nv)}</span>
+              {(!nv?.mapping.mpn || !nv?.mapping.manufacturer) && <span className="b69-missing">NV 未指定{!nv?.mapping.mpn ? "廠商料號" : "廠牌"}欄，無法確認型號</span>}
               <LookupControls checks={checks} />
             </> : <p><strong data-tone={toLook ? "look" : "ok"}>{count(toLook)}</strong> 組要看，{count(result.counts.same.rows)} 組相同。
               {progress.ok > 0 && <em className="bc-progress" data-done={toLook > 0 && progress.okToLook === toLook ? "" : undefined}>{toLook > 0 && progress.okToLook === toLook ? `要看的 ${count(toLook)} 組都打勾了。` : `已打勾 ${count(progress.okToLook)} 組，還有 ${count(toLook - progress.okToLook)} 組沒打勾。`}</em>}
@@ -1009,11 +1116,20 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
           </ul>}
           {exported && <p className="bc-flash" role="status">{exported}</p>}
           {!shared && !kept && Object.keys(marks).length > 0 && <p className="bc-flash" data-tone="warn" role="status">這個瀏覽器現在不讓網站存資料，打勾和留言只留到你離開這一頁。要留下來請按「匯出 Excel」。</p>}
-          {filterBar}
-          <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>
+          {overview && analysis ? <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>
+            <Bom69Workbench rows={rows} answers={analysis.byId} findings={findings} compact={compact} opened={opened}
+              onSelect={setOpened} marks={marks} canMark={canMark} onMark={mark} filterBar={filterBar}
+              limit={limit} onGrow={() => setLimit(current => current + PAGE)} more={more}
+              renderDetail={row => <RowDetail row={row} lines={findings.get(row.id)} since={sinceOf(row)?.label} />}
+              renderReview={row => <ReviewCell key={row.id} row={row} mark={marks[bomCompareMarkKey(row)]} shared={shared} readOnly={!canMark} onMark={patch => mark(row, patch)} />} />
+          </TooltipPrimitive.Provider> : <>
+            {filterBar}
+            <TooltipPrimitive.Provider delayDuration={80} skipDelayDuration={0} disableHoverableContent>{table}</TooltipPrimitive.Provider>
+          </>}
         </section>}
+        </>}
       </div>
-      {compact && result && <footer className="bc-foot">{exportButton}</footer>}
+      {compact && result && !editing69 && <footer className="bc-foot">{exportButton}</footer>}
     </DialogContent>
   </Dialog>;
 }

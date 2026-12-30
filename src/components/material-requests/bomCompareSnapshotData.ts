@@ -3,6 +3,7 @@ import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
 import type { SourceMatch } from "./bomCompare69Audit.ts";
 import { compare69Lines, type ComparedLine } from "./bomCompare69Lines.ts";
 import { resolve69Groups } from "./bom69Decision.ts";
+import { classify69 } from "./bom69Queue.ts";
 import { overviewFor } from "./bom69Overview.ts";
 import { differenceText } from "./bomCompareExplanation.ts";
 import { individualNvSources } from "./bomCompareSources.ts";
@@ -48,7 +49,7 @@ function snapshotRow(row: BomCompareRow, findings?: ReadonlyMap<string, Finding[
   const checks = row.mode === "69-nv"
     ? findings?.get(row.id) ?? compare69Lines(row).map(line => explainLine(line))
     : undefined;
-  const overview = checks && overviewFor(row, checks);
+  const overview = checks && classify69(row, checks, overviewFor(row, checks));
   const winner = group69?.winner;
   const reason = winner ? group69.reason : overview
     ? [overview.text, overview.detail].filter(Boolean).join("。")

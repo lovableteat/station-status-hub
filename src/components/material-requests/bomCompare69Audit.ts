@@ -1,3 +1,4 @@
+import { electricalDescription69 } from "./bom69Scope.ts";
 import type { BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
 import { individualNvSources, type NvBomSource, type OwnBom } from "./bomCompareSources.ts";
@@ -57,12 +58,14 @@ const makerAliases = new Map([
   ["Guangdong Viiyong Electronic Technology Co., Ltd.", "VIIYONG"],
   ["Guangdong Viiyong Electronics Technology Co., Ltd.", "VIIYONG"],
   ["Holy Stone Enterprise (Hong Kong) Co., Ltd.", "HOLYSTONE"],
+  ["Infineon Technologies North America Corp.", "INFINEON"],
   ["Integrated Silicon Solution, Inc.", "ISSI"],
   ["Kemet Corporation", "KEMET"],
   ["KOA Corporation", "KOA"],
   ["Kyocera Corporation", "KYOCERA"],
   ["Lite-On Technology Corporation", "LITEON"],
   ["Molex-Japan Co., Ltd", "MOLEX"],
+  ["Monolithic Power Systems, Inc.", "MPS"],
   ["Murata Manufacturing", "MURATA"],
   ["Murata Manufacturing Co., Ltd.", "MURATA"],
   ["NIC Components Corp.", "NIC"],
@@ -75,6 +78,7 @@ const makerAliases = new Map([
   ["Samsung Electro-Mechanics", "SAMSUNG"],
   ["Samsung Electro-Mechanics Co., Ltd.", "SAMSUNG"],
   ["Seiko Epson Corporation", "EPSON"],
+  ["Silicon Laboratories Inc.", "SILABS"],
   ["STMicroelectronics", "ST"],
   ["Superworld Electronics (S) Pte Ltd", "SUPERWORLD"],
   ["TA-I Technology Co., Ltd.", "TAI"],
@@ -83,6 +87,7 @@ const makerAliases = new Map([
   ["Taiyo Yuden (U.S.A.) Inc.", "TAIYO"],
   ["TDK Corporation", "TDK"],
   ["TDK Corporation of America", "TDK"],
+  ["Texas Instruments, Inc.", "TI"],
   ["Thin Film Technology Corporation", "TFT"],
   ["TXC Corporation", "TXC"],
   ["Vishay Americas Inc.", "VISHAY"],
@@ -137,7 +142,7 @@ function cautionFor(entry: Entry, nvDescription: string, nvMount: string) {
   if (!line.partNumber) flags.push("沒填 PEGA 料號");
   if (!/^(?:完全承認|已承認|APPROVED)$/i.test(line.approval)) flags.push(line.approval ? "公司在「承認狀態」填了「" + line.approval + "」" : "沒填是否已核准");
   if (group.notFitted) flags.push("原來的位號標了「不上件」");
-  const left = parseOwnBomSpec(line.name, line.description), right = parseBomSpec(nvDescription);
+  const left = parseOwnBomSpec(line.name, line.description), right = parseBomSpec(electricalDescription69(nvDescription));
   const spec = compareBomSpecs(left, right);
   for (const diff of spec.differences) flags.push(specText(bomSpecFieldLabel(diff.field, left.kind), diff.own, diff.nv));
   if (spec.unsure.length) flags.push("看不出電阻單位是 mΩ 還是 MΩ");

@@ -112,7 +112,14 @@ export interface NvBomItem {
   row: number; partNumber: string; description: string; qty: string; mount: string;
   refs: string[]; sources: NvBomSource[]; notFitted: boolean;
 }
-export interface NvBomRead { items: NvBomItem[]; unplaced: NvBomItem[]; warnings: string[]; company?: CompanyInfo; aml?: { skipped: number; rows: number } }
+export interface AmlScope { id: string; name: string; refs: number; row: number }
+export interface NvBomRead {
+  items: NvBomItem[];
+  unplaced: NvBomItem[];
+  warnings: string[];
+  company?: CompanyInfo;
+  aml?: { skipped: number; rows: number; scopes?: AmlScope[]; selectedScope?: string };
+}
 
 const META = {
   level: ["LEVEL", "LVL", "BOM LEVEL"],
@@ -175,11 +182,13 @@ function isNotFitted(cells: string[], meta: ReturnType<typeof metaColumns>) {
     || flagColumn && /^(?:TRUE|YES|Y|1|X|✓)$/.test(population);
 }
 
-export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomRead {
+/** Only the 69 ↔ NV workflow supplies the third argument, even when showing the whole board. */
+export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping, company?: { scope?: string }): NvBomRead {
   if (!mapping.refs) throw new Error("還不知道 NV BOM 的位號在哪一欄。請在「調整欄位」指出位號（Ref Des／Location）那一欄。");
   const header = sheet.rows[mapping.headerRow - 1] ?? [];
   const meta = metaColumns(header);
   const aml = amlColumns(header);
+  if (company?.scope && !aml) throw new Error("目前工作表沒有多階 BOM 的子板資料，請重新選擇工作表或清除子板。");
   const mapped = (["partNumber", "mpn", "manufacturer", "description", "qty", "refs"] as const).flatMap(key => mapping[key] ? [mapping[key]! - 1] : []);
   function* decodedRows() {
     for (let row = mapping.headerRow; row < sheet.rows.length; row++) {
@@ -198,10 +207,10 @@ export function readNvBomItems(sheet: NvBomSheet, mapping: NvBomMapping): NvBomR
       const item: NvBomItem = { row: row + 1, partNumber, description: cell("description"), qty: cell("qty"), refs,
         mount: meta.mount >= 0 ? text(cells[meta.mount]) : "", sources: rowSources(partNumber, manufacturer, mpn, row + 1, false),
         notFitted: isNotFitted(cells, meta) };
-      yield { cells, row, item, odd, mpn };
+      yield { cells, row, item, odd, mpn, fittedSpecified: meta.population >= 0 && !!text(cells[meta.population]) };
     }
   }
-  if (aml) return readAml(decodedRows(), aml, compareRefs);
+  if (aml) return readAml(decodedRows(), aml, compareRefs, company);
   const items: NvBomItem[] = [], unplaced: NvBomItem[] = [], warnings: string[] = [];
   let current: NvBomItem | undefined, previousRow = -1, assumed = 0, oddRefs = 0;
   const quantityMismatch: string[] = [];

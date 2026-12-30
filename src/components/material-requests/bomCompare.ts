@@ -4,6 +4,7 @@
  * state: the electrical figures in the description, and whether the own manufacturer part is one NV lists.
  * Nothing is called different, or the same, on a figure only one side states.
  */
+import { electricalDescription69 } from "./bom69Scope.ts";
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
 import { compareRefs, individualNvSources, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
@@ -134,12 +135,13 @@ const listSources = (sources: NvBomSource[], limit = 3) => {
   return parts.length > limit ? `${parts.slice(0, limit).join("、")} 等 ${parts.length} 個` : parts.join("、");
 };
 
-function judge(refs: string[], own: PrimaryPart, item: NvBomItem): Omit<BomCompareRow, "id" | "refs"> {
+function judge(refs: string[], own: PrimaryPart, item: NvBomItem, is69 = false): Omit<BomCompareRow, "id" | "refs"> {
   const hint = bomSpecKindFromRef(refs[0]);
-  const ownSpec = parseOwnBomSpec(own.name, own.description), nvSpec = parseBomSpec(item.description);
+  const description = is69 ? electricalDescription69(item.description) : item.description;
+  const ownSpec = parseOwnBomSpec(own.name, own.description), nvSpec = parseBomSpec(description);
   // A description that names no kind (「0.1U 16V 0402」) is read as what the reference says it is.
   const filled = (spec: BomSpec, source: string) => spec.kind || !hint ? spec : parseBomSpec(`${hint === "capacitor" ? "CAP" : "RES"} ${source}`);
-  const left = filled(ownSpec, own.name), right = filled(nvSpec, item.description);
+  const left = filled(ownSpec, own.name), right = filled(nvSpec, description);
   const spec = compareBomSpecs(left, right);
   const kind = left.kind === right.kind ? left.kind : undefined;
   const label = (field: BomSpecField) => bomSpecFieldLabel(field, kind);
@@ -233,6 +235,42 @@ function judge69(a: CompanyGroup, b: CompanyGroup): Omit<BomCompareRow, "id" | "
   };
 }
 
+/** A move hint never counts as a match. Reuse the 69 audit's exact maker/MPN
+ * index instead of comparing every pair of missing positions on large boards. */
+function hintCompanyMoves(rows: BomCompareRow[]) {
+  const byLine = new Map<number, BomCompareRow>();
+  const suffix = new Map<BomCompareRow, string>();
+  for (const row of rows) {
+    if (row.verdict !== "ownOnly" && row.verdict !== "nvOnly") continue;
+    // CPU instances may use the same part at C25_C0P9 and C25_C1P9.
+    const endings = new Set(row.refs.map(ref => ref.match(/_.+$/)?.[0] ?? ""));
+    if (endings.size !== 1) continue;
+    suffix.set(row, [...endings][0]);
+    if (row.verdict === "ownOnly" && row.companyA) byLine.set(row.companyA.line, row);
+  }
+  const pairs = new Map<BomCompareRow, Set<BomCompareRow>>();
+  const link = (a: BomCompareRow, b: BomCompareRow) => {
+    if (!pairs.has(a)) pairs.set(a, new Set());
+    pairs.get(a)!.add(b);
+  };
+  for (const [right, ending] of suffix) {
+    if (right.verdict !== "nvOnly") continue;
+    for (const candidate of right.audit?.candidates ?? []) {
+      const left = byLine.get(candidate.parent.line);
+      if (!left || suffix.get(left) !== ending) continue;
+      link(left, right);
+      link(right, left);
+    }
+  }
+  for (const [row, matches] of pairs) {
+    if (matches.size !== 1) continue;
+    const [other] = matches;
+    if (pairs.get(other)?.size !== 1) continue;
+    const list = other.refs.slice(0, 3).join("、") + (other.refs.length > 3 ? " 等 " + other.refs.length + " 個位號" : "");
+    row.note = (row.verdict === "ownOnly" ? "NV 的 " : "69 BOM 的 ") + list + " 也列了相同廠牌和廠商料號，請確認位號是否更改。";
+  }
+}
+
 export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): BomCompareResult {
   const mode: CompareMode = nv.company ? "69-69" : own.company ? "69-nv" : "orcad-nv";
   const verdicts = bomCompareVerdicts(mode);
@@ -271,7 +309,7 @@ export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): 
       continue;
     }
     if (group.own && group.item) {
-      const judged = group.own.company && group.item.company ? judge69(group.own.company, group.item.company) : judge(refs, group.own, group.item);
+      const judged = group.own.company && group.item.company ? judge69(group.own.company, group.item.company) : judge(refs, group.own, group.item, mode === "69-nv");
       rows.push({ id, refs, ...company, ...judged }); continue;
     }
     if (group.own) {
@@ -292,7 +330,7 @@ export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): 
     const verdict = judge(refs, part, item);
     return verdict.mpn === "same" || verdict.mpn === "near" || verdict.verdict === "same";
   };
-  const pairs = nv.company ? [] : ownOnly.flatMap(left => nvOnly.filter(right => alike(left.part, left.row.refs, right.item)).map(right => ({ left, right })));
+  const pairs = mode !== "orcad-nv" ? [] : ownOnly.flatMap(left => nvOnly.filter(right => alike(left.part, left.row.refs, right.item)).map(right => ({ left, right })));
   for (const { left, right } of pairs) {
     if (pairs.filter(pair => pair.left === left).length !== 1 || pairs.filter(pair => pair.right === right).length !== 1) continue;
     const list = (refs: string[]) => refs.length > 3 ? `${refs.slice(0, 3).join("、")} 等 ${refs.length} 個` : refs.join("、");
@@ -305,6 +343,7 @@ export function compareBoms(own: OwnBom, nv: NvBomRead, sheets?: NvBomSheet[]): 
   const warnings = [...own.warnings.map(s => own.company ? compareModes[mode].left + " · " + s : s), ...nv.warnings.map(s => nv.company ? compareModes[mode].right + " · " + s : s)];
   if (idle) warnings.push(`我的 BOM 有 ${idle} 個位號標不上件，NV 也沒有列，兩邊一致，沒有列在結果裡。`);
   const audit = mode === "69-nv" ? auditCompanySources(rows, own, sheets) : undefined;
+  if (mode === "69-nv") hintCompanyMoves(rows);
   return { ...(own.company ? { mode, companyA: own.company, companyB: nv.company, audit } : {}), ...(nv.aml && { aml: nv.aml }),
     rows, counts, refs: { own: own.parts.length, nv: nvByRef.size, both }, unplaced: nv.unplaced, warnings };
 }

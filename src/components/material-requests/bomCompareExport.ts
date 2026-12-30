@@ -6,6 +6,8 @@ import { differenceText } from "./bomCompareExplanation.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 import { compare69Lines } from "./bomCompare69Lines.ts";
 import { explainLine, lineRole, summaryFor, type Finding } from "./bomManufacturerEvidence.ts";
+import { overviewFor } from "./bom69Overview.ts";
+import { classify69 } from "./bom69Queue.ts";
 import { resolve69Groups } from "./bom69Decision.ts";
 
 export interface BomCompareExportSource {
@@ -216,11 +218,21 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   main.addRow(mainHead);
   const groups = main.addRows(bomCompareExportRows(result.rows, marks, since));
   const detailColumn = mainHead.indexOf("差在哪") + 1;
+  const displayVerdicts = result.rows.map(row => row.verdict);
   const checks = result.rows.map((row, index) => {
     if (row.mode !== "69-nv") return [];
     const lines = source.lineChecks?.get(row.id) ?? compare69Lines(row).map(item => explainLine(item));
     // A PASS is based on the named winner. Preserve the other parts' discrepancies on 逐顆查證 only.
     if (row.group69 && row.verdict === "same") return lines;
+    if (row.group69) {
+      const info = classify69(row, lines, overviewFor(row, lines));
+      groups[index].getCell(1).value = info.label;
+      const detail = groups[index].getCell(detailColumn);
+      detail.value = [info.text, info.detail, detail.value].filter(Boolean).join("\n");
+      if (info.bucket === "review") displayVerdicts[index] = ["料號未列", "廠牌不同", "尾碼不同"].includes(info.label) ? "mpn" : "unknown";
+      else if (info.bucket === "diff") displayVerdicts[index] = info.label === "上件不同" ? "fitted" : "spec";
+      return lines;
+    }
     const summary = summaryFor(lines);
     if (summary) {
       const detail = groups[index].getCell(detailColumn);
@@ -232,7 +244,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
   frame(main, mainHead.length);
-  markRows(main, mainHead, result.rows.map(row => row.verdict));
+  markRows(main, mainHead, displayVerdicts);
 
   const each = book.addWorksheet("逐位號");
   const eachHead = ["位號", "結果", "差在哪", result.mode ? a + " 料號" : "我的料號", result.mode ? a + " 品名" : "我的品名", b + " 料號", result.mode === "69-69" ? "B 品名" : "NV 描述", "看過沒問題", "留言", ...sinceHead];
@@ -245,7 +257,7 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     const detail = groups[index].getCell(detailColumn).value;
     for (const ref of row.refs) {
       each.addRow([ref, groups[index].getCell(1).value, detail, row.own?.partNumber ?? "", row.own?.name ?? "", row.nv?.partNumber ?? "", row.nv?.description ?? "", ...audit, mark?.ok ? "✓" : "", mark?.note ?? "", ...when]);
-      refVerdicts.push(row.verdict);
+      refVerdicts.push(displayVerdicts[index]);
     }
   }
   head(each, sinceCap);

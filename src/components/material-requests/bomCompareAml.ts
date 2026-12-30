@@ -1,4 +1,4 @@
-import type { NvBomItem, NvBomRead } from "./bomCompareSources.ts";
+import type { AmlScope, NvBomItem, NvBomRead } from "./bomCompareSources.ts";
 
 // This is the structure of a multi-level AML report, independent of board name,
 // worksheet, header position and the presence of Find # / Primary.
@@ -17,7 +17,8 @@ export function amlColumns(header: string[]) {
 
 type Columns = NonNullable<ReturnType<typeof amlColumns>>;
 type Entry = { item: NvBomItem; scope: string; find: string; alternate: boolean };
-type Row = { item: NvBomItem; odd: string[]; cells: string[] };
+type Row = { item: NvBomItem; odd: string[]; cells: string[]; fittedSpecified?: boolean };
+type Assembly = Omit<AmlScope, "refs"> & { level: number; refs: Set<string> };
 
 function combine(entries: Entry[]): NvBomItem {
   const base = entries.find(e => !e.alternate) ?? entries[0];
@@ -51,30 +52,48 @@ function combine(entries: Entry[]): NvBomItem {
 
 /** Repeated manufacturer rows describe which parts are valid at each individual
  * reference. A partially overlapping list must not give its sources to other refs. */
-export function readAml(rows: Iterable<Row>, columns: Columns, compareRefs: (a: string, b: string) => number): NvBomRead {
-  const parents: { level: number; row: number }[] = [];
+export function readAml(rows: Iterable<Row>, columns: Columns, compareRefs: (a: string, b: string) => number,
+  company?: { scope?: string }): NvBomRead {
+  const parents: Assembly[] = [], assemblies: Assembly[] = [];
+  const selected = company?.scope;
+  const included = (id: string) => !selected || id === selected || id.startsWith(selected + "/");
   const placements: Entry[] = [], unplaced: NvBomItem[] = [], warnings: string[] = [];
   let previous: Entry | undefined, skipped = 0, oddRefs = 0;
-  for (const { item, cells, odd } of rows) {
+  for (const { item, cells, odd, fittedSpecified } of rows) {
     const type = heading(cells[columns.type]), depth = key(cells[columns.level]);
     const find = key(cells[columns.find]), primary = key(cells[columns.primary]);
     const adjacent = previous && previous.item.row === item.row - 1 ? previous : undefined;
     const explicitAlt = /^(A|ALT|ALTERNATE|SUB|SUBSTITUTE)$/.test(depth) || /^(NO|N|FALSE|0)$/.test(primary);
-    const level = depth && Number.isFinite(Number(depth)) ? Number(depth) : undefined;
+    const numeric = depth && Number.isFinite(Number(depth)) ? Number(depth) : undefined;
+    const document = /^(DOCUMENT|DOCUMENTATION|ATTACHMENT|DRAWING)$/.test(type) ||
+      (company && /^(PROJECTDOCUMENT|DOCUMENTPART)$/.test(type));
+    const assembly = (type === "PROJECTPART" && (!item.refs.length || numeric === 0)) ||
+      (!item.refs.length && odd.some(ref => /^SBOM/i.test(ref))) ||
+      (company && /^(ASSEMBLY|SUBASSEMBLY|SUBBOM|SBOM)$/.test(type));
+    // A missing level on a sub-BOM header must still end the previous sub-BOM.
+    const level = numeric ?? (company && assembly ? 1 : undefined);
     if (level !== undefined) while (parents.length && parents[parents.length - 1].level >= level) parents.pop();
-    const assembly = (type === "PROJECTPART" && (!item.refs.length || level === 0)) ||
-      (!item.refs.length && odd.some(ref => /^SBOM/i.test(ref)));
-    if (assembly || /^(DOCUMENT|DOCUMENTATION|ATTACHMENT|DRAWING)$/.test(type)) {
-      if (assembly && level !== undefined) parents.push({ level, row: item.row });
-      skipped++;
+    if (assembly || document) {
+      if (assembly && level !== undefined && !(company && document)) {
+        // A row path distinguishes repeated subassemblies with the same part number or title.
+        const id = [...parents.map(p => p.row), item.row].join("/");
+        const name = [item.partNumber, item.description].filter(Boolean).join(" · ") || odd[0] || "未命名子板";
+        const parent = { id, name, row: item.row, level, refs: new Set<string>() };
+        parents.push(parent);
+        if (company) assemblies.push(parent);
+      }
+      if (included(parents[parents.length - 1]?.id ?? "")) skipped++;
       previous = undefined;
       continue;
     }
-    const scope = parents.map(p => p.row).join("/");
+    const scope = parents[parents.length - 1]?.id ?? "";
     const sameContext = adjacent && scope === adjacent.scope && (!find || !adjacent.find || find === adjacent.find);
     const hasMpn = item.sources.some(s => s.mpn);
     if (!item.partNumber && !item.description && !hasMpn) {
-      if (sameContext && item.refs.length && !type) adjacent.item.refs.push(...item.refs);
+      if (sameContext && item.refs.length && !type) {
+        adjacent.item.refs.push(...item.refs);
+        if (company) for (const p of parents) for (const ref of item.refs) p.refs.add(ref);
+      }
       continue;
     }
     const continuation = sameContext && (!item.qty || item.qty === adjacent.item.qty) &&
@@ -85,18 +104,25 @@ export function readAml(rows: Iterable<Row>, columns: Columns, compareRefs: (a: 
       item.partNumber ||= adjacent.item.partNumber;
       item.description ||= adjacent.item.description;
       item.mount ||= adjacent.item.mount;
+      if (company && !fittedSpecified) item.notFitted = adjacent.item.notFitted;
       for (const source of item.sources) source.partNumber ||= item.partNumber;
     }
     if (!item.refs.length) {
-      unplaced.push(item);
+      if (included(scope)) unplaced.push(item);
       previous = undefined;
       continue;
     }
-    if (odd.length) oddRefs++;
+    // Count every placement once per ancestor. Keep the picker usable after a scope change.
+    if (company) for (const p of parents) for (const ref of item.refs) p.refs.add(ref);
     previous = { item, scope, find, alternate: explicitAlt };
+    if (!included(scope)) continue;
+    if (odd.length) oddRefs++;
     placements.push(previous);
   }
 
+  if (selected && !assemblies.some(p => p.id === selected && p.refs.size)) {
+    throw new Error("目前工作表找不到選取的子板位號，請重新選擇子板或查看整份 NV BOM。");
+  }
   const byRef = new Map<string, Entry[]>(), mismatch = new Set<string>();
   for (const entry of placements) {
     const { item } = entry;
@@ -130,5 +156,9 @@ export function readAml(rows: Iterable<Row>, columns: Columns, compareRefs: (a: 
   }
   if (mismatch.size) warnings.push("NV 數量和位號個數不同，依位號比對。" + [...mismatch].slice(0, 5).join("、"));
   if (oddRefs) warnings.push("NV 有 " + oddRefs + " 列包含無法辨識的位號，請核對 Ref Des。");
-  return { items, unplaced, warnings, aml: { skipped, rows: placements.length } };
+  const multipleRoots = assemblies.filter(p => p.level === 0 && p.refs.size).length > 1;
+  const scopes = assemblies.filter(p => p.refs.size && (p.level > 0 || multipleRoots))
+    .map(({ id, name, row, refs }) => ({ id, name, row, refs: refs.size }));
+  return { items, unplaced, warnings, aml: { skipped, rows: placements.length,
+    ...(company && { scopes }), ...(selected && { selectedScope: selected }) } };
 }
