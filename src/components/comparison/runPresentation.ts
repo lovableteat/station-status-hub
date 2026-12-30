@@ -121,6 +121,7 @@ export function singleBomNotice(issues: ComparisonResult["inputIssues"]) {
 }
 
 export function omitsUnavailableDrawing(result: ComparisonResult, key: string) {
+  if (/^circuit_preview_[ab]$/.test(key)) return true;
   if (result.scope?.kind === "dsn" && /^(?:caps|todo|domains|circuit_[ab]|i2c_html(?:_a)?)$/.test(key)) return true;
   if (!result.source) return false;
   if (/^(?:i2c_csv|i2c_block_html(?:_a)?|i2c_drawio_[ab])$/.test(key)) {

@@ -161,6 +161,7 @@ export interface MissingAddressPart {
 }
 
 export interface ComparisonResult {
+  circuitAudit?: import("./circuitAudit").CircuitAudit;
   /** Run-specific inputs, settings and summaries introduced by 0.5.1. */
   engine051?: Engine051;
   /** Rows hidden at compare time, available to the live Rule pool filter. */

@@ -30,7 +30,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-29&inputs=7`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-29&inputs=8`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;

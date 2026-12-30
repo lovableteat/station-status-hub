@@ -34,7 +34,7 @@ def _size(data: Part) -> int:
 
 
 TEXT_LIMIT = 2 * 1024 * 1024
-ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "browser_bridge.py")
+ADAPTERS = ("browser_compat.py", "power_tree_compat.py", "dsn_only.py", "circuit_diagnosis.py", "resistor_audit.py", "diagram_evidence.py", "browser_bridge.py")
 KINDS = ("classify", "run", "single", "tracker", "library", "datasheet", "rulepool", "bom_export", "sku", "dnp")
 SKU_ROLES = ("dsn", "pstxprt", "bom")
 OPTION_KEYS = ("config", "railMap", "railDomain", "i2cDeclared", "powerLibrary", "library")

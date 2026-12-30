@@ -1,3 +1,4 @@
+import { validCircuitAudit } from "./circuitAudit.ts";
 import { CONTROL_COLUMNS } from "./controlSignals.ts";
 import { isSafeRelativePath } from "./files.ts";
 import { byCheckTime, previousReplyContext, relinkReplies, validRunId } from "./reviewTools.ts";
@@ -112,7 +113,8 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(value.version === 1 && text(value.projectName, true, 163) && text(value.id, true, 1024) && timestamp(value.savedAt), "版本、比對名稱、識別碼或儲存時間");
   require(value.libraryYaml === undefined || (text(value.libraryYaml, false, 2 * 1024 * 1024) && new TextEncoder().encode(value.libraryYaml).byteLength <= 2 * 1024 * 1024), "位址庫 YAML 不可超過 2 MiB");
   const result = value.result;
-  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["engine051", "heldRows", "bomLookup", "rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source", "scope"]), "比對結果結構");
+  require(record(result) && keys(result, ["meta", "findings", "rows", "overview", "capRows", "railTodo", "railDomain", "powerTree", "powerTreeA", "i2cMap", "i2cMapA", "inputIssues", "warnings", "library", "artifacts"], ["circuitAudit", "engine051", "heldRows", "bomLookup", "rootcause", "mode", "bomCheck", "ctrlPull", "ruleNames", "engineNotes", "i2cMissing", "hasSchematicPdfB", "partial", "replyAliases", "replyEvidence", "wordingMode", "findingWording", "pdfWording", "pdfFont", "source", "scope"]), "比對結果結構");
+  require(result.circuitAudit === undefined || (jsonRecord(result.circuitAudit) && validCircuitAudit(result.circuitAudit)), "線路與電阻功率分析");
   require(result.engine051 === undefined || validEngine(result.engine051), "比對設定與輸入摘要");
   require(result.bomLookup === undefined || (validLookup(result.bomLookup)
     && (!record(result.engine051) || result.bomLookup.run_id === result.engine051.runId)), "BOM 對照資料");

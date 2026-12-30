@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { CircuitAuditPanel } from "./CircuitAuditPanel";
 import { findingSeverityLabels, readFindings, statusLabels, type Finding } from "./filters";
 import { ruleName } from "./ruleNames";
 import type { ComparisonSession, TrackRow } from "./types";
@@ -65,6 +66,7 @@ export function ArchivedRunDetail({ session }: { session: ComparisonSession }) {
     <p className="font-semibold">{single ? "單板檢查" : `A 版 ${result.meta.a.label} → B 版`} {result.meta.b.label}</p>
     {result.partial && <p className="ac-warning">這次只產生部分結果，請先核對讀檔提醒。</p>}
     {!!result.scope?.notChecked.length && <p className="ac-warning">未檢查項目 · {result.scope.notChecked.join("、")}</p>}
+    <CircuitAuditPanel key={session.id} result={result} />
     <Section title="讀檔提醒" rows={alerts} render={message => message} expanded={!!result.partial} />
     {control ? <div className="space-y-2">
       <p>控制訊號 {control.tables.all.length} 筆 · 待確認 {control.tables.warn.length} 筆 · 無法判定 {control.tables.unknown.length} 筆</p>

@@ -25,7 +25,7 @@ export function archiveRecord(owner: string, session: ComparisonSession, files: 
     findings: result.findings, findingWording: result.findingWording, rows: result.rows, heldRows: result.heldRows,
     overview: result.overview, capRows: result.capRows, railTodo: result.railTodo, railDomain: result.railDomain,
     powerTree: result.powerTree, powerTreeA: result.powerTreeA, i2cMap: result.i2cMap, i2cMapA: result.i2cMapA,
-    ctrlPull, i2cMissing: result.i2cMissing, bomCheck: result.bomCheck, rootcause: result.rootcause,
+    circuitAudit: result.circuitAudit, ctrlPull, i2cMissing: result.i2cMissing, bomCheck: result.bomCheck, rootcause: result.rootcause,
     inputIssues: result.inputIssues, warnings: result.warnings,
   };
   return {

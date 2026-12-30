@@ -167,7 +167,7 @@ async function makeBackup(session: ComparisonSession, checkOnly: boolean): Promi
     return await compressArchive(archive.zip);
   } catch (error) {
     if (!(error instanceof BackupSizeError)) throw error;
-    const artifacts = session.result.artifacts.filter(a => !["schematic_clean_a", "schematic_clean_b"].includes(a.key));
+    const artifacts = session.result.artifacts.filter(a => !/^(?:schematic_clean|circuit_preview)_[ab]$/.test(a.key));
     if (artifacts.length === session.result.artifacts.length) throw error;
     return compressArchive(prepareArchive({ ...session, result: { ...session.result, artifacts } }).zip);
   }

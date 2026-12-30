@@ -1,4 +1,5 @@
 import { recoverableLazy } from "@/components/common/recoverableLazy";
+import { CircuitAuditPanel } from "./CircuitAuditPanel";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { GitCompareArrows, Play, Square, Download, Check, CheckCircle2, Info, TriangleAlert, FileText, ChevronDown, FilePlus2, X, FolderOpen } from "lucide-react";
 import { useUser } from "@/components/auth/UserContext";
@@ -996,6 +997,7 @@ export default function ComparisonWorkspace() {
             ["新增 ERROR", counts.newErrors], ["新增 WARN", counts.newWarnings], ["A → B 變更", counts.changes], ["電容未判定（缺電壓）", counts.unresolved],
           ]).map(([label, value]) => <div key={label} data-metric={label}><span>{label}</span><b>{value ?? "—"}</b></div>)}</div>
           {session.result.mode !== "single" && !session.result.engine051 && <p className="ac-muted">舊版結果保留原有報表、回覆與歷程。新版查料功能重新比對後可用。</p>}
+          <CircuitAuditPanel key={session.id} result={session.result} onReview={session.result.mode === "single" ? undefined : reviewControlRow} />
           <div className="ac-next">
             {session.result.mode !== "single" ? <>
               <div><b>開始審查</b><p>{counts.needReply - counts.needReplyFilled} 筆待回覆 · 共 {counts.total} 列</p><Button title="到審查追蹤逐筆看問題、對照線路圖並填回覆" onClick={() => navigate("review")}>前往審查追蹤</Button></div>

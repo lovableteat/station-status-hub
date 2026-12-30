@@ -119,6 +119,12 @@ def test_rulefile_run_download_and_one_run_skip(engine, tmp_path):
     matches = [r for r in result["rows"] if r["rule"] == RULE]
     assert all(r["fingerprint"].startswith("rf1:") for r in matches)
     assert any(r["severity"] == "ERROR" for r in matches)
+    audit = result["circuitAudit"]
+    expected = [r["key"] for r in result["rows"] + result.get("heldRows", [])
+                if "ERROR" in (r["severity"], r.get("toolSeverity"))]
+    assert [row["key"] for row in audit["errors"]] == expected
+    power = audit["power"]
+    assert power["checked"] + sum(power["skipped"].values()) == power["total"]
     unknown = next(r for r in matches if r["evidence"]["rulefile"]["state"] == "無法判定")
     assert unknown["severity"] == "INFO"
     assert any(r["speed"] == 1000 and r["fail"] for r in result["i2cMap"]["rise"] if r["judged"])

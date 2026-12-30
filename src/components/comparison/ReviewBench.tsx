@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { CircuitAuditPanel } from "./CircuitAuditPanel";
 import { ArrowRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Save, List, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -199,6 +200,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         <section className="comparison-review-current" aria-label="目前審查項目">
           <div className="rv-current-heading"><span className={"rv-level is-" + row.severity.toLowerCase()}>{row.severity}</span>
             <b>#{numbers.get(row.key)} {ruleName(row.rule, session.result.ruleNames)} {row.refdes.join("、")}</b><LoweredMark row={row} full /></div>
+          <CircuitAuditPanel key={"analysis:" + row.key} result={session.result} row={row} />
           <PreviousReply session={session} row={row} />
           {undetermined(row) && <p>資料不足，這筆可自行決定是否回覆，不計入已填或未填。</p>}
           <h3>{(row.wording ?? row).title}</h3>

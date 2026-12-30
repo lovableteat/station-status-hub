@@ -774,6 +774,98 @@ def _annotation_warnings(warnings, readable):
     return partial
 
 
+def _circuit_preview(response, root, path, side, drawings):
+    """Keep only the pages needed locally if AutoCheck didn't emit an annotated or clean PDF."""
+    keys = {a['key'] for a in response['artifacts']}
+    suffix = '_a' if side == 'a' else ''
+    if 'schematic_clean_' + side in keys or {'schematic' + suffix, 'annotations' + suffix} <= keys:
+        return
+    pages = sorted({d['page'] for d in drawings if d.get('box') and d.get('page')})
+    if not pages:
+        return
+    from pypdf import PdfReader, PdfWriter
+    out = root / 'out' / f'AutoCheck_circuit_review_{side.upper()}.pdf'
+    with path.open('rb') as stream:
+        source = PdfReader(stream)
+        writer = PdfWriter()
+        for number in pages:
+            writer.add_page(source.pages[number - 1], excluded_keys=['/Annots', '/AA'])
+        writer.write(str(out))
+    offsets = {page: i + 1 for i, page in enumerate(pages)}
+    for d in drawings:
+        if d['page'] in offsets:
+            d['preview'] = offsets[d['page']]
+    response['artifacts'].append(_artifact(out, 'circuit_preview_' + side))
+
+
+def _circuit_postcheck(response, root, old, new, inputs, rail_map, progress):
+    """Supplement the desktop rows without changing their keys, severities, reports or reply fingerprints."""
+    progress('逐筆核對 ERROR、線路圖位置與電阻額定功率')
+    notes = []
+    audit = response['circuitAudit'] = {'errors': [], 'notes': notes, 'power': None}
+    if not new.pin_net:
+        notes.append('沒有新版網表，無法核對實際接線或估算電阻功率。')
+    else:
+        try:
+            audit['power'] = resistor_audit(new, old, rail_map)
+        except Exception as exc:
+            notes.append(f'電阻功率檢查未完成（{type(exc).__name__}），請核對電源表與 BOM。')
+
+    # A rule profile can reveal previously hidden ERROR rows without another engine run.
+    rows = [r for r in response['rows'] + response.get('heldRows', [])
+            if 'ERROR' in (r['severity'], r.get('toolSeverity'))]
+    if rows:
+        try:
+            decisions = circuit_diagnoses(old, new, rows)
+            audit['errors'] = [dict(d, key=r['key'], rule=r['rule'], ref=next(iter(d['refs'] or r['refdes']), ''))
+                               for r, d in zip(rows, decisions, strict=True)]
+        except Exception as exc:
+            notes.append(f'接線分析未完成（{type(exc).__name__}），請查看原始 ERROR。')
+
+    # Only look for each side's actual pin net(s). A text label near a part is supporting
+    # evidence, never proof that a wire terminates there. Keep original PDF page numbers.
+    risks = (audit['power'] or {}).get('risks', [])
+    items = audit['errors'] + risks
+    if not items:
+        return response
+    for side, design in [('a', old), ('b', new)]:
+        if design is None:
+            continue
+        path = inputs[side].get('pdf')
+        if not path:
+            notes.append(f'沒有 {side.upper()} 版線路圖 PDF，無法在圖上核對。')
+            continue
+        try:
+            requests = []
+            focused = {item['ref'] for item in items}
+            by_ref = {}
+            for (ref, pin), net in design.pin_net.items():
+                if ref in focused:
+                    by_ref.setdefault(ref, {})[str(pin)] = net
+            for index, item in enumerate(items):
+                ref = item['ref']
+                pins = by_ref.get(ref, {})
+                row = rows[index] if index < len(audit['errors']) else None
+                nets = []
+                if row:
+                    nets = [pins[p.split('.', 1)[1]] for p in row['pins']
+                            if p.startswith(ref + '.') and p.split('.', 1)[1] in pins]
+                    if not nets:
+                        nets = [n for n in row['nets'] if n in design.nets and (not pins or n in pins.values())]
+                page = design.page_of(ref) or (row['page'] if row and not ref else None)
+                requests.append({'ref': ref, 'page': page, 'nets': list(dict.fromkeys(nets or pins.values()))[:16]})
+            evidence = diagram_evidence(path, requests, design.pages)
+            for item, drawing in zip(items, evidence, strict=True):
+                item[side] = drawing
+            try:
+                _circuit_preview(response, root, path, side, evidence)
+            except Exception:
+                notes.append(f'{side.upper()} 版未能產生局部圖，請依頁碼核對原圖。')
+        except Exception as exc:
+            notes.append(f'{side.upper()} 版 PDF 定位未完成（{type(exc).__name__}），請對照原圖。')
+    return response
+
+
 def _single(payload, root, progress):
     font = _pdf_font()
     label = _label(payload.get('bLabel'), 'BOARD')
@@ -810,7 +902,7 @@ def _single(payload, root, progress):
     rows = expand_rows(result.findings, None, result.design)
     artifacts = [_artifact(path, aliases.get(key, key)) for key, path in paths.items()
                  if path.is_file() and path.stat().st_size]
-    return {'mode': 'single', 'partial': partial, 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
+    response = {'mode': 'single', 'partial': partial, 'meta': {'tool_version': result.tool_version, 'generated': result.generated,
             'rules_version': result.cfg.get('rules_version'), 'config_hash': result.cfg.get('_hash'),
             'a': design, 'b': design, 'warnings': result.warnings},
             'findings': [f.to_dict() for f in result.findings], 'overview': [], 'capRows': [], 'railTodo': [], 'railDomain': [],
@@ -819,6 +911,7 @@ def _single(payload, root, progress):
             'warnings': result.warnings, 'library': library['entries'],
             'artifacts': artifacts, 'source': source, **_result_text(result, rows, artifacts, font),
             **_check_details(result, label, True), **({'ctrlPull': ctrl} if ctrl else {})}
+    return _circuit_postcheck(response, root, None, result.design, {'b': files}, option('railMap'), progress)
 
 
 def _run(payload, root, progress):
@@ -995,7 +1088,7 @@ def _run(payload, root, progress):
         checks = {'scope': scope, 'engineNotes': {'ctrlPull': skipped, 'i2c': skipped}, 'i2cMissing': []}
     else:
         checks = _check_details(result, b_label, False)
-    return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [_fd(f) for f in result.findings],
+    response = {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [_fd(f) for f in result.findings],
             **_snapshots(result, output, profile),
             **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': {
                 **_rule_names(f.rule for f in [*rows, *held, *result.findings]),
@@ -1007,6 +1100,7 @@ def _run(payload, root, progress):
             'inputIssues': result.input_issues, 'warnings': result.warnings,
             'library': library['entries'], 'artifacts': artifacts,
             'rootcause': getattr(result, 'rootcause', None) or {}, 'bomCheck': getattr(result, 'bom_check', None) or {}}
+    return _circuit_postcheck(response, root, result.a, result.b, {'a': a, 'b': b}, option('railMap'), progress)
 
 
 def _reply_matches(rows, payload):
