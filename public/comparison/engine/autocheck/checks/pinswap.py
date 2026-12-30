@@ -78,6 +78,18 @@ def _unit(v: str) -> str:
 
 def equivalent(a: Design, b: Design, r: str, cfg: dict) -> tuple[bool, str]:
     """(equivalent, why not). Call only for a part whose two pins swapped nets (diff) or to look for one (shortopen)."""
+    if r in a.parts and r in b.parts:
+        ka, kb = a.pins_of(r), b.pins_of(r)
+        if len(ka) == 2 and ka == kb:
+            x1, x2, y1, y2 = a.pin_net[ka[0]], a.pin_net[ka[1]], b.pin_net[ka[0]], b.pin_net[ka[1]]
+            if x1 == x2 or not x1 or not x2 or (x1, x2) != (y2, y1):
+                return False, "not a swap"
+    return same_part(a, b, r, cfg)
+
+
+def same_part(a: Design, b: Design, r: str, cfg: dict) -> tuple[bool, str]:
+    """(turning this two-pin part round changes nothing electrically, why it does), whatever its nets are (v0.5.5: also for a part
+    that is turned round and re-wired at one end, rewire.turned)."""
     if r not in a.parts or r not in b.parts:
         return False, "not in both revisions"
     pa, pb = a.prim(r), b.prim(r)
@@ -85,10 +97,6 @@ def equivalent(a: Design, b: Design, r: str, cfg: dict) -> tuple[bool, str]:
     if pa is None or pb is None or len(pa.all_pin_numbers()) != 2 or len(pb.all_pin_numbers()) != 2 or len(ka) != 2 \
             or ka != kb:
         return False, "not a 2-pin part in both revisions"
-    k1, k2 = ka
-    x1, x2, y1, y2 = a.pin_net[k1], a.pin_net[k2], b.pin_net[k1], b.pin_net[k2]
-    if x1 == x2 or not x1 or not x2 or (x1, x2) != (y2, y1):
-        return False, "not a swap"
     px = _prefix(r)
     if px not in prefixes(cfg):
         return False, "prefix not in parts.equiv_swap_prefixes"

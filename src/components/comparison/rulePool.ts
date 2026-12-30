@@ -13,13 +13,14 @@ export interface RuleOptions {
   power_net_review: boolean;
   gp_keep_warn: boolean;
   pc_decouple: boolean;
+  i2c_speed_khz: 100 | 400 | 1000;
   /** Engine 0.5.4: this profile's own "not installed" spellings; null = the built-in list. */
   not_populated: string[] | null;
 }
 export const defaultOptions: Readonly<RuleOptions> = {
   include_power: false, pair_test_points: false, protected_power_scope: "default", tp_review: true,
   coupon_review: true, dev_unlock: false, power_part_review: true, power_net_review: true,
-  gp_keep_warn: true, pc_decouple: true, not_populated: null,
+  gp_keep_warn: true, pc_decouple: true, i2c_speed_khz: 400, not_populated: null,
 };
 export interface RuleProfile {
   schema_version: 1 | 2;
@@ -35,9 +36,14 @@ export interface RuleProfile {
   options?: Partial<RuleOptions>;
   force_on?: string[];
   _unknown?: string[];
+  _no_replace?: string[];
+  _no_cut?: string[][];
+  _as_on?: string[];
 }
 export type Confirmations = Record<string, { at: string; who: string; gap: string }>;
 export interface RunOptions {
+  ruleFile?: string;
+  ruleFileSkip?: boolean;
   ruleProfile?: RuleProfile | null;
   confirmations?: Confirmations;
   /** Supply from the signed-in user's site role only. Defaults to false. */
@@ -45,6 +51,7 @@ export interface RunOptions {
 }
 export type RulePolicy = "free" | "protected" | "confirm";
 export interface RuleDescription {
+  notPopulated: string[];
   rules: { id: string; category: string; level: string; name: string; help: string; switch: string; policy: RulePolicy; needs_confirm: string[] }[];
   categories: Record<string, string>;
   switches: Record<string, { rules: string[]; state: string }>;
@@ -57,30 +64,37 @@ export interface RuleDescription {
 export interface RuleEvaluation {
   effective: Record<string, { category: string; setting: "enabled" | "hidden" | "yaml_off"; by: string; policy: RulePolicy; force?: string }>;
   gaps: RulePoolSummary["gaps"];
-  unconfirmed: RulePoolSummary["gaps"];
+  unconfirmed: (RulePoolSummary["gaps"][number] & { kind?: string; usr?: boolean; message?: string })[];
+  appliedProfile?: RuleProfile | null;
   summary: RulePoolSummary;
   needs_confirm: Record<string, string[]>;
 }
-export type RuleRequest = { isAdmin?: boolean; config?: string } & (
+export type RuleRequest = { isAdmin?: boolean; config?: string; ruleFile?: string; confirmations?: Confirmations } & (
+  | { action: "preview"; candidate: string; profile: RuleProfile | null }
   | { action: "describe" }
-  | { action: "evaluate"; profile?: RuleProfile | null; cross?: boolean; confirmations?: Confirmations }
+  | { action: "evaluate"; profile?: RuleProfile | null; cross?: boolean; catalog?: Record<string, unknown>[]; tunes?: Record<string, unknown>[] }
   | { action: "import"; profile: string | RuleProfile; existingNames?: string[] }
-  | { action: "export" | "validate"; profile: RuleProfile; confirm?: boolean }
+  | { action: "export" | "validate"; profile: RuleProfile | null; confirm?: boolean; confirmIds?: string[]; save?: boolean }
   | { action: "force_step"; rule: string; turnOn: boolean; profile: RuleProfile }
   | { action: "force_cancel"; switch: string; profile: RuleProfile }
 );
 export interface ProfileResult { profile: RuleProfile; content_sha: string; note?: string; confirmations?: Confirmations }
+export interface ImportedProfile extends ProfileResult {
+  newRules?: string[];
+  importChecks?: { rule: string; name: string; why: string }[];
+  importConfirmIds?: string[];
+}
 export interface PowerParts { refdes_regex?: string; rules?: string[]; include?: boolean }
 const protectedRules = new Set(["BOM_QTY_MISMATCH", "BOM_DUP_REFDES", "CAP_UNRESOLVED", "BOM_REF_UNRESOLVED", "BOM_NI_CONFLICT"]);
 const partRules = ["PART_ADDED", "PART_REMOVED", "PART_SYMBOL_CHANGED", "STUFF_CHANGED", "BOM_PN_CHANGED", "BOM_ALT_CHANGED",
   "BOM_MPN_NOT_FOUND", "BOM_NI_CONFLICT", "BOM_REF_NOT_IN_NETLIST", "BOM_VALUE_MISMATCH", "BOM_NETLIST_MISMATCH"];
-type LiveRow = Pick<TrackRow, "refdes" | "rule" | "refdesAll" | "severity" | "toolSeverity" | "dgReason">;
+type LiveRow = Pick<TrackRow, "refdes" | "rule" | "refdesAll" | "severity" | "toolSeverity" | "dgReason" | "evidence">;
 export function refsOf(row: LiveRow) {
   if (row.refdesAll?.length) return row.refdesAll.filter(Boolean);
   const refs = row.refdes.join(",").split(",").map(x => x.trim()).filter(Boolean);
   return row.rule === "NET_RENAMED" || (row.rule === "GROUND_ISLAND" && refs.length >= 8) ? [] : refs;
 }
-export type HiddenReason = "" | "rule" | "yaml_off" | "power";
+export type HiddenReason = "" | "rule" | "yaml_off" | "power" | "replaced";
 
 /** Same text as downgrade.POWER_REGEX (engine 0.5.4) and the pattern runs before it used. */
 const POWER_REGEX = "^P(?:AD|VTT|\\d{2})?(?:C|CE|R|L|U|Q|D|EC|FB|F|TC|G|JP|SP)\\d";
@@ -96,7 +110,12 @@ export function liveHidden(row: LiveRow, profile: RuleProfile | null,
   const opts = { ...defaultOptions, ...profile?.options };
   const rule = row.rule;
   if (!opts.dev_unlock && protectedRules.has(rule)) return "";
-  if (rule !== "DSN_PROP_CHANGED" && Object.prototype.hasOwnProperty.call(RULE_NAMES, rule) && profile?.disabled_rule_ids.includes(rule)) return "rule";
+  const known = rule !== "DSN_PROP_CHANGED" && Object.prototype.hasOwnProperty.call(RULE_NAMES, rule);
+  if ((known || /^USR_[A-Za-z0-9_.]{1,60}$/.test(rule)) && profile?.disabled_rule_ids.includes(rule)) return "rule";
+  // Only suppress the built-in result when its replacement actually applies for this profile.
+  const replaced = row.evidence?.rulefile_superseded;
+  const by = replaced && typeof replaced === "object" && "by" in replaced ? replaced.by : undefined;
+  if (typeof by === "string" && by && !profile?._no_replace?.includes(by) && !profile?.disabled_rule_ids.includes(by)) return "replaced";
   const forced = info?.rulePool.force_on?.effective?.find(e => e.rules.includes(rule));
   if (forced?.switch && !profile?.force_on?.includes(forced.switch)) return "yaml_off";
   if (info?.downgradeSnapshot && "power" in info.downgradeSnapshot) return "";
@@ -167,12 +186,16 @@ export function liveJudge(snapshot?: DowngradeSnapshot, switches: ReviewSwitches
   const power = legacy || !snapshot || !("power" in snapshot) ? null : powerTest(snapshot.power, switches.power, switches.scope);
   return (row: LiveRow): SeverityDecision => {
     const base = row.dgReason && row.toolSeverity ? row.toolSeverity : row.severity;
+    if (row.evidence?.keep) return [base, ""];
     const refs = refsOf(row);
     if (power && SEVERITIES.includes(base) && power.test(row.rule, refs)) return ["INFO", "Power"];
     const isCoupon = (r: string) => !legacy && !switches.coupon_review && coupon.has(r);
     const isPoint = (r: string) => !switches.tp_review && (legacy ? /^TP?\d+$/.test(r) : tp.has(r));
-    if (refs.length && !protectedRules.has(row.rule) && ["ERROR", "WARN"].includes(base)
-        && refs.every(r => isPoint(r) || isCoupon(r))) return ["INFO", refs.some(isCoupon) ? "Coupon" : "TP"];
+    // From 0.5.5, hiding test points or coupons never suppresses ERROR. A test point may also be a coupon.
+    if (refs.length && !protectedRules.has(row.rule) && ["INFO", "WARN"].includes(base)) {
+      if (refs.every(isPoint)) return ["INFO", "TP"];
+      if (refs.every(r => isPoint(r) || isCoupon(r))) return ["INFO", "Coupon"];
+    }
     return [base, ""];
   };
 }

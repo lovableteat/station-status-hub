@@ -1,4 +1,5 @@
 import type { Artifact, ComparisonSession, ReviewReply, TrackRow } from "./types";
+import { undetermined } from "./reviewRuleFile.ts";
 
 export function reviewCounts({ result, replies }: ComparisonSession) {
   const { rows, findings } = result;
@@ -7,7 +8,7 @@ export function reviewCounts({ result, replies }: ComparisonSession) {
   return {
     total: rows.length, needReply: need.length, needReplyFilled: need.filter(filled).length,
     childRows: rows.filter(row => row.parent).length, fixes: rows.filter(row => filled(row) === "修改").length,
-    answered: rows.filter(filled).length,
+    answered: rows.filter(row => filled(row) && !undetermined(row)).length,
     newErrors: findings.filter(row => row.severity === "ERROR" && row.status === "NEW").length,
     newWarnings: findings.filter(row => row.severity === "WARN" && row.status === "NEW").length,
     changes: findings.filter(row => row.status === "CHANGE").length,
@@ -152,6 +153,7 @@ export function createReviewQueue() {
 /** Apply only edited cells to the latest snapshot, once, so batch saves cannot erase other replies. */
 export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatches, now = new Date()): ComparisonSession {
   const replies = { ...current.replies };
+  const answered = current.reviewState?.answered && { ...current.reviewState.answered };
   const history = [...current.history];
   const rowKeys = new Set([...current.result.rows, ...current.result.heldRows ?? []].map(row => row.key));
   const date = new Intl.DateTimeFormat("sv-SE", { year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
@@ -168,9 +170,13 @@ export function applyReplyPatches(current: ComparisonSession, patches: ReplyPatc
       history.push({ key, field, old: old[field], value, at: now.toISOString() });
       next[field] = value; changed = true;
     }
-    if (changed) replies[key] = { ...next, filled: date };
+    if (changed) {
+      replies[key] = { ...next, filled: date };
+      if (answered) delete answered[key];
+    }
   }
-  return history.length === current.history.length ? current : { ...current, replies, history, savedAt: now.toISOString() };
+  return history.length === current.history.length ? current : { ...current, replies, history, savedAt: now.toISOString(),
+    ...(answered && current.reviewState && { reviewState: { ...current.reviewState, answered } }) };
 }
 
 /** Carry the previous finding's identity across a rerun, including changes in spreadsheet row order. */

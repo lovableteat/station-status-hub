@@ -174,6 +174,9 @@ def layout(pt: dict, pt_a: dict | None = None, a_label: str = "A", b_label: str 
         ri = rinfo(r)
         h = [ri["vnote"]] if ri.get("vnote") else []
         h += _vhover(ri)
+        if ri.get("upper_members"):                           # v0.5.5: the Excel table has said it since v0.5.4
+            h.append(f"含上界成員 {len(ri['upper_members'])} 條（電壓經電阻追到，實際可能較低）: " + ", ".join(ri["upper_members"][:8])
+                     + (" …" if len(ri["upper_members"]) > 8 else ""))
         if len(ri["members"]) > 1:
             h.append("同組 net: " + ", ".join(ri["members"][:12]) + (" …" if len(ri["members"]) > 12 else ""))
         if ri["loads"]:

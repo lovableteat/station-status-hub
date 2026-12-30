@@ -23,9 +23,10 @@ rewritten = {}
 for case, raw in json.loads(Path(sys.argv[2]).read_text(encoding="utf8")).items():
     # As the review page does: the view of the set in use; the stored copy is rewritten only when its settings are behind that set.
     view = livestate.LiveView(snap, rulepool.validate(raw) if raw else None, cfg)
-    follow = view if view.behind(view.rows(stored)) else None
+    every = view.rows(stored)
+    follow = view if view.behind(every) else None
     state = downgrade.state_line(view.opts["tp_review"], view.opts["coupon_review"], info.get("run") or "", info.get("updated") or "",
-                                 view.power if downgrade.output_power(snap) else None, view.switch_line())
+                                 view.power if downgrade.output_power(snap) else None, view.switch_line(), hidden=view.hidden(every))
     (out / f"download_{case}.xlsx").write_bytes(review.export_xlsx(db, run, follow, state)[1])
     rewritten[case] = follow is not None
 (out / "downloads.json").write_text(json.dumps(rewritten), encoding="utf8")

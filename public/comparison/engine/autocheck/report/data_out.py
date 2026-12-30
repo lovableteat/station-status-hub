@@ -11,6 +11,7 @@ def meta(res) -> dict:
         "tool_version": res.tool_version,
         "rules_version": res.cfg.get("rules_version"),
         "config_hash": res.cfg.get("_hash"),
+        **({"datasheet_lib": res.cfg["_dslib"].get("lib_version")} if res.cfg.get("_dslib") else {}),
         "generated": res.generated,
         "a": {"label": res.a.label, "sources": [vars(s) for s in res.a.sources]},
         "b": {"label": res.b.label, "sources": [vars(s) for s in res.b.sources]},

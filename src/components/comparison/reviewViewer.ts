@@ -3,7 +3,7 @@ export type Side = "a" | "b";
 export const sides = ["a", "b"] as const;
 export type Box = [number, number, number, number];
 type Pin = { st: "pin" | "sec" | "cand" | "none"; p: number; box: Box; rd: string; sec: string; why: string };
-type Place = { p: number; box?: Box; boxed: boolean; pin?: Pin };
+type Place = { p: number; box?: Box; boxed: boolean; pin?: Pin; why?: string };
 export type ViewerRow = { k: string; n: number; sev: string; rd: string; t: string } & Partial<Record<Side, Place | null>>;
 export type DrawingInfo = { label: string; sheet: Record<string, number | string>; sha256: string; bytes: number;
   sections?: Record<string, [number, Box, string][]> };
@@ -26,7 +26,7 @@ export function locate(raw: Place | null | undefined, side: DrawingInfo) {
     Math.max(...boxes.map(b => b[2])), Math.max(...boxes.map(b => b[3]))] : at.box;
   const message = unsure ? "腳位定位未確認，虛線為可能的分段。" + (pin.why || "")
     : pin?.st === "sec" ? "只確認到 " + pin.sec + " 這一段，腳位位置未確認。" + (pin.why || "")
-    : !box ? "這一筆只定位到這一頁，圖上沒有框。" : "";
+    : !box ? raw.why || "這一筆只定位到這一頁，圖上沒有框。" : "";
   return { p: at.p, box, message, sections, whole: unsure || pin?.st === "sec", unsure };
 }
 
@@ -67,7 +67,7 @@ export async function readDrawings(result: ComparisonResult) {
     for (const row of data.rows) {
       const at = row[side], pin = at?.pin;
       if (typeof row.k !== "string" || typeof row.t !== "string" || !Number.isInteger(row.n) || typeof row.rd !== "string"
-        || (at && (!Number.isInteger(at.p) || at.p < 1 || (at.box && !validBox(at.box))))
+        || (at && (!Number.isInteger(at.p) || at.p < 1 || (at.box && !validBox(at.box)) || (at.why != null && typeof at.why !== "string")))
         || (pin && ["pin", "sec"].includes(pin.st) && (!Number.isInteger(pin.p) || !validBox(pin.box)))) throw new Error("圖面定位資料不完整");
     }
     const hash = await crypto.subtle.digest("SHA-256", pdf[side]);

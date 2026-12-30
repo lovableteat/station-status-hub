@@ -1,5 +1,6 @@
 /** Desktop defaults for snapshots without a saved name. Kept in sync with autocheck/rules_zh.py. */
 export const RULE_NAMES: Readonly<Record<string, string>> = {
+  I2C_RISE_BUDGET: "I2C／SMBus 上拉太弱（上升時間）",
   DSN_PROP_CHANGED: "零件屬性變更（DSN）",
   GROUND_ISLAND: "地沒有接到主 GND",
   SINGLE_PIN_NET: "只接一支腳的 net",

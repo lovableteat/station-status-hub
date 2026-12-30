@@ -240,6 +240,9 @@ def _classify(root):
     folder = root / 'candidates'
     paths = sorted(files_in(folder), key=lambda path: PureWindowsPath(path.relative_to(folder)))
     found, why = classify_report(paths)
+    if 'pdf_ask' in why:
+        # Never expose the server's temporary path. The picker uses paths in the uploaded tree.
+        why['pdf_ask'] = '\n'.join(Path(p).relative_to(folder).as_posix() for p in why['pdf_ask'].splitlines())
     # Desktop bom_hint scans the parent recursively. Only examine parents that
     # exist inside the supplied tree, including for a manually selected trio.
     parents = set()
@@ -509,6 +512,8 @@ def _track_data(row, cfg):
         title = f'【{label}】{title}'
     data = dataclasses.asdict(row)
     data['refdesAll'] = data.pop('refdes_all')
+    if hasattr(row, 'links'):
+        data['links'] = row.links  # original parent and children, before hiding TP / Coupon rows
     return dict(data, dest=row.dest, toolSeverity=getattr(row, 'tool_severity', '') or row.severity,
                 dgReason=getattr(row, 'dg_reason', ''), fingerprint=review_store.fingerprint(review.row_dict(row, 0, None)),
                 wording={'tag': label, 'title': title, 'detail': detail})
@@ -620,9 +625,21 @@ def _ctrl_pull(result, label, schematic, single):
             'annotated': {key: annotate.get(key, 0) for key in ('rows', 'located', 'boxed')} if schematic and single else {}}
 
 
+def _web_config(options):
+    """Keep library paths inside the supplied job or the engine. A desktop YAML path is not a server path."""
+    custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
+    for key, field in (('power_tree', 'library'), ('datasheet_lib', 'path')):
+        if key in custom:
+            if not isinstance(custom[key], dict):
+                raise ValueError(f'{key} 設定必須是欄位對照')
+            custom[key].pop(field, None)
+    custom.pop('_dslib', None)
+    return custom
+
+
 def _prepare_context(payload, root):
     options = payload.get('options') or {}
-    custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
+    custom = _web_config(options)
     if custom.get('wording') is not None and not isinstance(custom['wording'], dict):
         raise ValueError('wording 設定必須是欄位對照')
     try:
@@ -720,6 +737,8 @@ def _report_context(result, root, payload, library):
         side['bom_file'] = PureWindowsPath(side.get('bom_file') or '').name
     for finding in [*result.findings, *(getattr(result, 'held', None) or [])]:
         finding.detail = readable(finding.detail)
+    if (file := (getattr(result, 'rulefile', None) or {}).get('file')) and file.get('path'):
+        file['path'] = Path(file['path']).name
     result.warnings[:] = [readable(message) for message in result.warnings]
     return readable
 
@@ -790,15 +809,31 @@ def _run(payload, root, progress):
     a, b = _classified(payload['a'], 'A'), _classified(payload['b'], 'B')
     options, config, library = _prepare_context(payload, root)
     option = lambda key: options.get(key, {}).get('file') if isinstance(options.get(key), dict) else None
+    cfg = load_config(config)
+    dsn_only = 'pstxnet' not in a or 'pstxnet' not in b
+    skip = options.get('ruleFileSkip') is True
     profile = _profile(options.get('ruleProfile'), options.get('isAdmin') is True)
+    file, lines = None, []
+    if options.get('ruleFile') is not None and not skip:
+        if dsn_only:
+            lines.append('這次只比對 DSN 零件資料，沒有執行規則檔。要檢查接線，請補上兩版的 Netlist。')
+        else:
+            file = _checked_file(options['ruleFile'], cfg)
+            (root / (file.name + '.json')).write_bytes(file.data)
+    usr = _file_catalog(file)
+    profile, pending = rulepool.as_on(cfg, profile, options.get('confirmations') or {}, usr=usr)
+    lines.extend(_pending_lines(pending))
     opts = rulepool.options_of(profile)
     # skuA / skuB: the column the user chose by hand for that side's DSN; anything else leaves the choice to the engine.
     switches = dict(rule_profile=profile, include_power=opts['include_power'], pair_test_points=opts['pair_test_points'],
                     sku_a=_sku_value(payload.get('skuA')), sku_b=_sku_value(payload.get('skuB')))
     scope = None
-    if profile and rulepool.unconfirmed(load_config(config), profile, options.get('confirmations') or {}):
-        raise ValueError('這個設定組還有未確認的涵蓋缺口，請先到 Rule pool 確認。')
-    if 'pstxnet' not in a or 'pstxnet' not in b:
+    if file:
+        switches['rulefile'] = root / (file.name + '.json')
+    if skip:
+        lines.append('這次不帶規則檔，只執行內建規則。')
+    switches.update(rulefile_skip=skip, rulefile_lines=lines)
+    if dsn_only:
         warnings = []
         for side, files in (('A', a), ('B', b)):
             if 'dsn' not in files:
@@ -893,8 +928,9 @@ def _run(payload, root, progress):
             from openpyxl.styles import Alignment
             sheet.cell(sheet.max_row, 2).alignment = Alignment(wrap_text=True, vertical='center')
             sheet.row_dimensions[sheet.max_row].height = 18 * (1 + len(result.input_issues[0][1]) // 32)
-        if payload.get('replies'):
-            _fill_workbook(workbook, payload['replies'], aliases)
+        if payload.get('replies') or payload.get('earlierReplies'):
+            _fill_workbook(workbook, payload.get('replies') or {}, aliases, payload.get('earlierReplies'),
+                           {r.key for r in held if getattr(r, 'dg_reason', '') in downgrade.HIDE})
         _safe_workbook(workbook)
         workbook.save(path)
         review.store_xlsx(root / 'review.db', output['runId'], path)
@@ -940,7 +976,9 @@ def _run(payload, root, progress):
         checks = _check_details(result, b_label, False)
     return {**({'replyAliases': aliases, 'replyEvidence': evidence} if evidence else {}), **checks, 'partial': partial, 'hasSchematicPdfB': 'pdf' in b, 'meta': meta(result), 'findings': [_fd(f) for f in result.findings],
             **_snapshots(result, output, profile),
-            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': _rule_names(f.rule for f in [*rows, *held, *result.findings]),
+            **({'ctrlPull': ctrl} if ctrl else {}), 'ruleNames': {
+                **_rule_names(f.rule for f in [*rows, *held, *result.findings]),
+                **{r['id']: r['name'] for r in usr if r['name']}},
             'source': source, **_result_text(result, rows, artifacts, font), 'overview': result.overview,
             'capRows': result.cap_rows, 'railTodo': result.rail_todo, 'railDomain': result.rail_domain,
             'powerTree': result.power_tree, 'powerTreeA': result.power_tree_a,
@@ -976,7 +1014,7 @@ def _reply_matches(rows, payload):
     return {olds[0]: key for key, olds in proposals.items() if len(olds) == 1}, evidence
 
 
-def _fill_workbook(workbook, replies, aliases):
+def _fill_workbook(workbook, replies, aliases, earlier=None, hidden=()):
     if not isinstance(replies, dict):
         raise ValueError('追蹤回覆必須是欄位對照')
     fields = {'disp': '處置', 'owner': '負責人', 'target_rev': '預計版次', 'note': '備註', 'filled': '填寫日期'}
@@ -995,6 +1033,24 @@ def _fill_workbook(workbook, replies, aliases):
     sheet = workbook['追蹤表']
     columns = {cell.value: cell.column for cell in sheet[1]}
     unmatched = dict(converted)
+    for key in hidden:
+        # A reply to a TP / Coupon hidden by the user's switches is not an unmatched old reply.
+        unmatched.pop(key, None)
+    if '無法判定' in workbook:
+        if earlier is not None and (not isinstance(earlier, dict) or any(not isinstance(v, str) for v in earlier.values())):
+            raise ValueError('先前回覆必須是文字欄位對照')
+        unknown = workbook['無法判定']
+        review.fill_undetermined(unknown, converted, earlier or {})
+        headers = {c.value: c.column for c in unknown[1]}
+        if review.EARLIER in headers and '追蹤 Key' in headers:
+            for row in unknown.iter_rows(min_row=2):
+                key = row[headers['追蹤 Key'] - 1].value
+                if not rulepool.is_usr(str(key).split('|', 1)[0]):
+                    continue
+                unmatched.pop(key, None)
+                for field in [*fields.values(), review.EARLIER]:
+                    if field in headers and (cell := row[headers[field] - 1]).value is not None:
+                        cell.data_type = 's'
     for row in sheet.iter_rows(min_row=2):
         unmatched.pop(row[columns['追蹤 Key'] - 1].value, None)
         for field in fields.values():
@@ -1019,6 +1075,7 @@ def _tracker(payload, root):
     rows = [TrackRow(**{key: value for key, value in row.items() if key in TrackRow.__dataclass_fields__}) for row in payload['rows']]
     workbook = load_workbook(payload['template'], keep_links=False)
     aliases, _ = _reply_matches(rows, payload)
+    hidden = set()
     # The sheet is rewritten first and the replies go in after it, as review.export_xlsx does: the new column then sits where the
     # desktop's copy has it, before the two reply-source columns the fill adds at the right end.
     if payload.get('switches') is not None:
@@ -1039,13 +1096,19 @@ def _tracker(payload, root):
             if not isinstance(held, list) or len(held) + len(stored) > 100000:
                 raise ValueError('追蹤列格式或數量無效')
             stored = _review_rows([*payload['rows'], *held])
-            for d in stored[len(payload['rows']):]:
+            for d, raw in zip(stored[len(payload['rows']):], held):
                 d['比對時隱藏'] = True          # hidden by the compare's own settings: not a row of this sheet
+                if raw.get('dgReason') in downgrade.HIDE:
+                    d['比對時隱藏原因'] = raw['dgReason']
             view = _live_view(payload, info)
-            judge = view if view.behind(view.rows(stored)) else None
-            pending = [*_not_followed(view), *(x for x in view.lines() if x == livestate.SCOPE_GONE)] if judge else []
+            live = view.rows(stored)
+            judge = view if view.behind(live) else None
+            hidden = {d['追蹤 Key'] for d in live if d.get('比對時隱藏原因') in downgrade.HIDE
+                      or d[livestate.HID] in livestate.BY_SWITCH.values()}
+            pending = [*_not_followed(view), *(x for x in view.lines() if x == livestate.SCOPE_GONE or x.startswith('規則檔微調'))] if judge else []
             state = downgrade.state_line(view.opts['tp_review'], view.opts['coupon_review'], info.get('runId', ''),
-                                         payload.get('generated', ''), view.power if then else None, view.switch_line())
+                                         payload.get('generated', ''), view.power if then else None, view.switch_line(),
+                                         hidden=view.hidden(live))
         else:
             # A tab opened before the page sent its set. 0.5.4: the Power switches act on the download too (two booleans: part /
             # BOM rows, wiring / voltage rows). A page that does not send them gets the rows as the compare listed them; a run
@@ -1066,7 +1129,7 @@ def _tracker(payload, root):
             line = about.max_row + 1
             about.cell(line, 1, NOT_FOLLOWED)
             about.cell(line, 2, ''.join(pending))
-    _fill_workbook(workbook, payload.get('replies') or {}, aliases)
+    _fill_workbook(workbook, payload.get('replies') or {}, aliases, payload.get('earlierReplies'), hidden)
     _safe_workbook(workbook)
     day = datetime.datetime.now().strftime('%Y%m%d')
     out = root / f'AutoCheck_tracker_{a_label}_vs_{b_label}_回覆_{day}.xlsx'
@@ -1094,7 +1157,7 @@ def _live_view(payload, info):
     """livestate.LiveView of a stored website result under the page's current set, as the desktop review page builds it for its
     Excel download. The website keeps neither the rows of the other -GP / PC capacitor state nor the run's live_state, so both
     switches are given as not live, with the setting the compare ran with: those rows and the state line stay the compare's."""
-    profile = _profile(payload.get('ruleProfile'), payload.get('isAdmin') is True)
+    profile = _review_profile(payload)
     cfg = load_config(None)
     if info.get('powerParts'):
         cfg['compare']['power_parts'] = info['powerParts']
@@ -1104,7 +1167,7 @@ def _live_view(payload, info):
     said = (info.get('inputNotes') or {}).get('lines') or []
     pc = next((x for x in (True, False) if input_notes.pc_line(x) in said), then['pc_decouple'])
     on = {'gp': False if info.get('gpSuffix') else then['gp_keep_warn'], 'pc': pc}
-    snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'),
+    snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'), rulefile=info.get('ruleFile'),
                 live_state={sw: {'on': on[sw], 'ok': False, 'why': _STATE_NOT_KEPT} for sw in livestate.OPTION})
     return livestate.LiveView(snap, profile, cfg)
 
@@ -1127,7 +1190,7 @@ def _sku(payload, root):
     options = payload.get('options') or {}
     try:
         # The same settings a compare reads (_prepare_context + pipeline.run); a bad config is reported by the compare itself.
-        custom = _yaml_doc(_option_text(options['config'])) if options.get('config') is not None else {}
+        custom = _web_config(options)
         config = root / 'sku-effective.yaml'
         config.write_text(yaml.safe_dump(custom, allow_unicode=True), encoding='utf-8')
         cfg = load_config(config)
@@ -1234,6 +1297,11 @@ def _snapshots(result, output, profile):
             'downgradeSnapshot': output['snapshot'], 'gpSuffix': cov.get('GP_SUFFIX'),
             'rulePool': cov.get('RULE_POOL') or rulepool.summary(result.cfg, profile),
             'settings': profile, 'powerParts': result.cfg['compare']['power_parts']}
+    if rf := cli._rulefile_snap(result):
+        from autocheck.rulefile import host
+        info['ruleFile'] = dict(rf, tunes=host.catalog_then(rf).tune)
+    if result.compare_params.get('rulefile_skip'):
+        info['ruleFileSkip'] = True
     extra = {'engine051': info, 'heldRows': [_track_data(r, result.cfg) for r in output['held']]}
     if (result.bom_compare or {}).get('parts'):
         extra['bomLookup'] = lookup.build(result, output['rows'], output['held'], run_id, f'{result.a.label}_vs_{result.b.label}')
@@ -1255,13 +1323,20 @@ def _override(module, **replacements):
 @contextmanager
 def _capture_outputs(output, progress):
     from autocheck.report import viewer_data, xlsx_tracker
-    original, viewer, tracker = cli._downgrade, viewer_data.write, xlsx_tracker.write_tracker
+    original, hide, viewer, tracker = cli._downgrade, downgrade.hide_rows, viewer_data.write, xlsx_tracker.write_tracker
 
     def capture(res, rows, held, run_id):
         snapshot = original(res, rows, held, run_id)
         output.update(rows=rows, held=held, runId=run_id, snapshot=snapshot)
         progress.step(2, '產生 PDF 報告')
         return snapshot
+
+    def hide_rows(findings, rows):
+        # Since 0.5.5 this runs after _downgrade. Store the exact visible row order of the PDF and Excel,
+        # while retaining all hidden rows for the live switches in the review workspace.
+        result = hide(findings, rows)
+        output.update(rows=result[2], held=[*output['held'], *result[3]])
+        return result
 
     def write_viewer(*args, **kwargs):
         progress.step(4, '整理雙圖與接腳位置')
@@ -1271,7 +1346,7 @@ def _capture_outputs(output, progress):
         progress.step(5, '產生 Excel 追蹤表與儲存結果')
         return tracker(*args, **kwargs)
 
-    with _override(cli, _downgrade=capture), _override(viewer_data, write=write_viewer), \
+    with _override(cli, _downgrade=capture), _override(downgrade, hide_rows=hide_rows), _override(viewer_data, write=write_viewer), \
             _override(xlsx_tracker, write_tracker=write_tracker):
         yield
 
@@ -1312,7 +1387,93 @@ def _profile(raw, admin=False):
     return profile
 
 
+def _review_profile(payload):
+    """Live pages pass the effective profile. Keep the non-destructive holds which validate() drops."""
+    raw = payload.get('ruleProfile')
+    profile = _profile(raw, payload.get('isAdmin') is True)
+    if profile:
+        for key in ('_no_replace', '_no_cut', '_as_on'):
+            if isinstance(raw.get(key), list):
+                profile[key] = raw[key]
+    return profile
+
+
+def _rule_bytes(text):
+    if not isinstance(text, str):
+        raise ValueError('請選擇 UTF-8 JSON 規則檔。')
+    return text.encode('utf-8')
+
+
+def _checked_file(text, cfg):
+    from autocheck.rulefile import host, store
+    from autocheck.rulefile.parse import LoadError
+    try:
+        return store.check(_rule_bytes(text), host.env(cfg, load_config(None)))
+    except LoadError as error:
+        raise ValueError(error.message) from None
+
+
+def _file_catalog(checked):
+    from autocheck.rulefile import host
+    return host.catalog_of(checked.loaded) if checked else host.Catalog()
+
+
+def _pending_lines(items):
+    return [line for fn in (rulepool.as_on_line, rulepool.hold_line, rulepool.cut_line) if (line := fn(items))]
+
+
+def _confirmed(root, cfg, profile, usr, previous, ids):
+    """Return only actions requested by this page. Preserve older combinations for the same gap."""
+    path = root / 'confirmed.json'
+    path.write_text(json.dumps(previous), encoding='utf-8')
+    records = rulepool.confirm(path, cfg, profile or rulepool.all_on(), only=ids, usr=usr)
+    return {k: v for k, v in records.items() if v != previous.get(k)}
+
+
+def _preview(payload, root, cfg, profile, current, previous):
+    """Let the upstream preview compare against the active bytes in this job only. The browser owns version storage."""
+    from autocheck.rulefile import host, store
+    from autocheck.rulefile.parse import LoadError
+    if current:
+        # A worker job has an isolated directory and no desktop file locks. Recreate the read-only
+        # portion of the version index that preview needs, using only names generated by the loader.
+        path = store._file(root, current.name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(current.data)
+        index = dict(store._empty(), active=current.name, versions=[current.entry])
+        (store.folder(root) / 'index.json').write_text(json.dumps(index), encoding='utf-8')
+    try:
+        result = store.preview(root, _rule_bytes(payload.get('candidate')), host.env(cfg, load_config(None)))
+    except (LoadError, store.StoreError) as error:
+        raise ValueError(str(error)) from None
+    usr = result['catalog']
+    result['tunes'] = usr.tune
+    result['tuneEffects'] = [host.effect(t, cfg)[1] for t in usr.tune]
+    # Import authorizes only the reductions shown in this preview. A profile's unconfirmed
+    # disabled ERROR rules and other coverage gaps stay open until explicitly accepted there.
+    # As on the desktop, an edit which would empty this list leaves it unchanged. Never record
+    # a confirmation for it here (it could have an effect with a different YAML later).
+    retained = {effect['key'] for effect in result['tuneEffects'] if effect.get('last')}
+    takes = [g for g in rulepool.unconfirmed(cfg, profile, previous, usr) if g.get('kind') in rulepool.TAKES
+             and not (g.get('kind') == 'tune' and g['rules'][0] in retained)]
+    result['must_confirm'].extend(g['gap'] for g in takes)
+    result['confirmations'] = (_confirmed(root, cfg, profile, usr, previous, [g['id'] for g in takes])
+                               if result['can_apply'] and takes else {})
+    return result
+
+
+def _usr_reasons(rule):
+    return ['關掉後，這條規則查出的 ERROR 不會列入審查。'] if rule['severity'] == 'ERROR' else []
+
+
+def _saved_catalog(profile, usr):
+    """Mirror rulepool.save for profiles stored in the browser instead of a local Python file."""
+    seen = (rulepool.beside(profile) or set()) | {r['id'] for r in usr}
+    profile['catalog_version'] = rulepool.CATALOG_VERSION + (';usr=' + ','.join(sorted(seen)) if seen else '')
+
+
 def _rulepool(payload, root):
+    from autocheck.rulefile import host
     from autocheck.report.xlsx_tracker import CAT_ZH
     rp, action = rulepool, payload.get('action')
     cfg = load_config(None)
@@ -1320,41 +1481,83 @@ def _rulepool(payload, root):
         from autocheck.config import _merge
         _merge(cfg, _yaml_doc(payload['config']))
     admin = payload.get('isAdmin') is True
+    previous = payload.get('confirmations') or {}
+    if not isinstance(previous, dict):
+        raise ValueError('規則確認紀錄格式錯誤。')
+    # Historical review uses the catalogue of that run, even after the active file was changed.
+    if action in ('evaluate', 'validate') and isinstance(payload.get('catalog'), list):
+        usr = host.Catalog(payload['catalog'], payload.get('tunes') or [])
+    else:
+        current = _checked_file(payload['ruleFile'], cfg) if payload.get('ruleFile') is not None else None
+        usr = _file_catalog(current)
+        if action == 'preview':
+            return _preview(payload, root, cfg, _profile(payload.get('profile'), admin), current, previous)
     if action == 'describe':
         rules = [dict(id=r, category=cat, level=lvl, name=name, help=help_text,
                       policy=rp.policy(r), switch=rp.switch_of(r), needs_confirm=rp.needs_confirm(r, cfg))
                  for r, (cat, lvl, name, help_text) in rp.RULES.items()]
-        return dict(rules=rules, categories={r['category']: CAT_ZH.get(r['category'], r['category']) for r in rules},
+        categories = {r['category']: CAT_ZH.get(r['category'], r['category']) for r in rules}
+        if usr:
+            categories['USR'] = '規則檔'
+            rules.extend(dict(id=r['id'], name=r['name'] or r['id'], help=r['help'], category='USR', level=r['severity'],
+                              policy='free', switch='', needs_confirm=_usr_reasons(r)) for r in usr)
+        return dict(rules=rules, categories=categories,
                     switches={s: dict(rules=rp.switch_rules(s), state=rp.switch_state(cfg, s)) for s in rp.FORCE_SWITCHES},
                     defaults=rp.OPTIONS_DEFAULT, builtin=rp.validate(rp.all_on()), catalogVersion=rp.CATALOG_VERSION,
-                    lockedOptions={}, powerParts=cfg['compare']['power_parts'])
+                    lockedOptions={}, powerParts=cfg['compare']['power_parts'], notPopulated=stuffing.not_populated(cfg))
     if action == 'import':
         raw = payload.get('profile')
         if isinstance(raw, str):
             raw = json.loads(raw.lstrip('\ufeff'))
+        if isinstance(raw, dict) and 'rules' in raw and 'profile_id' not in raw and 'disabled_rule_ids' not in raw:
+            raise ValueError('這是規則檔。請按「匯入規則檔」，設定組只用來記住規則開關。')
         # Desktop import_copy creates a new personal profile and strips force_on before validation.
         p = rp.import_copy(raw, payload.get('existingNames', []))
-        return dict(profile=p, note=p.pop('_force_note', ''), content_sha=rp.content_sha(p))
+        seen = rp.beside(raw) or set()
+        fresh = [r['name'] or r['id'] for r in usr if r['id'] not in seen and r['id'] not in p['disabled_rule_ids']]
+        ask = rp.import_asks(cfg, p, usr)
+        ids = [g['id'] for g in rp.asks(cfg, p, usr) if g.get('kind') not in rp.TAKES] if ask else []
+        _saved_catalog(p, usr)
+        return dict(profile=p, note=p.pop('_force_note', ''), content_sha=rp.content_sha(p),
+                    newRules=fresh, importChecks=ask, importConfirmIds=ids)
     profile = _profile(payload.get('profile'), admin)
     if action == 'evaluate':
-        summary = rp.summary(cfg, profile, cross=payload.get('cross'))
-        return dict(effective=rp.effective(cfg, profile), summary=summary, gaps=summary['gaps'],
-                    unconfirmed=rp.unconfirmed(cfg, profile, payload.get('confirmations') or {}),
-                    needs_confirm={r: rp.needs_confirm(r, cfg) for r in rp.RULES})
+        summary = rp.summary(cfg, profile, cross=payload.get('cross'), usr=usr)
+        applied, pending = rp.as_on(cfg, profile, previous, usr=usr)
+        effective = rp.effective(cfg, profile)
+        reasons = {r: rp.needs_confirm(r, cfg) for r in rp.RULES}
+        off = set((profile or {}).get('disabled_rule_ids') or [])
+        for r in usr:
+            setting = rp.HIDDEN if r['id'] in off else rp.ENABLED
+            by = profile['name'] if setting == rp.HIDDEN else ''
+            if not r.get('runs'):
+                setting, by = rp.YAML_OFF, '這版引擎無法執行這條規則'
+            reasons[r['id']] = _usr_reasons(r)
+            effective[r['id']] = dict(category='USR', policy='free', setting=setting, by=by)
+        return dict(effective=effective, summary=summary, gaps=summary['gaps'], appliedProfile=applied,
+                    unconfirmed=[dict(g, message=''.join(_pending_lines([g]))) for g in pending], needs_confirm=reasons)
+    if action == 'validate':
+        rp.check_spellings(rp.options_of(profile)['not_populated'], cfg)
+        if payload.get('save') and profile:
+            _saved_catalog(profile, usr)
+        ids = payload.get('confirmIds')
+        if ids is not None and (not isinstance(ids, list) or any(not isinstance(x, str) for x in ids)):
+            raise ValueError('請選擇要確認的規則。')
+        return dict(profile=profile, content_sha=rp.content_sha(profile or rp.all_on()),
+                    confirmations=_confirmed(root, cfg, profile, usr, previous, ids) if payload.get('confirm') is True else {})
     if not profile:
         raise ValueError('請先選擇設定組。')
-    if action == 'validate':
-        return dict(profile=profile, content_sha=rp.content_sha(profile),
-                    confirmations=rp.confirm(root / 'confirmed.json', cfg, profile) if payload.get('confirm') is True else {})
     if action == 'export':
+        _saved_catalog(profile, usr)
         return dict(profile=rp._plain(profile), content_sha=rp.content_sha(profile))
     if action in ('force_step', 'force_cancel'):
         hidden, force, note = set(profile['disabled_rule_ids']), rp.force_list(profile), ''
         if action == 'force_step':
             r = payload.get('rule')
-            if r not in rp.RULES or type(payload.get('turnOn')) is not bool:
+            imported = any(x['id'] == r and x['runs'] for x in usr)
+            if (r not in rp.RULES and not imported) or type(payload.get('turnOn')) is not bool:
                 raise ValueError('請選擇規則與開關狀態。')
-            if rp.switch_locked(rp.effective(cfg, profile)[r], admin):
+            if not imported and rp.switch_locked(rp.effective(cfg, profile)[r], admin):
                 raise ValueError('只有網站管理員可操作這個開關。')
             hidden, force, note = rp.force_step(cfg, hidden, force, r, payload['turnOn'])
         else:
@@ -1372,6 +1575,8 @@ def _review_rows(rows):
     for n, raw in enumerate(rows, 1):
         row = TrackRow(**{key: value for key, value in raw.items() if key in TrackRow.__dataclass_fields__})
         row.refdes_all = raw.get('refdesAll', [])
+        if raw.get('links'):
+            row.links = raw['links']
         row.dg_reason = raw.get('dgReason', '')
         row.tool_severity = raw.get('toolSeverity', row.severity)
         data.append(review.row_dict(row, n, None))
@@ -1386,11 +1591,10 @@ def _bom_export(payload, root):
     info = payload.get('engine051') or {}
     if info.get('powerParts'):
         cfg['compare']['power_parts'] = info['powerParts']
-    profile = _profile(payload.get('ruleProfile'), payload.get('isAdmin') is True)
-    rows = _review_rows(payload['rows'])
-    # The stored snapshot: since 0.5.2 its "power" block lists Power parts as INFO instead of hiding them (rulepool.live_hidden).
-    snap = dict(info.get('downgradeSnapshot') or {}, rule_pool=info.get('rulePool'))
-    hidden = {d['追蹤 Key']: rulepool.live_hidden(d, profile, cfg, snap) for d in rows}
+    profile = _review_profile(payload)
+    live = _live_view(payload, info)
+    rows = [dict(d, **{'說明 (工具)': d['說明 (無標記)']}) for d in live.rows(_review_rows(payload['rows']))]
+    hidden = {d['追蹤 Key']: d[livestate.HID] for d in rows}
     view = lookup.view(data, rows, lambda d: hidden[d['追蹤 Key']])
     per = Counter(d['規則'] for d in rows if hidden[d['追蹤 Key']] == 'rule')
     other = Counter(hidden.values())
@@ -1399,7 +1603,9 @@ def _bom_export(payload, root):
     settings = {'name': payload.get('name') or summary['profile']['name'],
                 'revision': f'第 {rev} 版（{sha}）' if profile else f'內建（{sha}）',
                 'hidden_rules': [dict(rule=x['rule'], name=x['name'], rows=x['findings']) for x in summary['hidden_rules']],
-                'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關（0.5.2 以前的比對）'), ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
+                'other_hidden': [(t, other[k]) for k, t in (('power', 'Power 料開關（0.5.2 以前的比對）'),
+                                 ('tp', '測試點（TP）開關'), ('coupon', 'Coupon 開關'), ('replaced', '被規則檔取代'),
+                                 ('yaml_off', '設定檔已關閉、目前設定組沒有強制開啟的規則')) if other[k]],
                 'gaps': [g['gap'] for g in summary['gaps']]}
     name = bom_xlsx.file_name(data['sides']['A']['label'], data['sides']['B']['label'], data['generated'])
     path = root / name

@@ -60,7 +60,9 @@ class Result:
     # owner 2026-12-11 「儲存並重跑」: what this compare was called with (paths and labels only), stored in the run snapshot
     compare_params: dict = field(default_factory=dict)
     downgrade: dict = field(default_factory=dict)       # TP / Coupon state + row counts (set by write_outputs)
+    ds_use: str = ""                                    # ds2rule: DsFacts.summary() of B, '' without a library
     volt_rows: list[dict] = field(default_factory=list)  # v0.5.4 voltage source table on B (checks/voltsrc.source_rows)
+    rulefile: dict = field(default_factory=dict)        # v0.6.0: rulefile/bridge.run summary; {} = the compare was given no rule file
 
 
 def input_issues(d: Design) -> list[tuple[str, str]]:
@@ -77,12 +79,12 @@ def input_issues(d: Design) -> list[tuple[str, str]]:
     return out
 
 
-def unregistered_rules(findings: list) -> str:
+def unregistered_rules(findings: list, known=()) -> str:
     """D08 guard (2026-12-09): every rule ID a check emits must be in rules_zh.RULES, else the Excel rule sheet, the
     Rule pool and the wording layer do not know it (CAP_NO_RATING lived outside the table for two months).
     Returns a run warning, '' when all are registered. tests/test_rule_registry.py is the static half."""
     from .rules_zh import RULES
-    miss = sorted({f.rule for f in findings} - set(RULES))
+    miss = sorted({f.rule for f in findings} - set(RULES) - set(known))       # known: the rules of this compare's rule file
     if not miss:
         return ""
     return ("未登記的規則 ID（不在 rules_zh.RULES，規則清單與 Rule pool 看不到）：" + ", ".join(miss)
@@ -101,13 +103,23 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
         rail_domain: str | Path | None = None, i2c_declared: str | Path | None = None,
         datasheets_dir: str | Path | None = None, include_power: bool | None = None,
         rule_profile: dict | None = None, pair_test_points: bool | None = None, sku_a: str | None = "auto",
-        sku_b: str | None = "auto", sku_how_a: str = "", sku_how_b: str = "") -> Result:
+        sku_b: str | None = "auto", sku_how_a: str = "", sku_how_b: str = "", rulefile: str | Path | None = None,
+        rulefile_lines: list[str] | None = None, rulefile_skip: bool = False) -> Result:
     """rule_profile: a VALIDATED Rule pool profile (rulepool.load / validate); None = nothing hidden (CLI default).
     The caller has already asked for the confirmation of its coverage gaps (rulepool.unconfirmed).
-    sku_a / sku_b: the SKU column of each side: "auto", "" (not specified) or a name; sku_how_*: how an earlier compare came to it."""
+    sku_a / sku_b: the SKU column of each side: "auto", "" (not specified) or a name; sku_how_*: how an earlier compare came to it.
+    rulefile: a v0.6.0 rule file (JSON). None = no rule-file rule runs and nothing of the result differs from a run without the engine.
+    rulefile_lines / rulefile_skip (main page only): why it is not the version in use (a fall-back, 這次不帶規則檔), for the first page and
+    the stored parameters; nothing is decided by them here."""
     from .rerun import inputs_fp     # Codex 2026-12-11 P2-1: what else this compare reads, taken before it is read (re-run guard)
+    from .rulepool import held, held_words, none_if_all_on
+    # v0.6.0: what of the rule file nobody has confirmed yet: replacing of built-in rules, words taken out of a built-in list
+    rf_hold, rf_words, rule_profile = held(rule_profile), held_words(rule_profile), none_if_all_on(rule_profile)
     extra = {"config": str(config or ""), "rail_map": str(rail_map or ""), "rail_domain": str(rail_domain or ""),
              "i2c_declared": str(i2c_declared or ""), "datasheets_dir": str(datasheets_dir or "")}
+    if rulefile:                   # only then: a compare without a rule file keeps the parameters and the fingerprint it always had
+        extra["rulefile"] = str(rulefile)
+    extra.update(**({"rulefile_lines": list(rulefile_lines)} if rulefile_lines else {}), **({"rulefile_skip": True} if rulefile_skip else {}))
     fp0 = inputs_fp(extra)
     cfg = load_config(config)
     if rule_profile is not None:          # owner 2026-12-10: the profile carries the compare switches (Rule pool page)
@@ -120,6 +132,9 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
             cfg["gp_suffix"] = dict(cfg.get("gp_suffix") or {}, enabled=True)
         if not _o["pc_decouple"]:      # owner 2026-12-15 DC02 (default on, also without a profile)
             cfg["netrules"] = dict(cfg.get("netrules") or {}, decouple_pc=False)
+        if _o["i2c_speed_khz"] != _rpo.OPTIONS_DEFAULT["i2c_speed_khz"]:      # the profile's bus speed for the rise-time budget
+            _i2c = dict(cfg.get("i2c") or {})
+            cfg["i2c"] = dict(_i2c, rise=dict(_i2c.get("rise") or {}, speed_khz=_o["i2c_speed_khz"]))
         cfg = stuffing.with_list(cfg, _o["not_populated"])     # owner 2026-12-15: the profile may bring its own "not installed" list
     stuffing.spec(cfg)             # refused with the reason before anything is read
     if include_power is not None:  # UI checkbox / CLI --include-power (overrides config compare.power_parts.include)
@@ -150,6 +165,16 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
         man0 = review_store.manifest(a_files, b_files, _input_dir(a_files), _input_dir(b_files))
     except OSError:
         man0 = {}
+    # v0.6.0 stage C: the rule file is read here, once, so that its tune entries change the lists the built-in rules read below.
+    # Only a compare that was given a rule file comes here; a file that is not loaded leaves cfg as it is.
+    rf_open, rf_early = None, ""
+    if rulefile:
+        try:
+            from .rulefile import bridge as _rfb0
+            rf_open = _rfb0.prepare(rulefile, cfg, load_config(None), rf_words)
+            cfg = rf_open.cfg
+        except Exception as e:  # noqa: BLE001
+            rf_early = f"{type(e).__name__}: {e}"
     a, wa = build_design(a_label, a_files, cfg, sku_a, sku_how_a)
     b, wb = build_design(b_label, b_files, cfg, sku_b, sku_how_b)
     resolve_bom_tokens(a, cfg)   # BOM "FOR J2" style entries -> netlist RefDes (no-op for plain BOMs)
@@ -159,7 +184,7 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     # v0.5.2: parts whose install marks contradict each other are looked at both ways, every rule keeps its worst case
     # (stuffing.worst; on a board without such a part each call is the plain check)
     worst = stuffing.worst
-    findings = worst((a, b), diff_designs(a, b, cfg, dstats), lambda: diff_designs(a, b, cfg, {}))
+    findings = worst((a, b), diff_designs(a, b, cfg, dstats, rmap), lambda: diff_designs(a, b, cfg, {}, rmap))
     # v0.5.2: the -GP and PC capacitor switches act at once on the review page, so both states are worked out here (livestate.py)
     live_state = {sw: {"on": on, "ok": False, "why": ""} for sw, on in livestate.states(cfg).items()}
     other: dict[str, list] = {}
@@ -173,7 +198,7 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
             live_state[sw]["why"] = str(e) if isinstance(e, livestate.Strayed) else f"{type(e).__name__}: {e}"
             other_warn.append(f"{livestate.NAME[sw]} 的另一種設定沒有算出來（{live_state[sw]['why']}）：審查頁切這個開關要重新比對才會生效，其他結果不受影響。")
     other_warn: list[str] = []
-    _other("gp", findings, lambda c: worst((a, b), diff_designs(a, b, c, {}), lambda: diff_designs(a, b, c, {})))
+    _other("gp", findings, lambda c: worst((a, b), diff_designs(a, b, c, {}, rmap), lambda: diff_designs(a, b, c, {}, rmap)))
     # single-design checks on B, tagged NEW / EXISTING against the same checks on A
     cap_b, rows, todo = _caps(b, cfg, rmap)
     try:                                                   # v0.5.4: the voltage source table (no finding comes from it)
@@ -198,6 +223,7 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     # netlist rules from pin names (A1 / A2 / A3) and the B1 power tree. A failure here must not cost the
     # report of everything else: it becomes a warning.
     extra_warn: list[str] = [short_err] if short_err else []
+    ds_use = ""
     extra_warn += other_warn
     extra_warn += list(cfg.get("_config_notes") or [])        # v0.5.4: a custom file the new defaults read differently
     other_warn = extra_warn
@@ -293,10 +319,32 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
             coverage["DECOUPLE"] = decouple_coverage(gb)
         if "FET_GATE_LEVEL" in set((cfg.get("netrules", {}) or {}).get("enabled", [])):
             coverage["FET"] = fet_coverage(gb)
+        extra_warn += gb.ds.warnings()                         # ds2rule: library matches that were refused, and why
+        ds_use = gb.ds.summary() if gb.ds.parts else ""
         ptree = power_tree(b, cfg, gb)
         extra_warn += ptree.get("warnings", [])
     except Exception as e:  # noqa: BLE001
         extra_warn.append(f"netlist rules / power tree skipped ({type(e).__name__}: {e})")
+    # v0.6.0 rule file (second batch, stage A): only when the compare was given one. After the built-in net rules, before the part
+    # coverage verdicts, the power / TP / Coupon switches and the Rule pool, so its findings take the same way as every other.
+    rf_sum: dict = {}
+    extra_warn += list(rulefile_lines or [])
+    if rulefile:
+        try:
+            from .rulefile import bridge as _rfb
+            if rf_early:
+                raise RuntimeError(rf_early)
+            rf_find, rf_sum, rf_lines = _rfb.run(rulefile, a, b, cfg, rmap, rf_open)
+            findings += rf_find
+            extra_warn += rf_lines
+        except Exception as e:  # noqa: BLE001
+            rf_sum = {"file": {"path": str(rulefile), "loaded": False, "error": {"code": "", "where": "", "reason": f"{type(e).__name__}: {e}"}}}
+            did = rf_open.tune if rf_open is not None else []           # applied before the built-in rules ran, so it stands: say it
+            if did:
+                rf_sum["builtin"] = {"tune": did, "exceptions": [], "replaces": []}
+            extra_warn.append(f"規則檔沒有執行（{type(e).__name__}: {e}）：這次比對沒有規則檔的結果，內建規則"
+                              + ("照常執行，只有它的微調在這之前已經生效。" if did else "不受影響。"))
+            extra_warn += _rfb.host.tune_lines(did)
     # I2C map (2026-10-12, test state). Own try: a failure costs only the I2C part of the report.
     i2cb, i2ca = {}, {}
     if (cfg.get("i2c", {}) or {}).get("enabled", True):
@@ -358,9 +406,8 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     from . import rulepool as _rp
     shipped = load_config(None) if config else cfg
     extra_warn.extend(_rp.check_power_cfg(cfg, shipped))
-    _pre_filter = list(findings)                    # owner 2026-12-10: kept for the review page's live filter
-    # owner 2026-12-11 (Coupon switch design v2): the TP switch no longer hides findings. TP and Coupon OFF = review rows wholly on
-    # test points / coupons go down to INFO in cli.write_outputs, after the rows are expanded (autocheck/downgrade.py). Here only
+    # owner 2026-12-11 (Coupon switch design v2): the TP switch hides no findings here. TP and Coupon OFF = review rows wholly on
+    # test points / coupons are taken out in cli.write_outputs, after the rows are expanded (autocheck/downgrade.py). Here only
     # the coupon recognition (needs both designs and their BOMs) and its run warnings; the sets go to the run snapshot.
     # Power (owner 2026-12-16): the same way since v0.5.2; until then its findings were left out here. The block is this run's power-part
     # test: groups and root causes below never mix power rows with others, whatever the switch says.
@@ -368,8 +415,8 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
     _ro = _rp.options_of(rule_profile)
     _pblock = _dg.power_block(cfg, shipped, include_power, _ro["power_part_review"], _ro["power_net_review"])
     _pw = _dg.Power(_pblock, _rp.PROTECTED_RULES)
-    _is_power = lambda f: _pw.only(f.rule, scope_refs(f))  # noqa: E731
-    _to_info = lambda f: _pw(f.rule, scope_refs(f))  # noqa: E731
+    _is_power = lambda f: _pw.only(f.rule, scope_refs(f)) and not _dg.kept(f)  # noqa: E731
+    _to_info = lambda f: _pw(f.rule, scope_refs(f)) and not _dg.kept(f)  # noqa: E731
     try:
         _cblock, _cwarn = _dg.coupon_block(a, b, cfg, _ro["tp_review"], _ro["coupon_review"])
         extra_warn.extend(_cwarn)
@@ -378,27 +425,44 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
         extra_warn.append(f"Coupon recognition skipped ({type(e).__name__}: {e}); no row is downgraded for Coupon this time")
         coverage["DOWNGRADE"] = {"coupon": None, "tp_review": _ro["tp_review"], "coupon_review": _ro["coupon_review"]}
     coverage["DOWNGRADE"]["power"] = _pblock
+    if rf_open is not None:           # v0.6.0 stage C: exceptions and replaces of the rule file, on the finished list
+        try:
+            from .rulefile import bridge as _rfb1
+            # a rule of the file the profile turns off supersedes nothing (QA 2026-12-23 P1-2: old and new were both gone)
+            _rf_off = {r for r in (rule_profile or {}).get("disabled_rule_ids") or [] if _rp.is_usr(r)}
+            findings, _rf_more = _rfb1.settle(rf_open, findings, b, _rf_off, hold=rf_hold)
+            extra_warn.extend(_rf_more)
+            for _sw in list(other):       # the other position of a live switch: the same exceptions and replaces, said once
+                other[_sw] = _rfb1.settle(rf_open, other[_sw], b, _rf_off, quiet=True, hold=rf_hold)[0]
+        except Exception as e:  # noqa: BLE001
+            extra_warn.append(f"規則檔的例外與取代沒有套用（{type(e).__name__}: {e}）：內建規則的結果全部照原樣列出。")
+    # owner 2026-12-10: kept for the review page's live filter. Taken AFTER the rule file settled (QA 2026-12-23 P1-3): a finding a
+    # rule of the file supersedes is in neither list, so the review page and the Excel show the same rows.
+    # The superseded ones ride along marked (host.set_aside): held, so in no output file; the page hides them while the new rule is
+    # listed and brings them back when the new rule is turned off there (re-check 2026-12-23 N-1).
+    _pre_filter = list(findings) + (list(rf_open.aside) if rf_open is not None else [])
     if rule_profile is not None:      # Rule pool: finding-layer filter, before grouping
         n_before = len(findings)
         _by_rule0 = {}
         for f in findings:
             _by_rule0[f.rule] = _by_rule0.get(f.rule, 0) + 1
         findings, rp_hidden = _rp.apply(findings, rule_profile)
-        rp_sum = _rp.summary(cfg_file, rule_profile, rp_hidden, bool(cx.get("active")))
+        rp_sum = _rp.summary(cfg_file, rule_profile, rp_hidden, bool(cx.get("active")), rf_sum.get("catalog"))
         rp_sum["findings_before"], rp_sum["findings_hidden"] = n_before, n_before - len(findings)
         _by_rule1 = {r: n - rp_hidden.get(r, 0) for r, n in _by_rule0.items()}
         _fb = _rp.force_block(cfg_file, rule_profile, _by_rule0, _by_rule1, force_sha) if rule_profile.get("force_on") else None
         if _fb:
             rp_sum["force_on"] = _fb
         coverage["RULE_POOL"] = rp_sum
-        extra_warn.extend(_rp.run_lines(rp_sum))
+        extra_warn.extend(_rp.run_lines(rp_sum, rulefile=((rf_sum.get("file") or {}).get("loaded") or None) if rulefile else False,
+                                        ran={r["id"] for r in rf_sum.get("rules") or []}))
     reviewed = [f for f in findings if not _to_info(f)]      # what the counts below speak about: power parts ask for no reply
     n_unk = sum(1 for f in reviewed if id(f) in locals().get("unk_ids", ()))
     if n_unk:                                   # counted before grouping
         extra_warn.append(f"輸入不完整：{n_unk} 筆結果（分組前）" + (
             "已改列「無法判定」，不計入 ERROR / WARN。" if coverage["INPUT"]["applied"] else
             "受影響，依規格應列「無法判定」；目前版本只提示，清單與統計尚未分開。"))
-    reg_note = unregistered_rules(findings)
+    reg_note = unregistered_rules(findings, [r["id"] for r in rf_sum.get("rules") or []])
     if reg_note:
         extra_warn.append(reg_note)
     for f in findings:
@@ -453,11 +517,11 @@ def run(a_files: dict[str, Path], b_files: dict[str, Path], a_label: str = "A", 
         if paths:
             import os
             folders[lab] = os.path.commonpath([str(p.parent) for p in paths])
-    return Result(a=a, b=b, cfg=cfg, findings=sort_findings(findings), cap_rows=rows, rail_todo=todo,
+    return Result(a=a, b=b, cfg=cfg, findings=sort_findings(findings), cap_rows=rows, rail_todo=todo, ds_use=ds_use,
                   warnings=wa + wb + extra_warn, power_tree=ptree, power_tree_a=ptree_a, rail_domain=drows,
                   i2c_map=i2cb, i2c_map_a=i2ca, coverage=coverage, held=held, live_state=live_state, other=other, bom_compare=bomcmp, bom_specs=bomspecs, bom_check=g0, input_issues=input_issues(a) + input_issues(b), overview=overview,
                   folders=folders, files={"a": dict(a_files), "b": dict(b_files)}, ctrl_pull=ctrl_rows, manifest=man0,
-                  volt_rows=vrows,
+                  volt_rows=vrows, rulefile=rf_sum,
                   compare_params={"a_files": {k: str(v) for k, v in a_files.items()},
                                   "b_files": {k: str(v) for k, v in b_files.items()}, "a_label": a_label, "b_label": b_label,
                                   "sku_a": a.sku, "sku_b": b.sku, "sku_how_a": a.sku_how, "sku_how_b": b.sku_how,
@@ -564,7 +628,9 @@ def run_single(files: dict[str, Path], label: str = "A", config: str | Path | No
                 res.warnings.append(f"I2C declared table not read ({type(e).__name__}: {e})")
             if decl_path and not decl:
                 res.warnings.append(f"I2C declared table {decl_path} has no rows")
-            m, fb = i2c_map(d, cfg, g or NetGraph(d, cfg, rmap), decl)
+            g = g or NetGraph(d, cfg, rmap)
+            res.warnings += g.ds.warnings()
+            m, fb = i2c_map(d, cfg, g, decl)
             m["_findings"] = fb
             m["declared_file"] = str(decl_path or "")
             res.i2c_map = m

@@ -4,7 +4,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { boardCandidate, ReviewConflict } from "./reviewBoard";
 import { reviewScope } from "./reviewScope";
 import { checkTimeLabel, EMPTY_REPLY, type ReplyPatch } from "./reviewTools";
-import type { ComparisonSession, ReviewReply } from "./types";
+import { changeReason, undetermined, valueChange } from "./reviewRuleFile";
+import type { ComparisonSession, ReviewReply, TrackRow } from "./types";
 
 const pct = (n: number | null) => n === null ? "無資料" : Math.round(n * 100) + "%";
 export function ReviewDecision({ session, sessions, decide, disabled }: {
@@ -37,6 +38,20 @@ export function ReviewDecision({ session, sessions, decide, disabled }: {
 export function ReplyText({ reply }: { reply?: Partial<ReviewReply> }) {
   return <div className="rv-reply-text">{(["disp", "owner", "target_rev", "note"] as const).map((key, i) =>
     <p key={key}>{["處置", "負責人", "預計版次", "備註"][i]} {reply?.[key] || "未填"}</p>)}</div>;
+}
+export function PreviousReply({ session, row }: { session: ComparisonSession; row: TrackRow }) {
+  const old = session.reviewState?.changed[row.key];
+  const moved = valueChange(row, session.reviewState?.answered?.[row.key]);
+  if (!old && !moved) return null;
+  return <>
+    {old && <details key={row.key} className="rv-changed"><summary title="展開查看這一筆先前的回覆">
+      先前回覆（{changeReason(row, session)}）{!session.replies[row.key]?.disp && !undetermined(row) && "，請重新確認"}</summary>
+      <ReplyText reply={old} /></details>}
+    {moved && <details key={"values:" + row.key} className="rv-changed">
+      <summary>數值或原因已變，回覆沿用</summary>
+      <p>回覆當時 {moved.before}</p><p>這次 {moved.after}</p>
+    </details>}
+  </>;
 }
 export function ConflictDialog({ conflict, draft, keep, dismiss, override, disabled }: {
   conflict: ReviewConflict; draft: ReplyPatch; dismiss: () => void; keep: () => void; override: () => void; disabled: boolean;

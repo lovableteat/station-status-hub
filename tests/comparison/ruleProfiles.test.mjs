@@ -36,8 +36,8 @@ test("live preview counts findings separately from visible, held and downgraded 
     heldRows: [row("PIN_MOVED", "TP1"), row("PIN_MOVED", "PU1")] };
   const preview = ruleImpact(result, draft);
   assert.equal(preview.counts.get("PART_ADDED"), 1);
-  assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, TP: 1, Coupon: 0, Power: 0 });
-  assert.equal(preview.visible, 1);
+  assert.deepEqual(preview.reasons, { rule: 2, power: 1, yaml_off: 0, replaced: 0, TP: 1, Coupon: 0, Power: 0 });
+  assert.equal(preview.visible, 0, "0.5.5 removes TP rows from the list when the switch is off");
   assert.equal(preview.total, 4);
   assert.equal(ruleImpact(result, null).visible, 3, "the built-in set has the Power switch off as well");
   assert.deepEqual(projectReview({ ...result, heldRows: [...result.heldRows, { ...row("NET_SHORTED", "PU2"), severity: "ERROR" }] }, null).power, { rows: 2, errors: 1 });
@@ -49,7 +49,7 @@ test("live preview counts findings separately from visible, held and downgraded 
   const engine051 = { downgradeSnapshot: { downgrade_version: 1, switches: { tp_review: true, coupon_review: true }, tp: { schema: 1, regex: "", refdes: ["TP1"] }, power },
     rulePool: {}, powerParts: { refdes_regex: power.regex, rules: ["PART_ADDED"] } };
   const now = { ...result, engine051 };
-  assert.deepEqual(ruleImpact(now, null).reasons, { rule: 0, power: 0, yaml_off: 0, TP: 0, Coupon: 0, Power: 1 });
+  assert.deepEqual(ruleImpact(now, null).reasons, { rule: 0, power: 0, yaml_off: 0, replaced: 0, TP: 0, Coupon: 0, Power: 1 });
   assert.equal(ruleImpact(now, null).visible, 4);
   assert.deepEqual(ruleImpact(now, { ...profile, options: { include_power: true } }).reasons.Power, 0);
   assert.deepEqual(projectReview(now, null).result.rows.map(r => [r.refdes[0], r.severity, r.dgReason]),
@@ -182,7 +182,7 @@ test("the review list, its counts and the Rule pool impact agree, and replies of
   const hidden = at({ ...profile, disabled_rule_ids: ["PART_ADDED"] });
   assert.deepEqual([hidden.total, hidden.needReply, hidden.needReplyFilled, hidden.fixes, hidden.newWarnings], [2, 2, 1, 0, 0]);
   const points = at({ ...profile, options: { include_power: true, power_net_review: true, tp_review: false, coupon_review: false } });
-  assert.deepEqual([points.total, points.needReply], [4, 3], "a test point becomes INFO and no longer waits for a reply");
+  assert.deepEqual([points.total, points.needReply], [3, 3], "a test point is omitted from the review list and no longer waits for a reply");
   assert.equal(at(null).needReplyFilled, 2, "switching the rule on again brings the stored reply back");
   assert.equal(projectReview(result, null).changed, false);
   const earlier = { ...result, rows: [...result.rows, row("p", "g5", "PIN_MOVED", "PU1", "WARN")] };
@@ -199,7 +199,7 @@ test("the review list, its counts and the Rule pool impact agree, and replies of
   assert.equal(projectReview(old, null).changed, true, "the hidden row is announced");
   assert.equal(keys({ ...profile, options: { include_power: true } }), "abcde");
   assert.equal(keys({ ...profile, options: { include_power: true }, disabled_rule_ids: ["PART_ADDED"] }), "cd");
-  assert.equal(projectReview(old, { ...profile, options: { tp_review: false } }).result.rows.at(-1).severity, "INFO");
+  assert.equal(keys({ ...profile, options: { tp_review: false } }), "abc", "the TP switch also omits test points from old runs");
   assert.equal(projectReview(old, undefined).result, old, "an unreadable profile changes nothing");
   const single = { ...old, mode: "single" };
   assert.equal(projectReview(single, { ...profile, disabled_rule_ids: ["PART_ADDED"] }).result, single);

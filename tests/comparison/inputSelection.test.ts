@@ -72,7 +72,7 @@ test("classify reads only the inputs examined by loader, keeps path-only files e
     return file;
   });
   const candidates = await inputs.readClassificationFiles(files);
-  assert.deepEqual(read.sort(), [kit[1], kit[4], kit[6], "Kit/report.txt", "Kit/extra.xlsx"].sort());
+  assert.deepEqual(read.sort(), [kit[1], kit[4], kit[6], kit[7], kit[8], "Kit/report.txt", "Kit/extra.xlsx"].sort());
   assert.ok(!candidates.some(f => /readme\.log|page7\.csv|rail_map_todo\.csv/.test(f.path)));
   assert.equal(candidates.find(f => f.path === "Kit/Partial/pstxprt.dat")?.bytes.byteLength, 0);
   const encoded = encodeRequest("classify", { files: candidates });
@@ -101,13 +101,36 @@ test("classify reads only the inputs examined by loader, keeps path-only files e
   }
 });
 
-test("5 GiB engineering files use file handles for A/B and single-board jobs, without buffering or uploading PDFs for classification", async () => {
+test("only competing schematic candidates with a complete netlist need PDF content", async () => {
+  const trio = paths("Board").map(path => fake(path));
+  const pdf = (name: string) => fake("Board/" + name + ".pdf", "%PDF-1.7");
+  const data = async (files: File[]) => {
+    const candidates = await inputs.readClassificationFiles(files);
+    const { form } = encodeRequest("classify", { files: candidates });
+    const entries = JSON.parse(String(form.get("request"))).files as { path: string; part: string }[];
+    return entries.filter(f => f.path.endsWith(".pdf") && (form.get(f.part) as Blob).size > 0).map(f => f.path);
+  };
+  assert.deepEqual(await data([...trio, pdf("A"), pdf("B"), pdf("fab"), pdf("stackup")]), ["Board/A.pdf", "Board/B.pdf"]);
+  assert.deepEqual(await data([...trio, pdf("A"), pdf("assembly")]), []);
+  assert.deepEqual(await data([pdf("A"), pdf("B")]), []);
+  assert.deepEqual(await data([...trio, pdf("drawing1"), pdf("drawing2")]), ["Board/drawing1.pdf", "Board/drawing2.pdf"]);
+  const board = { ...side(), classification: { ...report, reasons: { pdf_ask: [kit[7], kit[8]].join("\n") } } };
+  assert.match(inputs.revisionHints(board).pdf, /2 份 PDF.*Kit\/sch.pdf/);
+  assert.equal(inputs.revisionHints(inputs.selectRevisionRole(board, "pdf", kit[8])).pdf, "");
+});
+
+test("5 GiB engineering files use file handles for A/B and single-board jobs, without buffering or uploading a lone PDF for classification", async () => {
   const size = 5 * 1024 ** 3;
   const pdf = Object.defineProperty(fake("Kit/big.pdf", "%PDF-1.7"), "size", { value: size });
   pdf.arrayBuffer = async () => { throw new Error("must not buffer the entire PDF"); };
   const files = [...paths("Kit").map(path => fake(path)), pdf];
   const candidates = await inputs.readClassificationFiles(files);
   assert.equal(encodeRequest("classify", { files: candidates }).bytes, files[1].size);
+  const competing = await inputs.readClassificationFiles([...files, fake("Kit/other.pdf")]);
+  assert.equal(competing.find(f => f.path === "Kit/big.pdf")?.bytes, pdf);
+  const tooMany = Array.from({ length: 3 }, (_, i) => Object.defineProperty(fake(`Kit/large${i}.pdf`), "size", { value: size }));
+  const fallback = await inputs.readClassificationFiles([...files, ...tooMany]);
+  assert.equal(encodeRequest("classify", { files: fallback }).bytes, files[1].size);
   const side = await inputs.readRevision(inputs.inspectRevision(files));
   await inputs.checkSchematicPdf(side, "B");
   assert.equal(side.at(-1)?.bytes, pdf);

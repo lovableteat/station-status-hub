@@ -21,6 +21,7 @@ STATE_ZH = {"NO_DSN": "未提供 DSN", "DSN_ERROR": "DSN 解析異常", "MISSING
 LIMIT_FOOTPRINT = {"code": "FOOTPRINT_ONLY", "note": "DSN 零件以帶 PCB Footprint 屬性的名稱為準；未指定 Footprint 的零件、"
                    "多區塊元件的個別區塊、階層式設計未驗證"}
 REASON_ZH = {
+    "RULEFILE_UNDETERMINED": "規則檔的規則在這些對象上判不出來（資料不足或上下件不明）",
     "INPUT_PART_MISSING": "這顆零件在線路圖 DSN 裡有，但不在同一版的 netlist",
     "INPUT_NEIGHBOR_MISSING": "同一條 net 上有零件不在 netlist，這筆的「沒有接」無法成立",
     "IMPACT_UNCONFIRMED": "netlist 缺零件，無法排除這筆受影響",
@@ -42,7 +43,7 @@ BOTH = {"PIN_MOVED"}
 P_OLD = {"PART_ADDED"}                                                                  # RefDes in M(A)
 P_NEW = {"PART_REMOVED", "BOM_REF_NOT_IN_NETLIST"}                                      # RefDes in M(B)
 L_VOLT = {"PULLUP_DOUBLE", "STRAP_PU_PD_BOTH", "PULLUP_OVERVOLT", "TIE_BETWEEN_RAILS", "MLCC_DERATING",
-          "NON_MLCC_RATIO", "OD_PULLUP_STRONG", "GND_WORD_NONZERO", "TIE_VOLT_MISMATCH", "VOLT_TRACE_CONFLICT"}                # seen locally; holds only on name / rail_map voltages
+          "NON_MLCC_RATIO", "OD_PULLUP_STRONG", "I2C_RISE_BUDGET", "GND_WORD_NONZERO", "TIE_VOLT_MISMATCH", "VOLT_TRACE_CONFLICT"}                # seen locally; holds only on name / rail_map voltages
 DSN_BASED = {"BOM_NI_CONFLICT", "SPEC_SOURCE_CONFLICT"}        # + FLOATING_AFTER_DNP / STUFF_CHANGED when DSN NI decides
 CLAIMED = AB | DA | DP | BOTH | P_OLD | P_NEW | L_VOLT | DSN_BASED | {"I2C_ADDR_CONFLICT", "STUFF_CHANGED"}
 

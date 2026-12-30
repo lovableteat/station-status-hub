@@ -19,7 +19,7 @@ test("two Chrome tabs use one atomic version check for single and checked writes
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const context = await browser.newContext();
-    const modules = new Map(["storage", "reviewBoard", "reviewScope", "controlSignals", "files", "inputBytes", "reviewTools"].map(name =>
+    const modules = new Map(["storage", "reviewBoard", "reviewScope", "controlSignals", "files", "inputBytes", "reviewTools", "reviewRuleFile"].map(name =>
       ["/" + name + ".ts", stripTypeScriptTypes(readFileSync(new URL("../../src/components/comparison/" + name + ".ts", import.meta.url), "utf8"))]));
     await context.route("**/*", route => {
       const file = new URL(route.request().url()).pathname;
@@ -29,6 +29,13 @@ test("two Chrome tabs use one atomic version check for single and checked writes
     const tabs = await Promise.all([context.newPage(), context.newPage()]);
     const sample = reviewSession();
     sample.result.artifacts = [];
+    sample.result.rows[0].links = ["", [longKey]];
+    sample.result.rows[0].fingerprint = "rf1:" + "a".repeat(64);
+    sample.reviewState = {
+      baseName: sample.projectName, pending: false,
+      changed: { [shortKey]: { disp: "待討論", owner: "", target_rev: "", note: "先前回覆", filled: "" } },
+      previous: { [shortKey]: { severity: "INFO", record: { state: "無法判定", digest: [{ value: 3 }] } } },
+    };
     for (const [index, tab] of tabs.entries()) {
       await tab.goto("https://review.test/");
       await tab.evaluate(async ({ sample, index }) => {
@@ -63,6 +70,8 @@ test("two Chrome tabs use one atomic version check for single and checked writes
     const stale = await tabs[1].evaluate(([a, b]) => window.attempt({ [b]: { disp: "修改" } }, [a, b]), [shortKey, longKey]);
     assert.match(stale, /一筆都沒有寫入/);
     const saved = await tabs[0].evaluate(() => window.get());
+    assert.deepEqual(saved.result.rows[0].links, sample.result.rows[0].links);
+    assert.deepEqual(saved.reviewState.previous, sample.reviewState.previous);
     assert.equal(saved.history.length, 1);
     assert.equal(saved.replies[longKey], undefined);
     assert.match(await tabs[0].evaluate(() => window.decide(true)), /原審查已有更新/);

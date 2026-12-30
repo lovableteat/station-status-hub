@@ -14,6 +14,8 @@ NET_SPLIT / PIN_MOVED WARNs plus two SINGLE_PIN_NET WARNs without ever saying "s
                 (parts.active_prefixes) -> ERROR, otherwise WARN. Intentional NC net / pin names are skipped.
 Only pins of parts present in both revisions count. Every finding lists the diff / DRC findings of the same root cause
 in its detail ('same root cause'); those keep their own rows (regression rule: old findings never change).
+v0.5.5 (stuffstate.py): a tie or a part of unknown state is not installed for a short; a verdict that turns with it is WARN at most and
+says so in the title.
 """
 from __future__ import annotations
 
@@ -23,8 +25,8 @@ from collections import Counter, defaultdict
 from ..findings import Finding
 from ..model import Design, natkey
 from ..values import parse_res
-from . import pinswap, voltsrc
-from .drc import on_board, present, tie_edges
+from . import pinswap, stuffstate, voltsrc
+from .drc import on_board, tie_edges
 
 
 class _UF:
@@ -52,9 +54,9 @@ def _volts(d: Design, cfg: dict, rail_map: dict | None = None) -> dict:
 
 
 def super_nets(d: Design, cfg: dict, allow: set[str] | None = None,
-               volts: dict | None = None) -> tuple[dict[str, str], set[str]]:
+               volts: dict | None = None, unknown: bool = False) -> tuple[dict[str, str], set[str]]:
     """(net -> super-net representative, parts that joined). allow: only these parts may join (B side uses A's
-    joiners, so a 0R newly stuffed in B is a build option, not a short)."""
+    joiners, so a 0R newly stuffed in B is a build option, not a short). unknown: parts of unknown state (stuffstate) join too."""
     gnd = re.compile(cfg["ground"]["regex"])
     volts = _volts(d, cfg) if volts is None else volts
     smax = float((cfg.get("netrules", {}) or {}).get("series_max_ohm", 100))
@@ -63,7 +65,7 @@ def super_nets(d: Design, cfg: dict, allow: set[str] | None = None,
         uf.find(n)
     used: set[str] = set()
     for n1, n2, r in tie_edges(d, cfg):
-        if allow is None or r in allow:
+        if (allow is None or r in allow) and (unknown or stuffstate.installed(d, r, cfg)):
             uf.union(n1, n2)
             used.add(r)
     for r in d.parts:
@@ -79,7 +81,7 @@ def super_nets(d: Design, cfg: dict, allow: set[str] | None = None,
         if n1 in volts or n2 in volts:
             continue
         ohm = parse_res(d.value(r))
-        if ohm is not None and ohm <= smax:
+        if ohm is not None and ohm <= smax and (unknown or stuffstate.installed(d, r, cfg)):
             uf.union(n1, n2)
             used.add(r)
     return {n: uf.find(n) for n in d.nets}, used
@@ -96,6 +98,19 @@ def _kind(nets: set[str], cfg: dict, volts: dict) -> tuple[str, float | None, bo
     return "signal", None, False
 
 
+def _short_level(groups) -> str:
+    """groups: (.., .., .., active pins, kind, voltage, voltage from a legacy name only), one per old net."""
+    kinds = {g[4] for g in groups}
+    if kinds == {"ground"}:
+        return "INFO"
+    if "ground" in kinds:
+        return "ERROR"
+    if kinds == {"rail"}:
+        # different voltages = ERROR, unless a voltage rests on a legacy name only (never ERROR on a guess)
+        return "ERROR" if len({g[5] for g in groups}) > 1 and not any(g[6] for g in groups) else "WARN"
+    return "ERROR" if sum(1 for g in groups if g[3]) >= 2 else "WARN"
+
+
 def _pin(k) -> str:
     return f"{k[0]}.{k[1]}"
 
@@ -109,8 +124,19 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
     # revision before anything is counted; the result equals the same wiring change without the swap
     va = _volts(a, cfg, rail_map)
     a = pinswap.flipped(a, pinswap.swapped_parts(a, b, cfg))
+    vb = _volts(b, cfg, rail_map)
     sa, joiners = super_nets(a, cfg, volts=va)
-    sb, _ = super_nets(b, cfg, allow=joiners, volts=_volts(b, cfg, rail_map))
+    sb, _ = super_nets(b, cfg, allow=joiners, volts=vb)
+    # the same nets if the parts of unknown state are installed after all
+    ma, maybe = super_nets(a, cfg, volts=va, unknown=True)
+    mb, _ = super_nets(b, cfg, allow=maybe, volts=vb, unknown=True)
+
+    def unsure(refs, d: Design) -> set[str]:
+        return {s for s in (stuffstate.state(d, r, cfg) for r in refs) if s in stuffstate.UNKNOWN}
+
+    def ties(d: Design, nets: set[str]) -> set[str]:
+        """The state(s) of the unknown parts that would join any of these nets to another one."""
+        return unsure({r for r in maybe if r in d.parts and any(d.pin_net[k] in nets for k in d.pins_of(r))}, d)
     a_root_pins: dict[str, list] = defaultdict(list)
     for n, ps in a.nets.items():
         a_root_pins[sa[n]].extend(ps)
@@ -125,6 +151,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
     for k in keys:
         a_members[sa[a.pin_net[k]]].append(k)
     b_size: Counter = Counter(sb[b.pin_net[k]] for k in b.pin_net)
+    mb_size: Counter = Counter(mb[b.pin_net[k]] for k in b.pin_net)
     out: list[Finding] = []
     prior = prior or []
 
@@ -162,18 +189,22 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
         for root in sorted(roots):
             nets = {n for n in a.nets if sa[n] == root}
             ks = [k for k in a_members[root] if sb[b.pin_net[k]] == h]
-            act = [k for k in ks if px(k[0]) in active and on_board(b, k[0], cfg)]
+            act = [k for k in ks if px(k[0]) in active and stuffstate.on_board(b, k[0], cfg)]
             groups.append((root, nets, ks, act, *_kind(nets, cfg, va)))
-        kinds = {g[4] for g in groups}
-        if kinds == {"ground"}:
-            sev = "INFO"
-        elif "ground" in kinds:
-            sev = "ERROR"
-        elif kinds == {"rail"}:
-            # different voltages = ERROR, unless a voltage rests on a legacy name only (never ERROR on a guess)
-            sev = "ERROR" if len({g[5] for g in groups}) > 1 and not any(g[6] for g in groups) else "WARN"
-        else:
-            sev = "ERROR" if sum(1 for g in groups if g[3]) >= 2 else "WARN"
+        mark, sev = "", _short_level(groups)
+        # an unknown part in the OLD revision would have joined some of these nets already: only what is new either way counts
+        before: dict[str, list] = defaultdict(list)
+        for g in groups:
+            before[ma[min(g[1])]].append(g)
+        if len(before) < len(groups) and sev == "ERROR":
+            sure = _short_level([(None, None, None, sum((g[3] for g in gs), []), *_kind(set().union(*(g[1] for g in gs)), cfg, va))
+                                 for gs in before.values()]) if len(before) > 1 else "WARN"
+            if sure != "ERROR":
+                sev, mark = "WARN", stuffstate.why(ties(a, {n for g in groups for n in g[1]}))
+        elif sev == "WARN" and {g[4] for g in groups} != {"rail"}:
+            maybe_act = [{k[0] for k in g[2] if px(k[0]) in active and on_board(b, k[0], cfg)} for g in groups]
+            if sum(1 for x in maybe_act if x) >= 2:
+                mark = stuffstate.why(unsure(set().union(*maybe_act), b))
         names = [min(g[1], key=lambda n: (bool(re.fullmatch(r"N\d+", n)), n)) for g in groups]
         pins = sorted({_pin(k) for g in groups for k in (g[3] or g[2])}, key=natkey)
         b_nets = sorted({n for n in b.nets if sb[n] == h})
@@ -192,7 +223,7 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
             sides.append(f"舊 {min(g[1], key=lambda n: (bool(re.fullmatch(r'N\d+', n)), n))} 側 "
                          + "、".join(f"{_pin(k)}{a.pin_paren(k)}" for k in shown))
         title_zh = (f"{' 與 '.join(names)} 在新版併成同一條 net {'/'.join(new_named)}："
-                    + "；".join(sides) + " 接在一起")
+                    + "；".join(sides) + " 接在一起" + mark)
         out.append(Finding(
             category="CONN", rule="NET_SHORTED", severity=sev,
             title=title_zh,
@@ -225,13 +256,21 @@ def short_open(a: Design, b: Design, cfg: dict, prior: list[Finding] | None = No
             if not a_mates or nc_net.search(nb) or nc_net.search(a_net) or nc_pin.match(b.base_pin_name(k)):
                 continue
             sev = "ERROR" if px(k[0]) in active else "WARN"
+            # the part itself, all its old company or a part that would still tie the pin to something: installed or not is open
+            open_ = unsure([k[0]], b)
+            if not any(stuffstate.on_board(a, p[0], cfg) for p in a_mates):
+                open_ |= unsure({p[0] for p in a_mates}, a)
+            if mb_size[mb[nb]] != 1:
+                open_ |= ties(b, {n for n in b.nets if mb[n] == mb[nb]})
+            sev = "WARN" if open_ else sev
             mates = sorted({_pin(p) for p in a_mates}, key=natkey)
             cause = same_cause({_pin(k)} | set(mates), {nb, a_net})
             pg = b.page_of(k[0])
             out.append(Finding(
                 category="CONN", rule="PIN_ISOLATED", severity=sev,
                 title=(f"{_pin(k)}{b.pin_paren(k)} lost every connection: "
-                       + (f"{nb} now has no other pin" if nb == a_net else f"was on {a_net}, now alone on {nb}")),
+                       + (f"{nb} now has no other pin" if nb == a_net else f"was on {a_net}, now alone on {nb}")
+                       + stuffstate.why(open_)),
                 detail=f"old companions: {', '.join(mates[:12])}{' ...' if len(mates) > 12 else ''}"
                        + (("\nsame root cause: " + "; ".join(cause)) if cause else ""),
                 refdes=[k[0]], nets=sorted({a_net, nb}), pins=[_pin(k)], page=pg, page_title=b.page_title(pg),

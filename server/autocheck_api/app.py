@@ -68,7 +68,9 @@ def create_app(engine_dir: Path | str | None = None, token: str | None = None, o
         if int(request.headers.get("content-length", 0)) > LIMITS["total"] + 40 * 1024 ** 2:
             raise HTTPException(413, LIMIT_MESSAGE)
         try:
-            form = await request.form(max_files=LIMITS["count"] + 1, max_fields=16, max_part_size=32 * 1024 * 1024)
+            # A preview carries both JSON files (8 MiB each before JSON string escaping).
+            form = await request.form(max_files=LIMITS["count"] + 1, max_fields=16,
+                                      max_part_size=(40 if kind == "rulepool" else 32) * 1024 * 1024)
         except TypeError:  # older Starlette without max_part_size
             form = await request.form(max_files=LIMITS["count"] + 1, max_fields=16)
         raw = form.get("request")

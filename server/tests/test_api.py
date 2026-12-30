@@ -61,6 +61,39 @@ def run_result(client):
     return response.json()
 
 
+def test_classify_uses_placement_pages_for_competing_pdfs_and_returns_relative_ties(client):
+    from reportlab.pdfgen.canvas import Canvas
+
+    pages = ["R1 R2 R3 R4", "C1 C2 C3 C4"]
+    placed = "".join(f"PART_NAME\n{ref} 'QA':;\nP_PATH=':page{i}_TEST';\n"
+                     for i, page in enumerate(pages, 1) for ref in page.split()).encode("ascii")
+
+    def drawing(lines):
+        stream = io.BytesIO()
+        canvas = Canvas(stream)
+        for text in lines:
+            canvas.drawString(72, 72, text)
+            canvas.showPage()
+        canvas.save()
+        return stream.getvalue()
+
+    def classify(first):
+        files = {"pstxprt.dat": placed, "pstxnet.dat": b"", "pstchip.dat": b"",
+                 "a.pdf": drawing(first), "b.pdf": drawing(pages)}
+        refs = [{"path": f"Board/{name}", "part": f"p{i}"} for i, name in enumerate(files)]
+        uploads = [(ref["part"], (ref["path"], blob, "application/octet-stream")) for ref, blob in zip(refs, files.values())]
+        response = post(client, "classify", {"files": refs}, uploads)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    picked = classify(["R1 C1 R2 C2", "R3 C3 R4 C4"])
+    assert picked["selected"]["pdf"] == "Board/b.pdf"
+    assert "看內容選的" in picked["reasons"]["pdf"] and "pdf_ask" not in picked["reasons"]
+    tied = classify(pages)
+    assert tied["selected"]["pdf"] == "Board/a.pdf"
+    assert tied["reasons"]["pdf_ask"].splitlines() == ["Board/a.pdf", "Board/b.pdf"]
+
+
 def test_classify_matches_desktop_and_run_uses_the_selected_sources(client, tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "public/comparison/engine"))
     from autocheck.loader import classify_report, files_in
@@ -85,7 +118,7 @@ def test_classify_matches_desktop_and_run_uses_the_selected_sources(client, tmp_
         for i, (path, data) in enumerate(items):
             part = f"p{i}"
             refs.append({"path": path, "part": part, "size": len(data)})
-            content = b"" if classify and (path.endswith((".pdf", ".dsn", "pstxnet.dat", "pstchip.dat")) or "i2c_map_declared" in path) else data
+            content = b"" if classify and (path.endswith((".dsn", "pstxnet.dat", "pstchip.dat")) or "i2c_map_declared" in path) else data
             uploads.append((part, (path, content, "application/octet-stream")))
         return refs, uploads
 
@@ -166,7 +199,7 @@ def test_health_reports_engine_limits_and_auth(client):
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] and body["service"] == "autocheck-api" and body["auth"] == "token"
-    assert body["engine"]["revision"] == "2026-12-23" and body["engine"]["files"] == 75
+    assert body["engine"]["revision"] == "2026-12-29" and body["engine"]["files"] == 110
     assert body["limits"] == {"count": 1000, "file": 5 * 1024 ** 3, "total": 16 * 1024 ** 3}
     assert client.get("/api/autocheck/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/api/autocheck/health", headers=auth()).status_code == 200
@@ -1293,11 +1326,13 @@ def test_recheck_boards_history_and_engine_options(client, tmp_path, monkeypatch
         return response.json()
 
     first = execute("run")
-    assert (len(first["findings"]), len(first["rows"])) == (122, 122)
+    assert (len(first["findings"]), len(first["rows"])) == (124, 124)
+    assert sorted(r["key"] for r in first["rows"] if r["rule"] == "I2C_RISE_BUDGET") == [
+        "I2C_RISE_BUDGET|I2C_QA_SCL", "I2C_RISE_BUDGET|I2C_QA_SDA"]
     key = first["rows"][0]["key"]
     reply = dict(disp="修改", owner="設計組", target_rev="R3", note="=1+1", filled="2026-11-29")
     rerun = execute("run", {"replies": {key: reply, "missing|entry": {"note": "待核對"}}})
-    assert len(rerun["rows"]) == 122
+    assert len(rerun["rows"]) == 124
     book = load_workbook(io.BytesIO(artifact_bytes(rerun, "xlsx")))
     rows = list(book["追蹤表"])
     columns = {c.value: i for i, c in enumerate(rows[0])}

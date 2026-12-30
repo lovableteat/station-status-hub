@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .. import wording_zh
 from ..downgrade import power_mark
+from ..findings import PLACE
 from .pdf_annotate import normalize_pdf
 
 VERSION = 2                                        # 2 = pin placement per section (step 3)
@@ -40,6 +41,23 @@ def _sheets(sidecar: dict) -> dict[str, int]:
     from ..review import sheet_of_page
     n_index = int(sidecar.get("index_pages") or 0)
     return {str(p - n_index): n for p, n in sorted(sheet_of_page(sidecar).items()) if p > n_index}
+
+
+def no_name(row, label: str, new: str = "") -> str:
+    """What the reader is told where a rule-file result about a net (v0.6.0) has a page and no box: the name of the net is not
+    printed there (a tool-named net, or lettering the drawing does not give as text), and which pins the net is on ON THAT PAGE (the
+    evidence holds the parts of the page that shows most of the net, not the whole net: QA 2026-12-25 P3-2), so they can be looked
+    for by hand. label = the drawing; new = the label of the revision the pins were read from, when it is another one (the
+    old drawing shows the findings of the new revision). "" for any other row."""
+    at = (getattr(row, "evidence", None) or {}).get(PLACE) if not getattr(row, "refdes", None) else None
+    if not at:
+        return ""
+    pins = list(at.get("pins") or at.get("parts") or [])
+    more = int(at.get("pins_n") or 0) - len(pins)
+    on = "、".join(pins) + (f" 等 {more + len(pins)} 支腳" if more > 0 else "")
+    src = f"在 {new} 的 netlist 上" if new and new != label else ""
+    return (f"{label} 的圖上找不到 net 名稱 {at.get('net', '')} 的字，沒有畫框，只到這一頁。"
+            + (f"這一頁上這條 net {src}接的零件與腳：{on}" if on else ""))
 
 
 def build(rows: list, sides: dict[str, tuple[str, str, dict]], run: str, run_id: str, cfg: dict | None = None,
@@ -63,6 +81,9 @@ def build(rows: list, sides: dict[str, tuple[str, str, dict]], run: str, run_id:
             i = (sc.get("rows") or {}).get(r.key) or {}
             if i.get("pdf_page"):
                 d[s] = {"p": i["pdf_page"] - int(sc.get("index_pages") or 0), "box": i.get("bbox"), "boxed": bool(i.get("boxed"))}
+                why = "" if i.get("bbox") else no_name(r, _label, (sides.get("b") or ("",))[0])
+                if why:                                            # 2026-12-25: a net whose name is not on this drawing
+                    d[s]["why"] = why
                 e = (pins.get(s) or ({}, {}))[1].get(r.key)
                 if e:
                     d[s]["pin"] = e

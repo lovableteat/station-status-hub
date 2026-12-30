@@ -191,7 +191,8 @@ def build_pdf(res, out: Path) -> None:
     if _dgs:                    # owner 2026-12-11: which TP / Coupon / Power state this report was written with
         from ..downgrade import state_line
         story.append(Paragraph(_t(state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True),
-                                             _dgs.get("run_id", ""), res.generated, _dgs.get("power"))), S["small"]))
+                                             _dgs.get("run_id", ""), res.generated, _dgs.get("power"),
+                                             hidden=_dgs.get("rows"))), S["small"]))
     story.append(Spacer(1, 4))
     errs = [m for lv, m in res.input_issues if lv == "ERROR"]
     warns = [m for lv, m in res.input_issues if lv != "ERROR"]

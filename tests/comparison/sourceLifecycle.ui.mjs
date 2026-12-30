@@ -539,7 +539,7 @@ async function downloadSession(page) {
 }
 
 for (const width of [1440, 390]) {
-  test("replacing one DAT preserves the 122 rows, and single-board backup restores 57 rows at " + width,
+  test("replacing one DAT preserves the 124 rows, and single-board backup restores 57 rows at " + width,
     { skip: !process.env.AUTOCHECK_PYTHON, timeout: 150000 }, async t => {
       const folder = await mkdtemp(path.join(tmpdir(), "comparison-board-"));
       await execute(process.env.AUTOCHECK_PYTHON, ["tests/comparison/fixtures/parity_board.py", folder]);
@@ -548,7 +548,9 @@ for (const width of [1440, 390]) {
       for (const side of ["A", "B"]) await page.getByLabel("選取 " + side + " 版資料夾", { exact: true }).setInputFiles(path.join(folder, side));
       await ui.run.click(); await ui.settled();
       const [first] = await ui.snapshots();
-      assert.deepEqual([first.findings, first.keys.length], [122, 122]);
+      assert.deepEqual([first.findings, first.keys.length], [124, 124]);
+      assert.deepEqual(first.keys.filter(key => key.startsWith('I2C_RISE_BUDGET|')).sort(),
+        ['I2C_RISE_BUDGET|I2C_QA_SCL', 'I2C_RISE_BUDGET|I2C_QA_SDA']);
       await page.getByRole("button", { name: "更換來源檔，重新比對" }).click();
       const slot = page.locator('[data-slot="pstxprt"]').last();
       const picker = page.waitForEvent("filechooser");

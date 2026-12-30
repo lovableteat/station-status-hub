@@ -5,6 +5,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { groups, layout, memberOf, rdOf, topSev, tri } from "./refdesGroups";
 import { findTargets } from "./reviewBoard";
 import { LoweredMark } from "./ComparisonReviewTools";
+import { undetermined } from "./reviewRuleFile";
 import type { ComparisonSession, TrackRow } from "./types";
 
 /** `done` runs after a jump that had one answer, so a sheet holding this box can close. */
@@ -93,7 +94,7 @@ export function ReviewList({ session, rows, numbers, checked, toggle, current, p
         const keys = group ? grouped[label] : [id];
         const kids = keys.map(key => byKey.get(key)!);
         const item = kids[0], state = tri(keys, checked);
-        const title = group ? keys.length + " 筆，未填 " + keys.filter(k => !session.replies[k]?.disp).length : (item.wording ?? item).title;
+        const title = group ? keys.length + " 筆，未填 " + kids.filter(r => !undetermined(r) && !session.replies[r.key]?.disp).length : (item.wording ?? item).title;
         const refs = group ? label : item.refdes.join(", ") || "—";
         const open = expanded.has(label);
         const action = () => {
@@ -110,7 +111,7 @@ export function ReviewList({ session, rows, numbers, checked, toggle, current, p
             {group ? open ? <ChevronDown /> : <ChevronRight /> : "#" + item.n}</button></td>
           <td><span className={"rv-level is-" + topSev(kids).toLowerCase()}>{topSev(kids)}</span></td>
           <td title={refs}>{kind === "child" && "└ "}{refs}</td><td title={title}>{!group && <LoweredMark row={item} />}{title}</td>
-          <td>{group ? "" : session.replies[id]?.disp || (session.reviewState?.changed[id] ? "已變更" : "未填")}</td>
+          <td>{group ? "" : session.replies[id]?.disp || (session.reviewState?.changed[id] ? "已變更" : undetermined(item) ? "選填" : "未填")}</td>
         </tr>;
       })}{gap(entries.length - to)}
       {!entries.length && <tr><td colSpan={6}>目前篩選條件沒有符合的比對結果</td></tr>}</tbody>

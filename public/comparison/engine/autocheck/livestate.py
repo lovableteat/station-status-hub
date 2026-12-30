@@ -24,6 +24,7 @@ TEXT = {"gp": {True: "維持 WARN", False: "分級，多數列為 INFO"}, "pc": 
 BOTH, ONE, OFF = "另一狀態", "開關狀態", "不適用"          # row fields; OFF is set by LiveView: why the row is not part of today's list ("" = it is)
 TWO = "兩種內容"                                            # set by LiveView: the other state of the row is another content with a reply of its own
 NEW = "文字不同"                                            # set by LiveView: the notes of the drawings (written by the compare) say something else
+UP = "級別已升"                                             # set by LiveView: the lower severity of the time of the last reply (raised())
 HID = "隱藏原因"                                            # set by LiveView: code of rulepool.live_hidden ("" = the rule switches list the row)
 # what a state of a row says. Where it sits on the drawing, its number and its relations belong to the compare and stay
 CONTENT = ("群組 ID", "嚴重度", "狀態", "頁", "頁名", "RefDes", "Pin", "Net", "說明 (工具)", "細節 (工具)", "說明原文", "細節原文", "比對時降級", "判定位置號")
@@ -143,6 +144,18 @@ def not_live(snap: dict | None, opts: dict) -> list[tuple[str, str]]:
     return out
 
 
+def raised(d: dict) -> str:
+    """v0.5.5 (proposal section 10): the severity a finding had when its last reply was typed, when it is higher now and nobody has answered
+    since; "" = no such thing. The old reply stays under 先前回覆 and the row counts as open, as every row without a reply of its own.
+    d = a row as LiveView.rows makes it."""
+    from .downgrade import SEV_RANK, base_severity
+    h = (d.get("歷史") or [{}])[0]
+    if d.get("版次") or d["嚴重度"] not in ("ERROR", "WARN") or not (h.get("處置") and isinstance(h.get("當時"), dict)):
+        return ""
+    was_ = base_severity(h["當時"])
+    return was_ if SEV_RANK.get(was_, 9) < SEV_RANK.get(d["工具嚴重度"], 0) else ""
+
+
 class LiveView:
     """The rows of ONE stored run as today's settings show them. profile = the Rule pool profile in use (None = built-in), cfg = the config."""
 
@@ -201,14 +214,33 @@ class LiveView:
             if not d[OFF] and d[HID]:
                 d[OFF] = HIDDEN.get(d[HID], HIDDEN["rule"])
             sev, why = self.judge(d)
+            if why in BY_SWITCH and not d[OFF]:         # v0.5.5, owner 2026-12-23: not listed at all, whatever version ran the compare
+                d[HID] = BY_SWITCH[why]
+                d[OFF] = HIDDEN[d[HID]]
             d["工具嚴重度"], d["降級"], d["比對嚴重度"], d["嚴重度"] = dg.base_severity(d), why, raw["嚴重度"], sev
             d[TWO] = bool(raw.get(BOTH) and raw.get("指紋") and raw[BOTH].get("指紋") not in (None, raw["指紋"]))
             d[NEW] = sev != raw["嚴重度"] or why != self.then(raw)[1] or bool(raw.get(BOTH) and raw[BOTH]["sw"] in self.flip)
             d["說明 (無標記)"] = d.get("說明 (工具)") or ""
             if why:
                 d["說明 (工具)"] = dg.live_mark(why, d["工具嚴重度"]) + d["說明 (無標記)"]
+            d[UP] = raised(d)
+            if d[UP]:
+                d["說明 (工具)"] = f"〔級別已升，回覆當時是 {d[UP]}，請重新確認〕" + d["說明 (工具)"]
             out.append(d)
+        # a root cause, or a row under one, that the TP / Coupon switch does not list: the rows that are listed stand without it; the
+        # stored rows keep the link, so it is back when the switch is on (downgrade.hide_rows)
+        gone = {d["項次"] for d in out if d[HID] in BY_SWITCH.values()}
+        for d in out if gone else ():
+            if d.get("父項") in gone and d[HID] not in BY_SWITCH.values():
+                d["父項"], d["父項 Key"] = None, ""
+            if d.get("子項") and not gone.isdisjoint(d["子項"]):
+                d["子項"] = [n for n in d["子項"] if n not in gone]
         return out
+
+    @staticmethod
+    def hidden(rows: list[dict]) -> dict[str, int]:
+        """How many rows are not listed because the TP / the Coupon switch is off."""
+        return {why: sum(1 for d in rows if d[HID] == h) for why, h in BY_SWITCH.items()}
 
     def total(self, rows: list[dict]) -> int:
         """How many rows today's -GP / PC state has, listed or hidden by a rule switch."""
@@ -219,7 +251,29 @@ class LiveView:
         return switch_text({sw: self.on.get(sw, was(self.snap, sw)) for sw in OPTION})
 
     def lines(self) -> list[str]:
-        return [x for _sw, x in not_live(self.snap, self.opts)] + ([SCOPE_GONE] if self._scope_gone() else [])
+        """What this run cannot show as today's settings have it: a compare again is needed for each."""
+        from .rulefile import host
+        out = [x for _sw, x in not_live(self.snap, self.opts)] + ([SCOPE_GONE] if self._scope_gone() else [])
+        for (key, gone), ws in self._words().items():
+            said = "、".join(ws[:WORDS_SHOWN]) + (f" 等 {len(ws)} 個字" if len(ws) > WORDS_SHOWN else "")
+            out.append(f"規則檔微調：這次比對已經拿掉 {said}，名稱含這些字的 net 沒有檢查{host.looks_at(key)}；現在用的設定組還沒確認過拿掉，要重新比對才會列出。" if gone else
+                       f"規則檔微調：這次比對跑的時候還沒確認，沒有拿掉 {said}，清單裡還有它們的結果；要重新比對才會拿掉。")
+        return out
+
+    def _words(self) -> dict[tuple[str, bool], list[str]]:
+        """{(tune key, taken out then): words} the rule file of this run takes out of a built-in list, where the profile of today says otherwise
+        than the run did: taken out then and not confirmed for this profile, or left in then and confirmed now. The profile is the one
+        judged with the rule file of this run (ui_rulefile.rules_then)."""
+        from .rulefile import host
+        from .rulepool import held_words
+        wait, out = held_words(self.profile), {}
+        did = _block(_block(self.snap, "rulefile"), "builtin").get("tune")
+        for t in did if isinstance(did, list) else []:
+            if isinstance(t, dict) and t.get("key") in host.TUNE_KEYS:
+                for k, gone in (("removed", True), ("held", False)):
+                    if ws := [w for w in t.get(k) or [] if ((t["key"], w) in wait) is gone]:
+                        out[t["key"], gone] = ws
+        return out
 
     def _scope_gone(self) -> bool:
         """The advanced Power scope of today needs a pattern this run did not store (a compare before 2026-12-16). While every Power part is
@@ -231,15 +285,21 @@ class LiveView:
         """The settings of today the output files of this run (Excel, annotated PDF) were NOT written with, by name; [] = in step.
         rows = self.rows(stored)."""
         from . import downgrade as dg
-        tp, cp = dg.output_switches(self.snap)
-        out = [n for n, then, now in (("TP", tp, self.opts["tp_review"]), ("Coupon", cp, self.opts["coupon_review"])) if then != bool(now)]
+        out, n = [], self.hidden(rows)
+        for why, then, opt in zip(dg.HIDE, dg.output_switches(self.snap), ("tp_review", "coupon_review")):
+            listed = not then and not dg.output_hides(self.snap, why) and n[why]           # INFO in the files of an earlier version
+            if bool(then or listed) != bool(self.opts[opt]):
+                out.append(why)
         if dg.output_power(self.snap) not in (None, self.power):
             out.append("Power 件")
         if dg.output_scope(self.snap, self.opts["protected_power_scope"]) or self._scope_gone():
             out.append("進階 Power 範圍")
         out += [NAME[sw] for sw, opt in OPTION.items() if was(self.snap, sw) not in (None, bool(self.opts[opt]))]
+        if self._words():
+            out.append("規則檔微調")
         # a row that exists in the other state only was never in the files: its switch is named above
-        if any(bool(d[HID]) != bool(d.get("比對時隱藏")) for d in rows if own(self.snap, d)):
+        # (test points and coupons: the two switches named above)
+        if any((d[HID] not in ("", *BY_SWITCH.values())) != bool(d.get("比對時隱藏") and d.get("比對時隱藏原因") not in dg.HIDE) for d in rows if own(self.snap, d)):
             out.append("列入審查的規則")
         return out
 
@@ -271,8 +331,10 @@ class LiveView:
         return lines
 
 
+WORDS_SHOWN = 20
 SCOPE_GONE = "進階 Power 範圍：這次比對是舊版跑的，沒有存另一種範圍，受保護規則的 Power 件判定還是比對當時的。"
-HIDDEN = {"rule": "目前的設定組把這條規則關掉了", "power": "Power 料目前不列入", "yaml_off": "設定檔關掉了這條規則，目前的設定組沒有強制開啟"}
+BY_SWITCH = {"TP": "tp", "Coupon": "coupon"}         # downgrade.HIDE: reason -> HID of a row that a switch does not list
+HIDDEN = {"replaced": "規則檔的新規則在同一個對象也抓到，這一筆已被取代；把那條新規則關掉，這一筆就會回來", "tp": "測試點（TP）目前不列出", "coupon": "Coupon 目前不列出", "rule": "目前的設定組把這條規則關掉了", "power": "Power 料目前不列入", "yaml_off": "設定檔關掉了這條規則，目前的設定組沒有強制開啟"}
 
 
 def switch_text(on: dict) -> str:

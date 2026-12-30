@@ -13,8 +13,8 @@ the tool at the parent folder of a whole design kit and must still get the right
            Concept schematic pages (sch_*/page*.csv), i2c_map_declared*.csv and AutoCheck's own csv outputs are never
            candidates. Several recognised BOMs: the one whose RefDes are found in the chosen netlist (BOM -> netlist,
            never the other way round: netlist-only parts are the DNPs) wins.
-  pdf      assembly / fab artwork / drawings / stackup are excluded by name, a name containing 'sch' is preferred,
-           then the file closest to the chosen netlist folder. Nothing is opened (no size / page scan).
+  pdf      assembly / fab artwork / drawings / stackup are excluded by name. More than one left: pick_pdf.py (pages, name, folder, text);
+           reasons["pdf_ask"] = the paths, one per line, when the user has to say which one it is.
   dsn      closest to the chosen netlist folder.
 classify() keeps its old signature; classify_report() adds a per-role reason text for the UI.
 """
@@ -27,6 +27,7 @@ from .model import Design
 from .parsers.allegro_pst import load_netlist
 from .parsers.bom_erp import load_bom, sniff_bom
 from .parsers.dsn import load_dsn
+from .pick_pdf import choose as choose_pdf
 
 _COMPANY_BOM = ("ERP", "Agile", "NVIDIA")
 BOM_EXT = {".xls", ".xlsx", ".htm", ".html", ".csv", ".bom", ".txt"}
@@ -42,6 +43,16 @@ def _refdes_of(pstxprt: Path) -> set[str]:
     except OSError:
         return set()
     return set(_PART_RE.findall(text))
+
+
+def _page_of(pstxprt: Path | None) -> dict[str, int]:
+    """RefDes -> its schematic page, of the parts that are on one page only."""
+    from .parsers.allegro_pst import parse_pstxprt
+    try:
+        parts = parse_pstxprt(pstxprt.read_text(encoding="utf-8", errors="replace")) if pstxprt else {}
+    except OSError:
+        return {}
+    return {r: p.pages[0] for r, p in parts.items() if len(p.pages) == 1}
 
 
 def _base(refdes: str) -> str:
@@ -139,10 +150,15 @@ def classify_report(paths: list[Path]) -> tuple[dict[str, Path], dict[str, str]]
     pdfs = [p for p in paths if p.suffix.lower() == ".pdf" and not p.name.lower().startswith("autocheck")]
     kept = [p for p in pdfs if not _PDF_SKIP.search(p.name)] or pdfs
     if kept:
-        kept.sort(key=lambda p: (0 if "sch" in p.name.lower() else 1, -_closeness(p, anchor), str(p)))
         found["pdf"] = kept[0]
-        if len(pdfs) > 1:
-            why["pdf"] = f"{len(pdfs)} 個 PDF，排除圖面/疊構後取檔名含 sch、離 netlist 最近的"
+        if len(kept) > 1:
+            found["pdf"], text, ask = choose_pdf(kept, _page_of(found.get("pstxprt")),
+                                                 lambda p: (0 if "sch" in p.name.lower() else 1, -_closeness(p, anchor)))
+            why["pdf"] = f"{len(pdfs)} 個 PDF，排除圖面/疊構後{text}"
+            if ask:
+                why["pdf_ask"] = "\n".join(map(str, ask))
+        elif len(pdfs) > 1:
+            why["pdf"] = f"{len(pdfs)} 個 PDF，排除圖面/疊構後只剩這一個"
     dsns = [p for p in paths if p.suffix.lower() == ".dsn"]
     if dsns:
         dsns.sort(key=lambda p: (-_closeness(p, anchor), str(p)))

@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 
+from .findings import ABOUT
+
 FIX, ASK, FYI = "請修改", "請確認", "備查"
 RAW_HEAD = "工具明細："
 
@@ -792,7 +794,9 @@ def _od(r):
                 basis + "若驅動端是 open-drain，請確認對板有上拉；若是推挽輸出就不需要。" + _raw(r.detail))
     if rule == "OD_NO_PULLUP":
         return (ASK, f"{kn} 在這個 build 沒有有效的上拉。",
-                basis + "open-drain 沒有上拉就輸出不了高電位。請確認輸出型態；確實是 open-drain 就要補上拉或把上拉改成上件。"
+                basis + ("open-drain 沒有上拉就輸出不了高電位，而且圖上沒有留任何上拉電阻的位置，改上件救不回來。請確認輸出型態；確實是 open-drain 就要加位置。"
+                         if "No resistor position" in r.detail else
+                         "open-drain 沒有上拉就輸出不了高電位。請確認輸出型態；確實是 open-drain 就要補上拉或把上拉改成上件。")
                 + _raw(r.detail))
     if rule == "OD_PULLUP_UNKNOWN":
         v = re.match(r"pull-up rail voltage unknown \((.*)\)", rest)
@@ -820,7 +824,7 @@ def _strap(r):
     m = re.fullmatch(r"strap (.*): pull-up and pull-down both stuffed on (\S+)", r.title)
     if not m:
         return None
-    return (FIX, f"{m.group(2)} 這支設定腳的上拉和下拉電阻同時上件。",
+    return (FIX if getattr(r, "severity", "") == "ERROR" else ASK, f"{m.group(2)} 這支設定腳的上拉和下拉電阻同時上件。",
             "設定腳同時被拉高和拉低，電位落在中間，設定值不確定。請留一邊、另一邊改不上件。"
             "若 datasheet 規定用分壓設定，請告知工具負責人排除這支腳。" + _raw(r.detail))
 
@@ -910,7 +914,7 @@ HANDLERS = {
 
 # rules whose text is already Chinese: only the action tag is added
 TAG_ONLY = {"NET_SHORTED": None, "CTRL_PULL_NONE": ASK, "I2C_ADDR_CONFLICT": ASK, "I2C_ADDR_RESERVED": ASK,
-            "I2C_PU_DUPLICATE": ASK, "I2C_NO_PULLUP": ASK, "I2C_SDA_SPLIT": ASK, "I2C_ADDR_PIN_FLOAT": ASK,
+            "I2C_PU_DUPLICATE": ASK, "I2C_NO_PULLUP": ASK, "I2C_RISE_BUDGET": ASK, "I2C_SDA_SPLIT": ASK, "I2C_ADDR_PIN_FLOAT": ASK,
             "I2C_ADDR_UNRESOLVED": ASK, "I2C_ADDR_PART_DIFF": ASK, "I2C_LIB_MISSING": FYI,
             "I2C_DECLARED_MISMATCH": ASK, "I2C_UNDECLARED_DEVICE": ASK, "I2C_SECOND_SOURCE_UNCHECKED": FYI}
 
@@ -926,9 +930,31 @@ def unquote(text: str) -> str:
 
 def parts(row) -> tuple[str, str, str]:
     """(標籤, 說明 without the tag, 細節). Tag "" when the row is not recognised (text = the tool's own); never raises."""
+    row, mark = _unmarked(row)
     row, given = _given(row)
     t, zt, zd = _parts(row)
-    return t, unquote(zt), unquote(zd) + given
+    return t, unquote(zt), mark + unquote(zd).replace(mark, "") + given if mark else unquote(zd) + given
+
+
+def _unmarked(row) -> tuple[object, str]:
+    """(row without the mark a rule file put in front of its detail, the mark). v0.6.0 stage C (rulefile/host.py): an exception
+    lowered the row, or a new rule stands for it. The wording below reads the tool detail from its first character, so it is
+    given the detail as the check wrote it (re-check 2026-12-23 N-2: with the mark in front a sentence went missing); the mark
+    goes in front of the display detail, once. A row without such a mark comes back as it is."""
+    d = getattr(row, "detail", "") or ""
+    if not d.startswith("〔") or not (getattr(row, "evidence", None) or {}):
+        return row, ""
+    try:
+        from .rulefile.host import MARK_RX
+        m = re.match(MARK_RX, d)
+        if not m:
+            return row, ""
+        import copy
+        out = copy.copy(row)
+        out.detail = d[m.end():]
+        return out, m.group(0)
+    except Exception:  # noqa: BLE001
+        return row, ""
 
 
 def _given(row) -> tuple[object, str]:
@@ -947,17 +973,48 @@ def _given(row) -> tuple[object, str]:
     return out, ("\n" if out.detail else "") + f"這筆的前提：{txt}。這幾顆的上件標示互相矛盾，請先確認實際組態。"
 
 
+# v0.5.5: marks a check puts behind its title (checks/rewire.py, checks/stuffstate.py, netrules PULLUP_OVERVOLT). The handlers read the
+# title without them; they go behind the Chinese sentence unchanged. Two tool lines of a re-wired pin are said in Chinese instead.
+_MARKS = re.compile(r"(?:〔[^〔〕]*〕)+$")
+_TOOL_LINES = re.compile(r"\n(?:judged: \S+(?:, because of (?P<hit>.*))?|drawn the other way round as well: (?P<flip>.*) \(pin numbers of (?P<rev>.*)\))(?=\n|$)")
+
+
+def _marked(row, rule: str):
+    """(the row as the handlers know it, marks, Chinese lines for the details)"""
+    title, detail = getattr(row, "title", "") or "", getattr(row, "detail", "") or ""
+    m, ev = _MARKS.search(title), getattr(row, "evidence", None) or {}
+    lines = [ev["why"]] if ev.get("class") and ev.get("why") else []
+    for t in _TOOL_LINES.finditer(detail):
+        if t["hit"]:
+            lines.append(f"判定依據是 {t['hit'].replace(', ', '、')}，同一筆的其他腳沒有這麼嚴重。")
+        if t["flip"]:
+            lines.append(f"{t['flip'].replace(', ', '、')} 在圖上也換了方向，腳號以 {t['rev']} 版為準。")
+    if not m and not lines:
+        return row, "", ""
+    import copy
+    out = copy.copy(row)
+    out.title, out.detail = _MARKS.sub("", title), _TOOL_LINES.sub("", detail)
+    return out, m.group(0) if m else "", "".join(lines)
+
+
 def _parts(row) -> tuple[str, str, str]:
     title, detail = getattr(row, "title", "") or "", getattr(row, "detail", "") or ""
     rule = getattr(row, "rule", "")
     try:
         if rule in HANDLERS:
-            got = HANDLERS[rule](row)
+            plain, marks, more = _marked(row, rule)
+            got = HANDLERS[rule](plain)
             if got:
-                return got
+                tag, zt, zd = got
+                if (getattr(row, "evidence", None) or {}).get("class") and marks:
+                    sev = getattr(row, "tool_severity", "") or getattr(row, "severity", "")
+                    tag = FYI if sev == "INFO" else tag                    # an ERROR too is a question: the change may be meant
+                return tag, zt + marks, more + zd
         elif rule in TAG_ONLY:
             t = TAG_ONLY[rule] or (FIX if getattr(row, "severity", "") == "ERROR" else ASK)
             return t, _vocab(title), _vocab(detail)
+        elif about := (getattr(row, "evidence", None) or {}).get(ABOUT):      # v0.6.0: a rule-file row is titled with the name of its
+            return "", f"{about}：{title}", detail                            # rule only; which net or pin it is about goes in front
     except Exception:  # noqa: BLE001  (display only: a wording bug must never break a report)
         pass
     return "", title, detail

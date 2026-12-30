@@ -17,7 +17,8 @@ Order (fixed):
   (a) independent voltages: rail_map > ground regex > name (ordinary nets) > legacy name (legacy readers only).
   (b) equipotential groups. Layer 1 = today's tie parts (drc.is_tie): direct conflicts (both ends independent)
       keep their ERROR unchanged; a group of the remaining ties with two independent voltages adds one group ERROR.
-      Ordinary nets keep today's propagation. Layer 2, for ground-word and weak nets only, also joins power-area
+      Ordinary nets take the best source of their group (v0.5.5: rail_map > ground > name > legacy name, then the first
+      name), whatever the part order. Layer 2, for ground-word and weak nets only, also joins power-area
       P-prefix aliases, 0 ohm parts on an inductor RefDes and 3 / 4 pin single-element mOhm shunts. A layer-2 group
       with one independent voltage (within 0.05 V) gives it to its ground-word / weak nets; more than one = source
       conflict, those nets stay unknown (no new finding when only the widening made the conflict).
@@ -26,7 +27,7 @@ Order (fixed):
       the start or middle group), never into a signal-word net, never to ground. The value is an UPPER BOUND.
   (d) everything else unknown, with the reason.
 Build status (shared by every step and by power_tree): the tool's own (stuffed / net-tie), plus on a board without a
-BOM a part whose value starts with net_voltage.ni_value_prefix (NI_) is not installed. Copper net-ties always conduct.
+BOM a part whose value starts with net_voltage.ni_value_prefix (NI_, NC/) is not installed. Copper net-ties always conduct.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ from ..model import Design, natkey
 from ..values import net_voltage_from_name, parse_ind, parse_res_loose, voltage_token
 from .drc import _prefix, is_nettie, is_tie, present
 
+NI_PREFIX = ["NI_", "NC/"]
 TOL = 0.05
 EPS = 1e-9                     # float margin: 3.35 - 3.30 = 0.050000000000000266 is NOT over 0.05 (design AC2)
 LEGACY_SRC = "net name (legacy prefix, unverified)"
@@ -102,9 +104,12 @@ def candidate(net: str, cfg: dict, bl: set[str] | None = None) -> float | None:
 
 
 def ni_value(d: Design, r: str, cfg: dict) -> bool:
-    """Board without a BOM: a part whose value starts with the not-installed prefix (NI_) is not installed."""
-    px = str(_nv(cfg).get("ni_value_prefix", "NI_") or "")
-    return bool(px) and d.bom is None and (d.value(r) or "").upper().startswith(px.upper())
+    """Board without a BOM: a part whose value starts with a not-installed prefix (NI_10K, NC/1K) is not installed."""
+    if d.bom is not None:
+        return False
+    px = _nv(cfg).get("ni_value_prefix", NI_PREFIX)
+    px = tuple(str(x).upper() for x in ([px] if isinstance(px, str) else px or []) if x)
+    return bool(px) and (d.value(r) or "").upper().startswith(px)
 
 
 def built(d: Design, r: str, cfg: dict) -> bool:
@@ -250,24 +255,39 @@ def resolve(d: Design, cfg: dict, rail_map: dict | None = None, legacy: bool = F
     propagate = bool(_nv(cfg).get("propagate", True))
     edges = tie_edges(d, cfg) if propagate else []
 
-    def ordinary(es) -> tuple[dict, dict]:
-        """Today's propagation (first come first served) from the independent voltages only."""
+    def ordinary(es, g1, gg1) -> tuple[dict, dict]:
+        """Propagation from the independent voltages only. v0.5.5 (Codex r2 #7): every net of a tie group without a voltage of
+        its own takes the group's ONE best source (rail_map > ground > name > legacy name, then the first name), by the shortest
+        chain. Before, whichever source the part list reached first won, so the result hung on the part order."""
         v, via = dict(ind), {}
-        again = True
-        while again:
-            again = False
-            for a, b, r in es:
-                for x, y in ((a, b), (b, a)):
-                    if x in v and y not in v:
-                        v[y] = (v[x][0], f"via {r} from {x}" + (f" ({LEGACY_SRC})" if LEGACY_SRC in v[x][1] else ""))
+        nb: dict[str, list] = defaultdict(list)
+        for a, b, r in es:
+            nb[a].append((natkey(r), b, r))
+            nb[b].append((natkey(r), a, r))
+        for g, ns in g1.items():
+            src = sorted((rank(n), n) for n in ns | gg1[g] if n in ind)
+            if not src:
+                continue
+            s = src[0][1]
+            seen, todo = {s}, [s]
+            while todo:
+                x = todo.pop(0)
+                if x in gnd and x != s:                       # a ground net is a source, never a link
+                    continue
+                for _, y, r in sorted(nb[x]):
+                    if y in seen:
+                        continue
+                    seen.add(y)
+                    todo.append(y)
+                    if y in ns and y not in ind:
+                        v[y] = (ind[s][0], f"via {r} from {x}{leg(s)}")
                         via[y] = ([r], x)
-                        again = True
         return v, via
 
     def layer1(es) -> tuple[dict, dict]:
         """ordinary() then: a tie group holding two independent voltages leaves every non-independent net unknown."""
-        v, vi = ordinary(es)
         _, g1, gg1_ = _groups(d.nets, gnd, [(a, b) for a, b, _ in es])
+        v, vi = ordinary(es, g1, gg1_)
         for g, ns in g1.items():
             if _spread(ind[n][0] for n in ns | gg1_[g] if n in ind) > TOL + EPS:
                 for n in ns:

@@ -1,9 +1,10 @@
 import { ruleName } from "./ruleNames.ts";
+import { undetermined } from "./reviewRuleFile.ts";
 import type { FindingWording, ReviewReply, TrackRow } from "./types";
 
 export const comparisonTabs = ["compare", "coupon", "review", "power", "i2c", "control", "library", "diagram", "rules", "bom", "nobom"] as const;
 export type ComparisonTab = typeof comparisonTabs[number];
-export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", rule: "compareRule", page: "comparePage", disposition: "compareDisposition", key: "compareKey", group: "compareGroup" } as const;
+export const filterKeys = { query: "compareSearch", status: "compareStatus", owner: "compareOwner", severity: "compareSeverity", category: "compareCategory", rule: "compareRule", page: "comparePage", disposition: "compareDisposition", key: "compareKey", group: "compareGroup", power: "comparePowerFrom", undetermined: "compareUndetermined" } as const;
 export type ReviewMode = "side" | "batch" | "list";
 export const readReviewMode = (params: URLSearchParams): ReviewMode => {
   const mode = params.get("compareReviewMode");
@@ -20,7 +21,7 @@ export const findingStatusLabels: Record<string, string> = Object.assign(Object.
 const statusOptions = ["NEW", "EXISTING", "CHANGE"];
 const reviewSearch = "compareReviewSearch";
 const legacyRevision = "compareRevisionStatus";
-const replyOnly = ["key", "group", "owner", "disposition"] as const;
+const replyOnly = ["key", "group", "owner", "disposition", "power", "undetermined"] as const;
 const isFillState = (value: string | null) => value === "unfilled" || value === "filled";
 const multi = (value: string | null, options: string[]) => {
   if (value === "none") return "none";
@@ -72,6 +73,8 @@ export function readComparisonFilters(search: string): ComparisonFilters {
   else if (oldStatus === "unfilled" && disposition !== "unfilled" || oldStatus === "filled" && disposition === "unfilled") disposition = "none";
   return {
     tab, status,
+    power: ["ERROR", "WARN"].includes(params.get(filterKeys.power) ?? "") ? params.get(filterKeys.power)! : "all",
+    undetermined: params.get(filterKeys.undetermined) === "show" ? "show" : "all",
     query: (tab === "review" ? params.get(reviewSearch) : null) ?? params.get(filterKeys.query) ?? "", key: params.get(filterKeys.key) ?? "", group: params.get(filterKeys.group) ?? "",
     owner: params.get(filterKeys.owner) || "all", rule: params.get(filterKeys.rule) || "all",
     category: params.get(filterKeys.category) || "all", page: params.get(filterKeys.page) || "all",
@@ -91,6 +94,10 @@ function migrateReviewSearch(params: URLSearchParams, tab: ComparisonTab) {
 export function writeComparisonFilter(url: URL, key: FilterKey | "tab", value: string) {
   // Migrate both legacy controls together before editing either one or changing tabs.
   const params = url.searchParams;
+  if (key === "power" && (value === "ERROR" || value === "WARN")) {
+    clearComparisonFilters(url);
+    writeComparisonFilter(url, "severity", "INFO");
+  }
   if (batchActive(params) && key !== "tab") {
     const param = batchParam(filterKeys[key]);
     if (value && (value !== "all" || ["status", "severity", "query"].includes(key))) params.set(param, value);
@@ -165,8 +172,8 @@ export function findingRefdes(refdes: string[]) {
   return refdes.length > 8 ? `${first} 等 ${refdes.length} 顆` : first;
 }
 
-function matchesRow(row: Omit<Finding, "id" | "index">, filters: ComparisonFilters) {
-  return includes(filters.status, row.status) && includes(filters.severity, row.severity) && includes(filters.rule, row.rule)
+function matchesRow(row: Omit<Finding, "id" | "index">, filters: ComparisonFilters, also = false) {
+  return includes(filters.status, row.status) && (also || includes(filters.severity, row.severity)) && includes(filters.rule, row.rule)
     && (filters.category === "all" || row.category === filters.category)
     && (filters.page === "all" || String(row.page ?? "unknown") === filters.page);
 }
@@ -185,7 +192,11 @@ export function filterTrackingRows(rows: TrackRow[], replies: Record<string, Rev
   const search = filters.query.trim();
   const query = mode === "list" ? search.toLocaleLowerCase() : search.toUpperCase();
   return rows.filter(row => {
-    if ((filters.key && row.key !== filters.key) || (filters.group && row.gid !== filters.group) || !matchesRow(row, filters)) return false;
+    if (filters.power && filters.power !== "all" && (row.dgReason !== "Power" || row.toolSeverity !== filters.power)) return false;
+    const optional = undetermined(row);
+    if ((filters.key && row.key !== filters.key) || (filters.group && row.gid !== filters.group)
+      || !matchesRow(row, filters, optional && filters.undetermined === "show")) return false;
+    if (optional && ["filled", "unfilled"].includes(filters.disposition)) return false;
     const reply = replies[row.key];
     const disp = reply?.disp || "";
     if (filters.disposition === "none" || (filters.disposition === "filled" && !disp) || (filters.disposition === "unfilled" && disp)) return false;

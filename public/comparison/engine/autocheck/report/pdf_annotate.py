@@ -30,6 +30,7 @@ from reportlab.pdfgen import canvas
 
 from .. import wording_zh as _W
 from ..downgrade import power_mark
+from ..findings import PLACE
 from ..tracking import TrackRow, box_severity, child_boxed
 from .pdf_report import _FONT, _setup_font
 
@@ -39,6 +40,12 @@ _WORD = re.compile(r"[A-Za-z0-9_.+/-]+")
 _SECTION = re.compile(r"^([A-Z]{1,4}\d+)[A-H]$")
 # OrCAD bold = same glyph drawn 3x with a tiny offset ("TTTiiitttllleee"); merge within this distance (pt)
 DEDUPE_TOL = 1.0
+# the box of a net's own name (a rule-file result about a net, v0.6.0): padding = this share of the height of the letters, at most
+# annotate.box_padding. Measured 2026-12-25 on the pin rows of a connector: letters 2.16 pt high every 2.52 pt on one drawing, 2.04 pt
+# every 2.28 pt on the other, so 0.36 and 0.24 pt are free between two rows: 3 pt took in the next row, and a quarter of the height
+# (0.51 pt) still stood on it (QA 2026-12-25 P2-2). 0.08 of the height is 0.17 pt; with the 0.05 pt the sidecar rounds by, the edge
+# stays off both neighbours at either spacing.
+NET_PAD = 0.08
 # tight tokenizer: split when the gap to the previous glyph exceeds this fraction of the font size.
 # Real OrCAD print: glyphs inside a RefDes touch (gap ~0), a pin number next to it sits 0.14-0.26 x size away.
 TIGHT_GAP = 0.10
@@ -67,6 +74,55 @@ def _tight_tokens(chars: list[dict], h: float):
             yield text, bbox
             if c is not None:
                 group = [c]
+
+
+def _root(head: list[int], i: int) -> int:
+    """The first member of the group i is in (union-find with path halving)."""
+    while head[i] != i:
+        head[i] = head[head[i]]
+        i = head[i]
+    return i
+
+
+def _overprinted(chars: list[dict], tol: float = DEDUPE_TOL) -> set[int]:
+    """id() of the glyphs that only repeat another one (OrCAD bold). Glyphs with the same letter, font, size and direction are ONE
+    glyph when steps of at most `tol` pt, in x AND in y at the same time, lead from one to the other; the first of them (top, then
+    left, then drawing order) stays.
+    Until v0.5.5 this was pdfplumber's dedupe_chars (0.11.10). It chains on y over the whole page first, at any x, and only then on
+    x: where the same letter stands at other places of the page on heights in between, two rows of pin nets 2.28 pt apart became
+    one group, and every letter of the lower row that stands exactly under the same letter of the upper row was removed (found
+    2026-12-24: the name of one pin net was gone from the index on each of four pages of 2 pt lettering). Here a step has to be near
+    in both directions, so the rows stay two. Every glyph that was kept before is kept now: a group of the old way is one or more
+    groups of this one, and each keeps its own first glyph."""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for c in chars:
+        groups[(c.get("upright"), c.get("text"), c.get("fontname"), c.get("size"))].append(c)
+    drop: set[int] = set()
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        head = list(range(len(same)))
+        at = [(float(c["x0"]), float(c["doctop"])) for c in same]
+        cells: dict[tuple[int, int], list[int]] = defaultdict(list)        # tol x tol squares: a near glyph is in one of the nine around
+        for i, (x, y) in enumerate(at):
+            cx, cy = int(x // tol), int(y // tol)
+            for nx in (cx - 1, cx, cx + 1):
+                for ny in (cy - 1, cy, cy + 1):
+                    for j in cells.get((nx, ny), ()):
+                        if abs(at[j][0] - x) <= tol and abs(at[j][1] - y) <= tol:
+                            head[_root(head, i)] = _root(head, j)
+            cells[(cx, cy)].append(i)
+        first: dict[int, int] = {}
+        for i in sorted(range(len(same)), key=lambda i: (at[i][1], at[i][0], i)):
+            if first.setdefault(_root(head, i), i) != i:
+                drop.add(id(same[i]))
+    return drop
+
+
+def _no_overprint(page):
+    """The page without its overprinted glyphs (see _overprinted); everything else of the page, and the order, as it is."""
+    drop = _overprinted(page.chars)
+    return page.filter(lambda o: id(o) not in drop)
 
 
 # ----------------------------------------------------------------------------------- normalise
@@ -206,7 +262,7 @@ class PageIndex:
                 if progress:                                  # v0.5.0: pages finished so far, of how many
                     progress("read", len(self.words), len(pdf.pages))
                 h = float(p.height)
-                q = p.dedupe_chars(tolerance=DEDUPE_TOL)
+                q = _no_overprint(p)
                 idx: dict[str, list] = defaultdict(list)
                 sect: dict[str, list] = defaultdict(list)
                 seen: set[tuple] = set()
@@ -404,12 +460,22 @@ def _nearest_label(index: PageIndex, part_boxes: list, net: str, max_dist: float
     return best[1] if best else None
 
 
+def _short_pages(sides: list[dict], part_boxes: list) -> list[int]:
+    """The pages of the parts that are on more than one of the old nets of a NET_SHORTED row: parts on the most of them first, then in
+    the order of the row, so that the old and the new drawing try the same parts in the same order."""
+    on = Counter(p for sd in sides for p in dict.fromkeys(sd.get("parts", [])))
+    both = sorted((p for p in on if on[p] > 1), key=lambda p: -on[p])
+    return list(dict.fromkeys(b[5] for p in both for b in part_boxes if b[4] == p))
+
+
 def locate(rows: list[TrackRow], index: PageIndex, page_map: dict[int, int | None],
            net_rules: set[str] | None = None, max_per_net: int = 2, skip_net=None,
            pin_rules: set[str] | None = None, max_dist: float | None = None,
            pin_prefixes: set[str] | None = None, anchor_rules: set[str] | None = None,
            side: str = "B", label_only_rules: set[str] | None = None) -> dict[str, dict]:
     """key -> {pdf_page, boxes:[(x0,y0,x1,y1,refdes,pg)], missing:[refdes], net_boxes:[(x0,y0,x1,y1,net,pg)]}.
+    A rule-file result about a net (v0.6.0) has the net's own name as its only box, "pad" = NET_PAD for it, and the name under
+    "missing" when it is not printed where the net is drawn.
     Rows whose rule is in net_rules also box the net-name text near their parts; kept apart from `boxes` so the jump
     target, the sidecar 'found' list and every existing row stay as before (QA 2026-10-22).
     Rows whose rule is in anchor_rules (owner 2026-10-27: net-level findings such as NET_SHORTED list every part on the
@@ -444,16 +510,48 @@ def locate(rows: list[TrackRow], index: PageIndex, page_map: dict[int, int | Non
             # NET_SHORTED (owner 2026-10-27): box the net label on EACH side of the short, nothing else. B drawing: the
             # new net's label nearest to that side's moved parts; A drawing: that side's old net label. A side whose
             # label is not found within max_dist falls back to its first located part so the row still has a box.
-            boxes, missing = [], []
+            # Where the short is comes first (2026-12-28): the page of a part that is on more than one of the old nets, the same on
+            # both drawings. Label by label alone, an old name that stood a little nearer to a part on another page opened the old
+            # drawing there and the new one elsewhere. Without such a part, or without a name near it, as before.
+            places, missing = [], []
             for sd in sides:
                 pb, miss = part_boxes(sd.get("parts", []), pdf_page)
                 missing += miss
-                net = sd.get("old", "") if side == "A" else r.evidence.get("new", "")
-                lab = _nearest_label(index, pb, net, max_dist) if net and pb else None
-                boxes += [lab] if lab else pb[:1]
+                places.append((pb, sd.get("old", "") if side == "A" else r.evidence.get("new", "")))
+            labels = [None] * len(places)
+            for pg in _short_pages(sides, [b for pb, _net in places for b in pb]):
+                labels = [_nearest_label(index, [b for b in pb if b[5] == pg], net, max_dist) for pb, net in places]
+                if any(labels):
+                    break
+            boxes = [lab for lab in labels if lab]
+            for lab, (pb, net) in zip(labels, places):
+                if not lab:
+                    lab = _nearest_label(index, pb, net, max_dist)
+                    boxes += [lab] if lab else pb[:1]
             if pdf_page is None and boxes:
                 pdf_page = boxes[0][5]
             out[r.key] = {"pdf_page": pdf_page, "boxes": boxes, "missing": missing, "net_boxes": []}
+            continue
+        at = r.evidence.get(PLACE) if not r.refdes else None
+        if at:
+            # a rule-file result about a net (v0.6.0): the box is the net's own name, the one nearest to the net's parts on their
+            # page (any distance: the net is the object). The parts only say where to look and, without a page of the netlist, on
+            # which page the net is. No name there (a tool-named net, a name the drawing does not print): NO box, the page only, and
+            # the name under "missing". Until 2026-12-25 the first of the parts was boxed instead; for a connector drawn in
+            # sections that was the page's heading (its RefDes), which says nothing about the net (owner 2026-12-24, coordinator and
+            # no box, say that it was not found, list the parts and pins of the net; viewer_data does the saying).
+            # The page the netlist says is searched FIRST, also when none of the parts is read on it: only then the pages where the
+            # parts are read (QA 2026-12-25 P2-3: the name stood on the page the row jumps to, and the row said it was not there).
+            pb, _miss = part_boxes(at["parts"], pdf_page)
+            here = [b for b in pb if b[5] == pdf_page]
+            first = here or ([] if pdf_page is not None else pb)
+            boxes = _net_label_boxes(r, index, first, pdf_page, 1, None, None, [at["net"]], first)[:1]
+            if not boxes and not here and pdf_page is not None and pb:
+                boxes = _net_label_boxes(r, index, pb, pdf_page, 1, None, None, [at["net"]], pb)[:1]
+            pb = here or pb
+            where = boxes or pb
+            out[r.key] = {"pdf_page": where[0][5] if where and pdf_page is None else pdf_page, "boxes": boxes,
+                          "missing": [] if boxes else [at["net"]], "net_boxes": [], "pad": NET_PAD}
             continue
         boxes, missing = [], []
         for rd in r.refdes:
@@ -513,9 +611,10 @@ def locate(rows: list[TrackRow], index: PageIndex, page_map: dict[int, int | Non
 
 # ----------------------------------------------------------------------------------- drawing
 def _overlay(size: tuple[float, float], items: list[tuple], pad: float, lw: float = 0.6) -> PdfReader:
-    """items: ((x0,y0,x1,y1), severity, label). Boxes sharing a bbox are drawn ONCE in the most severe colour with
-    every row number on one label line ('#3 #9 #16'), wrapped every 6 numbers (owner 2026-10-22: nested boxes on
-    J55 were unreadable)."""
+    """items: ((x0,y0,x1,y1), severity, label[, side[, padding of this box]]). Boxes sharing a bbox are drawn ONCE in the most
+    severe colour with every row number on one label line ('#3 #9 #16'), wrapped every 6 numbers (owner 2026-10-22: nested boxes
+    on J55 were unreadable), with the smallest of their paddings (QA 2026-12-25 P2-1: a row about a net and a built-in row on the
+    same net label were two boxes 0.8 pt apart with their numbers printed over each other)."""
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=size)
     order = {"ERROR": 0, "WARN": 1, "INFO": 2}
@@ -523,12 +622,13 @@ def _overlay(size: tuple[float, float], items: list[tuple], pad: float, lw: floa
     for it in items:
         bbox, sev, label = it[:3]
         side = it[3] if len(it) > 3 else "top"
-        groups[(tuple(round(v, 1) for v in bbox), side)].append((sev, label))
+        groups[(tuple(round(v, 1) for v in bbox), side)].append((sev, label, it[4] if len(it) > 4 else pad))
     for ((x0, y0, x1, y1), side), members in groups.items():
+        own = min(m[2] for m in members)        # rows on the same text stay ONE box with all their numbers: the smallest padding
         members.sort(key=lambda m: order.get(m[0], 9))
         sev = members[0][0]
         rgb = SEV_RGB.get(sev, SEV_RGB["INFO"])
-        p = pad if side == "top" else min(pad, 1.0)       # pin net-name rows sit ~4 pt apart: tight box
+        p = own if side == "top" else min(own, 1.0)       # pin net-name rows sit ~4 pt apart: tight box
         c.setStrokeColorRGB(*rgb)
         c.setLineWidth(lw if sev != "INFO" else lw / 2)      # owner 2026-10-27: halved (was 1.2 / 0.6), config annotate.box_line_width
         c.rect(x0 - p, y0 - p, (x1 - x0) + 2 * p, (y1 - y0) + 2 * p, stroke=1, fill=0)
@@ -546,6 +646,11 @@ def _overlay(size: tuple[float, float], items: list[tuple], pad: float, lw: floa
     c.save()
     buf.seek(0)
     return PdfReader(buf)
+
+
+def _net_row(r: TrackRow) -> bool:
+    """A rule-file result about a net (v0.6.0): no RefDes, the net and its parts under findings.PLACE."""
+    return not r.refdes and bool(r.evidence.get(PLACE))
 
 
 def _zh_on(cfg: dict | None) -> bool:
@@ -637,7 +742,8 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
             title = power_mark(r) + title
             if r.parent and r.parent in rowno:          # B-full: consequence of a root-cause row
                 title = f"-> #{rowno[r.parent]}  {title}"
-            c.drawString(cols[6][0], y, _fit(c, title.replace("\n", " ") + ("" if found else "（圖上找不到）"), font, 7, cols[6][2]))
+            lost = "" if found else "（圖上找不到這條 net 的名稱，只到這一頁）" if _net_row(r) and info.get("pdf_page") is not None else "（圖上找不到）"
+            c.drawString(cols[6][0], y, _fit(c, title.replace("\n", " ") + lost, font, 7, cols[6][2]))
             if info.get("pdf_page") is not None:
                 links.append((page_no, (12, y - 2.5, W - 12, y + 7.5), r.key))
             y -= 10.5
@@ -651,7 +757,7 @@ def _index_pages(rows: list[TrackRow], loc: dict[str, dict], b_label: str, a_lab
         title = r.title if _FONT["cjk"] else r.title.encode("latin-1", "replace").decode("latin-1")
         if r.parent and r.parent in rowno:          # B-full: consequence of a root-cause row
             title = f"-> #{rowno[r.parent]}  {title}"
-        c.drawString(cols[6][0], y, title[:105] + ("" if found else "   [not located]"))
+        c.drawString(cols[6][0], y, title[:105] + ("" if found else "   [net name not on the drawing]" if _net_row(r) else "   [not located]"))
         if info.get("pdf_page") is not None:
             links.append((page_no, (12, y - 2.5, W - 12, y + 7.5), r.key))
         y -= 10.5
@@ -763,6 +869,23 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
         same_page = par is not None and bool(pages_of(par.key) & pages_of(r.key))
         return child_boxed(r, par, same_page, cfg)
 
+    def own_pad(key: str, box: tuple) -> float:
+        share = loc[key].get("pad")
+        return pad if share is None else min(pad, share * (box[3] - box[1]))
+
+    # one padding per text that is boxed: rows that box the same text share the smallest one, so the drawing, the sidecar and the
+    # side-by-side viewer (which puts rows with the same bbox on ONE place) show one box for them (QA 2026-12-25 P2-1)
+    shared: dict[tuple, float] = {}
+    for key, info in loc.items():
+        for b in (*info.get("boxes", ()), *info.get("net_boxes", ())):
+            at = (b[5], *(round(v, 1) for v in b[:4]))
+            shared[at] = min(shared.get(at, pad), own_pad(key, b[:4]))
+
+    def pad_of(key: str, box: tuple, pg: int) -> float:
+        """Points around one box of a row: annotate.box_padding, or the smallest share of the height of the text that a row on this
+        very text asks for (a rule-file result about a net: NET_PAD), never more than annotate.box_padding."""
+        return shared.get((pg, *(round(v, 1) for v in box)), own_pad(key, box))
+
     # 1. boxes as page content (one overlay per schematic page)
     per_page: dict[int, list] = defaultdict(list)
     for r in rows:
@@ -770,9 +893,9 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
             continue
         side = "left" if loc[r.key].get("pin_label") else "top"
         for x0, y0, x1, y1, rd, pg in loc[r.key]["boxes"]:
-            per_page[pg].append(((x0, y0, x1, y1), r.severity, f"#{rowno[r.key]}", side))
+            per_page[pg].append(((x0, y0, x1, y1), r.severity, f"#{rowno[r.key]}", side, pad_of(r.key, (x0, y0, x1, y1), pg)))
         for x0, y0, x1, y1, rd, pg in loc[r.key].get("net_boxes", []):
-            per_page[pg].append(((x0, y0, x1, y1), r.severity, f"#{rowno[r.key]}", "top"))
+            per_page[pg].append(((x0, y0, x1, y1), r.severity, f"#{rowno[r.key]}", "top", pad_of(r.key, (x0, y0, x1, y1), pg)))
     for pg, items in per_page.items():
         ov = _overlay(index.size[pg], items, pad, lw)
         writer.pages[n_index + pg].merge_page(ov.pages[0])
@@ -838,10 +961,11 @@ def annotate_pdf(schematic_pdf: Path, rows: list[TrackRow], sch_pages: dict[int,
                 dest = ArrayObject([writer.pages[page_no].indirect_reference, NameObject("/XYZ"),
                                     FloatObject(left), FloatObject(top), FloatObject(zoom)])
                 vout = [left, top]
-            bbox = [round(x0 - pad, 1), round(y0 - pad, 1), round(x1 + pad, 1), round(y1 + pad, 1)]
+            own = pad_of(r.key, (x0, y0, x1, y1), pg)
+            bbox = [round(x0 - own, 1), round(y0 - own, 1), round(x1 + own, 1), round(y1 + own, 1)]
             if boxed(r):
                 kids = [f"#{rowno[k]}" for k in r.children if k in rowno]
-                ann = Rectangle(rect=(x0 - pad, y0 - pad, x1 + pad, y1 + pad), title_bar="AutoCheck")
+                ann = Rectangle(rect=(x0 - own, y0 - own, x1 + own, y1 + own), title_bar="AutoCheck")
                 ann[NameObject("/C")] = ArrayObject([FloatObject(v) for v in SEV_RGB[r.severity]])
                 ann[NameObject("/CA")] = FloatObject(0.0)
                 ann[NameObject("/BS")] = DictionaryObject({NameObject("/W"): NumberObject(0)})
@@ -948,7 +1072,7 @@ def verify_boxes(out_pdf: Path, sidecar: dict, tol: float = 0.75, progress=None)
                     progress("check", len(words_cache), max(todo, len(words_cache) + 1))
                 p = pdf.pages[pno]
                 h = float(p.height)
-                q = p.dedupe_chars(tolerance=DEDUPE_TOL)
+                q = _no_overprint(p)
                 ws = q.extract_words(keep_blank_chars=False, use_text_flow=False)
                 words_cache[pno] = [(w["text"], (float(w["x0"]), h - float(w["bottom"]),
                                                  float(w["x1"]), h - float(w["top"]))) for w in ws]

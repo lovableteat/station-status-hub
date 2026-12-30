@@ -219,10 +219,12 @@ with tempfile.TemporaryDirectory() as temporary:
 
 test('Public engine manifest includes only original Python source and safe config', async () => {
   const manifest = JSON.parse(await readFile(new URL('engine/manifest.json', publicRoot), 'utf8'));
-  assert.equal(manifest.version, '0.5.4');
-  assert.equal(manifest.origin, 'AutoCheck 0.5.4 portable VERSION.txt');
-  assert.equal(manifest.revision, '2026-12-23');
-  assert.equal(manifest.files.length, 75);
+  assert.equal(manifest.version, '0.6.0');
+  assert.equal(manifest.origin, 'AutoCheck 0.6.0 portable VERSION.txt');
+  assert.equal(manifest.revision, '2026-12-29');
+  assert.equal(manifest.files.length, 110);
+  for (const file of ['rulefile/engine.py', 'rulefile/store.py', 'checks/i2c_rise.py', 'checks/rewire.py', 'checks/stuffstate.py', 'pick_pdf.py'])
+    assert.ok(manifest.files.some(item => item.path === 'autocheck/' + file), file);
   assert.ok(manifest.files.some(file => file.path === 'autocheck/ui_ctrl_pull.py'), 'the control-signal tables come from the engine');
   for (const name of ['wording_zh.py', 'ui_results.py']) assert.ok(manifest.files.some(file => file.path === 'autocheck/' + name));
   for (const { path, sha256 } of manifest.files) {
@@ -699,9 +701,31 @@ w.save('/fixture/agile-reordered.xlsx')
   assert.equal(checked.type, 'result', checked.message);
   assert.deepEqual([checked.result.findings.length, checked.result.rows.length], [57, 57]);
   const parity = { a: parityFiles('A'), b: parityFiles('B'), aLabel: 'EVT', bLabel: 'DVT' };
+  const candidate = python.runPython(`
+import json
+from autocheck.rulefile import hashes
+rule = dict(id="USR_TEST", rev=1, name="測試", severity="ERROR", help="測試用電壓下限", source="test",
+            target=dict(kind="net", net="*"), expect=[dict(m="net.volts", op="ge", v=dict(q=15, u="V"))])
+doc = dict(format=1, version="2026.12.29", rules=[rule])
+rule["signed"] = dict(proposed_by="test", approved_by="test", date="2026-12-29", hash=hashes.rule_hash(rule, doc))
+doc["sha256"] = hashes.file_hash(doc)
+json.dumps(doc, ensure_ascii=False)`);
+  const preview = await bridge.dispatch('rulepool', { action: 'preview', candidate });
+  assert.equal(preview.type, 'result', preview.message);
+  assert.equal(preview.result.added[0].id, "USR_TEST");
+  const ruled = await bridge.dispatch('run', { ...parity, options: { ruleFile: candidate } });
+  assert.equal(ruled.type, 'result', ruled.message);
+  assert.equal(ruled.result.engine051.ruleFile.file.version, "2026.12.29");
+  assert.ok(ruled.result.rows.some(row => row.rule === 'USR_TEST'));
+  const session060 = { version: 1, projectName: 'TEST', id: JSON.stringify(['TEST', 'EVT', 'DVT']),
+    result: ruled.result, savedAt: '2026-12-29T00:00:00.000Z', replies: {}, history: [] };
+  parseSessionSnapshot(session060);
+  assert.deepEqual(await importBackup(new File([await exportBackup(session060)], 'test.autocheck.zip')), session060);
   const original = await bridge.dispatch('run', { ...parity, options: {} });
   assert.equal(original.type, 'result', original.message);
-  assert.deepEqual([original.result.findings.length, original.result.rows.length], [122, 122]);
+  assert.deepEqual([original.result.findings.length, original.result.rows.length], [124, 124]);
+  assert.deepEqual(original.result.rows.filter(row => row.rule === "I2C_RISE_BUDGET").map(row => row.key).sort(),
+    ["I2C_RISE_BUDGET|I2C_QA_SCL", "I2C_RISE_BUDGET|I2C_QA_SDA"]);
   const rowKey = original.result.rows[0].key;
   const reused = await bridge.dispatch('run', { ...parity, replies: { [rowKey]: { disp: '修改', owner: '測試組', target_rev: 'R3', note: '=1+1', filled: '2026-11-29' } }, options: {
     library: 'devices: [{name: ZZ9000GF, mpn: ZZ9000GF, fixed: 72}]',

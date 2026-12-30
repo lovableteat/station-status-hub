@@ -1,5 +1,5 @@
 import type { ProgressDetail } from "./types.ts";
-import { classificationReadsContent } from "./files.ts";
+import { classificationPdfPaths, classificationReadsContent } from "./files.ts";
 import { ENGINE_LIMITS, LIMIT_MESSAGE, MiB, formatBytes, inputSize } from "./inputBytes.ts";
 export { ENGINE_LIMITS };
 
@@ -30,7 +30,7 @@ export class ComparisonRuntime implements EngineRuntime {
 
   request<T>(type: string, payload: unknown, progress?: (message: string, detail?: ProgressDetail) => void): Promise<T> {
     if (!this.worker) {
-      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-23&inputs=5`);
+      this.worker = new Worker(`${import.meta.env.BASE_URL}comparison/autocheck.worker.js?revision=2026-12-29&inputs=6`);
       this.worker.onmessage = ({ data }) => {
         const pending = this.pending.get(data.id);
         if (!pending) return;
@@ -95,6 +95,7 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
   };
   const files = (list: unknown, classification = false) => {
     if (!Array.isArray(list)) throw new Error("檔案清單格式無效");
+    const pdfPaths = classification ? classificationPdfPaths(list.map(file => validPath(file?.path))) : undefined;
     const seen = new Set<string>();
     return list.map(file => {
       const path = validPath((file as { path?: unknown } | null)?.path);
@@ -107,13 +108,18 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
       const size = classification ? file.size ?? byteLength : byteLength;
       if (!Number.isSafeInteger(size) || size < byteLength) throw new Error("檔案大小無效");
       if (size > ENGINE_LIMITS.file) throw new Error(LIMIT_MESSAGE);
-      const content = classification && !classificationReadsContent(path) ? new ArrayBuffer(0) : bytes;
+      const content = classification && !classificationReadsContent(path, pdfPaths) ? new ArrayBuffer(0) : bytes;
       if (content instanceof ArrayBuffer && content.byteLength > 64 * MiB) throw new Error("記憶體緩衝輸入超過限制，請重新整理網站後選擇原檔。");
       account(inputSize(content));
       return { path, part: attach(content, path), ...(classification && { size }) };
     });
   };
   const body = payload as Record<string, unknown>;
+  const ruleFields = type === "rulepool" ? body : type === "run" ? body.options as Record<string, unknown> : null;
+  for (const text of [ruleFields?.ruleFile, ruleFields?.candidate]) {
+    if (text != null && (typeof text !== "string" || new TextEncoder().encode(text).length > 8 * MiB))
+      throw new Error("每份 JSON 規則檔最多 8 MiB。");
+  }
   let request: unknown;
   if (type === "classify") {
     request = { files: files(body.files, true) };
@@ -157,7 +163,8 @@ export function encodeRequest(type: string, payload: unknown): EncodedRequest {
     if (type === "bom_export" && (!body.bomLookup || !Array.isArray(body.rows) || body.rows.length > 100000)) {
       throw new Error("請提供 BOM 對照資料與追蹤列。");
     }
-    if (type === "rulepool" && new TextEncoder().encode(JSON.stringify(body)).length > TEXT_LIMIT) throw new Error("設定組資料超過 2 MiB。");
+    if (type === "rulepool" && new TextEncoder().encode(JSON.stringify({ ...body, candidate: undefined, ruleFile: undefined })).length > TEXT_LIMIT)
+      throw new Error("設定組資料超過 2 MiB。");
     request = body;
   } else if (type === "library") {
     for (const key of ["yaml", "entryYaml"]) {

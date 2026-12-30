@@ -90,8 +90,8 @@ def _dsn_design(side, label, files, cfg, sku='auto', sku_how=''):
         design.primitives[ref] = Primitive(ref, props={'VALUE': value, 'JEDEC_TYPE': part.props.get('PCB Footprint', '')})
     # load_dsn owns provenance, page titles, history and dsn_props. Reuse the
     # typed pass so a title block with the same text cannot overwrite a part.
-    def placed_props(_path, wanted):
-        return {ref: part.props for ref, part in parts.items() if ref in wanted}
+    def placed_props(_path, wanted=None):
+        return {ref: part.props for ref, part in parts.items() if wanted is None or ref in wanted}
     with _override(dsn, read_part_props=placed_props):
         warnings = dsn.load_dsn(design, path)
     if 'bom' in files:
@@ -101,11 +101,11 @@ def _dsn_design(side, label, files, cfg, sku='auto', sku_how=''):
     return design, [w if w.startswith(label) else f'{label}: {w}' for w in warnings]
 
 
-def _dsn_diff(a, b, cfg, stats=None):
+def _dsn_diff(a, b, cfg, stats=None, rail_map=None):
     # The property row describes DSN NI. Keep STUFF_CHANGED for an actual
     # BOM membership change when both BOMs exist, independently of DSN NI.
     with _override(a, ni_applies=False), _override(b, ni_applies=False):
-        results = diff.diff_designs(a, b, cfg, stats)
+        results = diff.diff_designs(a, b, cfg, stats, rail_map)
     for item in results:
         if item.rule == 'PART_ADDED':
             item.detail += '沒有 Netlist，接到哪裡沒有檢查'
@@ -153,11 +153,13 @@ def dsn_compare(a, b, labels, config, **options):
     # run() unconditionally calls the single-board and graph stages. Supply their
     # neutral return shapes without creating graphs, calculating checks or raising skip errors.
     consistency = SimpleNamespace(classify=lambda *_: {'stats': {}}, findings=empty, covered_refdes=empty)
+    # 0.6.0 reads datasheet match warnings even with all net checks disabled.
+    empty_graph = SimpleNamespace(ds=SimpleNamespace(warnings=empty, parts={}))
     # 0.5.4 asks every SKU rail for its voltage over the net graph; a DSN-only run has no nets, so there is no rail to ask about.
     with _override(diff, _diff_connectivity=empty), _override(capv, sku_rails=empty), _override(
         pipeline, build_design=build, load_config=config_for_parts, diff_designs=_dsn_diff,
         cap_check=lambda *_: ([], [], []), drc=empty, short_open=empty, bom_checks=empty,
-        bom_consistency=consistency, NetGraph=lambda *_: None, netrules=empty, domain_rows=empty,
+        bom_consistency=consistency, NetGraph=lambda *_: empty_graph, netrules=empty, domain_rows=empty,
         power_tree=lambda *_: {}, resolve_bom_tokens=empty, input_issues=empty, page_overview=empty
     ):
         result = pipeline.run(a, b, *labels, config, **options)

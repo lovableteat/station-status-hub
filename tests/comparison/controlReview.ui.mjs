@@ -581,7 +581,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
   for (const file of ["i2c_map_declared_z.csv", "i2c_map_declared_a.csv"]) await writeFile(path.join(folder, file), file);
   const why = "6 顆零件；另有 Paper/Spare (3 顆)，請確認要的是哪一組";
   const report = { selected: { ...Object.fromEntries(netlists.map(r => [r, "Paper/Main/" + r + ".dat"])), pdf: "Paper/sch.pdf", i2c_declared: "Paper/i2c_map_declared_a.csv" },
-    reasons: { ...Object.fromEntries(netlists.map(r => [r, why])), pdf: "2 個 PDF，排除圖面/疊構後取檔名含 sch、離 netlist 最近的" }, bomParents: [] };
+    reasons: { ...Object.fromEntries(netlists.map(r => [r, why])), pdf: "2 個 PDF 分不出哪個是線路圖", pdf_ask: "Paper/sch.pdf\nPaper/plain.pdf" }, bomParents: [] };
   const result = reviewSession().result;
   delete result.ctrlPull;
   result.hasSchematicPdfB = false;
@@ -632,7 +632,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         }, { report, result });
         await page.goto(origin + "/?workspace=comparison");
         await tools(page);
-        await page.getByText("引擎 0.5.4 · 2026-12-23", { exact: true }).waitFor();
+        await page.getByText("引擎 0.6.0 · 2026-12-29", { exact: true }).waitFor();
         await closeTools(page);
         assert.equal(manifests, 1);
         assert.equal(await page.evaluate(() => window.jobs.length), 0);
@@ -691,8 +691,11 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         await jobCount(2);
         await finish(1);
         await panel("B").getByText(/目前取零件數最多的那組/).waitFor();
+        const pdfWarning = panel("B").getByText(/2 份 PDF 都可能是線路圖.*Paper\/sch.pdf/);
+        await pdfWarning.waitFor();
         await row("B", "pdf").getByRole("combobox").click();
         await page.getByRole("option", { name: "不使用", exact: true }).click();
+        await pdfWarning.waitFor({ state: "hidden" });
         await choose(row("B", "pstchip").getByRole("button", { name: /更換/ }), { name: "paper_pstchip.dat", mimeType: "text/plain", buffer: Buffer.from("manual chip") });
         await jobCount(3);
         await page.evaluate(() => { const job = window.jobs.filter(j => j.type === "classify")[2]; job.done({ selected: Object.fromEntries(["pstxnet", "pstxprt", "pstchip"].map(role => [role, "Paper/Spare/" + role + ".dat"])), reasons: {}, bomParents: [] }); });
@@ -786,7 +789,7 @@ test("input checklist uses the chosen files, names and desktop rules on desktop 
         await classify.click();
         await panel("A").getByText(/目前取零件數最多的那組/).waitFor();
         assert.deepEqual(posts.map(p => p.job), ["classify"]);
-        assert.ok(posts[0].files.every(([name, original, bytes]) => original > 0 && bytes === (name.endsWith("/pstxprt.dat") ? original : 0)));
+        assert.ok(posts[0].files.every(([name, original, bytes]) => original > 0 && bytes === (name.endsWith("/pstxprt.dat") || name.endsWith(".pdf") ? original : 0)));
         await pickFolder("B");
         await page.getByLabel("A 版名稱", { exact: true }).fill("");
         await page.getByLabel("B 版名稱", { exact: true }).fill("");

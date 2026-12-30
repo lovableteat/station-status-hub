@@ -1,4 +1,5 @@
-"""I2C map (2026-10-12, owner request, TEST STATE: every rule INFO, severities in config i2c.severity).
+"""I2C map (2026-10-12, owner request, TEST STATE: severities in config i2c.severity, INFO except three
+rules that are WARN since v0.5.5: address conflict, two pull-ups on one line, no pull-up).
 
 Purpose (owner): check that the final circuit still matches the I2C block diagram it was designed from.
 Derived from netlist + BOM + config/i2c_devices.yaml only; no datasheet text and no AI at run time.
@@ -10,7 +11,8 @@ Derived from netlist + BOM + config/i2c_devices.yaml only; no datasheet text and
   scope    = address space: SDA segments, merged across library 'buffer' parts; a 'mux' channel is its own scope.
   address  = library entry of the part (symbol VALUE, BOM main / alternates), strap state read per address pin.
 
-Out of scope (owner 2026-10-12): bus capacitance, Rp min / max, rise time, speed checks (speed is a label).
+Out of scope (owner 2026-10-12): Rp min, speed checks (speed is a label). Rise time against the pin capacitances (pull-up too
+weak): checks/i2c_rise.py, owner 2026-12-22.
 """
 from __future__ import annotations
 
@@ -22,11 +24,15 @@ from pathlib import Path
 
 import yaml
 
+from ..dslib.compiled import same_rx, same_text
 from ..findings import Finding
 from ..model import Design, natkey
+from ..severity import level
 from ..values import parse_res_loose
+from . import i2c_rise, stuffstate
 from .drc import _prefix, always_built, is_nettie, on_board, present
 from .netrules import NetGraph
+from .voltsrc import built_present
 
 LIB_DEFAULT = Path(__file__).resolve().parent.parent.parent / "config" / "i2c_devices.yaml"
 # Entries RD added from an uploaded datasheet (autocheck i2c-accept / UI page "I2C 位址庫"). Searched BEFORE the built-in
@@ -35,7 +41,7 @@ LIB_USER_DEFAULT = LIB_DEFAULT.parent / "i2c_devices_user.yaml"
 DATASHEETS_DEFAULT = LIB_DEFAULT.parent.parent / "datasheets"
 RULES = ("I2C_ADDR_RESERVED", "I2C_ADDR_CONFLICT", "I2C_PU_DUPLICATE", "I2C_NO_PULLUP", "I2C_SDA_SPLIT", "I2C_ADDR_PIN_FLOAT",
          "I2C_ADDR_UNRESOLVED", "I2C_ADDR_PART_DIFF", "I2C_LIB_MISSING", "I2C_DECLARED_MISMATCH",
-         "I2C_UNDECLARED_DEVICE", "I2C_SECOND_SOURCE_UNCHECKED")
+         "I2C_UNDECLARED_DEVICE", "I2C_SECOND_SOURCE_UNCHECKED", "I2C_RISE_BUDGET")
 DECLARED_FIELDS = ["kind", "label", "refdes", "mpn", "addr7", "net", "value", "rail", "dnp", "note"]
 
 
@@ -55,7 +61,9 @@ class LibEntry:
     raw: dict
     float_as: str = ""        # datasheet: an open pin reads as this state (M24C02 E pins read as 0)
     fixed: int | None = None  # one factory address, no address pin (TMP451 0x4C)
-    origin: str = "內建"      # 內建 (config/i2c_devices.yaml) | 使用者簽核 (i2c_devices_user.yaml)
+    origin: str = "內建"      # 內建 (config/i2c_devices.yaml) | 使用者簽核 (i2c_devices_user.yaml) | datasheet簽核 (ds_compiled.yaml)
+    occupies: list[int] = field(default_factory=list)   # ds2rule FIXED_SET: every address the part answers (AT24C16D 0x50..0x57)
+    part_id: str = ""         # ds2rule: library part (datasheet entries only)
 
     def decode(self, states: list[str]) -> tuple[int | None, str]:
         """(address, problem). problem: '' | 'float' | 'unresolved' | 'no_table'."""
@@ -104,7 +112,8 @@ def _entry(e: dict, origin: str) -> LibEntry:
         fmax=int(e["fmax_khz"]) if e.get("fmax_khz") else None, kind=str(e.get("kind", "device")),
         verified=verified, src=str(e.get("src") or ""), raw=e,
         float_as=str(e.get("float_as") or ""),
-        fixed=_int(e["fixed"]) if e.get("fixed") is not None else None, origin=origin)
+        fixed=_int(e["fixed"]) if e.get("fixed") is not None else None, origin=origin,
+        occupies=[_int(x) for x in e.get("occupies") or []] if origin == DS_ORIGIN else [], part_id=str(e.get("part_id") or ""))
 
 
 def lib_paths(cfg: dict) -> tuple[Path, Path]:
@@ -122,6 +131,19 @@ def datasheets_dir(cfg: dict) -> Path:
     v = (cfg.get("i2c", {}) or {}).get("datasheets_dir")
     p = Path(v) if v else DATASHEETS_DEFAULT
     return p if p.is_absolute() else LIB_DEFAULT.parent.parent / p
+
+
+PORT_KEYS = ("channel_sda", "channel_scl", "side_sda", "side_scl")
+
+
+def port_regex_error(text) -> str:
+    """Why a mux channel / buffer side regex cannot be used: it needs one group, the channel / side."""
+    try:
+        if not isinstance(text, str):
+            return "要是文字"
+        return "" if re.compile(text).groups else "沒有群組（通道／側編號要用括號框起來，例 SD(\\d+)）"
+    except re.error as x:
+        return f"regex 錯：{x}"
 
 
 LIB_WARNINGS: list[str] = []      # problems found by the last load_library() (bad user entries are skipped, not fatal)
@@ -170,13 +192,41 @@ def load_library(cfg: dict, path: str | Path | None = None) -> list[LibEntry]:
                 for alts in ent.addr_pins:
                     if not all(isinstance(a, str) and a.strip() for a in alts):
                         raise ValueError("addr_pins 有空的腳名")
+                bad = {} if origin == "內建" else {k: port_regex_error(e[k]) for k in PORT_KEYS if k in e}
+                for k in [k for k, why in bad.items() if why]:      # leave out that pattern, keep the address (Codex r2 #8)
+                    LIB_WARNINGS.append(f"{p.name} 第 {i} 筆 ({ent.name}) 的 {k} 沒用上：{bad[k]}")
+                    ent.raw = {x: v for x, v in ent.raw.items() if x != k}
             except Exception as x:              # noqa: BLE001  one bad hand-edited entry must not drop the I2C map
                 if origin == "內建":
                     raise
                 LIB_WARNINGS.append(f"{p.name} 第 {i} 筆 ({(e or {}).get('name', '?') if isinstance(e, dict) else '?'}) 略過：{x}")
                 continue
             (base if origin == "內建" else signed if ent.verified else unsigned).append(ent)
-    return signed + base + unsigned
+    if path:
+        return signed + base + unsigned
+    # ds2rule phase 1: signed datasheet entries first (compiled from the Excel master, cfg["_dslib"]); the compiled seeds
+    # replace the built-in file only when datasheet_lib.seeds_replace_builtin is on (owner question 3)
+    ds = cfg.get("_dslib") or {}
+    first = [_entry(e, DS_ORIGIN) for e in ds.get("i2c") or []]
+    if ds.get("i2c_seed") and (cfg.get("datasheet_lib", {}) or {}).get("seeds_replace_builtin"):
+        # entry by entry: a seed that was edited and not signed again is not in the compiled file, and its built-in entry
+        # stays (GPT round 1, 12-22); file order decides, first match wins
+        seeds = {same_text(e.name): e for e in (_entry(x, "內建") for x in ds["i2c_seed"])}
+        # a seed is the built-in entry by definition: after a program update that corrected the built-in file the old
+        # seed must not win (publishing again brings both in line)
+        for e in base:
+            s_ = seeds.pop(same_text(e.name), None)
+            if s_ is not None and _decides(s_) != _decides(e):
+                LIB_WARNINGS.append(f"內建沿用「{e.name}」跟這版程式的內建檔不同，用內建檔；請重跑 ds seed 再發布")
+        base += list(seeds.values())
+    return first + signed + base + unsigned
+
+
+DS_ORIGIN = "datasheet簽核"
+
+
+def _decides(e: LibEntry) -> tuple:
+    return (same_rx(e.rx.pattern), e.addr_pins, e.float_ok, e.table, e.base, e.fmax, e.kind, e.verified, e.float_as, e.fixed)
 
 
 # ------------------------------------------------------------------ data
@@ -223,12 +273,16 @@ class Device:
     sda_nets: list[str] = field(default_factory=list)     # net at each upstream SDA / SCL pin (branch label on the diagram)
     scl_nets: list[str] = field(default_factory=list)
     bom_spec: str = ""        # BOM main spec, raw (Agile "Mfr: MPN; ..."); 陽春版 block diagram box only
+    occupies: list[int] = field(default_factory=list)   # ds2rule FIXED_SET: all addresses (conflict check uses each)
 
     @property
     def addr_txt(self) -> str:
         if self.addr is None:
             return ""
-        return f"0x{self.addr:02X}" + ("" if self.verified else " (未驗證)")
+        oc = sorted(self.occupies)
+        a = (f"0x{self.addr:02X}" if len(oc) < 2 else f"0x{oc[0]:02X}~0x{oc[-1]:02X}" if oc[-1] - oc[0] == len(oc) - 1
+             else ",".join(f"0x{x:02X}" for x in oc))
+        return a + ("" if self.verified else " (未驗證)")
 
 
 @dataclass
@@ -289,6 +343,15 @@ def _candidates(d: Design, r: str) -> list[tuple[str, str]]:
     return [(s, t) for s, t in out if t]
 
 
+def _lib_for(lib: list[LibEntry], g: NetGraph, r: str) -> list[LibEntry]:
+    """The library as seen by one part: a datasheet entry counts only for the RefDes DsFacts accepted it for (full MPN
+    first, one part per text, every BOM candidate known and equal), the same answer for topology and address."""
+    if not g.ds.parts:
+        return lib
+    ok = g.ds.i2c_ids.get(r, ())
+    return [e for e in lib if e.origin != DS_ORIGIN or e.part_id in ok]
+
+
 def _match(lib: list[LibEntry], text: str) -> LibEntry | None:
     for e in lib:
         if e.rx.search(text):
@@ -318,12 +381,12 @@ def _sev(cfg: dict, rule: str) -> str:
     return str(((cfg.get("i2c", {}) or {}).get("severity", {}) or {}).get(rule, "INFO")).upper()
 
 
-def _f(d: Design, cfg: dict, rule: str, **kw) -> Finding:
+def _f(d: Design, cfg: dict, rule: str, sev: str = "", **kw) -> Finding:
     refs = kw.get("refdes", [])
     if refs and "page" not in kw:
         kw["page"] = d.page_of(refs[0])
     kw["page_title"] = d.page_title(kw.get("page"))
-    return Finding(category="I2C", rule=rule, severity=_sev(cfg, rule), **kw).finalize()
+    return Finding(category="I2C", rule=rule, severity=sev or _sev(cfg, rule), **kw).finalize()
 
 
 # ------------------------------------------------------------------ build
@@ -340,8 +403,9 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         if _prefix(r) not in ic_px:
             continue
         ent = None
+        lib_r = _lib_for(lib, g, r)
         for _, t in _candidates(d, r):
-            ent = _match(lib, t)
+            ent = _match(lib_r, t)
             if ent:
                 break
         main_entry[r] = ent
@@ -357,12 +421,12 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         if ent is not None and ent.kind == "mux":
             for line, key in (("SDA", "channel_sda"), ("SCL", "channel_scl")):
                 m = re.fullmatch(ent.raw.get(key, "(?!)"), name, re.I)
-                if m:
+                if m and m.group(1) is not None:
                     line_pins[k] = (line, f"ch{m.group(1)}")
-        if ent is not None and ent.kind == "buffer":
+        if ent is not None and ent.kind in ("buffer", "passive"):
             for line, key in (("SDA", "side_sda"), ("SCL", "side_scl")):
                 m = re.fullmatch(ent.raw.get(key, "(?!)"), name, re.I)
-                if m:
+                if m and m.group(1) is not None:
                     line_pins[k] = (line, f"side{m.group(1).upper()}")
         if k in line_pins:
             continue
@@ -371,7 +435,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         elif scl_rx.fullmatch(name):
             line_pins[k] = ("SCL", "")
     if not line_pins:
-        return {"buses": [], "devices": {}, "segments": {}, "scopes": {}}
+        return {"buses": [], "devices": {}, "segments": {}, "scopes": {}, "line_pins": {}}
 
     # design-level connectivity: every 2-pin tie / R <= series_max, built or DNP, never across a rail
     uf = _UF(sorted(d.nets))
@@ -387,7 +451,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
             continue
         uf.union(nn[0], nn[1])
         link_nn[r] = nn
-        if not present(d, r, cfg):
+        if not g.on(r):
             dnp_link[r] = nn
 
     # line components (design level) that carry a line pin; pair SDA / SCL components into buses by device
@@ -440,9 +504,10 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
             ent = main_entry.get(r)
             devices[r] = Device(refdes=r, symbol=d.value(r), bom=f"{it.pn} {it.desc}".strip() if it else "",
                                 bom_spec=(it.spec or "") if it else "",
-                                built=present(d, r, cfg), kind=ent.kind if ent else "device",
+                                built=built_present(d, r, cfg), kind=ent.kind if ent else "device",
                                 lib=ent.name if ent else "", lib_src=ent.src if ent else "",
-                                fmax=ent.fmax if ent else None, page=d.page_of(r))
+                                fmax=None if not ent else ent.fmax if ent.origin != DS_ORIGIN else
+                                g.ds.i2c_fmax.get(r, ent.fmax), page=d.page_of(r))
         dv = devices[r]
         txt = f"{r}.{k[1]} {d.shown_pin_name(k)}".strip() + (f" [{port}]" if port else "")
         sid = seg_of_net.get(d.pin_net[k], "")
@@ -491,7 +556,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
     sda_sids = sorted((s for s in segments if s.startswith("SDA:")), key=natkey)
     scope = _UF(sda_sids)
     for r, dv in sorted(devices.items(), key=lambda t: natkey(t[0])):
-        if dv.kind == "buffer" and dv.built:
+        if dv.kind in ("buffer", "passive") and dv.built:     # a passive level translator is one address space too
             sids = [seg_of_net.get(d.pin_net[k]) for k, (ln, pt) in line_pins.items()
                     if k[0] == r and ln == "SDA" and pt.startswith("side")]
             sids = [s for s in sids if s]
@@ -550,7 +615,7 @@ def build_map(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry] | None = No
         _block_topology(d, cfg, b, devs, line_pins, link_nn)   # after b.parent: a mux channel bus starts at the mux
         buses.append(b)
     return {"buses": buses, "devices": devices, "segments": segments,
-            "scopes": {s: segments[s].scope for s in sda_sids}}
+            "scopes": {s: segments[s].scope for s in sda_sids}, "line_pins": line_pins}
 
 
 def _block_topology(d: Design, cfg: dict, b: Bus, devs: list[str], line_pins: dict, link_nn: dict) -> None:
@@ -694,7 +759,7 @@ def _strap_parts(d: Design, g: NetGraph, k, own_sda: set[str], own_scl: set[str]
             continue
         for x, y in (nn, nn[::-1]):
             if x in nd.nets and y not in nd.nets and (y in own_sda or y in own_scl):
-                on = present(d, r, g.cfg)
+                on = g.on(r)
                 t = f"{r} {d.value(r)} -> {y}" + ("" if on else " [DNP]")
                 if t not in built and t not in dnp:
                     (built if on else dnp).append(t)
@@ -706,6 +771,7 @@ def _decode_device(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry], dv: D
     own_scl = {n for s in dv.scl_seg for n in segments[s].nets}
     pins = {d.base_pin_name(k).upper(): k for k in d.pins_of(dv.refdes)}
     seen = set()
+    lib = _lib_for(lib, g, dv.refdes)
     for src, text in _candidates(d, dv.refdes):
         ent = _match(lib, text)
         if ent is None:
@@ -731,6 +797,7 @@ def _decode_device(d: Design, cfg: dict, g: NetGraph, lib: list[LibEntry], dv: D
         if len(dv.decodes) == 1:
             dv.states, dv.pin_states = " ".join(states), pstates
             dv.addr, dv.verified = addr, ent.verified
+            dv.occupies = list(ent.occupies) if addr is not None and ent.occupies else []
             dv.addr_note = {"": "" if ent.verified else "位址表未驗證", "float": "位址腳浮接",
                             "unresolved": "strap 狀態不在位址表", "no_table": "庫裡還沒有位址表",
                             "no_addr": "無位址 (repeater)"}[prob]
@@ -760,19 +827,29 @@ def i2c_rules(d: Design, cfg: dict, m: dict) -> list[Finding]:
     by_scope: dict[tuple[str, int], list[str]] = defaultdict(list)
     for r, dv in sorted(built.items(), key=lambda t: natkey(t[0])):
         if dv.addr is not None and dv.scope:
-            by_scope[(dv.scope, dv.addr)].append(r)
-    for (sc, a), rs in sorted(by_scope.items(), key=lambda t: (natkey(t[0][0]), t[0][1])):
+            for a in dv.occupies or [dv.addr]:           # ds2rule FIXED_SET: every address it answers
+                by_scope[(dv.scope, a)].append(r)
+    # one finding per (address space, set of parts): two FIXED_SET EEPROMs clash on 8 addresses but are one problem
+    groups: dict[tuple[str, tuple[str, ...]], list[int]] = defaultdict(list)
+    for (sc, a), rs in by_scope.items():
+        rs = [r for r in rs if stuffstate.installed(d, r, cfg)]       # both have to be there for sure (v0.5.5)
         if len(rs) > 1:
-            out.append(_f(d, cfg, "I2C_ADDR_CONFLICT", title=f"0x{a:02X}: {', '.join(rs)} 同一個位址空間",
-                          detail="\n".join(f"{r}: {devs[r].symbol} | {' '.join(devs[r].pin_states)}" for r in rs)
-                          + f"\n位址空間 (SDA segment): {sc.split(':', 1)[1]}",
-                          refdes=rs, nets=[sc.split(":", 1)[1]]))
+            groups[(sc, tuple(rs))].append(a)
+    for (sc, rs_t), addrs in sorted(groups.items(), key=lambda t: (natkey(t[0][0]), min(t[1]))):
+        rs = list(rs_t)
+        at = ", ".join(f"0x{a:02X}" for a in sorted(addrs))
+        out.append(_f(d, cfg, "I2C_ADDR_CONFLICT", title=f"{at}: {', '.join(rs)} 同一個位址空間",
+                      detail="\n".join(f"{r}: {devs[r].symbol} | {' '.join(devs[r].pin_states)}" for r in rs)
+                      + f"\n位址空間 (SDA segment): {sc.split(':', 1)[1]}",
+                      refdes=rs, nets=[sc.split(":", 1)[1]]))
 
     # reserved addresses (checklist #74): ranges from config i2c.reserved_addr7, spec UM10204 table 4
     rsv = [(int(a), int(b)) for a, b in ((cfg.get("i2c", {}) or {}).get("reserved_addr7") or [])]
     for r, dv in sorted(built.items(), key=lambda t: natkey(t[0])):
-        if dv.addr is not None and any(a <= dv.addr <= b for a, b in rsv):
-            out.append(_f(d, cfg, "I2C_ADDR_RESERVED", title=f"{r}: 0x{dv.addr:02X} 是 I2C 保留位址",
+        hit = sorted({x for a, b in rsv for x in dv.occupies or [dv.addr] if x is not None and a <= x <= b})
+        if hit:
+            shown = ", ".join(f"0x{x:02X}" for x in hit)          # FIXED_SET: only the addresses inside a reserved range
+            out.append(_f(d, cfg, "I2C_ADDR_RESERVED", title=f"{r}: {shown} 是 I2C 保留位址",
                           detail=f"{dv.symbol} | {' '.join(dv.pin_states) or '-'}\n保留區間 (7-bit): "
                                  + ", ".join(f"0x{a:02X}..0x{b:02X}" for a, b in rsv)
                                  + "\nUM10204 table 4：general call / START byte / CBUS / Hs-mode / device ID / 10-bit。改 strap 避開。",
@@ -790,7 +867,15 @@ def i2c_rules(d: Design, cfg: dict, m: dict) -> list[Finding]:
         # (OD_NO_PULLUP / OD_PULLUP_OFFBOARD); a segment with nothing built (DNP branch) is not a bus at all.
         if not seg.built_pullups and not has_ic and seg.connectors:
             where = "經連接器出板: " + ", ".join(seg.connectors)
-            out.append(_f(d, cfg, "I2C_NO_PULLUP", title=f"{net} ({seg.line}): 板上沒有上件的 pull-up",
+            # v0.5.5: a branch none of whose parts is installed is no bus; else like OD_NO_PULLUP. Every part of the branch counts:
+            # devices, pull-ups and whatever else hangs on its nets, except the connectors themselves
+            conn = {c.split(".", 1)[0] for c in seg.connectors}
+            branch = {k[0] for n in seg.nets for k in d.nets.get(n, [])} - conn
+            states = {r: stuffstate.state(d, r, cfg) for r in branch if not always_built(d, r, cfg)}
+            off = bool(states) and set(states.values()) == {stuffstate.OFF}
+            pulls = [stuffstate.state(d, p.split(" ", 1)[0], cfg) for p in seg.dnp_pullups]
+            out.append(_f(d, cfg, "I2C_NO_PULLUP", sev=level("I2C_NO_PULLUP", "off") if off else "",
+                          title=f"{net} ({seg.line}): 板上沒有上件的 pull-up" + stuffstate.why(pulls),
                           detail=where + ("\nDNP pull-ups: " + "; ".join(seg.dnp_pullups) if seg.dnp_pullups else "")
                           + "\nsegment nets: " + ", ".join(seg.nets),
                           refdes=sorted({c.split(".", 1)[0] for c in seg.connectors}, key=natkey),
@@ -976,7 +1061,7 @@ def compare_declared(d: Design, cfg: dict, g: NetGraph, m: dict, decl: list[dict
                             unk.append(f"{r} 位址無法驗證 ({dv.addr_note or '?'}；strap {' '.join(dv.pin_states)})")
                         elif not dv.verified:
                             unk.append(f"{r} 位址 {dv.addr_txt}，位址表未驗證")
-                        elif dv.addr != want:
+                        elif dv.addr != want and want not in dv.occupies:
                             probs.append(f"位址：圖上 0x{want:02X}，netlist 解出 {dv.addr_txt} ({' '.join(dv.pin_states)})")
                 want_dnp = _yes(row["dnp"])
                 if want_dnp != (not dv.built):
@@ -1056,6 +1141,8 @@ def i2c_map(d: Design, cfg: dict, g: NetGraph, declared: list[dict] | None = Non
     """(map, findings). map adds "declared" (comparison rows) when a declared table is given."""
     m = build_map(d, cfg, g, lib)
     fs = i2c_rules(d, cfg, m) if m["devices"] else []
+    m["rise"] = i2c_rise.rise_rows(d, cfg, g, m)          # rise-time budget (pull-up too weak), proposal weak pull v0.3.4
+    fs += i2c_rise.rise_findings(d, cfg, m["rise"], _f)
     m["declared"] = []
     if declared:
         rows, extra = compare_declared(d, cfg, g, m, declared)

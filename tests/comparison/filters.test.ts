@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clearComparisonFilters, filterFindings, filterTrackingRows, readComparisonFilters, readFindings, writeComparisonFilter } from "../../src/components/comparison/filters.ts";
 import { existsSync, readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { changedRunSources, diagramSourceLabel, FINDING_TAG_GUIDE, findingFilterEmptyText, pdfFontNotice, singleBomNotice, singleRunMessages } from "../../src/components/comparison/runPresentation.ts";
 import type { ComparisonResult } from "../../src/components/comparison/types.ts";
 
@@ -40,8 +41,10 @@ test("single-board missing BOM notice and source changes use the recorded eviden
   assert.match(changedRunSources({ a: "", b: "Paper" }, { a: "", b: "Cloth" })[0], /Paper.*Cloth/);
 });
 
-const desktopUi = new URL("../../tmp/codex-desktop-code-1203/autocheck/", import.meta.url);
-const desktopCopy = existsSync(desktopUi) ? "" : "desktop AutoCheck copy (tmp/codex-desktop-code-1203) is not on this machine";
+const desktopUi = process.env.AUTOCHECK_DESKTOP ? pathToFileURL(process.env.AUTOCHECK_DESKTOP + "/autocheck/")
+  : new URL("../../tmp/codex-desktop-code-1203/autocheck/", import.meta.url);
+const desktopCopy = ["ui_results.py", "ui_nav.py"].every(name => existsSync(new URL(name, desktopUi))) ? ""
+  : "Set AUTOCHECK_DESKTOP to the extracted AutoCheck desktop folder to verify the UI wording";
 
 test("tag guide and filtered-zero text are the desktop ui_results wording", () => {
   assert.equal(FINDING_TAG_GUIDE, "標籤：【請修改】證據充分，要改線路或文件；【請確認】工具無法判定，請 RD 看一下；【備查】看過就好，不必回覆。"

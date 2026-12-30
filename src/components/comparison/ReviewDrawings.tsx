@@ -44,7 +44,7 @@ export function ReviewDrawings(props: Props) {
 function DrawingPair({ docs, data, levels: visible, current, home, fit, zoom, pick, mobile, sync, follow, fail }: Props & Opened & { fail: (e: unknown) => void }) {
   const rows = useMemo(() => {
     const levels = new Map(visible.map(row => [row.key, row.severity]));
-    return data.rows.map(r => ({ ...r, sev: levels.get(r.k) ?? r.sev }));
+    return data.rows.filter(r => levels.has(r.k)).map(r => ({ ...r, sev: levels.get(r.k)! }));
   }, [data, visible]);
   const selected = rows.find(r => r.k === current);
   const [requests, setRequests] = useState<Record<Side, Request>>({ a: { page: 1, fit: true }, b: { page: 1, fit: true } });
@@ -123,9 +123,9 @@ function Drawing({ side, data, pdf, rows, selected, request, zoom, move, movers,
     const box = target && zoom ? target : null;
     const [l, b, r, t] = box ?? [0, 0, width, height];
     const z = !box ? Math.min(w / width, h / height) * .98 : Math.min(zoom / 75,
-      at.whole ? .9 * Math.min(w / (r - l), h / (t - b)) : Infinity);
+      .9 * Math.min(w / Math.max(1, r - l), Math.max(1, h - 48) / Math.max(1, t - b)));
     setCam({ z, x: (w - (l + r) * z) / 2, y: h / 2 - (height - (t + b) / 2) * z });
-  }, [w, h, page, n, width, height, target, at.whole, request, zoom]);
+  }, [w, h, page, n, width, height, target, request, zoom]);
   useEffect(() => {
     movers[side] = ({ px, py, factor, dx, dy }) => setCam(c => {
       const z = factor === 1 ? c.z : Math.max(.25, Math.min(12, c.z * factor));
@@ -187,10 +187,10 @@ function Drawing({ side, data, pdf, rows, selected, request, zoom, move, movers,
           <div className="rv-box" data-current="true" data-uncertain={!at.whole} style={rect(at.box)}><b>#{selected?.n}</b></div>}
         {at.sections?.map(([pg, box, sec], i) => pg === n && <div key={i} className="rv-box" data-uncertain="true" style={rect(box)}><b>{sec} 腳位定位未確認</b></div>)}
       </div>
-      {message && <div className="rv-drawing-message">{message}</div>}
       {note && <section className="rv-note"><Button variant="ghost" aria-label="關閉便條" title="收起這張清單" onClick={() => openNote()}><X /></Button>
         <b>這個位置有 {note.length} 筆審查項目</b>{note.map(row => <Button variant="ghost" key={row.k} aria-pressed={selected?.k === row.k} title="切到這一筆"
           onClick={() => { openNote(); pick(row.k); }}>#{row.n} · {row.sev} {row.t}</Button>)}</section>}
     </div>
+    <div className="rv-drawing-message" role="status" title={message}>{message}</div>
   </section>;
 }

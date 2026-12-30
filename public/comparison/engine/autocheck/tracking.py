@@ -25,7 +25,7 @@ RULE_LEVEL = {
     "PIN_MOVED": "pin", "PIN_DISCONNECTED": "pin", "PIN_CONNECTED": "pin",
     "STRAP_PU_PD_BOTH": "net", "OD_NO_PULLUP": "net", "OD_PULLUP_OFFBOARD": "net", "OD_PULLUP_STRONG": "net", "OD_PULLUP_UNKNOWN": "net",
     "PULLUP_OVERVOLT": "net", "PULLUP_BACKPOWER": "net",
-    "I2C_PU_DUPLICATE": "net", "I2C_NO_PULLUP": "net",
+    "I2C_PU_DUPLICATE": "net", "I2C_NO_PULLUP": "net", "I2C_RISE_BUDGET": "net",
     "DECOUPLE_MISSING": "net", "DECOUPLE_NO_SMALL": "net", "PULLUP_DOUBLE": "net",
     "CAP_ONLY_NET": "net", "PIN_ISOLATED": "pin",
     "CTRL_PULL_NONE": "net",      # 乙 2026-12-02: key CTRL_PULL_NONE|<key net>, one row per resistor network
@@ -132,7 +132,8 @@ def expand_rows(findings: list[Finding], cap_rows: list[dict] | None = None, des
                 rows.append(TrackRow(key=f"{f.rule}|{p}", refdes=[_rd(p)] if p else [], pins=[p] if p else [],
                                      nets=[n for n in nets if n], detail=f.detail, evidence=dict(f.evidence or {}),
                                      **{**base, "page": pg, "page_title": pt}))
-        elif f.rule in _KEY_AS_IS_RULES:
+        elif f.rule in _KEY_AS_IS_RULES or f.category == "USR":      # v0.6.0: a rule-file finding is one result (or one rule's
+            # undetermined results together), its key names the object; a row per part would number two pins of one part by their order
             # one row per finding, key = Finding.key (RULE|RefDes or RULE|RefDes.<pin> for each half of a dual FET):
             # the #n collision suffix would move with finding order (QA 2026-10-21 C1)
             r = f.refdes[0] if f.refdes else ""

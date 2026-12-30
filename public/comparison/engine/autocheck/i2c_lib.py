@@ -200,8 +200,8 @@ def validate_entry(e: dict, existing: list[dict] | None = None) -> tuple[list[st
         err.append(f"mpn 不是合法 regex: {x}")
         rx = None
     kind = str(e.get("kind") or "device")
-    if kind not in ("device", "mux", "buffer"):
-        err.append(f"kind 只能 device / mux / buffer，現在是 {kind}")
+    if kind not in ("device", "mux", "buffer", "passive"):
+        err.append(f"kind 只能 device / mux / buffer / passive，現在是 {kind}")
     pins = e.get("addr_pins") or []
     if not isinstance(pins, list):
         err.append("addr_pins 要是清單，例 [A2, A1, A0]")
@@ -217,7 +217,7 @@ def validate_entry(e: dict, existing: list[dict] | None = None) -> tuple[list[st
     if fa not in (None, "") and str(fa) not in ("0", "1"):
         err.append(f"float_as 只能 0 或 1，現在是 {fa!r}")
     has = [k for k in ("fixed", "base", "table") if e.get(k) not in (None, {}, "")]
-    if kind != "buffer" and len(has) != 1:
+    if kind not in ("buffer", "passive") and len(has) != 1:
         err.append("fixed / base / table 要剛好填一個")
     used: dict[int, str] = {}
     try:
@@ -262,8 +262,8 @@ def validate_entry(e: dict, existing: list[dict] | None = None) -> tuple[list[st
                         "若是 base + 二進位，改填 base 比較乾淨")
     if kind == "mux" and not (e.get("channel_sda") and e.get("channel_scl")):
         err.append("mux 要填 channel_sda / channel_scl")
-    if kind == "buffer" and not (e.get("side_sda") and e.get("side_scl")):
-        err.append("buffer 要填 side_sda / side_scl")
+    if kind in ("buffer", "passive") and not (e.get("side_sda") and e.get("side_scl")):
+        err.append(f"{kind} 要填 side_sda / side_scl")
     if rx is not None:
         # a user entry is searched before the built-in library: a loose regex would capture every I2C part on the board
         for probe in ("0603-01RS000 GENERIC IC ABC1234-XYZ", "0000-00000 RES 10K 1% 0402", "TEMP_SENSOR", "EEPROM 2Kb"):

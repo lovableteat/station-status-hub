@@ -22,6 +22,10 @@
 .rv-context { justify-content: space-between; min-height: 22px; color: hsl(var(--muted-foreground)); font-size: 12px; }
 .rv-list-title { flex-wrap: wrap; gap: 2px; margin-bottom: 4px; }
 .rv-context { flex: 1 1 100%; }
+.rv-drill { display: flex; align-items: center; flex-wrap: wrap; gap: 0 7px; color: hsl(var(--muted-foreground)); font-size: 12px; }
+.rv-drill button.app-button { min-height: 28px; padding: 0 2px; font-size: inherit; }
+.rv-drill button[aria-pressed=true] { text-decoration: underline; }
+@media (max-width: 767px) { .rv-drill button.app-button { min-height: 44px; } }
 .rv-list-title .comparison-filter-chips { min-width: 0; flex: 1; max-width: 100%; }
 .rv-list-title .comparison-filter-chips button { white-space: nowrap; max-width: none; }
 .rv-table, .rv-board .comparison-review-inspector > section, .rv-decision { background: hsl(var(--card)); border: 1px solid hsl(var(--border)); border-radius: 9px; overflow: auto; }
@@ -87,7 +91,7 @@
 .rv-board .rv-drawing header button.app-button { padding: 0; width: 27px; }
 .rv-port { cursor: grab; border-radius: 8px; background: hsl(var(--secondary)); user-select: none; touch-action: none; isolation: isolate; }
 .rv-port:active { cursor: grabbing; }
-.rv-stage, .rv-box, .rv-tag, .rv-box > b, .rv-note, .rv-drawing-message { position: absolute; }
+.rv-stage, .rv-box, .rv-tag, .rv-box > b, .rv-note { position: absolute; }
 .rv-paper, .rv-paper canvas { width: 100%; height: 100%; }
 .rv-box { border: 2px solid currentColor; pointer-events: none; color: hsl(var(--primary)); }
 .rv-box[data-current=true] { outline: 2px solid hsl(var(--primary-foreground)); z-index: 2; }
@@ -97,8 +101,9 @@
 .rv-tag[data-many=true] { background: hsl(var(--warning)); color: hsl(var(--primary-foreground)); }
 .rv-box[data-current=true] .rv-tag { box-shadow: 0 0 0 2px hsl(var(--primary-foreground)); }
 .rv-box[data-current=true] .rv-tag[data-many=false] { color: hsl(var(--primary-foreground)); background: hsl(var(--primary)); }
-.rv-note, .rv-drawing-message { z-index: 4; background: hsl(var(--popover)); border-radius: 8px; padding: 9px; margin: 6px; max-height: 90%; overflow: auto; }
-.rv-drawing-message { bottom: 0; font-size: 12px; pointer-events: none; }
+.rv-note { z-index: 4; background: hsl(var(--popover)); border-radius: 8px; padding: 9px; margin: 6px; max-height: 90%; overflow: auto; }
+.rv-drawing-message { flex: none; font-size: 12px; line-height: 1.5; height: 3em; overflow: auto; overflow-wrap: anywhere; color: hsl(var(--muted-foreground)); }
+.rv-pair:not(:has(.rv-drawing-message:not(:empty))) .rv-drawing-message { display: none; }
 .rv-note { top: 4px; left: 4px; width: min(355px,94%); cursor: auto; touch-action: pan-y; }
 .rv-note button:first-child { float: right; }
 .rv-note button.app-button:not(:first-child) { width: 100%; white-space: normal; height: auto; text-align: left; justify-content: flex-start; }
@@ -156,6 +161,7 @@
   .rv-board .rv-images { flex: none; height: clamp(220px, 465px - var(--rv-lower), 400px); }
   .rv-pair, .rv-fallback .comparison-pdf-grid { grid-template-columns: minmax(0,1fr); }
   .rv-pair .rv-drawing { grid-area: 1/1; }
+  .rv-pair .rv-drawing-message:empty { display: none; }
   .rv-drawing header { font-size: 11px; }
   .rv-drawing header strong { display: none; }
   .rv-drawing header span:first-of-type { flex: 1; }
@@ -167,6 +173,7 @@
   .rv-board .comparison-review-compose .comparison-review-fields-inline label:nth-child(3) { grid-column: 1 / -1; }
   .rv-sheet { height: 78dvh; display: flex !important; flex-direction: column; padding: 15px 8px; gap: 6px; }
   .rv-sheet .rv-table { flex: 1; }
+  .rv-sheet-options { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; max-height: 42dvh; overflow: auto; overscroll-behavior: contain; }
   .rv-sheet .rv-list-title .comparison-filter-chips, .rv-board .comparison-filter-chips { flex-wrap: nowrap; overflow-x: auto; }
   .rv-board .comparison-review-compose { scroll-margin-bottom: 70px; }
   .rv-board .comparison-review-compose :is(input,textarea) { font-size: 16px; }

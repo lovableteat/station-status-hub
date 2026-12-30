@@ -177,8 +177,9 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   require(result.heldRows === undefined || (Array.isArray(result.heldRows) && result.heldRows.length + result.rows.length <= MAX_ROWS), "隱藏追蹤列");
   for (const row of [...result.rows, ...(Array.isArray(result.heldRows) ? result.heldRows : [])]) {
     // The 2026-10-27 engine adds evidence / parent / children; sessions saved by earlier engines have none of them.
-    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording", "refdesAll", "fingerprint", "dgReason", "toolSeverity", "verdict", "verdict_reasons"]), "追蹤列結構");
-    require(row.fingerprint === undefined || (text(row.fingerprint) && /^v\d+:[a-f0-9]{64}$/.test(row.fingerprint)), "追蹤列指紋");
+    require(record(row) && keys(row, ["key", "gid", "category", "rule", "severity", "status", "page", "page_title", "refdes", "pins", "nets", "title", "detail", "related", "dest"], ["evidence", "parent", "children", "wording", "refdesAll", "fingerprint", "dgReason", "toolSeverity", "verdict", "verdict_reasons", "links"]), "追蹤列結構");
+    require(row.links === undefined || (Array.isArray(row.links) && row.links.length === 2 && text(row.links[0]) && strings(row.links[1])), "原始關聯列");
+    require(row.fingerprint === undefined || (text(row.fingerprint) && /^(?:v\d+|rf1):[a-f0-9]{64}$/.test(row.fingerprint)), "追蹤列指紋");
     require(row.refdesAll === undefined || strings(row.refdesAll), "完整位號清單");
     require(row.toolSeverity === undefined || (text(row.toolSeverity) && ["ERROR", "WARN", "INFO"].includes(row.toolSeverity)), "工具嚴重度");
     require(row.dgReason === undefined || ["", "TP", "Coupon", "Power"].includes(row.dgReason as string), "降級原因");
@@ -209,10 +210,15 @@ export function parseSessionSnapshot(value: unknown): ComparisonSession {
   }
   if (value.reviewState !== undefined) {
     const state = value.reviewState;
-    require(record(state) && keys(state, ["baseName", "pending", "changed"]) && text(state.baseName, true, 163)
+    require(record(state) && keys(state, ["baseName", "pending", "changed"], ["previous", "answered"]) && text(state.baseName, true, 163)
       && typeof state.pending === "boolean" && record(state.changed) && Object.keys(state.changed).length <= MAX_ROWS, "審查接續狀態");
     require(!state.pending || (!Object.keys(value.replies).length && !Object.keys(state.changed).length
       && Array.isArray(value.history) && !value.history.length), "待確認的審查不能含有回覆");
+    for (const extra of [state.previous, state.answered]) {
+      if (extra !== undefined) require(jsonRecord(extra) && Object.values(extra).every(v => jsonRecord(v)
+        && text(v.severity) && (v.record === undefined || jsonRecord(v.record)))
+        && Object.keys(extra).length <= (state.pending ? 0 : MAX_ROWS), "先前回覆與確認紀錄");
+    }
     for (const [key, reply] of Object.entries(state.changed)) {
       require(text(key, true) && !["__proto__", "constructor", "prototype"].includes(key)
         && record(reply) && keys(reply, [...REPLY_FIELDS]) && REPLY_FIELDS.every(field => text(reply[field])), "變更前的回覆");
@@ -468,8 +474,13 @@ export async function readLibrary(accountId: string): Promise<string> {
 }
 
 function validEngine(x: unknown): boolean {
-  if (!jsonRecord(x) || !keys(x, ["runId", "manifest", "refdes", "inputNotes", "downgradeSnapshot", "gpSuffix", "rulePool", "settings", "powerParts"])
+  if (!jsonRecord(x) || !keys(x, ["runId", "manifest", "refdes", "inputNotes", "downgradeSnapshot", "gpSuffix", "rulePool", "settings", "powerParts"], ["ruleFile", "ruleFileSkip"])
+      || (x.ruleFileSkip !== undefined && typeof x.ruleFileSkip !== "boolean")
       || !text(x.runId) || !/^[a-f0-9]{32}$/.test(x.runId)) return false;
+  if (x.ruleFile != null && (!jsonRecord(x.ruleFile)
+    || (x.ruleFile.file != null && (!record(x.ruleFile.file) || !text(x.ruleFile.file.version)))
+    || (x.ruleFile.catalog !== undefined && !records(x.ruleFile.catalog))
+    || (x.ruleFile.tunes !== undefined && !records(x.ruleFile.tunes)))) return false;
   const { manifest, refdes, inputNotes: notes, downgradeSnapshot: snap, rulePool: pool, settings, powerParts } = x;
   if (!record(manifest) || !keys(manifest, ["a", "b"]) || !record(refdes) || !keys(refdes, ["a", "b"])) return false;
   for (const s of ["a", "b"]) {

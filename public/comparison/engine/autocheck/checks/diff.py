@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 
 from ..findings import Finding
 from ..model import Design, natkey, unquote_pin
+from ..severity import level
 from ..values import close, parse_cap, parse_res
 from . import gp_suffix, passive_cmp, pinswap
 
@@ -68,7 +69,7 @@ def _norm_desc(s: str) -> str:
     return re.sub(r"[\s()]+", "", (s or "").upper())
 
 
-def diff_designs(a: Design, b: Design, cfg: dict, stats: dict | None = None) -> list[Finding]:
+def diff_designs(a: Design, b: Design, cfg: dict, stats: dict | None = None, rail_map: dict | None = None) -> list[Finding]:
     out: list[Finding] = []
     sym = set(cfg["parts"]["symmetric_prefixes"])
     # cross-design mode (owner 2026-12-07): a reference design and the own board share no part numbers, so R / L / C are
@@ -384,7 +385,7 @@ def diff_designs(a: Design, b: Design, cfg: dict, stats: dict | None = None) -> 
 
     # ------------------------------------------------------------ connectivity
     ad, bd, aliased = _diode_pin_alias(a, b)
-    out += _diff_connectivity(ad, bd, sym, cfg, aliased)
+    out += _diff_connectivity(ad, bd, sym, cfg, aliased, rail_map)
     return out
 
 
@@ -599,7 +600,8 @@ def _symbol_pin_changes(a: Design, b: Design, cfg: dict, aliased: set[str], move
 
 
 def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = None,
-                       aliased: set[str] | None = None) -> list[Finding]:
+                       aliased: set[str] | None = None, rail_map: dict | None = None) -> list[Finding]:
+    from . import rewire                      # here: rewire -> netrules -> drc, and drc is imported by callers of this module first
     out: list[Finding] = []
     a2b = _best_match(a.nets, b.pin_net)
     b2a = _best_match(b.nets, a.pin_net)
@@ -624,11 +626,15 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
                       nets=[na, nb], refdes=sorted({p[0] for p in sb}, key=natkey)[:6],
                       refdes_all=sorted({p[0] for p in a.nets[na]} | {p[0] for p in b.nets[nb]}, key=natkey)))
 
+    # v0.5.5: a two-pin part drawn the other way round and re-wired at ONE end shows as two moved pins; exchange its old pins first
+    turned = rewire.turned(a, b, cfg, mapped) if cfg is not None else {}
+    a = pinswap.flipped(a, turned)
+
     # per-pin moves
     moves: dict[tuple[str, str], list] = defaultdict(list)
     for k in set(a.pin_net) & set(b.pin_net):
         na, nb = a.pin_net[k], b.pin_net[k]
-        if not mapped(na, nb):
+        if not mapped(na, nb) and not (na == nb and k[0] in turned):        # a turned part: its other end stayed where it was
             moves[(na, nb)].append(k)
 
     # pin swap on one part: pin p X->Y and pin q Y->X  => one root cause.
@@ -638,6 +644,7 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
     for (na, nb), ks in moves.items():
         for k in ks:
             by_ref[k[0]].append((k, na, nb))
+    rw = rewire.Rewire(a, b, cfg, rail_map, moves, mapped) if cfg is not None and moves else None
     for r in sorted(by_ref, key=natkey):
         lst = by_ref[r]
         for i, (k1, x1, y1) in enumerate(lst):
@@ -658,13 +665,15 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
                 pins = sorted([k1, k2], key=lambda k: natkey(k[1]))
                 x1, y1 = a.pin_net[pins[0]], a.pin_net[pins[1]]     # title follows pin order, not set iteration order
                 desc = ", ".join(f"{_pin(k)}{b.pin_paren(k)} {a.pin_net[k]} -> {b.pin_net[k]}" for k in pins)
-                out.append(_f(a, b, category="CONN", rule="PIN_SWAP_EQUIV" if equiv else "PINS_SWAPPED",
-                              severity="INFO" if equiv else "WARN",
+                rule = "PIN_SWAP_EQUIV" if equiv else "PINS_SWAPPED"
+                sev, mark, line, ev = (rw.judge(rule, pins, {k: (a.pin_net[k], b.pin_net[k]) for k in pins}) if rw and not equiv
+                                       else (level(rule) if equiv else level(rule, "W3"), "", "", {}))
+                out.append(_f(a, b, category="CONN", rule=rule, severity=sev,
                               title=(f"{r} pins swapped between {x1} / {y1} (electrically equivalent)" if equiv
-                                     else f"{r} pins {pins[0][1]} and {pins[1][1]} swapped nets ({x1} <-> {y1})"),
+                                     else f"{r} pins {pins[0][1]} and {pins[1][1]} swapped nets ({x1} <-> {y1}){mark}"),
                               detail=("2-pin non-polarized part; connection unchanged electrically. " if equiv else
                                       f"2-pin part, not taken as equivalent: {why}. " if why else "")
-                                     + desc,
+                                     + desc + (f"\n{line}" if line else ""), evidence=ev,
                               refdes=[r], nets=sorted([x1, y1]), pins=[_pin(k) for k in pins]))
                 break
 
@@ -680,16 +689,20 @@ def _diff_connectivity(a: Design, b: Design, sym: set[str], cfg: dict | None = N
             rule, title = "NET_SPLIT", f"net {na} split: {len(ks)} pin(s) now on {nb}"
         else:
             rule, title = "PIN_MOVED", f"{len(ks)} pin(s) moved {na} -> {nb}"
-        sev = "WARN"
         auto = bool(re.fullmatch(r"N\d+", nb))
         if auto:
             title += " (auto-generated net name)"
+        sev, mark, line, ev = (rw.judge(rule, ks, {k: (na, nb) for k in ks}) if rw else (level(rule, "W3"), "", "", {}))
+        title += mark
+        flip = [r for r in turned if any(k[0] == r for k in ks)]
         left = [_pin(p) for p in a_rest]
         out.append(_f(a, b, category="CONN", rule=rule, severity=sev, title=title,
                       detail=("pins: " + ", ".join(f"{_pin(k)}{b.pin_paren(k)}" for k in ks)
-                              + (f"\npins remaining on {na}: {', '.join(left)}" if rule == "NET_SPLIT" else "")),
+                              + (f"\npins remaining on {na}: {', '.join(left)}" if rule == "NET_SPLIT" else "")
+                              + (f"\ndrawn the other way round as well: {', '.join(flip)} (pin numbers of {b.label})" if flip else "")
+                              + (f"\n{line}" if line else "")),
                       refdes=sorted({k[0] for k in ks}, key=natkey), nets=[na, nb],
-                      pins=[_pin(k) for k in ks], evidence={"A": na, "B": nb}))
+                      pins=[_pin(k) for k in ks], evidence={"A": na, "B": nb, **ev}))
 
     # rule fix B (2026-12-14): a part whose symbol pin numbers changed gets ONE whole-part finding; its renumbered pins
     # are not listed pin by pin below. Pins both symbols share stay with the rules above and below.

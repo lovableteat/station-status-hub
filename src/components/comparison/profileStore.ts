@@ -1,4 +1,5 @@
 import type { Confirmations, RuleProfile } from "./rulePool.ts";
+import type { RuleFileHistory } from "./ruleFile.ts";
 
 export interface ComparisonRecord {
   projectName?: string;
@@ -14,6 +15,7 @@ export interface ComparisonRecord {
   bHandle?: FileSystemDirectoryHandle;
 }
 export interface ProfileState {
+  ruleFiles?: RuleFileHistory;
   profiles: RuleProfile[];
   activeId: string | null;
   draft: RuleProfile | null;
@@ -93,18 +95,22 @@ export function clearComparisonRecords(accountId: string) {
 /** Commit an editor action and its active selection together. A stale tab must not replace another draft. */
 export function applyProfileEdit(accountId: string, expected: ProfileState, edit: {
   draft: RuleProfile | null; activeId: string | null; save?: RuleProfile; confirmations?: Confirmations;
+  ruleFiles?: RuleFileHistory;
 }) {
   return transaction(accountId, state => {
     if (state.activeId !== expected.activeId || JSON.stringify(state.draft) !== JSON.stringify(expected.draft)
-        || JSON.stringify(state.profiles) !== JSON.stringify(expected.profiles))
+        || JSON.stringify(state.profiles) !== JSON.stringify(expected.profiles)
+        || state.ruleFiles?.revision !== expected.ruleFiles?.revision
+        || JSON.stringify(state.confirmations) !== JSON.stringify(expected.confirmations))
       throw new Error("另一個分頁已修改設定組，請重新讀取後再試。");
     const profile = edit.save;
     if (profile) {
       if (state.profiles.some(p => p.name === profile.name && p.profile_id !== profile.profile_id))
         throw new Error("已有同名設定組，請換一個名稱。");
       state.profiles = [...state.profiles.filter(p => p.profile_id !== profile.profile_id), profile];
-      Object.assign(state.confirmations, edit.confirmations);
     }
+    Object.assign(state.confirmations, edit.confirmations);
+    if (edit.ruleFiles) state.ruleFiles = edit.ruleFiles;
     if (edit.activeId !== null && !state.profiles.some(p => p.profile_id === edit.activeId))
       throw new Error("找不到這個設定組，請重新選擇。");
     state.activeId = edit.activeId;

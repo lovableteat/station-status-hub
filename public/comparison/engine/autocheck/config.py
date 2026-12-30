@@ -9,7 +9,8 @@ import yaml
 DEFAULT = Path(__file__).resolve().parent.parent / "config" / "default.yaml"
 
 
-def load_config(path: str | Path | None = None) -> dict:
+def load_config(path: str | Path | None = None, with_datasheet_lib: bool = True) -> dict:
+    """with_datasheet_lib=False: for the publisher, which must work while the live compiled file is broken."""
     base = yaml.safe_load(DEFAULT.read_text(encoding="utf-8"))
     notes: list[str] = []
     if path:
@@ -22,10 +23,42 @@ def load_config(path: str | Path | None = None) -> dict:
         lp = Path(lib) if Path(lib).is_absolute() else DEFAULT.parent / lib
         if lp.exists():
             h.update(lp.read_bytes())
+    ds = _datasheet_lib(base) if with_datasheet_lib else None  # ds2rule phase 1: compiled datasheet library
+    if ds is not None:
+        base["_dslib"], raw = ds
+        h.update(raw)
     base["_hash"] = h.hexdigest()[:10]
     if notes:
         base["_config_notes"] = notes
     return base
+
+
+def _datasheet_lib(base: dict) -> tuple[dict, bytes] | None:
+    """config datasheet_lib.path -> (compiled library, file bytes); None when there is no file or nothing in it that would
+    be used, so an empty library (or seeds that are switched off) leaves the config and its hash as without the file. A
+    file that is not whole is not used at all and the compare says so (_dslib_error -> DsFacts.warnings): every page reads
+    the config, so raising here would close the whole program. A bad tolerance raises, like any bad value typed in."""
+    dl = base.get("datasheet_lib", {}) or {}
+    for k in ("a2_rail_tol_pct", "a2_r_tol_pct"):
+        v = dl.get(k, 5)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < 50:
+            raise ValueError(f"config datasheet_lib.{k} = {v!r}：要填 0 到 50 之間的數字（百分比，不寫 % 號）")
+    rel = dl.get("path")
+    if not rel:
+        return None
+    p = Path(rel) if Path(rel).is_absolute() else DEFAULT.parent / rel
+    if not p.is_file():
+        return None
+    from .dslib.compiled import check
+    try:
+        raw = p.read_bytes()
+        data = check(yaml.safe_load(raw.decode("utf-8")))
+    except Exception as e:  # noqa: BLE001
+        base["_dslib_error"] = f"{p.name} 讀不進來（{str(e).splitlines()[0][:200]}），請重新 autocheck ds compile"
+        return None
+    if not (data["parts"] or data["i2c"] or (data["i2c_seed"] and dl.get("seeds_replace_builtin"))):
+        return None
+    return data, raw
 
 
 NEW_SWAP_PREFIXES = ["PR", "PL", "PF", "PG", "PC"]

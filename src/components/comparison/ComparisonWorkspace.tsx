@@ -55,7 +55,8 @@ import type { Artifact, ComparisonResult, ComparisonSession, InputFile } from ".
 import "./comparison.css";
 import "./comparisonLegend.css";
 import { legacyDiagramPages } from "./diagramViews";
-import { boardCandidate, checkedReview, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
+import { boardCandidate, checkedReview, earlierReplies, prepareReview, resolveReview, reviewRun, reviewVersions, ReviewConflict, type ReviewBase } from "./reviewBoard";
+import type { RuleEvaluation } from "./rulePool";
 import { useLiveReview } from "./useLiveReview";
 import { allRows } from "./reviewScope";
 import { reviewCounts, previousReplyContext, relinkReplies, byCheckTime, checkTimeLabel, createReviewQueue, newRunId, type ReplyPatches } from "./reviewTools";
@@ -527,6 +528,7 @@ export default function ComparisonWorkspace() {
       const skuA = mode === "single" ? undefined : skuSides.A?.send;
       // The single-board check always names skuB (null = the tool picks): that is how the engine knows this page has the picker.
       const skuB = mode === "single" ? skuSides.single?.send ?? null : skuSides.B?.send;
+      if (mode === "compare" && rules.skipFile) rules.skipNext(false);
       const result = await runtimeRef.current.request<ComparisonResult>(mode === "single" ? "single" : "run", { structuredProgress: true, a: aFiles, b: bFiles, aLabel: names.a, bLabel: names.b, options, ...(skuA !== undefined && { skuA }), ...(skuB !== undefined && { skuB }) }, showProgress);
       checkSource();
       await mutations.settled();
@@ -663,9 +665,13 @@ export default function ComparisonWorkspace() {
     // The current set and the rows the compare itself held back go along: the copy marks the rows today's settings take off the
     // list (欄「目前設定適用」), as the desktop's download does and as the review list of this page shows them, also for a result
     // of an earlier engine. An engine from before this ignores the three extra fields.
-    const follow = rules.profile !== undefined && { ruleProfile: rules.profile, isAdmin: rules.isAdmin, heldRows: current.result.heldRows ?? [] };
-    const levels = follow || info || !rules.switches.tp_review
-      ? { switches: rules.switches, engine051: info, generated: current.result.meta.generated, ...follow } : {};
+    const file = info?.ruleFile;
+    const historical = !!file?.catalog || !!rules.activeFile;
+    const ruleProfile = historical ? (await rules.request<RuleEvaluation>({ action: "evaluate",
+      profile: rules.editorProfile, catalog: file?.catalog ?? [], tunes: file?.tunes ?? [] })).appliedProfile : rules.profile;
+    if (ruleProfile === undefined || (!historical && rules.blocker)) throw new Error(rules.blocker || "無法核對比對當時的規則，請確認引擎版本。");
+    const follow = { ruleProfile, isAdmin: rules.isAdmin, heldRows: current.result.heldRows ?? [], earlierReplies: earlierReplies(current) };
+    const levels = { switches: rules.switches, engine051: info, generated: current.result.meta.generated, ...follow };
     return runtimeRef.current.request<Artifact>("tracker", { template: template.bytes, ...levels, replies: current.replies, ...previousReplyContext(current), rows: current.result.rows, aLabel: current.result.meta.a.label, bLabel: current.result.meta.b.label }, showProgress);
   };
   const exportSession = async () => {
@@ -780,7 +786,8 @@ export default function ComparisonWorkspace() {
       return true;
     }, "下載 Excel 追蹤表");
   };
-  const { model: bom, error: bomError } = useBomWorkspace(editorSession?.result, rules);
+  const { model: bom, error: bomError } = useBomWorkspace(editorSession?.result, liveReview
+    ? { ...rules, profile: liveReview.profile ?? null, loading: liveReview.loading, error: liveReview.error } : rules);
   const exportBom = bom ? () => void runJob(() => runtimeRef.current.request<Artifact>("bom_export", bom.payload, showProgress), "下載 BOM 對照 Excel")
     .then(file => { if (file) downloadLocal(file.bytes, file.name, file.mime); }) : undefined;
   const editorSource = diagramSource?.accountId === accountId && diagramSource.sessionId === editorSession?.id ? diagramSource : undefined;
@@ -880,7 +887,13 @@ export default function ComparisonWorkspace() {
     </div>
     <div className="ac-settings"><span title={engine.mode === "server" ? "檔案會送到設定的比對伺服器處理" : "檔案只在這台電腦的瀏覽器裡處理，不會上傳"}>{engine.mode === "server" ? "伺服器處理 · " + engineHost(engine.url) : "本機處理"}</span>
       {mode === "compare" && <><Button variant="ghost" title={PROFILE_HINT} onClick={() => navigate("rules")}>規則：{rules.name}{rules.dirty && "（未儲存）"} · 變更</Button>
-        <span title={OPTIONS_LINE_HINT}><PowerLine options={rules.profile?.options} /> · 測試點{rules.switches.tp_review ? "列入" : "降為 INFO"} · Coupon {rules.switches.coupon_review ? "列入" : "降為 INFO"}</span></>}</div>
+        <span title={OPTIONS_LINE_HINT}><PowerLine options={rules.profile?.options} /> · 測試點{rules.switches.tp_review ? "列入" : "收起一般提醒"} · Coupon {rules.switches.coupon_review ? "列入" : "收起一般提醒"}</span>
+        {rules.activeFile && <><span>規則檔 {rules.activeFile.version} · {rules.activeFile.rules} 條</span>
+          <label className="rf-skip" title="只跳過這一次，下次比對會自動帶回規則檔">
+          <input type="checkbox" checked={rules.skipFile} disabled={busy || !canEdit} onChange={e => rules.skipNext(e.target.checked)} />
+          這次不帶規則檔</label></>}
+        {!!rules.waitingFor?.length && <Button variant="ghost" className="rp-confirm" onClick={() => navigate("rules")}>
+          有 {rules.waitingFor.length} 項變更待確認，仍保留原檢查</Button>}</>}</div>
     <Button size="lg" variant={blockers.length && !busy ? "outline" : "default"} data-blocked={blockers.length > 0 || undefined} title={!canEdit ? "這個帳號只能檢視，不能執行比對" : busy ? "正在處理，完成或取消後才能再開始" : blockers.length ? "還缺：" + blockerText : dsnRun ? "以兩版 DSN 比對零件增減與屬性變更。" : "依照本次選取的工程檔執行檢查。"} data-testid="comparison-run" aria-describedby="comparison-run-hint" pending={busy} disabled={!canEdit} onClick={() => { if (blockers.length) explainBlocked(); else void start(); }}>{!busy && <Play aria-hidden="true" />}{busy ? "處理中…" : mode === "single" ? "開始單板檢查" : session ? "重新比對" : "開始比對"}</Button>
   </div>;
 
@@ -981,6 +994,14 @@ export default function ComparisonWorkspace() {
             onClick={() => update("query", filters.query === name ? "" : name)}>{name} {count.toLocaleString()} 顆</Button>)}
           {propertyBreakdown.length > 12 && <span>另有 {propertyBreakdown.length - 12} 種屬性，可在搜尋欄輸入屬性名稱。</span>}
         </div>}
+        {(overview || filters.tab === "review") && session.result.mode !== "single" &&
+          (session.result.engine051?.ruleFile?.file || session.result.engine051?.ruleFileSkip || rules.activeFile) &&
+          <p className="comparison-help">
+            {session.result.engine051?.ruleFileSkip ? "這次比對已略過規則檔。" : session.result.engine051?.ruleFile?.file
+              ? "這次比對使用規則檔 " + session.result.engine051.ruleFile.file.version + "。" : "這次比對沒有使用規則檔。"}
+            {session.result.engine051?.ruleFile?.file?.file_sha256 !== rules.activeFile?.file_sha256
+              && (rules.activeFile ? "目前已選用 " + rules.activeFile.version + "，重新比對後才會套用。" : "目前已停用規則檔，重新比對後才會生效。")}
+          </p>}
         {session.result.mode === "single" && filters.tab === "review" && <p className="comparison-notice comparison-single-notice"><span>這份是單板結果：Power Tree、I²C Map 與控制訊號 PU／PD 審查各在自己的分頁。單板的發現與追蹤列會隨結果備份。</span>{singleControlLink}</p>}
         {overview && session.result.mode !== "single" && !schematic && <p className="comparison-help">{sourcePdfB === undefined ? "這份舊結果沒有保存 B 版原始 PDF 的選檔資訊。請重新選檔比對，才能確認標註結果。" : sourcePdfB
           ? annotationFailureNotice(session.result.warnings, "B")

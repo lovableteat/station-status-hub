@@ -7,6 +7,7 @@ so moving the PDF (laptop -> web site) means editing one cell, not regenerating 
 from __future__ import annotations
 
 import re
+from copy import copy
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -18,6 +19,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from .. import wording_zh
 from . import xlsx_safe          # also makes every cell write drop the characters Excel refuses (read its docstring)
 from ..rules_zh import DISPOSITIONS, LEVEL_ZH, RULES
+from ..severity import RULEFILE
 from ..tracking import TrackRow
 
 CAT_ZH = {"DRC": "基礎 DRC", "CAPV": "電容耐壓", "CONN": "連線變更", "PART": "零件變更",
@@ -44,6 +46,9 @@ assert len(WIDTHS) == len(HEADERS)
 COL = {h: i + 1 for i, h in enumerate(HEADERS)}
 INPUT_COLS = {COL[h] for h in ("處置", "負責人", "預計版次", "備註", "填寫日期")}
 WRAP_COLS = {COL[h] for h in ("Net", "說明 (工具)", "細節 (工具)", "備註")}
+WEAK_LINE = "其中標〔證據不足〕的列數"                    # sheet 統計: rows whose title says what is missing (stuffstate.why and others)
+UP_LINE = "級別比回覆當時高，要重新確認（筆）"          # sheet 統計; which rows: the note on 嚴重度 (review.mark_raised)
+HIDDEN_LINES = {"TP": ("tp_review", "TP 已隱藏（筆）"), "Coupon": ("coupon_review", "Coupon 已隱藏（筆）")}      # sheet 統計, each only while its switch is off
 PARENT_PREFIX = "同根因 → #{n}："      # rendered in front of a child row's 說明 (Excel + web); TrackRow.title itself is untouched
 
 
@@ -61,10 +66,76 @@ def _hdr(ws, row, headers, widths=None):
             ws.column_dimensions[get_column_letter(i)].width = widths[i - 1]
 
 
+def rulefile_lines(res) -> list[tuple[str, str, bool]]:
+    """What 版本資訊 says about the rule file of a compare, for a reader who has nothing but the Excel (v0.6.0, design v1.5 section 5; QA
+    2026-12-23 S-7): [(title, text, results are missing)]. [] = there was no rule file and nobody left one out: the sheet is what it was."""
+    from ..rulefile import host, store
+    from ..rulefile.engine import HIT, UNDET
+    rf, f = getattr(res, "rulefile", None) or {}, (getattr(res, "rulefile", None) or {}).get("file") or {}
+    why = "".join(map(str, (getattr(res, "compare_params", None) or {}).get("rulefile_lines") or []))      # another version, none usable, left out
+    if not f:
+        return [("規則檔", f"沒有規則檔的結果。{why}", True)] if why else []
+    if not f.get("loaded"):
+        return [("規則檔", f"{store.called(f)} 沒有跑成，沒有規則檔的結果，內建規則照常執行。{store.refusal(f)}。{why}", True)]
+    cat, rules, total, did = {c["id"]: c for c in rf.get("catalog") or []}, rf.get("rules") or [], rf.get("total") or {}, rf.get("builtin") or {}
+
+    def named(items: list[tuple[str, str]]) -> tuple[str, str]:
+        """(「N 條（其中 ERROR k 條）」, the rules with their name, level and what goes with them, ERROR first)."""
+        items = sorted(((cat.get(r) or {"severity": "等級不明"}, r, more) for r, more in items), key=lambda x: x[0]["severity"] != "ERROR")
+        return f"{len(items)} 條{store.errors_of([c for c, _, _ in items])}", "、".join(
+            f"{r} {c.get('name') or ''}（{c['severity']}，{more}）" for c, r, more in items[:20]) + (f" 等 {len(items)} 條" if len(items) > 20 else "")
+    lost, simple = sum(r.get("row") in ("1", "2", "3") for r in rules), sum(r.get("run") == "fallback" for r in rules)
+    low, gone = (sum(len(e.get(k) or []) for e in did.get(what) or []) for what, k in (("exceptions", "covered"), ("replaces", "superseded")))
+    out = [("規則檔", f"{f['version']}（sha256 {f['sha256'][:8]}，引擎 v{f['engine']}，字典 v{f['dict']}）：檔內 {f['rules']} 條規則，這次執行 {len(rules)} 條"
+            + (f"，其中 {simple} 條用簡化版" if simple else "") + (f"，{lost} 條找不到對象" if lost else "")
+            + f"；抓到 {total.get(HIT, 0)} 筆、無法判定 {total.get(UNDET, 0)} 筆" + (f"；例外把內建規則的 {low} 筆降為 INFO" if low else "")
+            + (f"；取代了內建規則的 {gone} 筆舊結果，不在追蹤表" if gone else "") + f"。{why}", bool(why))]
+    if tune := did.get("tune"):         # coordinator 2026-12-24: which words went is said here too, the reader of the Excel has no first page
+        out.append(("規則檔的微調", "".join(host.tune_lines(tune)), any(t["removed"] for t in tune)))
+    quiet = {**{r: f"執行失敗：{e}" for r, e in (rf.get("failed") or {}).items()}, **dict.fromkeys(rf.get("not_run") or [], "需要較新的引擎")}
+    if quiet:
+        n, said = named(list(quiet.items()))
+        out.append(("規則檔沒有跑的規則", f"{n}，它們抓得到的問題這裡沒有：{said}。", True))
+    pool = (getattr(res, "coverage", None) or {}).get("RULE_POOL") or {}
+    if off := [(h["rule"], f"{h['findings']} 筆") for h in pool.get("hidden_usr") or [] if h["rule"] in cat and h["rule"] not in quiet]:
+        n, said = named(off)
+        out.append(("設定組關掉的規則檔規則", f"比對當時的設定組「{pool['profile']['name']}」關掉 {n}，規則照常執行，結果不在追蹤表：{said}。", "ERROR" in n))
+    return out
+
+
+def rulefile_rule_rows(rf: dict | None, off=()) -> list[list]:
+    """The rows of sheet 規則說明 for the rules of a rule file (v0.6.0): [規則, 類別, 追蹤粒度, 中文名稱, 為什麼 / 怎麼查], one per
+    rule of the file whether it ran or not. 本次筆數 (added by the caller) counts the 追蹤表, that is the caught results; the other
+    states are written out in the text because they are not rows of that sheet. off = the rules the profile of this compare turned off."""
+    if not (rf or {}).get("catalog"):
+        return []
+    ver = (rf.get("file") or {}).get("version", "")
+    ran = {r["id"]: r for r in rf.get("rules") or []}
+    out = []
+    for c in rf["catalog"]:
+        r = ran.get(c["id"])
+        if c["id"] in (rf.get("failed") or {}):
+            how = f"這次執行失敗（{rf['failed'][c['id']]}），沒有結果"
+        elif r is None:
+            how = "這次沒有執行（需要較新的引擎，原因見報告首頁）"
+        else:
+            n = r.get("counts") or {}
+            how = ("這次用簡化版執行" if r.get("run") == "fallback" else "這次有執行") + "：" + (
+                r["summary"] if r.get("row") in ("0a", "0b", "1", "2", "3", "4") and r.get("summary") else
+                "、".join(f"{k} {v} 筆" for k, v in n.items()) or "沒有任何結果")
+        text = (c["help"] + "\n" if c["help"] else "") + f"［規則檔 {ver}，等級 {c['severity']}；{how}。" + (
+            f"取代內建規則 {'、'.join(c['replaces'])}。" if c["replaces"] else "") + (
+            "比對當時的設定組把這條關掉，結果不在這份 Excel。］" if c["id"] in off else "無法判定的結果在「無法判定」頁。］")
+        out.append([c["id"], "經驗規則（規則檔）" + (f"／{c['group']}" if c["group"] else ""), "逐筆結果", c["name"], text])
+    return out
+
+
 def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_name: str = "",
                   sidecar: dict | None = None, questions: list[tuple[str, str]] | None = None,
-                  replies: dict[str, dict] | None = None) -> Path:
-    """replies: tracking key -> {處置, 負責人, 預計版次, 備註, 填寫日期} already given on the web page."""
+                  replies: dict[str, dict] | None = None, raised: dict[str, tuple[str, str]] | None = None,
+                  earlier: dict[str, str] | None = None) -> Path:
+    """replies: tracking key -> {處置, 負責人, 預計版次, 備註, 填寫日期} already given on the web page. raised: review.raised().
+    earlier: review.earlier_of(), the earlier replies of the rule-file rows (v0.6.0; sheet 無法判定)."""
     meta_a, meta_b = res.a, res.b
     pdf_pages = {k: v.get("pdf_page") for k, v in (sidecar or {}).get("rows", {}).items()}
     box_bad = {k for k, v in (sidecar or {}).get("rows", {}).items() if v.get("box_check") == "mismatch"}
@@ -81,7 +152,9 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
             c.fill = fill
     ws.cell(1, 1, f"AutoCheck 追蹤表  {meta_a.label} -> {meta_b.label}").font = Font(name=FONT, bold=True, size=14)
     kv(2, "產生時間", res.generated)
-    kv(3, "工具 / 規則版本", f"tool {res.tool_version} | rules {res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}")
+    kv(3, "工具 / 規則版本", f"tool {res.tool_version} | rules {res.cfg.get('rules_version')} | config {res.cfg.get('_hash')}"
+       + (f" | datasheet 庫 {res.cfg['_dslib'].get('lib_version')}" if res.cfg.get("_dslib") else "")
+       + (f"（{res.ds_use}）" if getattr(res, "ds_use", "") else ""))
     kv(4, "標註 PDF 檔名", pdf_name or "(本次未產生標註 PDF)")
     kv(5, "PDF base URL (可改)", base_url, INPUT_FILL)
     ws.cell(5, 2).comment = Comment("追蹤表 PDF 欄的連結 = 這格 + #nameddest=目的地。搬到網站後只改這格。", "AutoCheck")
@@ -89,7 +162,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     if _dgs:                    # owner 2026-12-11: every output file says which TP / Coupon / Power state it was written with
         from ..downgrade import state_line
         kv(6, "審核開關", state_line(_dgs.get("tp_review", True), _dgs.get("coupon_review", True), _dgs.get("run_id", ""),
-                                 res.generated, _dgs.get("power")))
+                                 res.generated, _dgs.get("power"), hidden=_dgs.get("rows")))
     r = 7
     for d in (meta_a, meta_b):
         for s in d.sources:
@@ -100,6 +173,8 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         if line:
             bad = ((g0.get(side) or {}).get("stats") or {}).get("strong")
             kv(r, f"{d.label} BOM vs netlist", line, PatternFill("solid", fgColor="FCE4D6") if bad else None); r += 1
+    for k, v, lost in rulefile_lines(res):              # v0.6.0: no row for a compare that has nothing to do with a rule file
+        kv(r, k, v, PatternFill("solid", fgColor="FCE4D6") if lost else None); r += 1
     r += 1
     ws.cell(r, 1, "填寫說明").font = Font(name=FONT, bold=True, size=12); r += 1
     for k, v in [
@@ -141,7 +216,7 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         # display wording only (owner 2026-12-03): row.title / row.detail stay untouched, see wording_zh.py
         zt, zd = wording_zh.render(row, tag=_wz[1]) if _wz[0] else (row.title, row.detail)
         title = (PARENT_PREFIX.format(n=pn) + zt) if pn else zt
-        if getattr(row, "dg_reason", ""):        # TP / Coupon switch off: 〔TP 開關關閉，原 WARN〕 in front; power parts: 〔Power 件，原 WARN〕
+        if getattr(row, "dg_reason", ""):        # power parts: 〔Power 件，原 WARN〕 in front (rows of the TP / Coupon switch are not here)
             from ..downgrade import prefix as _dg_prefix
             title = _dg_prefix(row.dg_reason, getattr(row, "tool_severity", "")) + title
         vals = [n, xlsx_safe.key_text(row.key), row.gid, row.category, row.rule, row.severity, row.status, f"#{pn}" if pn else "",
@@ -222,7 +297,17 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     wsum.cell(r, 1, "總列數").font = BODY; wsum.cell(r, 2, f"=COUNTA(追蹤表!$A${lo}:$A${hi})").font = BODY
     r += 1
     wsum.cell(r, 1, "其中子項列數").font = BODY; wsum.cell(r, 2, f'=COUNTIF({PA},"#*")').font = BODY
-    r = _input_block(wb, wsum, r, res, unknown, replies or {}, _wz)
+    if any("〔證據不足" in str(wt.cell(i, COL["說明 (工具)"]).value or "") for i in range(2, last + 1)):          # v0.5.5, proposal section 1
+        r += 1
+        wsum.cell(r, 1, WEAK_LINE).font = BODY; wsum.cell(r, 2, f'=COUNTIF({rng("說明 (工具)")},"*〔證據不足*")').font = BODY
+    if raised:                                          # v0.5.5, proposal section 10
+        r += 1
+        wsum.cell(r, 1, UP_LINE).font = BODY; wsum.cell(r, 2).font = BODY
+    for why, (opt, line) in HIDDEN_LINES.items():       # owner 2026-12-23: not listed, one line says how many
+        if _dgs and not _dgs.get(opt, True):
+            r += 1
+            wsum.cell(r, 1, line).font = BODY; wsum.cell(r, 2, (_dgs.get("rows") or {}).get(why, 0)).font = BODY
+    r = _input_block(wb, wsum, r, res, unknown, replies or {}, _wz, earlier or {})
     _notes = _inp.get("lines") or []
     if _notes:                            # v0.5.1 DC07
         r += 2
@@ -287,6 +372,11 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
     _hdr(wr, 1, ["規則", "類別", "追蹤粒度", "中文名稱", "為什麼 / 怎麼查", "本次筆數"], [24, 10, 10, 22, 90, 10])
     for i, (rule, (cat, level, zh, why)) in enumerate(RULES.items(), 2):
         for j, v in enumerate([rule, cat, LEVEL_ZH[level], zh, why, f'=COUNTIF({rng("規則")},A{i})'], 1):
+            c = wr.cell(i, j, v); c.font = BODY; c.border = BORDER; c.alignment = Alignment(wrap_text=True, vertical="top")
+    # v0.6.0 stage C: the rules of the rule file this compare was given, after the built-in ones. No rule file = no row here.
+    off = {h["rule"] for h in ((getattr(res, "coverage", {}) or {}).get("RULE_POOL") or {}).get("hidden_usr") or []}
+    for i, row in enumerate(rulefile_rule_rows(getattr(res, "rulefile", None), off), len(RULES) + 2):
+        for j, v in enumerate([*row, f'=COUNTIF({rng("規則")},A{i})'], 1):
             c = wr.cell(i, j, v); c.font = BODY; c.border = BORDER; c.alignment = Alignment(wrap_text=True, vertical="top")
 
     # ---- 電容耐壓表 ----
@@ -424,8 +514,16 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         wu = wb.create_sheet(f"I2C pull-up ({meta_b.label})"[:31])
         wu.cell(1, 1, "I2C pull-up，每條 segment (上件的 0R / 串阻連在一起的 nets) 每條線。同一條線上件超過一顆 = 紅底 "
                       "(I2C_PU_DUPLICATE)。DNP 不算。").font = Font(name=FONT, bold=True, size=10)
-        _hdr(wu, 2, ["bus", "segment", "線", "上件 pull-up", "DNP pull-up", "連接器 (出板，net name 為主)", "裝置", "nets"],
-             [20, 24, 6, 34, 34, 34, 30, 60])
+        _hdr(wu, 2, ["bus", "segment", "線", "上件 pull-up", "DNP pull-up", "連接器 (出板，net name 為主)", "裝置", "nets",
+                     "上升時間預算 (I2C_RISE_BUDGET)"], [20, 24, 6, 34, 34, 34, 30, 60, 44])
+        from ..checks.i2c_rise import by_segment, cell_text
+        rise = by_segment(im.get("rise") or [])
+        _rr = im.get("rise") or []
+        if _rr:      # QA P2-W2: the lines that pass only by the SMBus figure the net name chose are counted on their own
+            _n = sum(1 for x in _rr if x["judged"] and not x["fail"] and x.get("rem_i2c") is not None and x["rem_i2c"] < x["margin"])
+            wu.cell(1, 9, f"上升時間預算：判了 {sum(1 for x in _rr if x['judged'])} 段，不過 {sum(1 for x in _rr if x['judged'] and x['fail'])} 段，"
+                          f"靠 net 名用 SMBus 係數才過 {_n} 段（照 I2C 係數不過），不判 {sum(1 for x in _rr if not x['judged'])} 段。"
+                    ).font = Font(name=FONT, bold=True, size=10)
 
         def _conn_txt(b, sg) -> str:
             # owner 2026-10-12: connector judged by net name; the symbol pin name (PETN0 on a gold finger) is a note only
@@ -436,7 +534,8 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
         for b in im["buses"]:
             for sg in b.segments:
                 vals = [b.bid, sg.sid.split(":", 1)[1], sg.line, "; ".join(sg.built_pullups) or "(無)",
-                        "; ".join(sg.dnp_pullups), _conn_txt(b, sg), ", ".join(sg.devices), ", ".join(sg.nets)]
+                        "; ".join(sg.dnp_pullups), _conn_txt(b, sg), ", ".join(sg.devices), ", ".join(sg.nets),
+                        cell_text(rise.get(sg.sid))]
                 for j, v in enumerate(vals, 1):
                     c = wu.cell(r, j, v); c.font = BODY; c.border = BORDER
                     c.alignment = Alignment(vertical="top", wrap_text=True)
@@ -485,12 +584,15 @@ def write_tracker(res, rows: list[TrackRow], out: Path, base_url: str = "", pdf_
                 c = wq.cell(i, j, v); c.font = BODY; c.border = BORDER; c.alignment = Alignment(wrap_text=True, vertical="top")
             wq.cell(i, 4).fill = INPUT_FILL
 
+    if raised:
+        from ..review import mark_raised
+        mark_raised(wb, raised)
     out.parent.mkdir(parents=True, exist_ok=True)
     xlsx_safe.save(wb, out)
     return out
 
 
-def _input_block(wb, wsum, r: int, res, unknown: list, replies: dict, wz) -> int:
+def _input_block(wb, wsum, r: int, res, unknown: list, replies: dict, wz, earlier: dict | None = None) -> int:
     """統計: input quality + "cannot judge" counts; sheet 無法判定 with one line per row (rule fix D04 4.4).
     Writes nothing when both sides are clean and there is no such row."""
     from ..checks.coverage import REASON_ZH, STATE_ZH
@@ -541,7 +643,9 @@ def _input_block(wb, wsum, r: int, res, unknown: list, replies: dict, wz) -> int
         zt, zd = wording_zh.render(row, tag=wz[1]) if wz[0] else (row.title, row.detail)
         why = "；".join(dict.fromkeys(REASON_ZH.get(w.get("code"), w.get("code")) + (f"：{w['note']}" if w.get("note") else "")
                                      for w in row.verdict_reasons))
-        old = replies.get(row.key) or {}
+        # a rule-file row is on the review page and its reply is a current one: it goes into the reply columns added below,
+        # not into 舊回覆 (a reply typed before the verdict changed)
+        old = {} if row.rule.startswith(RULEFILE) else replies.get(row.key) or {}
         vals = [n, xlsx_safe.key_text(row.key), row.rule, row.severity, row.status, row.page, ", ".join(row.refdes), ", ".join(row.pins),
                 ", ".join(row.nets), zt, zd, why, " / ".join(sorted({str(w.get("side")) for w in row.verdict_reasons})),
                 old.get("處置", ""), old.get("備註", "")]
@@ -550,6 +654,23 @@ def _input_block(wb, wsum, r: int, res, unknown: list, replies: dict, wz) -> int
             c.alignment = Alignment(wrap_text=j in (10, 11, 12), vertical="top")
     wu.freeze_panes = "C2"
     wu.auto_filter.ref = f"A1:O{max(len(unknown) + 1, 2)}"
+    if any(row.rule.startswith(RULEFILE) for _, row in unknown):
+        # v0.6.0 (coordinator 2026-12-23): the undetermined rows of a rule file are replied to on the review page, so this sheet
+        # carries the same reply columns as 追蹤表 for them, and the earlier replies. Without such a row nothing is added.
+        from ..review import DATE_FIELD, EARLIER, REPLY_FIELDS, fill_undetermined
+        heads = [*REPLY_FIELDS, DATE_FIELD, EARLIER]
+        for j, h in enumerate(heads, 16):
+            c = wu.cell(1, j, h)
+            src = wu.cell(1, 15)
+            c.font, c.fill, c.border, c.alignment = copy(src.font), copy(src.fill), copy(src.border), copy(src.alignment)
+            wu.column_dimensions[get_column_letter(j)].width = 40 if h == EARLIER else 30 if h == "備註" else 14
+        wu.cell(1, 16).comment = Comment("規則檔的列在審查頁回覆，這幾欄是它目前的回覆；內建規則的列不填。", "AutoCheck")
+        for i in range(2, len(unknown) + 2):
+            for j in range(16, 16 + len(heads)):
+                c = wu.cell(i, j); c.font = BODY; c.border = BORDER
+                c.alignment = Alignment(wrap_text=True, vertical="top")
+        fill_undetermined(wu, replies, earlier or {})
+        wu.auto_filter.ref = f"A1:{get_column_letter(15 + len(heads))}{max(len(unknown) + 1, 2)}"
     return r
 
 def _g0_line(st: dict | None, has_bom: bool) -> str:

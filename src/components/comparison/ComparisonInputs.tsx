@@ -62,7 +62,9 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
   const rows = roles.map(role => {
     const candidates = inventory.data?.roles[role.key] ?? [];
     const chosen = inventory.data && chosenFile(inventory.data, role.key, choices);
-    const selected = chosen ? filePath(chosen) : choices[role.key];
+    // Keep the proposed name visible while letting the user confirm that very
+    // file. Selecting an already-active Radix item would not fire onValueChange.
+    const selected = role.key === "pdf" && hints?.pdf ? "choose" : chosen ? filePath(chosen) : choices[role.key];
     const state = chosen ? "ready" : role.required ? "missing" : "optional";
     const status = chosen ? "已選取" : dsnSide && NETLIST_ROLES.includes(role.key) ? "沒有放，改用 DSN" : candidates.length > 1 && selected !== "" ? "待選來源" : role.required ? (value.files.length ? "這一版缺這份" : "尚未選擇") : selected === "" && value.manual?.[role.key] ? "不使用" : role.key === "bom" ? "強烈建議提供" : "選用，可不放";
     const selectionReason = inventory.data ? roleReason(value, role.key, inventory.data) : "";
@@ -177,7 +179,7 @@ export function ComparisonInputs({ side, step, label, onLabel, value, onChange, 
       </div>;
     })}</div>}
     {!inventory.error && <SkuPicker side={side} dsn={chosenFor("dsn")} pstxprt={chosenFor("pstxprt")} bom={chosenFor("bom")} settled={skuSettled} runtime={runtime} engineMode={engineMode} disabled={disabled} options={skuOptions} onSku={onSku} />}
-    {hints && [hints.pick, hints.bom, hints.mixed, !single && hints.dsn].filter(Boolean).map(hint => <p key={hint} className="comparison-input-warning" role="status"><AlertCircle /><span>{hint === hints.pick && NETLIST_ROLES.some(role => value.manual?.[role]) && "桌面版預選時的說明："}{hint}</span></p>)}
+    {hints && [hints.pick, hints.pdf, hints.bom, hints.mixed, !single && hints.dsn].filter(Boolean).map(hint => <p key={hint} className="comparison-input-warning" role="status"><AlertCircle /><span className="min-w-0 [overflow-wrap:anywhere]">{hint === hints.pick && NETLIST_ROLES.some(role => value.manual?.[role]) && "桌面版預選時的說明："}{hint}</span></p>)}
     <p className="comparison-input-footnote" title="可以把整個資料夾拖到這裡，拖曳不會跳確認視窗。">{value.files.length ? `可將資料夾拖到這裡，拖曳不會跳確認視窗。${value.files.length} 份檔案 · ${formatBytes(inventory.data?.totalBytes ?? 0)}${inventory.data?.ignored ? ` · ${inventory.data.ignored} 份用不到的檔案已略過，不會讀取` : ""}` : "可以把整個資料夾拖到這裡。"}</p>
   </section>;
 }

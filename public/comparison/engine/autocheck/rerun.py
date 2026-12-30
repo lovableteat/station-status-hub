@@ -8,7 +8,7 @@ Rules (design CP44..CP57):
 - the target is fixed at the click (run id + the saved profile); after the lock is taken it is checked again: the run still exists,
   every input file has the bytes of that compare, no later compare wrote to the same output folder. Any miss = not run, says why.
 - ONE in-process lock shared with the main page's 開始檢查 (COMPARE_LOCK). Taken or not: no queue, no retry.
-- all or nothing (coordinator 2026-12-11): the new files are written into the staging folder <out>/.autocheck_rerun_new and
+- all or nothing (coordinator 2026-12-11, Murphy): the new files are written into the staging folder <out>/.autocheck_rerun_new and
   moved into <out> only when every one of them is there. Before the move every file it would replace is moved aside into
   <out>/.autocheck_rerun_old; a file that cannot be moved (open in Excel / Acrobat: Windows refuses to rename it) puts the ones
   already moved back and the output folder keeps EVERY file of the run before. A journal in the old folder lets the next re-run
@@ -116,7 +116,7 @@ def switches_changed(old: dict | None, new: dict | None) -> bool:
     from .downgrade import power_switches
     from .rulepool import options_of
     a, b = options_of(old), options_of(new)
-    keys = ("tp_review", "coupon_review", "gp_keep_warn", "pc_decouple", "protected_power_scope")
+    keys = ("tp_review", "coupon_review", "gp_keep_warn", "pc_decouple", "protected_power_scope", "i2c_speed_khz")
     return [a[k] for k in keys] + [power_switches(a)] != [b[k] for k in keys] + [power_switches(b)]
 
 
@@ -178,11 +178,29 @@ def why_not(db: Path, run_id: str, newer: bool = False) -> str:
     then = p.get("inputs_fp")
     if not then:
         return "那一次比對沒有記下設定檔與其他輸入檔的指紋（這一版以前跑的），請回主頁重新比對一次"
+    why = rulefile_moved(p)
+    if why:
+        return why
     moved = fp_diff(_wanted_fp(p, newer), inputs_fp(p))
     if moved:
         return ("設定檔或其他輸入檔跟那次比對時不一樣：" + "、".join(moved)
                 + "；重跑會連帶改掉其他規則的結果，請回主頁重新比對")
     return ""
+
+
+def rulefile_moved(p: dict) -> str:
+    """v0.6.0: another rule file was taken into use since (or none, or the first one). A re-run would run the old one again and be taken
+    for today's rules, so it goes to the main page (coordinator 2026-12-23: 一律回主頁重新比對). A compare started with 這次不帶規則檔
+    asked for none and still gets none; one with a file of the command line keeps that file. The pages ask this before they offer a
+    re-run at all (QA 2026-12-23 S-8). p = compare_params."""
+    from .rulefile import store
+    try:
+        m = store.moved(p)
+    except Exception as e:  # noqa: BLE001
+        return f"規則檔讀取失敗（{type(e).__name__}: {e}），不能確認跟那次比對用的是不是同一份，請回主頁重新比對"
+    if not m or m["skip"]:
+        return ""
+    return (f"規則檔換過了（那次比對：{m['then'] or '沒有規則檔'}；現在使用中：{m['now'] or '沒有規則檔'}）；重跑會連帶改掉其他規則的結果，請回主頁重新比對")
 
 
 def _many_more(t: dict, p: dict, profile: dict | None) -> str:
@@ -209,7 +227,7 @@ def _many_more(t: dict, p: dict, profile: dict | None) -> str:
 
 
 FP_LABEL = {"config": "自訂設定檔", "rail_map": "rail_map 電壓表", "rail_domain": "rail_domain 電源域表",
-            "i2c_declared": "I2C Block Diagram 對照檔", "schematic_pdf": "命令列 --pdf 指定的線路圖 PDF", "default": "內建設定檔 default.yaml", "power_parts": "power_parts.yaml",
+            "i2c_declared": "I2C Block Diagram 對照檔", "schematic_pdf": "命令列 --pdf 指定的線路圖 PDF", "rulefile": "規則檔", "default": "內建設定檔 default.yaml", "power_parts": "power_parts.yaml",
             "i2c_library": "I2C 位址庫", "i2c_user_library": "I2C 位址庫（使用者簽核的條目）", "datasheets": "datasheet 資料夾裡的檔名",
             "program": "程式版本", "error": "設定檔讀不出來"}
 
@@ -230,7 +248,8 @@ def inputs_fp(p: dict) -> dict:
                 fp[k] = rs.file_entry(path)
             except OSError:
                 fp[k] = {"missing": str(path)}
-        for k in ("config", "rail_map", "rail_domain", "i2c_declared", "schematic_pdf"):
+        # rulefile (v0.6.0): only a compare that was given one has the key, so every other compare keeps the fingerprint it had
+        for k in ("config", "rail_map", "rail_domain", "i2c_declared", "schematic_pdf", "rulefile"):
             if p.get(k):
                 ent(k, p[k])
         ent("default", DEFAULT)
@@ -354,7 +373,11 @@ def execute(db: Path, run_id: str, profile: dict | None, port=None, say=lambda t
                       # the SKU choice of the old compare, also when the tool made it (v0.5.2). A compare from before that knew no SKU:
                       # recognised now for the first time, as for any new input
                       sku_a=p.get("sku_a", "auto"), sku_b=p.get("sku_b", "auto"), sku_how_a=p.get("sku_how_a", ""),
-                      sku_how_b=p.get("sku_how_b", ""))
+                      sku_how_b=p.get("sku_how_b", ""),
+                      # v0.6.0 (QA 2026-12-23 P1-1): the rule file of that compare runs again; left out, its rows and the replies on
+                      # them would vanish from the list without a word
+                      rulefile=p.get("rulefile") or None,
+                      **{k: p[k] for k in ("rulefile_lines", "rulefile_skip") if p.get(k)})
             ran = {k: v for k, v in want_fp.items() if k != "schematic_pdf"}      # pipeline.run does not read the drawing
             moved = fp_diff(ran, (res.compare_params or {}).get("inputs_fp") or {}) or fp_diff(want_fp, inputs_fp(p))
             if moved:                   # read while the compare ran: its result is not the compare that was asked for
@@ -482,7 +505,8 @@ def compare(want: dict, port=None, job=None) -> dict:
             if job:
                 job.begin(want["a_files"], want["b_files"], db)
             from .pipeline import run
-            more = {k: want[k] for k in ("pair_test_points", "sku_a", "sku_b", "sku_how_a", "sku_how_b") if k in want}
+            more = {k: want[k] for k in ("pair_test_points", "sku_a", "sku_b", "sku_how_a", "sku_how_b", "rulefile", "rulefile_lines", "rulefile_skip")
+                    if k in want}
             res = run(dict(want["a_files"]), dict(want["b_files"]), la, lb, want.get("config") or None, want.get("rail_map") or None,
                       want.get("rail_domain") or None, want.get("i2c_declared") or None, datasheets_dir=want.get("datasheets_dir") or None,
                       include_power=want["include_power"], rule_profile=want.get("rule_profile"), **more)

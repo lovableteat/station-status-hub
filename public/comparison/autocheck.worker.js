@@ -15,6 +15,16 @@ const olderPage = pageRevision !== null && pageRevision < '2026-12-15';
 // 0.5.4 lists Power parts as INFO instead of leaving them out). They get those rows back at their tool severity without the mark, so
 // their own Power setting hides or lists them as it did with 0.5.1 (2026-12-23).
 const before054 = pageRevision !== null && pageRevision < '2026-12-23';
+const before060 = pageRevision !== null && pageRevision < '2026-12-29';
+function legacyLinks(result) {
+  // 0.5.4 validates row keys strictly. The old UI only reads parent and children.
+  for (const row of [...result.rows, ...(result.heldRows || [])]) delete row.links;
+  if (result.engine051) {
+    delete result.engine051.ruleFile;
+    delete result.engine051.ruleFileSkip;
+  }
+  return result;
+}
 function withoutPower(result) {
   const power = new Set(), other = new Set();
   const restore = row => {
@@ -93,6 +103,11 @@ function validateRequest(type, payload) {
   if (!payload || typeof payload !== 'object') throw new Error('工作內容格式無效');
   const totals = { count: 0, bytes: 0, inline: 0 };
   if (type === 'classify') return { files: validateFiles(payload.files, totals, true) };
+  const ruleFields = type === 'rulepool' ? payload : type === 'run' ? payload.options : null;
+  for (const text of [ruleFields?.ruleFile, ruleFields?.candidate]) {
+    if (text != null && (typeof text !== 'string' || new TextEncoder().encode(text).length > 8 * 1024 ** 2))
+      throw new Error('每份 JSON 規則檔最多 8 MiB。');
+  }
   if (type === 'run' || type === 'single') {
     const a = validateFiles(type === 'single' ? [] : payload.a, totals);
     const b = validateFiles(payload.b, totals);
@@ -147,7 +162,7 @@ function validateRequest(type, payload) {
     if (type === 'bom_export' && (!payload.bomLookup || !Array.isArray(payload.rows) || payload.rows.length > 100000)) {
       throw new Error('請提供 BOM 對照資料與追蹤列。');
     }
-    if (type === 'rulepool' && new TextEncoder().encode(JSON.stringify(payload)).length > 2 * 1024 * 1024) {
+    if (type === 'rulepool' && new TextEncoder().encode(JSON.stringify({ ...payload, candidate: undefined, ruleFile: undefined })).length > 2 * 1024 * 1024) {
       throw new Error('設定組資料超過 2 MiB。');
     }
     return payload;
@@ -275,6 +290,7 @@ async function execute({ id, type, payload }) {
     pyodide.globals.set('_autocheck_request', JSON.stringify({ type, payload: prepared }));
     pyodide.globals.set('_autocheck_progress', message => progress(id, message?.toJs ? message.toJs({ dict_converter: Object.fromEntries }) : message));
     const full = JSON.parse(await pyodide.runPythonAsync('autocheck_dispatch(_autocheck_request, _autocheck_progress)'));
+    if (before060 && (type === 'run' || type === 'single')) legacyLinks(full);
     const compared = before054 && (type === 'run' || type === 'single') ? withoutPower(full) : full;
     const result = olderPage && (type === 'run' || type === 'single') ? forOlderPage(compared) : compared;
     const transfers = [];

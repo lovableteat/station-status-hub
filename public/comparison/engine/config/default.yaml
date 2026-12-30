@@ -108,8 +108,8 @@ net_voltage:
   # shown as a candidate and never used; the value comes from the wiring or stays unknown.                (CONFIRMED)
   block_prefixes: [VR]
   weak_name_tokens: [VIN]
-  # board without a BOM: a part whose value starts with this text is not installed for every voltage step ('' = off)
-  ni_value_prefix: NI_
+  # board without a BOM: a part whose value starts with one of these is not installed ([] = off; one text alone also works)
+  ni_value_prefix: ["NI_", "NC/"]
 
 naming:
   enabled: false             # company naming rule not yet enforced on this board family
@@ -360,10 +360,12 @@ i2c:
   sda_pin: 'SDA|SDAI|SDAO|SMBDAT|SMB_?DATA|I2C_?SDA'
   scl_pin: 'SCL|SMBCLK|SMB_?CLK|I2C_?SCL'
   # Severity of every I2C rule. Owner 2026-10-12: all INFO while the feature is in test; change here any time.
+  # v0.5.5 (2026-12-23): three of them WARN, the other nine stay INFO
   severity:
-    I2C_ADDR_CONFLICT: INFO        # two built devices with the same 7-bit address in one address space
-    I2C_PU_DUPLICATE: INFO         # more than one built pull-up on one line of one segment
-    I2C_NO_PULLUP: INFO            # segment without any built pull-up and without an IC pin (A2 covers IC pins)
+    I2C_ADDR_CONFLICT: WARN        # two built devices with the same 7-bit address in one address space
+    I2C_PU_DUPLICATE: WARN         # more than one built pull-up on one line of one segment (like PULLUP_DOUBLE)
+    I2C_NO_PULLUP: WARN            # segment without any built pull-up and without an IC pin (A2 covers IC pins); INFO when no
+                                   # part of the branch is installed at all
     I2C_SDA_SPLIT: INFO            # a device's SDA pins (LM5066 SDAI / SDAO) not on one segment
     I2C_ADDR_PIN_FLOAT: INFO       # address pin left open on a part that does not define open
     I2C_ADDR_UNRESOLVED: INFO      # strap state unknown / conflicting, or state combination not in the table
@@ -373,10 +375,41 @@ i2c:
     I2C_UNDECLARED_DEVICE: INFO    # built I2C device on the netlist but not on the I2C block diagram
     I2C_SECOND_SOURCE_UNCHECKED: INFO  # BOM main / alternate / symbol of an I2C device not in the library: strap not checked for it
     I2C_ADDR_RESERVED: INFO        # built device decodes to a reserved 7-bit address (checklist #74)
+    I2C_RISE_BUDGET: WARN          # pull-up too weak for the rise time (checks/i2c_rise.py); INFO when it holds only without the
+                                   # other board behind a connector, or only by the SMBus figure the net name chose
+  # Rise-time budget (owner 2026-12-22, proposal weak pull v0.3.4): allowed capacitance = tr / (k x Rp) minus the pin capacitances.
+  rise:
+    enabled: true
+    speed_khz: 400                 # 100 / 400 / 1000; the Rule pool page (比對選項) overrides it per profile
+    margin_pf: 50                  # less than this left for traces / connectors / cables = WARN. Experience value, no specification
+    pin_pf: 10                     # IC pin without a signed CI (UM10204 table 10: Ci max 10 pF)
+    connector_pf: 10               # each connector pin on the line
+    mux_upstream_pf: 30            # mux pins without a signed CI (TCA9548A: upstream Cio(OFF) max 28 pF, channel max 7.5 pF,
+    mux_channel_pf: 10             #   https://www.ti.com/lit/gpn/tca9548a)
+    smbus_net: 'SMB|PMB'           # no signed VIH on the line: a net name with this (search, case-insensitive) is judged as SMBus
+    rail_tol_pct: 5                # fixed thresholds (SMBus): the figure is taken at the pull-up rail's lower bound
   # I2C-bus specification UM10204 rev 7 table 4 (https://www.nxp.com/docs/en/user-guide/UM10204.pdf):
   # 0000 000 general call / START byte, 0000 001 CBUS, 0000 010 other bus, 0000 011 future, 0000 1XX Hs-mode
   # master code, 1111 1XX device ID, 1111 0XX 10-bit addressing. 7-bit ranges, inclusive.
   reserved_addr7: [[0, 7], [120, 127]]
+
+datasheet_lib:
+  # datasheet -> Rule phase 1 (2026-12-22, ds2rule design v0.2). `autocheck ds compile` writes this file from the Excel
+  # master: only signed + applicable rows. Read once when the config loads (a library update during a compare does not
+  # touch that compare). Missing file or an empty library = exactly today's behaviour. Relative to config/.
+  path: ds_compiled.yaml
+  # the compiled file also carries the built-in I2C library as seeds. true (coordinator 2026-12-23, after the six boards
+  # showed no difference either way): a seed that config/i2c_devices.yaml does not have is added; where both have the entry
+  # the built-in file still decides (and says so when they differ). false = only config/i2c_devices.yaml.
+  seeds_replace_builtin: true
+  # A2 pull-up too strong with a signed driver (design §13 P0-2; owner question 1 option A, 12-22, default until answered):
+  # the driver's supply lower bound (nominal x (1 - tol)) picks the VOL rows by their VCC condition, the pull-up upper
+  # bound (x (1 + tol)) gives the sink current, the smallest IOL row that sinks it gives VOL max, compared with the signed
+  # VIL of every receiver at the receiver's own supply. A receiver without a VIL row keeps the built-in od_vol_v /
+  # od_iol_ma alarm (no default: 0.3 x pull-up = 0.99 V is above the 0.40 V of an AUC gate at 1.2 V and the 0.3 V of an
+  # LDO EN). 3.3 V rails +-5 %: Intel BTX Table 4-4 (edc.intel.com ... voltage-tolerances).
+  a2_rail_tol_pct: 5
+  a2_r_tol_pct: 5         # pull-up resistor tolerance when an alarm is cleared (the BOM text does not always give it)
 
 annotate:
   # schematic PDF annotation (v0.2). Boxes drawn for these severities; destinations/bookmarks for dest_severities

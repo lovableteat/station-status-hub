@@ -5,6 +5,7 @@ import { readProfiles, type ProfileState } from "./profileStore";
 import { currentRules, switchesOf } from "./ruleProfileModel";
 import type { RuleEvaluation, RuleRequest } from "./rulePool";
 import type { EngineRuntime } from "./runtime";
+import { activeRuleFile } from "./ruleFile";
 
 const changed = "comparison-profile-change";
 export function notifyRuleProfile(accountId: string) {
@@ -56,23 +57,37 @@ export type RuleSelection = ReturnType<typeof useRuleProfile>;
 
 export function useComparisonRules(runtime: EngineRuntime, config: File | undefined, check: boolean) {
   const selection = useRuleProfile();
-  const { state, profile, isAdmin, error, loading } = selection;
+  const { state, profile: editorProfile, isAdmin, error, loading } = selection;
+  const activeFile = activeRuleFile(state?.ruleFiles);
+  const [skipHash, skip] = useState("");
+  const skipFile = !!activeFile && skipHash === activeFile.file_sha256;
+  const skipNext = (on: boolean) => skip(on ? activeFile?.file_sha256 ?? "" : "");
   const request = useCallback(async <T,>(action: RuleRequest) => {
     if (config && config.size > 2 * 1024 * 1024) throw new Error("規則設定 YAML 超過 2 MiB，請更換檔案。");
-    return runtime.request<T>("rulepool", { ...action, isAdmin, config: await config?.text() });
-  }, [config, runtime, isAdmin]);
-  const [checked, setChecked] = useState<{ state: ProfileState; request: typeof request; message: string }>();
-  const required = check && !!state && !error && !!(profile || config);
+    const historical = action.action === "evaluate" && action.catalog !== undefined;
+    return runtime.request<T>("rulepool", { ruleFile: historical ? undefined : activeFile?.raw,
+      confirmations: state?.confirmations, ...action, isAdmin, config: await config?.text() });
+  }, [config, runtime, isAdmin, activeFile, state?.confirmations]);
+  const [checked, setChecked] = useState<{ state: ProfileState; request: typeof request; message: string; evaluation?: RuleEvaluation }>();
+  const required = !!state && !error && !!(editorProfile || activeFile || (check && config));
   useEffect(() => {
     if (!required) return;
     let ignore = false;
-    void request<RuleEvaluation>({ action: "evaluate", profile, confirmations: state.confirmations })
-      .then(e => { if (!ignore) setChecked({ state, request, message: e.unconfirmed.length ? "涵蓋缺口尚未確認，請到 Rule pool 確認並儲存。" : "" }); })
+    void request<RuleEvaluation>({ action: "evaluate", profile: editorProfile })
+      .then(e => {
+        if (activeFile && !("appliedProfile" in e)) throw new Error("請更新比對伺服器至 0.6.0 或改用瀏覽器模式。");
+        const message = e.unconfirmed.length && !("appliedProfile" in e) ? "涵蓋缺口尚未確認，請到 Rule pool 確認並儲存。" : "";
+        if (!ignore) setChecked({ state, request, message, evaluation: e });
+      })
       .catch(e => { if (!ignore) setChecked({ state, request, message: "讀不到設定組，請到 Rule pool 檢查。" + e.message }); });
     return () => { ignore = true; };
-  }, [required, profile, request, state]);
+  }, [required, editorProfile, activeFile, request, state]);
   const pending = required && (checked?.state !== state || checked?.request !== request);
   const blocker = error || (loading || pending ? "正在核對設定組…" : required ? checked?.message : "");
-  return { ...selection, request, pending, blocker, switches: switchesOf(profile),
-    options: { ruleProfile: profile, isAdmin, confirmations: state?.confirmations } };
+  const evaluation = required && !pending ? checked?.evaluation : undefined;
+  const profile = evaluation?.appliedProfile === undefined ? editorProfile : evaluation.appliedProfile;
+  return { ...selection, profile, editorProfile, request, pending, blocker, switches: switchesOf(profile),
+    activeFile, skipFile, skipNext, waitingFor: evaluation?.unconfirmed ?? [],
+    options: { ruleProfile: editorProfile, isAdmin, confirmations: state?.confirmations,
+      ...(activeFile && { ruleFile: activeFile.raw, ruleFileSkip: skipFile }) } };
 }

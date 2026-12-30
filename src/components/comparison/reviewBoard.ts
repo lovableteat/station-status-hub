@@ -1,9 +1,11 @@
 import type { ComparisonSession, ReviewReply, TrackRow } from "./types.ts";
 import { allRows, reviewScope } from "./reviewScope.ts";
 import { applyReplyPatches, newRunId, type ReplyPatches } from "./reviewTools.ts";
+import { atReply, changeReason, valueChange, type PastStatement } from "./reviewRuleFile.ts";
 
 type Session = ComparisonSession;
-export type ReviewState = { baseName: string; pending: boolean; changed: Record<string, ReviewReply> };
+export type ReviewState = { baseName: string; pending: boolean; changed: Record<string, ReviewReply>;
+  previous?: Record<string, PastStatement>; answered?: Record<string, PastStatement> };
 export type ReviewBase = Record<string, string>;
 export type SaveReview = (patches: ReplyPatches, base?: ReviewBase) => Promise<number>;
 
@@ -32,15 +34,37 @@ export function reviewRun(s: Session) {
 // Keep orphan replies and the complete audit trail. A changed statement must never become
 // an answered item, even if the tracking key itself was reused.
 function carry(next: Session, previous: Session) {
-  const { changed_keys } = reviewScope(previous, next.result);
+  const { changed_keys, carry_keys } = reviewScope(previous, next.result);
   const replies = { ...previous.replies };
   const changed = { ...previous.reviewState?.changed };
+  const past = { ...previous.reviewState?.previous };
+  const answered: Record<string, PastStatement> = {};
+  const before = new Map(allRows(previous.result).map(row => [row.key, row]));
+  const after = new Map(allRows(next.result).map(row => [row.key, row]));
   for (const key of changed_keys) {
     changed[key] = replies[key];
+    const row = before.get(key);
+    if (row) past[key] = atReply(row, previous.reviewState?.answered?.[key]);
     delete replies[key];
   }
+  for (const key of carry_keys) {
+    const row = before.get(key), now = after.get(key);
+    if (!row || !now) continue;
+    const original = atReply(row, previous.reviewState?.answered?.[key]);
+    if (valueChange(now, original)) answered[key] = original;
+  }
   return { ...next, replies, history: previous.history, lastReviewKey: previous.lastReviewKey,
-    reviewState: { baseName: baseName(previous), pending: false, changed } };
+    reviewState: { baseName: baseName(previous), pending: false, changed,
+      ...(Object.keys(past).length && { previous: past }), ...(Object.keys(answered).length && { answered }) } };
+}
+
+export function earlierReplies(session: Session) {
+  const byKey = new Map(allRows(session.result).map(row => [row.key, row]));
+  return Object.fromEntries(Object.entries(session.reviewState?.changed ?? {}).map(([key, reply]) => {
+    const row = byKey.get(key);
+    return [key, [row ? changeReason(row, session) : "這次沒有對應結果", reply.disp, reply.owner,
+      reply.target_rev, reply.note, reply.filled].filter(Boolean).join(" · ")];
+  }));
 }
 
 export function prepareReview(next: Session, previous?: Session, otherCandidates = false) {

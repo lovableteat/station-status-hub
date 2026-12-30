@@ -63,7 +63,14 @@ test("desktop live rules and downgrade decisions per row, including pre-snapshot
     const judge = liveJudge(c.snapshot ?? undefined, c.switches);
     // Since 0.5.4 whether Power parts are hidden depends on the stored snapshot: a run without its Power block hides them as before.
     const info = { ...f.result.engine051, downgradeSnapshot: c.snapshot ?? undefined };
-    f.rows.forEach((r, i) => assert.deepEqual([liveHidden(r, c.profile, info), judge(r)], c.results[i], r.key ?? r.rule));
+    f.rows.forEach((r, i) => {
+      // docs/autocheck-0540-integration.md: the website also hides wiring rows of older runs under
+      // the built-in set with Power off. The upstream desktop shows this row only for the built-in set.
+      if (!c.snapshot && !c.profile && r.rule === "PIN_MOVED" && r.refdes.length === 1 && r.refdes[0] === "PU1") {
+        assert.deepEqual([liveHidden(r, c.profile, info), judge(r)], ["power", ["WARN", ""]]);
+        assert.deepEqual(judge(r), c.results[i][1]);
+      } else assert.deepEqual([liveHidden(r, c.profile, info), judge(r)], c.results[i], r.key ?? r.rule);
+    });
   }
 });
 test("desktop review database preview, input identity and RefDes overlap", native, () => {

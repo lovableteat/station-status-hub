@@ -158,9 +158,19 @@ def _fp_title(rule: str, title: str) -> str:
     return rx.sub("", title or "", count=1) if rx else (title or "")
 
 
+RULEFILE_RECORD = "規則檔紀錄"                     # v0.6.0: on a row of a rule-file rule (review.row_dict)
+_RF_FIELDS = ("rule", "key", "dict", "settings", "cond", "hash", "state", "reason", "sub")
+
+
 def fingerprint(d: dict) -> str:
     """The engineering content of one row. A row stored before the tool kept its own text apart from the display wording gets an
     old-style fingerprint ("v0:"), which never equals a new one: such a reply has to be confirmed again on a new run."""
+    rf = d.get(RULEFILE_RECORD)
+    if isinstance(rf, dict):
+        # v0.6.0 (contract D24a, spec 5.5): a reply to a rule-file result is kept exactly when the dictionary version, the settings
+        # hash, the judging condition, the object hash, the state and (whole part) the reason are the same. Measured values and the
+        # wording are NOT part of it: they may move and the reply stays (shown side by side), which the text fields would not allow.
+        return "rf1:" + _sha(_canon([rf.get(f) for f in _RF_FIELDS]).encode("utf-8"))
     old = d.get("說明原文") is None and d.get("細節原文") is None
     dg = d.get("比對時降級")
     if isinstance(dg, dict) and dg.get("原嚴重度"):   # 2026-12-11: a compare-time downgrade is not a new engineering statement
@@ -381,21 +391,45 @@ def load(db: Path, run_id: str) -> list[dict]:
         sid = r[0]
         rows = con.execute("SELECT key, fp, data FROM run_rows WHERE run_id=? ORDER BY n", (run_id,)).fetchall()
         rep: dict[str, list] = {}
-        for k, fp, *rest in con.execute(f"SELECT key, fp, {_RCOLS}, filled, rev, legacy, updated, reply_source, batch_id "
+        for k, fp, *rest in con.execute(f"SELECT key, fp, {_RCOLS}, filled, rev, legacy, updated, reply_source, batch_id, last_run_id "
                                         "FROM replies WHERE scope_id=?", (sid,)):
             rep.setdefault(k, []).append((fp, rest))
+        then = _severity_then(con, {(v[10], k) for k, vs in rep.items() for _, v in vs if v[10]} if rep else set(), run_id)
     out = []
     for key, fp, data in rows:
         d = json.loads(data)
         d.update(_reply_of(rep.get(key, []), fp))
+        for h in d["歷史"]:                         # v0.5.5: the severity the finding had when that reply was typed (livestate.raised)
+            h["當時"] = then.get((h.pop("比對"), key))
+        if RULEFILE_RECORD in d and d["版次"]:      # v0.6.0: the kept reply of a rule-file row, and the result it was typed for
+            at = next((v[10] for f, v in rep.get(key, []) if f == fp), None)
+            if at and at != run_id:
+                d["回覆當時"] = then.get((at, key))
         fp2 = (d.get(BOTH) or {}).get("指紋")
         if fp2:                                   # v0.5.2 livestate.py: the same finding with a switch the other way has a reply of its own
             d["另一回覆"] = _reply_of(rep.get(key, []), fp2)
+            for h in d["另一回覆"]["歷史"]:
+                h["當時"] = then.get((h.pop("比對"), key))
         out.append(d)
     return out
 
 
 BOTH = "另一狀態"                                  # = livestate.BOTH (no import: this module stands alone)
+
+
+def _severity_then(con, asked: set[tuple[str, str]], now: str) -> dict:
+    """(run, key) -> {"嚴重度", "比對時降級"} of that row in that compare."""
+    out = {}
+    for r in sorted({r for r, _ in asked if r != now}):
+        keys = sorted(k for q, k in asked if q == r)
+        for i in range(0, len(keys), 500):
+            part = keys[i:i + 500]
+            for k, data in con.execute(f"SELECT key, data FROM run_rows WHERE run_id=? AND key IN ({','.join('?' * len(part))})", (r, *part)):
+                d = json.loads(data)
+                out[r, k] = {f: d.get(f) for f in ("嚴重度", "比對時降級")}
+                if RULEFILE_RECORD in d:           # v0.6.0: what that compare stored with the result the reply answered
+                    out[r, k][RULEFILE_RECORD] = d[RULEFILE_RECORD]
+    return out
 
 
 def _reply_of(reps: list, fp: str) -> dict:
@@ -405,7 +439,7 @@ def _reply_of(reps: list, fp: str) -> dict:
     d[DATE_FIELD] = (mine[4] if mine else "") or ""
     d["指紋"], d["版次"], d["舊回覆"] = fp, (mine[5] if mine else 0), (mine[6] if mine else "")
     d["回覆來源"], d["批次編號"] = ((mine[8] or "INDIVIDUAL"), (mine[9] or "")) if mine else ("", "")
-    d["歷史"] = [dict(zip(REPLY_FIELDS + [DATE_FIELD, "版次", "舊回覆", "更新"], v), 指紋=f)
+    d["歷史"] = [dict(zip(REPLY_FIELDS + [DATE_FIELD, "版次", "舊回覆", "更新"], v), 指紋=f, 比對=v[10])
                for f, v in sorted(reps, key=lambda x: x[1][7], reverse=True) if f != fp and any(v[:4])]
     return d
 

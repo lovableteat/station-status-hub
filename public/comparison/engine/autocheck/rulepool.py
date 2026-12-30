@@ -23,9 +23,10 @@ import re
 import time
 from pathlib import Path
 
+from . import severity
 from .rules_zh import RULES
 
-CATALOG_VERSION = "2026-12-15.2"      # bump when RULES, PROTECTED, CONFIRM, CAN_ERROR or COVER change
+CATALOG_VERSION = "2026-12-23.1"      # bump when RULES, PROTECTED, CONFIRM, CAN_ERROR or COVER change
 SCHEMA_VERSION = 2                     # newest profile file layout this program reads; a newer file is refused, never half-read
 SCHEMA_PLAIN = 1                       # layout written for a profile WITHOUT force_on (= the v0.3.0 file, byte-compatible)
 SCHEMA_FORCE = 2                       # layout written only when force_on is not empty (v0.3.0 refuses it: unknown field)
@@ -34,6 +35,7 @@ PROTECTED, CONFIRM, FREE = "protected", "confirm", "free"
 ENABLED, YAML_OFF, HIDDEN = "enabled", "yaml_off", "hidden"
 BUILTIN, DEPARTMENT, PERSONAL = "builtin", "department", "personal"
 ALL_ON_ID = "builtin-all-on"
+ALL_ON_DRAFT = "__builtin__"        # the same profile while the Rule pool page edits it (ui_rulepool.BUILTIN); never saved
 
 # Cannot be hidden by any profile, import or CLI argument (spec 4.1). CAP_UNRESOLVED: the summary row and the
 # per-net rows share one rule id, so the whole id is protected. BOM_REF_UNRESOLVED / BOM_NI_CONFLICT stay here until
@@ -43,17 +45,17 @@ PROTECTED_RULES = frozenset({"BOM_QTY_MISMATCH", "BOM_DUP_REFDES", "CAP_UNRESOLV
 # Free to hide, but only with a confirmation whatever their severity (spec 4: candidates named by GPT).
 CONFIRM_RULES = frozenset({"BOM_REF_NOT_IN_NETLIST", "BOM_ALT_ORPHAN"})
 # Rules whose check code can emit ERROR by itself (literal severity in autocheck/checks; tests/test_rulepool.py
-# greps the source). Severities that come from the config are added by can_error(cfg).
+# greps the source). The rules that are one because the config sets their level to it are added by can_error(cfg).
 CAN_ERROR = frozenset({"GROUND_ISLAND", "CAP_ONLY_NET", "TIE_BETWEEN_RAILS", "MLCC_DERATING", "STRAP_PU_PD_BOTH",
                        "PULLUP_DOUBLE", "NET_SHORTED", "PIN_ISOLATED", "BOM_QTY_MISMATCH", "BOM_DUP_REFDES",
-                       "BOM_REF_NOT_IN_NETLIST", "BOM_VALUE_MISMATCH"})
-_CFG_SEVERITY = (  # (rule ids, path of the severity key in the config)
-    (("SPEC_SOURCE_CONFLICT",), ("cross_design", "conflict_severity")),
-    (("BOM_NI_CONFLICT",), ("dnp", "conflict_severity")),
-    (("BOM_MPN_NOT_FOUND",), ("bomchk", "mpn_not_found_severity")),
-    (("AUTO_NET_NAME",), ("drc", "auto_net_severity")),
-    (("CAP_ONLY_NET",), ("drc", "cap_only_severity")),
-)
+                       "BOM_REF_NOT_IN_NETLIST", "BOM_VALUE_MISMATCH",
+                       "PINS_SWAPPED", "PIN_MOVED", "NET_SPLIT", "NET_MERGED", "OD_NO_PULLUP", "BOM_ALT_ORPHAN"})
+# The six of the last line can be ERROR since v0.5.5 and earlier and were missing here (coordinator 2026-12-23, screens note 2b, approved by author
+# the same day): a profile stored before could turn one off without being asked. Such a profile is asked once more at its next use, see asks().
+# BOM_VALUE_MISMATCH was in the list from the start and 儲存 did not ask about it: the page left it to a gap that is none while bomchk.findings is
+# off. A profile stored with it off is asked once in the same way (coordinator 2026-12-24).
+# The other rules of CAN_ERROR were always asked about when they were turned off, so nothing is asked again for them.
+ASKED_LATE = ("PINS_SWAPPED", "PIN_MOVED", "NET_SPLIT", "NET_MERGED", "OD_NO_PULLUP", "BOM_ALT_ORPHAN", "BOM_VALUE_MISMATCH")
 
 # Coverage relations read from the code on 2026-12-10 (file:line in the spec, section 5). `covers` = the rules that
 # are the only reporters of `scope`; hiding ANY of them leaves (part of) the scope unchecked. `when`: "cross" = only
@@ -109,6 +111,16 @@ WHY_ON, WHY_ALL_HIDDEN, WHY_BAD = "設定檔已開", "這組規則全部被這�
 _SEV_OK = ("ERROR", "WARN", "INFO")
 
 
+_USR_ID = re.compile(r"USR_[A-Za-z0-9_.]{1,60}")
+
+
+def is_usr(rule) -> bool:
+    """v0.6.0: a rule-file rule id (contract: USR_ + letters, digits, underscore, dot; 64 characters at most). Such an id is not in
+    RULES: which rule-file rules exist depends on the rule file in use, never on the program. A profile KEEPS the ones it hides
+    whether or not the file in use has them (design v1.5 5.4: a rule that is gone and comes back with a later file is still off)."""
+    return isinstance(rule, str) and _USR_ID.fullmatch(rule) is not None
+
+
 class ProfileError(ValueError):
     """A profile (or a config that touches protected rules) that must not be used. The text is for the user."""
 
@@ -123,15 +135,10 @@ def category(rule: str) -> str:
 
 
 def can_error(cfg: dict | None = None) -> set[str]:
-    """Rules that can produce ERROR with this config."""
-    out = set(CAN_ERROR)
-    cfg = cfg or {}
-    for rules, (sec, key) in _CFG_SEVERITY:
-        if str((cfg.get(sec) or {}).get(key, "")).upper() == "ERROR":
-            out.update(rules)
-    if str((cfg.get("i2c") or {}).get("severity", "")).upper() == "ERROR":
-        out.update(r for r in RULES if RULES[r][0] == "I2C")
-    return out
+    """Rules that can produce ERROR with this config: by their code, or because it sets their level to it, for the rule itself, for one of its
+    cases or in one of several settings (coordinator 2026-12-24; severity.reports). Whether the check runs at all is not looked at. What is
+    asked about goes by this list; which rule files are accepted does not (rulefile/host.errors)."""
+    return set(CAN_ERROR) | {r for r in (*severity.CONFIG, *severity.ALSO) if "ERROR" in severity.reports(r, cfg)}
 
 
 def sole_cover(rule: str) -> list[dict]:
@@ -152,7 +159,7 @@ def needs_confirm(rule: str, cfg: dict | None = None) -> list[str]:
     if rule in CONFIRM_RULES:
         why.append("這條規則關掉後，同類問題只剩報表上的統計數字")
     if rule in can_error(cfg):
-        why.append("這條規則可能報出 ERROR")
+        why.append(("" if rule in CAN_ERROR else "依設定檔，") + "這條規則可能報出 ERROR")
     for c in sole_cover(rule):
         why.append(f"它是「{c['scope']}」唯一的檢查：{c['gap']}")
     return why
@@ -390,6 +397,7 @@ OPTIONS_DEFAULT = {"include_power": False, "pair_test_points": False, "protected
                    "dev_unlock": False, "power_part_review": True, "power_net_review": True, "gp_keep_warn": True,
                    "coupon_review": True,     # owner 2026-12-11 Coupon switch (after v0.3.0: stored only when off)
                    "pc_decouple": True,       # owner 2026-12-15 DC02: PC capacitors count as decoupling evidence
+                   "i2c_speed_khz": 400,      # owner 2026-12-22: bus speed the I2C / SMBus rise-time budget is judged at (100 / 400 / 1000)
                    "not_populated": None}     # owner 2026-12-15 DC18: this profile's own "not installed" spellings; None = the built-in list
 
 
@@ -414,7 +422,21 @@ def options_of(p: dict | None) -> dict:
             "tp_review": bool(o["tp_review"]), "dev_unlock": bool(o["dev_unlock"]),
             "power_part_review": bool(o["power_part_review"]), "power_net_review": bool(o["power_net_review"]),
             "gp_keep_warn": bool(o["gp_keep_warn"]), "coupon_review": bool(o["coupon_review"]),
-            "pc_decouple": bool(o["pc_decouple"]), "not_populated": _spellings(o["not_populated"])}
+            "pc_decouple": bool(o["pc_decouple"]), "i2c_speed_khz": _speed(o["i2c_speed_khz"]),
+            "not_populated": _spellings(o["not_populated"])}
+
+
+I2C_SPEEDS = (100, 400, 1000)
+
+
+def _speed(v) -> int:
+    try:
+        ok = int(v) in I2C_SPEEDS and int(v) == float(v)
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ProfileError(f"設定組的 I2C 速度只能是 100、400、1000（現在 {v!r}）。")
+    return int(v)
 
 
 def _spellings(v) -> list | None:
@@ -463,7 +485,7 @@ def validate(p) -> dict:
     kept apart in the returned dict under '_unknown' (the caller tells the user); protected ids are refused."""
     if not isinstance(p, dict):
         raise ProfileError("設定組檔案格式不對（不是一個物件）。")
-    extra = sorted(set(p) - set(_KEYS) - {"_unknown", "_force_note", "_as_on", "force_on"})
+    extra = sorted(set(p) - set(_KEYS) - {"_unknown", "_force_note", "_as_on", "_no_replace", "_no_cut", "force_on"})
     if extra:
         raise ProfileError("設定組不認得這些欄位：" + "、".join(extra))
     if p.get("options") is not None and not isinstance(p.get("options"), dict):
@@ -498,7 +520,7 @@ def validate(p) -> dict:
         rev = int(p.get("revision", 1))
     except (TypeError, ValueError):
         raise ProfileError("設定組的 revision 不對。") from None
-    known = sorted({x for x in ids if x in RULES})
+    known = sorted({x for x in ids if x in RULES or is_usr(x)})        # v0.6.0: a rule-file id is kept as it is, never "unknown"
     fo = p.get("force_on")
     if "force_on" in p and fo is not None:
         if not isinstance(fo, list) or any(not isinstance(x, str) for x in fo):
@@ -513,7 +535,7 @@ def validate(p) -> dict:
            "description": str(p.get("description") or "")[:500], "type": ptype, "revision": max(rev, 1),
            "catalog_version": str(p.get("catalog_version") or ""), "disabled_rule_ids": known,
            "created_at": str(p.get("created_at") or ""), "updated_at": str(p.get("updated_at") or ""),
-           "options": options_of(p), "_unknown": sorted({x for x in ids if x not in RULES})}
+           "options": options_of(p), "_unknown": sorted({x for x in ids if x not in RULES and not is_usr(x)})}
     if fo:
         out["force_on"] = fo
     return out
@@ -553,10 +575,21 @@ def load(path) -> dict:
     return validate(raw)
 
 
-def save(path, p: dict, expect_revision: int | None = None) -> dict:
+_BESIDE = ";usr="                       # in catalog_version, behind the version: the rules of a rule file the profile was saved beside
+
+
+def beside(p: dict | None) -> set[str] | None:
+    """The rules of a rule file that were there when this profile was saved, so whoever saved it had their switches on the page (v0.6.0, QA
+    2026-12-23 S-18). None = the file does not say: saved without a rule file, or by a version before v0.6.0. It stands in catalog_version,
+    a text that every version reads and none compares; a field of its own would make the versions before refuse the file."""
+    _ver, sep, ids = str((p or {}).get("catalog_version") or "").partition(_BESIDE)
+    return {x for x in ids.split(",") if _USR_ID.fullmatch(x)} if sep else None
+
+
+def save(path, p: dict, expect_revision: int | None = None, usr=None) -> dict:
     """Atomic write (temp file + os.replace). expect_revision = the revision the editor loaded: when the file on
     disk has moved on (another tab saved), nothing is written and ProfileError tells the user. Returns the stored
-    profile (revision + 1). Built-in and department profiles are read-only."""
+    profile (revision + 1). Built-in and department profiles are read-only. usr = the rules of the rule file in use, see beside()."""
     path = Path(path)
     p = validate(p)
     if p["type"] != PERSONAL:
@@ -571,7 +604,8 @@ def save(path, p: dict, expect_revision: int | None = None) -> dict:
         if cur:
             p["revision"] = cur["revision"] + 1
             p["created_at"] = cur["created_at"] or p["created_at"]
-    p["catalog_version"] = CATALOG_VERSION
+    seen = (beside(p) or set()) | {r["id"] for r in usr or []}
+    p["catalog_version"] = CATALOG_VERSION + (_BESIDE + ",".join(sorted(seen)) if seen else "")
     p["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
@@ -638,7 +672,7 @@ def apply(findings: list, profile: dict | None) -> tuple[list, dict[str, int]]:
     """The finding-layer filter. Returns (kept, hidden count per rule, unit = findings before grouping). Order and
     identity of the kept findings are untouched. A rule id that is not in the catalogue is never hidden."""
     hidden = set((profile or {}).get("disabled_rule_ids") or []) - guarded(profile)
-    hidden &= set(RULES)
+    hidden = {r for r in hidden if r in RULES or is_usr(r)}         # v0.6.0: a rule-file rule the profile hides is hidden too
     if not hidden:
         return findings, {}
     kept, n = [], {}
@@ -669,7 +703,98 @@ def gaps(cfg: dict, profile: dict | None, cross: bool | None = None) -> list[dic
     return out
 
 
+def error_asks(cfg: dict, profile: dict | None) -> list[dict]:
+    """One entry per rule of ASKED_LATE this profile hides, in the form of gaps() ("kind": "error" tells them apart). Never printed as a
+    coverage gap: it is only asked about, and its confirmation is stored the same way."""
+    eff = effective(cfg, profile)
+    return [{"id": f"can_error:{r}", "scope": RULES[r][2], "gap": f"「{RULES[r][2]}」可能報出 ERROR，關掉後這類 ERROR 也不列入審查", "rules": [r],
+             "hash": "can_error-1", "kind": "error"} for r in ASKED_LATE if eff[r]["setting"] == HIDDEN]
+
+
+TAKES = ("replace", "tune")             # kinds of usr_asks() about what the rule file takes away; the rest is about rules the profile turns off
+
+
+def usr_asks(cfg: dict, profile: dict | None, usr) -> list[dict]:
+    """The same for a rule file (v0.6.0); usr = its rules and tune entries (rulefile/host.catalog_of), None or [] = there is no file.
+    "error": an ERROR rule this profile turns off (QA 2026-12-23 S-1: it could be off without anybody having said so). "replace": an INFO
+    rule that is on and takes the WARN results of built-in rules out of the list (S-12: the reader sees neither of the two then). "tune": a
+    word the file takes out of the list a built-in rule goes by (coordinator 2026-12-24: the nets with that word are looked at no more).
+    The hash goes with what the rule judges and with its level, so a version that changes either asks again and a new name does not. A word
+    is asked about for itself, whatever the config of a compare has in its list: said once for WAKE, a new version that also takes RST out
+    asks for RST alone, and no other config lets a word go that nobody said yes to."""
+    from .rulefile import host
+    off, out = set((profile or {}).get("disabled_rule_ids") or []), []
+
+    def ask(r: dict, kind: str, gap: str, **more) -> None:
+        h = hashlib.sha256(json.dumps([kind, r.get("hash") or "", r["severity"], r.get("replaces") or []], ensure_ascii=False).encode("utf-8"))
+        out.append({"id": f"usr_{kind}:{r['id']}", "scope": r.get("name") or r["id"], "gap": gap, "rules": [r["id"]], "hash": h.hexdigest()[:16],
+                    "kind": kind, "usr": True, **more})
+
+    for r in usr or []:
+        name = r.get("name") or r["id"]
+        if r["id"] in off:
+            if r["severity"] == "ERROR":
+                ask(r, "error", f"「{name}」（{r['id']}）是規則檔的 ERROR 規則，關掉後它抓到的 ERROR 不列入審查")
+        elif olds := host.quieter(r, cfg):
+            ask(r, "replace", f"「{name}」（{r['id']}，INFO）取代內建的{'、'.join(f'「{RULES[x][2]}」' for x in olds)}（WARN）："
+                              "同一個對象兩邊都抓到時，原本的 WARN 不會再出現在預設清單", olds=olds)
+    for t in getattr(usr, "tune", ()):
+        for w in () if host.empties(t) else t["remove"]:
+            h = hashlib.sha256(json.dumps(["tune", t["key"], w], ensure_ascii=False).encode("utf-8"))
+            out.append({"id": f"usr_tune:{t['key']}:{w}", "scope": w, "gap": f"規則檔拿掉「{w}」：名稱含這個字的 net 不再檢查{host.looks_at(t['key'])}",
+                        "rules": [t["key"]], "hash": h.hexdigest()[:16], "kind": "tune", "usr": True})
+    return out
+
+
+def _speaks(usr) -> bool:
+    """Has the rule file anything to ask about: rules, or (a file may have no rule at all) words it takes out of a list."""
+    return bool(usr or getattr(usr, "tune", None))
+
+
+def import_asks(cfg: dict, profile: dict, usr=None) -> list[dict]:
+    """What the import of somebody else's profile asks about before that profile is in use (coordinator 2026-12-24: what was judged an ERROR
+    is not hidden without a word): every rule it turns off that can be an ERROR, built-in or of the rule file, and with them the rest that
+    needs a confirmation, so that nothing is asked a second time behind it. [] = no ERROR rule is off: nothing is asked here.
+    [{"rule", "name", "why", "hash"}]; hash = what a rule of the rule file judges, see usr_asks()."""
+    off, err = set(profile.get("disabled_rule_ids") or []), can_error(cfg)
+    usr = [r for r in usr or [] if r["id"] in off and r["severity"] == "ERROR"]
+    if not usr and not off & err:
+        return []
+    mine = [{"rule": r, "name": RULES[r][2], "why": "；".join(why), "hash": ""} for r in RULES if r in off and (why := needs_confirm(r, cfg))]
+    return ([x for x in mine if x["rule"] in err]
+            + [{"rule": r["id"], "name": f"{r['name']}（{r['id']}）" if r.get("name") else r["id"], "hash": r.get("hash") or "",
+                "why": "規則檔的 ERROR 規則，關掉後它抓到的 ERROR 不列入審查"} for r in usr]
+            + [x for x in mine if x["rule"] not in err])
+
+
+def asks(cfg: dict, profile: dict | None, usr=None) -> list[dict]:
+    """Everything of this profile the user confirms once before it acts: the coverage gaps, the late ERROR rules and, with a rule file,
+    usr_asks()."""
+    return gaps(cfg, profile, None) + error_asks(cfg, profile) + usr_asks(cfg, profile, usr)
+
+
+def held(profile: dict | None) -> set[str]:
+    """The rules of the rule file whose replacing nobody has confirmed for this profile (as_on): both results are listed."""
+    return set((profile or {}).get("_no_replace") or [])
+
+
+def held_words(profile: dict | None) -> set[tuple[str, str]]:
+    """The (tune key, word) a rule file takes out of a built-in list that nobody has confirmed for this profile (as_on): they stay in it."""
+    return {(k, w) for k, w in (profile or {}).get("_no_cut") or []}
+
+
+def none_if_all_on(profile: dict | None) -> dict | None:
+    """None for the built-in profile, also in the form as_on() gives it to say what held() and held_words() are: a compare with everything on
+    goes by None everywhere, with or without something of the rule file that waits."""
+    return None if profile is not None and profile["profile_id"] == ALL_ON_ID and ("_no_replace" in profile or "_no_cut" in profile) else profile
+
+
 # ---------------------------------------------------------------- confirmations (per user, outside the profile)
+def _pid(profile: dict) -> str:
+    """The profile id confirmations are stored under: one for the built-in profile, whether it is being edited or not."""
+    return ALL_ON_ID if profile["profile_id"] == ALL_ON_DRAFT else profile["profile_id"]
+
+
 def _ckey(profile_id: str, rule: str, rel_hash: str) -> str:
     return f"{profile_id}|{rule}|{CATALOG_VERSION}|{rel_hash}"
 
@@ -693,16 +818,19 @@ def _records(profile_id: str, g: dict, confirmations: dict) -> dict[str, list]:
     return out
 
 
-def unconfirmed(cfg: dict, profile: dict | None, confirmations: dict) -> list[dict]:
-    """Potential gaps of this profile whose combination of switched-off rules the user has not confirmed. A confirmation is of ONE gap
+def unconfirmed(cfg: dict, profile: dict | None, confirmations: dict, usr=None) -> list[dict]:
+    """Potential gaps (and the rest of asks()) of this profile whose combination of switched-off rules the user has not confirmed. A confirmation is of ONE gap
     with the rules that were off then ("sets" of the record): the same rules or fewer of them stay confirmed, one more asks again, for
     this gap only. A record from before v0.5.2 does not say which rules went together, so it counts for one rule alone. "known" = every
-    one of these rules was confirmed before and only the program has changed since (the text of the gap, or that older form of record)."""
+    one of these rules was confirmed before and only the program (or the rule file) has changed since: the text of the gap, what the rule
+    judges, or that older form of record."""
     if not profile:
-        return []
-    out = []
-    for g in gaps(cfg, profile, None):
-        want, rec = set(g["rules"]), _records(profile["profile_id"], g, confirmations)
+        if not _speaks(usr):
+            return []
+        profile = all_on()                      # hides nothing, but the rule file may still take WARN results out
+    out, pid_ = [], _pid(profile)
+    for g in asks(cfg, profile, usr):
+        want, rec = set(g["rules"]), _records(pid_, g, confirmations)
         if len(want) == 1 and want <= set(rec):
             continue
         if any(want <= set(s) for vs in rec.values() for v in vs for s in (v.get("sets") or []) if isinstance(s, list)):
@@ -710,7 +838,7 @@ def unconfirmed(cfg: dict, profile: dict | None, confirmations: dict) -> list[di
         was = {r for r, vs in rec.items() if any("sets" not in v for v in vs)}
         for k, v in confirmations.items():
             pid, rule, _ver, h = (k.split("|") + [""] * 4)[:4]
-            if pid == profile["profile_id"] and h != g["hash"] and isinstance(v, dict) and v.get("gap") == g["id"]:
+            if pid == pid_ and h != g["hash"] and isinstance(v, dict) and v.get("gap") == g["id"]:
                 was.add(rule)
         out.append(dict(g, known=want <= was))
     return out
@@ -721,32 +849,39 @@ def kept_off(profile: dict, only) -> dict:
     return dict(profile, disabled_rule_ids=[r for r in profile["disabled_rule_ids"] if r in set(only)])
 
 
-def as_on(cfg: dict, profile: dict | None, confirmations: dict, only=None) -> tuple[dict | None, list[dict]]:
-    """(the profile as it acts, its unconfirmed gaps). The rules of an unconfirmed gap act as ON until the user confirms them; every other
+def as_on(cfg: dict, profile: dict | None, confirmations: dict, only=None, usr=None) -> tuple[dict | None, list[dict]]:
+    """(the profile as it acts, what is not confirmed). The rules of an unconfirmed gap act as ON until the user confirms them; every other
     switch of the profile stays as it is (v0.5.2, author 2026-12-16: an update silently turned a whole profile into 全部開啟). "_as_on" of the
     returned copy names them, for the pages and the report. only = the rules that are off in the saved profile behind an unsaved draft: just
     these are asked about here (a rule the draft turns off itself is confirmed when it is saved), also when the draft adds another rule to
-    the same gap."""
-    asked = profile if only is None or not profile else kept_off(profile, only)
-    mine = {g["id"] for g in gaps(cfg, profile, None)} if profile else set()
-    open_ = [g for g in unconfirmed(cfg, asked, confirmations) if g["id"] in mine]
+    the same gap. usr = the rule file this is about (usr_asks); the other way round for what the file takes away: a rule that replaces takes
+    nothing out until it is confirmed ("_no_replace"), a word stays in its list ("_no_cut": [tune key, word]). Then the built-in profile is a
+    dict too, see none_if_all_on()."""
+    base = profile or (all_on() if _speaks(usr) else None)
+    if not base:
+        return profile, []
+    mine = {g["id"] for g in asks(cfg, base, usr)}
+    open_ = [g for g in unconfirmed(cfg, base if only is None else kept_off(base, only), confirmations, usr) if g["id"] in mine]
     if not open_:
         return profile, []
-    on = sorted({r for g in open_ for r in g["rules"]})
-    return dict(profile, disabled_rule_ids=[r for r in profile["disabled_rule_ids"] if r not in on], _as_on=on), open_
+    on = sorted({r for g in open_ if g.get("kind") not in TAKES for r in g["rules"]})
+    hold = sorted({r for g in open_ if g.get("kind") == "replace" for r in g["rules"]})
+    cut = [[g["rules"][0], g["scope"]] for g in open_ if g.get("kind") == "tune"]
+    out = dict(base, disabled_rule_ids=[r for r in base["disabled_rule_ids"] if r not in on])
+    return dict(out, **({"_as_on": on} if on else {}), **({"_no_replace": hold} if hold else {}), **({"_no_cut": cut} if cut else {})), open_
 
 
-def confirm(path, cfg: dict, profile: dict, who: str = "", only=None) -> dict:
-    """Record the user's confirmation of every potential gap of this profile (only = these gap ids). Atomic; returns the new store. The
+def confirm(path, cfg: dict, profile: dict, who: str = "", only=None, usr=None) -> dict:
+    """Record the user's confirmation of everything asks() names for this profile (only = these ids). Atomic; returns the new store. The
     key keeps the form of the versions before (they look it up as a whole); "sets" = the rules that were off together."""
     path = Path(path)
     store = load_confirmations(path)
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    for g in gaps(cfg, profile, None):
+    for g in asks(cfg, profile, usr):
         if only is not None and g["id"] not in only:
             continue
         for r in g["rules"]:
-            rec = store.setdefault(_ckey(profile["profile_id"], r, g["hash"]), {"at": now, "who": who, "gap": g["id"]})
+            rec = store.setdefault(_ckey(_pid(profile), r, g["hash"]), {"at": now, "who": who, "gap": g["id"]})
             sets = [s for s in (rec.get("sets") or []) if isinstance(s, list)]
             if not any(set(g["rules"]) <= set(s) for s in sets):
                 rec["sets"] = [s for s in sets if not set(s) <= set(g["rules"])] + [sorted(g["rules"])]
@@ -758,19 +893,41 @@ def confirm(path, cfg: dict, profile: dict, who: str = "", only=None) -> dict:
 
 
 # ---------------------------------------------------------------- disclosure
-def run_lines(s: dict) -> list[str]:
+def run_lines(s: dict, rulefile: bool | None = True, ran=None) -> list[str]:
     """Run warnings of a compare that used a profile (summary() + findings_hidden). The gap lines are printed
-    whatever the filters: they are not findings."""
+    whatever the filters: they are not findings. rulefile: rules of a rule file ran; False = there was no file, None = it did not run.
+    ran: ids of the rules of the file that did run (None = all): of the others nothing is said here (QA 2026-12-24 N-1)."""
     out = force_lines(s)
+    usr = [h for h in s.get("hidden_usr") or [] if not rulefile or ran is None or h["rule"] in ran]
     if s.get("as_on"):
-        out.append(f"規則設定組「{s['profile']['name']}」關掉的 {len(s['as_on'])} 條規則還沒確認涵蓋缺口，這次先照開啟處理：{'、'.join(RULES[r][2] for r in s['as_on'])}。")
+        out.append(f"規則設定組「{s['profile']['name']}」關掉的 {len(s['as_on'])} 條規則還沒確認過影響，這次先照開啟處理：{'、'.join(RULES[r][2] for r in s['as_on'])}。")
+    if s.get("as_on_usr") and rulefile:
+        out.append(f"規則設定組「{s['profile']['name']}」關掉的規則檔 ERROR 規則有 {len(s['as_on_usr'])} 條還沒確認過影響，這次先照開啟處理：{listed(s['as_on_usr'])}。")
     if s["hidden_rules"]:
         names = "、".join(f"{h['name']}（{h['findings']} 筆）" for h in s["hidden_rules"])
         out.append(f"規則設定組「{s['profile']['name']}」：{s['hidden']} 條規則不列入這次審查，"
                    f"{s.get('findings_hidden', 0)} 筆結果（分組前）沒有列出：{names}。檢查本身照常執行。")
+    if usr:                         # v0.6.0: rule-file rules the profile hides; said in a line of its own, the numbers above are the built-in rules
+        if rulefile:
+            out.append(f"規則設定組「{s['profile']['name']}」另外關掉規則檔的規則 {len(usr)} 條，這次沒有列出的結果："
+                       + "、".join(f"{h['rule']}（{h['severity'] + '，' if h.get('severity') else ''}{h['findings']} 筆）" for h in usr)
+                       + "。規則本身照常執行。")
+        else:                       # QA 2026-12-23 P2-1: nothing of a rule file ran, do not say it did
+            out.append(f"規則設定組「{s['profile']['name']}」另外記了要關掉規則檔的規則 {len(usr)} 條（"
+                       + "、".join(h["rule"] for h in usr)
+                       + f"）；這次比對{'的規則檔沒有跑成' if rulefile is None else '沒有帶規則檔'}，這幾條沒有作用。")
     for g in s["gaps"]:
         out.append(f"涵蓋缺口：{g['gap']}（因為隱藏了 {'、'.join(g['rules'])}）。")
     return out
+
+
+LISTED = 20                             # names in one sentence, the rest is a count
+
+
+def listed(items: list[dict]) -> str:
+    """Rules of a rule file in a sentence: 名稱（代號）, the first LISTED of them. items = {"rule", "name"}."""
+    said = "、".join(f"{x['name']}（{x['rule']}）" if x.get("name") and x["name"] != x["rule"] else x["rule"] for x in items[:LISTED])
+    return said + (f" 等 {len(items)} 條" if len(items) > LISTED else "")
 
 
 def _names(rules) -> str:
@@ -819,9 +976,11 @@ def force_lines(s: dict) -> list[str]:
     return out
 
 
-def summary(cfg: dict, profile: dict | None, hidden_counts: dict | None = None, cross: bool | None = None) -> dict:
+def summary(cfg: dict, profile: dict | None, hidden_counts: dict | None = None, cross: bool | None = None, usr=None) -> dict:
     """Numbers + lines for the page and (stage 2) the report header. 'enabled' here is by SETTING; whether a check
-    really ran is added by the compare."""
+    really ran is added by the compare. usr = the rules of its rule file: their level is written beside the ones that are off."""
+    known = {r["id"]: r for r in usr or []}
+    on_usr = [{"rule": r, "name": known.get(r, {}).get("name") or ""} for r in (profile or {}).get("_as_on") or [] if r not in RULES]
     eff = effective(cfg, profile)
     cnt = {ENABLED: 0, YAML_OFF: 0, HIDDEN: 0}
     for e in eff.values():
@@ -835,7 +994,11 @@ def summary(cfg: dict, profile: dict | None, hidden_counts: dict | None = None, 
             "hidden_rules": [{"rule": r, "name": RULES[r][2], "findings": hc.get(r, 0)}
                              for r, e in eff.items() if e["setting"] == HIDDEN],
             "yaml_off_rules": [{"rule": r, "name": RULES[r][2], "by": yo[r]} for r in RULES if r in yo],
-            "gaps": gaps(cfg, profile, cross), **({"as_on": list(profile["_as_on"])} if (profile or {}).get("_as_on") else {})}
+            "gaps": gaps(cfg, profile, cross),
+            **({"as_on": on} if (on := [r for r in (profile or {}).get("_as_on") or [] if r in RULES]) else {}),
+            **({"as_on_usr": on_usr} if on_usr else {}),
+            **({"hidden_usr": off} if (off := [{"rule": r, "findings": hc.get(r, 0), **({"severity": known[r]["severity"]} if r in known else {})}
+                                               for r in sorted(set((profile or {}).get("disabled_rule_ids") or [])) if is_usr(r) and r not in RULES]) else {})}
 
 
 # ---------------------------------------------------------------- where the files live (stage 3: page + main page)
@@ -860,26 +1023,56 @@ def list_profiles(root) -> tuple[list[tuple[Path, dict]], list[str]]:
     return sorted(ok, key=lambda x: x[1]["name"]), bad
 
 
-def for_compare(root, cfg: dict, chosen: str) -> tuple[dict | None, list[str]]:
+def for_compare(root, cfg: dict, chosen: str, usr=None) -> tuple[dict | None, list[str]]:
     """The profile the next compare uses. chosen = file name stored by the Rule pool page ('' = all on).
     (profile or None, lines). A non-empty list of lines = the compare must NOT start: the file is gone or broken. Gaps that are not
     confirmed do not stop it (v0.5.2): their rules act as on, see as_on()."""
-    if not chosen:
-        return None, []
-    try:
-        p = load(profile_dir(root) / Path(chosen).name)
-    except ProfileError as e:
-        return None, [str(e)]
-    return as_on(cfg, p, load_confirmations(confirm_path(root)))[0], []
+    p = None
+    if chosen:
+        try:
+            p = load(profile_dir(root) / Path(chosen).name)
+        except ProfileError as e:
+            return None, [str(e)]
+    return as_on(cfg, p, load_confirmations(confirm_path(root)), usr=usr)[0], []
 
 
 def as_on_line(open_: list[dict]) -> str:
     """The sentence of Rule pool / review / main page about rules that act as on although the profile turns them off."""
-    rules = list(dict.fromkeys(r for g in open_ for r in g["rules"]))
-    if not rules:
+    cover = [g for g in open_ if not g.get("kind")]
+    rules = list(dict.fromkeys(r for g in cover for r in g["rules"]))
+    late = [r for g in open_ if g.get("kind") == "error" and not g.get("usr") for r in g["rules"] if r not in rules]
+    usr = [g for g in open_ if g.get("kind") == "error" and g.get("usr")]
+    out = ""
+    if rules:
+        why = "因為程式更新" if all(g.get("known") for g in cover) else "還沒確認過涵蓋缺口"
+        out = f"這 {len(rules)} 條規則{why}，暫時照開啟處理：{'、'.join(RULES[r][2] for r in rules)}。"
+    if late:                       # screens note 2b: the program did not say before that these can be ERROR
+        out += f"這 {len(late)} 條規則可能報出 ERROR，關閉要先確認過一次，暫時照開啟處理：{'、'.join(RULES[r][2] for r in late)}。"
+    if "BOM_VALUE_MISMATCH" in late:        # why the list is longer than with the version before
+        out += f"「{RULES['BOM_VALUE_MISMATCH'][2]}」以前關掉時漏了問，確認之前清單會多出它的結果。"
+    if usr:                        # QA 2026-12-23 S-1; the page may know a rule by the version of the file it was confirmed in
+        again = "，內容或等級在新的規則檔改過，要重新確認" if all(g.get("known") for g in usr) else "，關閉要先確認過一次"
+        out += f"規則檔的這 {len(usr)} 條是 ERROR 規則{again}，暫時照開啟處理：{listed([{'rule': g['rules'][0], 'name': g['scope']} for g in usr])}。"
+    return out
+
+
+def hold_line(open_: list[dict]) -> str:
+    """The same for the rules of the rule file that take WARN results out of the list and wait for a confirmation (QA 2026-12-23 S-12)."""
+    wait = [g for g in open_ if g.get("kind") == "replace"]
+    if not wait:
         return ""
-    why = "因為程式更新" if all(g.get("known") for g in open_) else "還沒確認過涵蓋缺口"
-    return f"這 {len(rules)} 條規則{why}，暫時照開啟處理：{'、'.join(RULES[r][2] for r in rules)}。"
+    return (f"規則檔的這 {len(wait)} 條 INFO 規則會取代 WARN 的內建規則，還沒確認過，先不取代，兩邊都列："
+            f"{listed([{'rule': g['rules'][0], 'name': g['scope']} for g in wait])}。")
+
+
+def cut_line(open_: list[dict]) -> str:
+    """The same for the words the rule file takes out of the list of a built-in rule (coordinator 2026-12-24), all of them named."""
+    from .rulefile import host
+    by: dict[str, list] = {}
+    for g in open_:
+        if g.get("kind") == "tune":
+            by.setdefault(g["rules"][0], []).append(g["scope"])
+    return "".join(f"規則檔要拿掉的這 {len(ws)} 個字還沒確認過，下一次比對先不拿掉，名稱含這些字的 net 照常檢查{host.looks_at(key)}：{'、'.join(ws)}。" for key, ws in by.items())
 
 
 def snap_forced(snap: dict | None) -> dict[str, str]:
@@ -929,13 +1122,17 @@ def live_hidden(d: dict, profile: dict | None, cfg: dict, snap: dict | None = No
     that compare forced its config switch is hidden ("yaml_off", 設定檔已關閉) when the current profile does not force it; the
     config file on disk is never read for this."""
     import re as _re
-    rule = d.get("規則") or ""
+    rule, held_ = d.get("規則") or "", held(profile)
+    profile = none_if_all_on(profile)
     from .downgrade import POWER_REGEX, POWER_REGEX_OLD, refs_of
     refs = refs_of(d)                       # every part of the row (2026-12-14), not the shown first few; [] = not known, shown
     if rule in guarded(profile):
         return ""
-    if profile is not None and rule in (set(profile.get("disabled_rule_ids") or []) & set(RULES)):
+    if profile is not None and rule in set(profile.get("disabled_rule_ids") or []) and (rule in RULES or is_usr(rule)):
         return "rule"
+    by = d.get("被規則檔取代")               # v0.6.0 stage C: not listed while the new rule is; back when the profile turns that one off
+    if by and by not in held_ and not (profile is not None and by in set(profile.get("disabled_rule_ids") or [])):
+        return "replaced"                   # turned off there, or not confirmed: judged below like any other (re-check 2026-12-23 M-2, QA S-12)
     sw = snap_forced(snap).get(rule)        # owner 2026-12-11: ran only because that compare's profile forced its switch
     if sw and sw not in force_list(profile):
         return "yaml_off"
@@ -954,5 +1151,5 @@ def live_hidden(d: dict, profile: dict | None, cfg: dict, snap: dict | None = No
                 return "power"
             if not part and not o["power_net_review"]:
                 return "power"
-        # owner 2026-12-11: the TP switch no longer hides a row; TP / Coupon OFF = INFO, see downgrade.LiveJudge
+        # TP / Coupon OFF: not decided here, see downgrade.LiveJudge and livestate.LiveView.rows
     return ""

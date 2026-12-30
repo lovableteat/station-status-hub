@@ -1,7 +1,8 @@
 """Netlist rules driven by pstchip pin names (HANDOVER 0u, 2026-10-09; QA pass the same day).
 
-  A1 STRAP_PU_PD_BOTH     strap / address pin has a stuffed pull-up AND a stuffed pull-down
-  A2 OD_NO_PULLUP         open-drain node that nothing pulls high (DC level of the resistor network)
+  A1 STRAP_PU_PD_BOTH     strap / address pin has a stuffed pull-up AND a stuffed pull-down (WARN; 0 ohm on both sides ERROR)
+  A2 OD_NO_PULLUP         open-drain node that nothing pulls high (DC level of the resistor network); ERROR only for a sure
+                          open-drain pin on a node without any resistor position except to ground (v0.5.5)
      OD_PULLUP_OFFBOARD   no pull-up here, the node leaves through a connector -> INFO
      OD_PULLUP_UNKNOWN    a resistor leads to a net / rail whose voltage is unknown -> INFO
      OD_PULLUP_STRONG     parallel pull-up below Rp(min) = (V - VOL) / IOL
@@ -14,6 +15,8 @@ supply pin, or a net whose voltage comes from its name / rail_map, unless the ne
 (open-drain / strap / EN / PG): SMB_DAT_3V3 is a signal, not a 3.3 V rail.
 Pin meaning comes only from config pin_roles; open_drain_maybe (RESET# / INT#...) may also be a push-pull
 input, so a node with only those pins is reported as INFO.
+Installed or not: stuffstate.py (v0.5.5). A pull of unknown state (no BOM and value NI_..., BOM and drawing disagree) is not a
+built pull; its position still exists, and a finding that rests on it carries the mark stuffstate.why().
 """
 from __future__ import annotations
 
@@ -23,14 +26,30 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..dslib.runtime import (
+    OD_TYPES,
+    OUTPUT_ONLY,
+    DsFacts,
+    a2_one,
+    apply_roles,
+    param_rows,
+    vil_one,
+)
 from ..findings import Finding
 from ..model import Design, natkey
 from ..values import parse_cap, parse_res_loose
-from . import voltsrc
+from ..severity import level
+from . import stuffstate, voltsrc
 from .drc import _prefix, always_built, is_tie, on_board, present
 
 _AUTO = re.compile(r"^N\d+$")
 SIGNAL_ROLES = {"open_drain", "open_drain_maybe", "strap", "reg_en", "reg_pg"}
+RES_ANY = re.compile(r"P?(?:R|RS|RN|RP|RA)\d", re.I)          # a resistor position of any kind, arrays too
+# v0.5.5, open-drain rule only (owner 2026-12-23): a connector the prefix list misses, by its letters or by its part value.
+# Every other rule keeps offboard_prefixes until v0.6.0: there the wider list would add 64 + 29 CTRL_PULL_NONE rows on two boards.
+CONN_PX = re.compile(r"(?:J|CN|CON)[A-Z_]*")
+CONN_VAL = re.compile(r"(?:^|[^A-Z])(?:CON|CONN|CONNECTOR|HDR|HEADER|SLOT|SOCKET|BACKPLANE|JACK|RECEPTACLE|PLUG|GF|GOLDFINGER)(?:[^A-Z]|$)")
+NOT_CONN = re.compile(r"P?(?:R|RS|RN|RP|RA|C|L|FB|D|Q|U|F|TP|Y|X)|JP|PJP|JUMP.*")
 
 
 # ------------------------------------------------------------------ pin roles
@@ -61,9 +80,11 @@ class Pull:
     net: str          # far-side net
     v: float | None   # far-side voltage (0 for ground, None = rail of unknown voltage)
     built: bool
+    state: str = ""   # stuffstate; built = one of stuffstate.INSTALLED
 
     def text(self, d: Design) -> str:
-        return f"{self.r} {d.value(self.r)} -> {self.net}" + ("" if self.built else " [DNP]")
+        return f"{self.r} {d.value(self.r)} -> {self.net}" + ("" if self.built else " [上件不明]" if self.state in stuffstate.UNKNOWN
+                                                              else " [DNP]")
 
 
 @dataclass
@@ -92,12 +113,16 @@ class NetGraph:
         rx = nr.get("offboard_refdes_regex") or ""
         self.off_rx = re.compile(rx) if rx else None
         self.gnd_re = re.compile(cfg["ground"]["regex"])
+        self._state: dict[str, str] = {}
         rv = voltsrc.resolve(d, cfg, rail_map or {})          # v0.5.4: the one resolution (same as resolve_voltages)
-        self.volts, self.upper = rv.volts, rv.upper
+        self.volts, self.upper, self.via = rv.volts, rv.upper, rv.via          # via: the parts a voltage came through (rewire.Side.doubted)
         self.pin_roles = {k: self.roles.of(d, k) for k in d.pin_net}
+        # ds2rule phase 1: signed datasheet pin facts over the name guess (no library = no facts = as before)
+        self.ds = DsFacts(d, cfg)
+        apply_roles(self.pin_roles, self.ds)
         # rails powering a built IC (a DNP IC's VCC pin does not make its net a rail)
         self.supply_nets = {d.pin_net[k] for k, rl in self.pin_roles.items()
-                            if "supply" in rl and present(d, k[0], cfg)}
+                            if "supply" in rl and self.on(k[0])}
         # a net with a signal pin (open-drain / strap / EN / PG) is a signal, not a rail, even with a voltage in
         # its name; unless it also carries a power pin (EN tied to VIN on an LDO is still the input rail)
         power = {d.pin_net[k] for k, rl in self.pin_roles.items() if rl & {"supply", "reg_in", "reg_out", "reg_sw"}}
@@ -110,7 +135,7 @@ class NetGraph:
         for r in sorted(d.parts, key=natkey):
             nn = self._two_nets(r)
             ohm = self.res_ohm(r) if nn else None
-            if not nn or ohm is None or ohm <= self.series_max or not present(d, r, cfg):
+            if not nn or ohm is None or ohm <= self.series_max or not self.on(r):
                 continue
             for a, b in (nn, nn[::-1]):
                 v = self.volts.get(b)
@@ -118,6 +143,15 @@ class NetGraph:
                     pulled_to.add(b)
         self.signal_nets = sig - power - self.supply_nets - pulled_to
         self._build()
+
+    def state(self, r: str) -> str:
+        if r not in self._state:
+            self._state[r] = stuffstate.state(self.d, r, self.cfg)
+        return self._state[r]
+
+    def on(self, r: str) -> bool:
+        """Installed (stuffstate): a part of unknown state is not."""
+        return self.state(r) in stuffstate.INSTALLED
 
     # a rail / ground is a barrier: nodes never merge across it
     def is_rail(self, net: str) -> bool:
@@ -169,7 +203,7 @@ class NetGraph:
         self.res_edges: list[tuple[str, str, str, float]] = []      # built resistive parts: (r, n1, n2, ohm)
         for r in sorted(d.parts, key=natkey):
             nn = self._two_nets(r)
-            if not nn or not present(d, r, cfg):
+            if not nn or not self.on(r):
                 continue
             ohm = 1e-3 if is_tie(d, r, cfg) else self.res_ohm(r)
             if ohm is not None:
@@ -201,7 +235,7 @@ class NetGraph:
                     node = self.node_of.get(a)
                     if node is None or (b in node.nets) or not self.is_rail(b):
                         continue
-                    node.pulls.append(Pull(r, self.res_ohm(r), b, self.voltage(b), present(d, r, cfg)))
+                    node.pulls.append(Pull(r, self.res_ohm(r), b, self.voltage(b), self.on(r), self.state(r)))
         pulled = {(p.r, n) for node in self.nodes for p in node.pulls for n in node.nets}
         for (r, p), n in d.pin_net.items():
             node = self.node_of.get(n)
@@ -218,19 +252,71 @@ class NetGraph:
         return [p for p in node.pulls if p.built == built and p.v == 0]
 
     def ic_pins(self, node: Node, role: str | None = None) -> list:
-        return [k for k in node.pins if _prefix(k[0]) in self.ic_px and present(self.d, k[0], self.cfg)
+        return [k for k in node.pins if _prefix(k[0]) in self.ic_px and self.on(k[0])
                 and (role is None or role in self.pin_roles.get(k, ()))]
 
     def is_offboard(self, refdes: str) -> bool:
         """Connector: RefDes prefix in netrules.offboard_prefixes or full match of netrules.offboard_refdes_regex."""
         return _prefix(refdes) in self.off_px or bool(self.off_rx and self.off_rx.fullmatch(refdes))
 
-    def offboard(self, node: Node) -> list:
+    def is_connector(self, refdes: str) -> bool:
+        """is_offboard, or a connector by its letters / part value (CONN_PX, CONN_VAL). Open-drain rule only."""
+        px = _prefix(refdes)
+        return self.is_offboard(refdes) or (not NOT_CONN.fullmatch(px) and bool(
+            CONN_PX.fullmatch(px) or CONN_VAL.search((self.d.value(refdes) or "").upper())))
+
+    def offboard(self, node: Node, wide: bool = False) -> list:
         # a connector symbol means the net leaves the board, built or not (gold fingers are never in the BOM)
-        return [k for k in node.pins if self.is_offboard(k[0])]
+        return [k for k in node.pins if (self.is_connector if wide else self.is_offboard)(k[0])]
+
+    def other_end(self, k):
+        """The pin at the other end of the resistor element this pin belongs to: the other pin of a two-pin part; in an array drawn in
+        sections (two pin names, one pin of each per section) the pin of the same section. None = the symbol does not say (an array
+        drawn as one block of pins). The pairs are those of the netlist: PIN_NUMBER='(1,2)' / '(4,3)' lists one pin per section
+        in the file's order and the parser keeps that order (never sorted); a primitive whose vectors lost entries on the way
+        (Primitive.ragged) tells nothing (2026-12-23 N2)."""
+        pr = self.d.prim(k[0])
+        ends = [list(v) for v in pr.pins.values()] if pr is not None else []
+        nums = [n for v in ends for n in v]
+        if len(nums) == 2 and len(set(nums)) == 2:
+            ends = [[nums[0]], [nums[1]]]
+        elif pr is not None and pr.ragged:
+            return None
+        if len(ends) != 2 or len(ends[0]) != len(ends[1]) or len(set(nums)) != len(nums):
+            return None
+        for x, y in zip(*ends):
+            if k[1] in (x, y):
+                return k[0], y if k[1] == x else x
+        return None
+
+    def positions(self, node: Node) -> list[str]:
+        """Every resistor position on the node that leads anywhere but to ground: installed or not, arrays too, whatever is behind it.
+        A board that has one can be fixed by a stuffing change. Of an array only the element that sits on the node counts (review
+        2026-12-23 F5: an element to ground next to elements of other signals was a "position"); an array whose pairs the symbol does
+        not tell counts with every pin as before, so nothing becomes an ERROR on a guess."""
+        nets, out = set(node.nets), []
+        for r in sorted({k[0] for n in node.nets for k in self.d.nets.get(n, [])}, key=natkey):
+            if not (RES_ANY.match(r) or _prefix(r) in self.res_px):
+                continue
+            ks = self.d.pins_of(r)
+            far = [self.other_end(k) for k in ks if self.d.pin_net[k] in nets]
+            if any(e is None for e in far):
+                far = ks
+            if any(n not in nets and not self.gnd_re.fullmatch(n) for n in (self.d.pin_net[e] for e in far if e in self.d.pin_net)):
+                out.append(r)
+        return out
 
     def supplies_of(self, refdes: str) -> list[str]:
         return sorted({self.d.pin_net[k] for k in self.d.pins_of(refdes) if "supply" in self.pin_roles.get(k, ())})
+
+    def pin_supplies(self, k) -> tuple[list[str], bool]:
+        """(supply nets a receiver pin is judged against, from the datasheet library?). ds2rule: the pin's own signed power
+        domain (AVC4T774 A side = VCCA, B side = VCCB) when every PWR pin of that domain is on the symbol; else every
+        supply pin of the IC, as before."""
+        pins = self.ds.domain_pins(k)
+        if pins and all((k[0], p) in self.d.pin_net for p in pins):
+            return sorted({self.d.pin_net[(k[0], p)] for p in pins}), True
+        return self.supplies_of(k[0]), False
 
     def hop_nets(self, node: Node) -> list[str]:
         """Non-rail nets one built resistor away from the node (PG -1K- PG_R)."""
@@ -241,7 +327,7 @@ class NetGraph:
                     out.add(y)
         return sorted(out)
 
-    def listeners(self, node: Node, drivers: list) -> list:
+    def listeners(self, node: Node, drivers: list, wide: bool = False) -> list:
         """Pins that read the node, on it or one resistor away: built non-passive parts other than the drivers
         (IC inputs, FET gates, connectors). Caps, resistors, test pads and diodes / LEDs (a load the open-drain
         output sinks, config netrules.non_listener_prefixes) do not listen."""
@@ -252,7 +338,7 @@ class NetGraph:
         pins = [k for n in sorted(nets) for k in self.d.nets.get(n, [])]
         return [k for k in pins if k not in drv and _prefix(k[0]) not in passive
                 and not always_built(self.d, k[0], self.cfg)      # test pads (prefix list or bare pad, rule fix C)
-                and (present(self.d, k[0], self.cfg) or self.is_offboard(k[0]))]
+                and (self.on(k[0]) or (self.is_connector if wide else self.is_offboard)(k[0]))]
 
     # ---- DC level: open-drain drivers released, IC inputs high-Z, caps open
     def dc(self) -> dict[str, "DC"]:
@@ -504,7 +590,9 @@ def rule_strap(g: NetGraph) -> list[Finding]:
             continue
         lvl = g.high_level(node)
         vtop = max((p.v for p in pu if p.v is not None), default=None)
+        case = "divider"
         if any(p.ohm == 0 for p in pu) and any(p.ohm == 0 for p in pdn):
+            case = "short"
             why = "0R on both sides: the rail is shorted to ground through the strap"
         elif lvl is not None and vtop and lvl <= 0.1 * vtop:
             why = f"pin forced low ({lvl:.2f} V); the pull-up only burns current and hides which level was meant"
@@ -515,7 +603,7 @@ def rule_strap(g: NetGraph) -> list[Finding]:
         else:
             why = "pin level undefined (pull-up rail voltage unknown)"
         kn = _key_net(g, node, straps[0])
-        out.append(_f(d, rule="STRAP_PU_PD_BOTH", severity="ERROR",
+        out.append(_f(d, rule="STRAP_PU_PD_BOTH", severity=level("STRAP_PU_PD_BOTH", case),
                       title=f"strap {', '.join(g.pin_txt(k) for k in straps)}: pull-up and pull-down both stuffed "
                             f"on {kn}",
                       detail=f"pull-up: {'; '.join(p.text(d) for p in pu)}\npull-down: {'; '.join(p.text(d) for p in pdn)}"
@@ -540,7 +628,7 @@ def rule_open_drain(g: NetGraph) -> list[Finding]:
         od = sure + maybe
         if not od or all(nc.search(n) for n in node.nets):
             continue
-        if len(od) == 1 and not g.listeners(node, od):
+        if len(od) == 1 and not g.listeners(node, od, wide=True):
             continue          # lone open-drain output nobody reads (e.g. unused FLT#): floating is fine
         sev_od = "WARN" if sure else "INFO"
         maybe_txt = ("" if sure else "\nOnly pin names like RESET# / INT# mark this node as open-drain; those are "
@@ -557,8 +645,8 @@ def rule_open_drain(g: NetGraph) -> list[Finding]:
         info = g.node_dc(node)
         lvl = info.level
         far = sorted(set(info.comp) - set(node.nets)) if info.status == "floating" else []
-        off = g.offboard(node)
-        far_off = sorted({k[0] for n in far for k in d.nets.get(n, []) if g.is_offboard(k[0])}, key=natkey)
+        off = g.offboard(node, wide=True)
+        far_off = sorted({k[0] for n in far for k in d.nets.get(n, []) if g.is_connector(k[0])}, key=natkey)
         common = dict(nets=nets, refdes=refs + [p.r for p in dnp])
         if lvl is not None and lvl >= vhigh:
             pass             # pulled high by known rails (possibly through series R, possibly next to unknown rails)
@@ -598,9 +686,16 @@ def rule_open_drain(g: NetGraph) -> list[Finding]:
         else:
             how = ("nothing pulls it high in this build" if lvl is None else
                    f"the resistor network holds it at {lvl:.2f} V (below {vhigh:g} V): a pull-down wins")
-            out.append(_f(d, rule="OD_NO_PULLUP", severity=sev_od,
-                          title=f"open-drain {kn}: no effective pull-up",
-                          detail=f"{od_txt} The node only goes low; {how}.{maybe_txt}{dnp_txt}{nets_txt}"
+            pos = g.positions(node)
+            case = "maybe" if not sure else "position" if pos else "no_position"
+            none = ("\nNo resistor position to any rail on the drawing: a stuffing change cannot fix it."
+                    if case == "no_position" else "")
+            signed = sorted({f"{g.pin_txt(k)}: {g.ds.pins[k]['part_id']}" for k in sure
+                             if (g.ds.pins.get(k) or {}).get("etype") in OD_TYPES})
+            none += f"\n依據：datasheet 庫（已簽）{'、'.join(signed)} 的電氣型態是開汲輸出。" if signed else ""
+            out.append(_f(d, rule="OD_NO_PULLUP", severity=level("OD_NO_PULLUP", case),
+                          title=f"open-drain {kn}: no effective pull-up{stuffstate.why(g.state(r) for r in pos)}",
+                          detail=f"{od_txt} The node only goes low; {how}.{maybe_txt}{none}{dnp_txt}{nets_txt}"
                                  f"\nmembers: {members}",
                           pins=_pins_of(g, node, od, dnp), key=f"OD_NO_PULLUP|{kn}", **common))
             continue
@@ -614,16 +709,140 @@ def rule_open_drain(g: NetGraph) -> list[Finding]:
         req = 0.0 if any(p.ohm == 0 for p in known) else 1 / sum(1 / p.ohm for p in known)
         vmax = max(p.v for p in known)
         rmin = max(vmax - vol, 0) / iol
-        if req < rmin:
-            out.append(_f(d, rule="OD_PULLUP_STRONG", severity=sev_od,
-                          title=f"open-drain {kn}: pull-up {_ohm(req)} below Rp(min) {_ohm(rmin)} at {vmax:g} V",
+        ds = _a2_datasheet(g, node, od, known, other, req < rmin)       # ds2rule: None = no signed VOL row
+        if (req < rmin) if ds is None else ds["fail"]:
+            title = (f"open-drain {kn}: pull-up {_ohm(req)} below Rp(min) {_ohm(rmin)} at {vmax:g} V" if ds is None
+                     or not ds["by_ds"] else f"open-drain {kn}: pull-up {_ohm(req)} too strong for "
+                     f"{', '.join(g.pin_txt(k) for k in ds['by_ds'])} (datasheet VOL / IOL)")
+            by_ds = bool(ds and ds["by_ds"])           # the reason comes from the datasheet, not from Rp(min)
+            why = ("Judged with the signed datasheet rows below, not with the built-in Rp(min)." if by_ds else
+                   f"Rp(min) = (V - VOL) / IOL = ({vmax:g} - {vol:g}) / {iol * 1e3:g} mA. "
+                   f"The driver cannot pull the node below VOL.")
+            out.append(_f(d, rule="OD_PULLUP_STRONG", severity=sev_od, title=title,
                           detail=f"pull-ups (parallel): {'; '.join(p.text(d) for p in known)}. "
-                                 f"Rp(min) = (V - VOL) / IOL = ({vmax:g} - {vol:g}) / {iol * 1e3:g} mA. "
-                                 f"The driver cannot pull the node below VOL.{other_txt}{maybe_txt}{nets_txt}",
+                                 f"{why}{other_txt}{maybe_txt}{nets_txt}"
+                                 + (ds["text"] if ds else ""),
                           refdes=refs + [p.r for p in known], nets=nets,
                           pins=_pins_of(g, node, od, known), key=f"OD_PULLUP_STRONG|{kn}",
-                          evidence={"req_ohm": round(req, 3), "rmin_ohm": round(rmin, 3), "v": vmax}))
+                          evidence={"req_ohm": round(req, 3), **({"by": "datasheet"} if by_ds else
+                                                                {"rmin_ohm": round(rmin, 3)}), "v": vmax}))
     return out
+
+
+def _supply_range(g: NetGraph, k, tol: float) -> tuple[float | None, float | None]:
+    """(lower, upper) bound of the supply this pin runs from: its own signed power domain, one known voltage. No domain,
+    a domain pin missing on the symbol, or an unknown voltage = (None, None); another supply of the IC never stands in."""
+    nets, signed = g.pin_supplies(k)
+    vs = {g.voltage(n, upper=False) for n in nets} if signed else set()
+    v = next(iter(vs)) if len(vs) == 1 else None
+    return (None, None) if v is None else (v * (1 - tol), v * (1 + tol))
+
+
+_VIL_NO_FIT = "〔有 VIL 列，不涵蓋供電〕"
+
+
+def _node_vil(g: NetGraph, node: Node, tol: float) -> tuple[float | None, float | None, list[str]]:
+    """(VIL every receiver on the node meets, lowest known VIL, receivers it is not known for). A receiver is anything
+    that listens (IC pin, FET gate, connector) unless its signed type is output-only; the first value is None as soon
+    as one receiver, or one BOM candidate of it, has no signed VIL row that fits its own supply."""
+    known, missing = [], []
+    recv = [k for k in g.listeners(node, []) if g.ds.etype(k) not in OUTPUT_ONLY]
+    for k in recv:
+        lo, hi = _supply_range(g, k, tol)
+        vals = [vil_one(rows, lo, hi) for _, rows in param_rows(g.ds, k, "VIL")]
+        known += [v for v in vals if v is not None]
+        if not vals or None in vals:
+            missing.append(g.pin_txt(k) + (_VIL_NO_FIT if vals else ""))
+    low = min(known, default=None)
+    return (low if recv and not missing else None), low, missing
+
+
+def _not_modelled(g: NetGraph, node: Node) -> list[str]:
+    """Parts that make the node more than 'drivers, receivers and pull-ups on one net': series resistors (their drop
+    lifts the level at the receiver, what hangs behind them is not all seen), LEDs and other loads the output sinks,
+    resistor arrays. Any of them keeps the built-in alarm. Fine: capacitors, test pads, pull-ups / pull-downs, links
+    that are 0R on the schematic and with every BOM candidate."""
+    caps = {"C", "PC", "EC", "PEC"}
+    passive = set(g.cfg["parts"].get("symmetric_prefixes", [])) | set(
+        (g.cfg.get("netrules", {}) or {}).get("non_listener_prefixes", ["D", "DS", "LED"]))
+    out = {r for r in node.links if any(o is None or o > 0.1 for o in _built_ohms(g, r, g.res_ohm(r)))}
+    # anything that is not off for sure counts (stuffstate, v0.5.5): a part of unknown state keeps the built-in alarm too
+    out |= {k[0] for k in node.pins if g.state(k[0]) != stuffstate.OFF and not always_built(g.d, k[0], g.cfg)
+            and (_prefix(k[0]) in passive or _prefix(k[0]) not in g.ic_px and _prefix(k[0]).startswith("R"))
+            and _prefix(k[0]) not in caps}
+    return sorted(out, key=natkey)
+
+
+def _built_ohms(g: NetGraph, r: str, drawn: float | None) -> list[float | None]:
+    """[value on the schematic, then every BOM candidate's]: all this resistor may be built with. None = cannot be read
+    (a text like 'RES 1..0ohm' makes the reader raise; that must not cost the other rules, Codex round 2 #4), or the
+    description and the spec of one BOM row say different values."""
+    it, out = g.d.bom.get(r) if g.d.bom else None, [drawn]
+    for texts in [] if it is None else [(it.desc, it.spec), *((x, sp) for _, x, sp in it.alternates)]:
+        try:
+            said = sorted({parse_res_loose(t) for t in texts} - {None})
+        except ValueError:
+            said = []
+        # 4.7K and 4K7 are one value: 0.1 % apart at most (two ways to write a number may round differently)
+        same = bool(said) and said[-1] - said[0] <= 1e-3 * said[-1]
+        out.append(said[0] if same else None)
+    return out
+
+
+def _lowest_ohm(g: NetGraph, p: Pull) -> float | None:
+    """Smallest resistance any BOM candidate of a pull-up gives; None = one of them cannot be read."""
+    vals = _built_ohms(g, p.r, p.ohm)
+    return None if None in vals else min(vals)
+
+
+def _a2_datasheet(g: NetGraph, node: Node, od: list, known: list[Pull], other: list[Pull], global_fail: bool) -> dict | None:
+    """ds2rule A2 (design §13 P0-2, owner question 1): a driver with signed VOL rows is judged with them against the VIL
+    of the receivers. New data may add an alarm at once, but clears the built-in one only when everything is known:
+    driver supply and rows, VIL of every receiver, every pull-up and its BOM alternates, nothing else on the node.
+    Otherwise the built-in verdict stays, marked 條件不明. None = no driver has a signed VOL row (the built-in rule)."""
+    drivers = [k for k in od if g.ds.etype(k) != "IN"]        # a signed input named SCL reads the bus, it sinks nothing
+    per = [(k, param_rows(g.ds, k, "VOL")) for k in drivers]
+    if not any(rows for _, rows in per):
+        return None
+    dl = g.cfg.get("datasheet_lib", {}) or {}
+    tol, r_tol = float(dl.get("a2_rail_tol_pct", 5)) / 100, float(dl.get("a2_r_tol_pct", 5)) / 100
+    ohms = [_lowest_ohm(g, p) for p in known]
+    unsure = [p.r for p in other] + [p.r for p, o in zip(known, ohms) if o is None]
+    ohms = [p.ohm if o is None else o for p, o in zip(known, ohms)]
+    req = 0.0 if any(o == 0 for o in ohms) else (1 - r_tol) / sum(1 / o for o in ohms)
+    vpu = max(p.v for p in known) * (1 + tol)
+    vil, vil_low, missing = _node_vil(g, node, tol)
+    extra = _not_modelled(g, node)
+    fail, by_ds, lines, use_global = False, [], [], bool(unsure or extra)
+    for k, cands in per:
+        if not cands:
+            use_global = True
+            lines.append(f"{g.pin_txt(k)}: 表裡沒有已簽核 VOL 列，用內建 VOL / IOL")
+            continue
+        v_lo = _supply_range(g, k, tol)[0]
+        for pid, rows in cands:
+            st, txt = a2_one(rows, v_lo, vpu, req, vil) if rows else ("unknown", "這個候選料沒有已簽核 VOL 列")
+            if st == "unknown" and rows and vil is None and vil_low is not None:
+                low = a2_one(rows, v_lo, vpu, req, vil_low)
+                st, txt = low if low[0] == "fail" else (st, txt)      # already above the VIL of a known receiver
+            lines.append(f"{g.pin_txt(k)} [{pid}]: " + ("條件不明，用內建 VOL / IOL；" if st == "unknown" else "")
+                         + txt)
+            if st == "fail":
+                fail = True
+                by_ds.append(k)
+            elif st == "unknown":
+                use_global = True
+    if unsure:
+        lines.append(f"上拉 {', '.join(unsure)} 的阻值（含 BOM 主料、替代料）或電壓不明，不放行")
+    if extra:
+        lines.append(f"線上還有 {', '.join(extra[:8])}（串阻、LED 這類），壓降與電流沒算進去，不放行")
+    if missing:
+        lines.append(f"缺 VIL 或電源域的接收端：{', '.join(missing[:8])}" + (f" 等 {len(missing)} 支" if len(missing) > 8 else "")
+                     + ("。標〔有 VIL 列，不涵蓋供電〕的：請補範圍列（例 3~3.6V）或比例列（例 0.3×VCC），單點列（3.3V）不夠判"
+                        if any(_VIL_NO_FIT in m for m in missing) else ""))
+    fail = fail or (use_global and global_fail)
+    head = f"\nDatasheet library (signed): supply and pull-up +-{tol:.0%}, resistor -{r_tol:.0%}; ground offset between boards is not covered.\n"
+    return {"fail": fail, "by_ds": sorted(set(by_ds)), "text": head + "\n".join(lines)}
 
 
 def rule_pullup_domain(g: NetGraph, domains: dict[str, dict]) -> list[Finding]:
@@ -642,14 +861,21 @@ def rule_pullup_domain(g: NetGraph, domains: dict[str, dict]) -> list[Finding]:
                  if (g.voltage(r) or 0) > 0 and r not in {p.net for p in pu}]
         if not srcs:
             continue
-        recv = [(k, g.supplies_of(k[0])) for k in g.ic_pins(node)
-                if not (g.pin_roles.get(k, set()) & skip) and g.supplies_of(k[0])]
+        recv, by_ds = [], []
+        for k in g.ic_pins(node):
+            if g.pin_roles.get(k, set()) & skip:
+                continue
+            sup, ds = g.pin_supplies(k)
+            if sup:
+                recv.append((k, sup))
+                if ds:
+                    by_ds.append(k)
         if not recv:
             continue
         # over-voltage only when every rail of the network is known (an unknown rail could pull either way).
         # EN pins are rated to VIN on most controllers.
         lvl = info.level if info.status == "solved" else None
-        over = []
+        over, blind = [], []
         for k, sup in recv:
             if "reg_en" in g.pin_roles.get(k, set()):
                 continue
@@ -658,16 +884,22 @@ def rule_pullup_domain(g: NetGraph, domains: dict[str, dict]) -> list[Finding]:
             vs = [g.voltage(s) for s in sup if g.voltage(s) is not None]
             if lvl is not None and vs and lvl > max(vs) + margin:
                 over.append((k, sup, max(vs)))
+                blind += [(k, s) for s in sup if g.voltage(s) is None]
         if over:
             kn = _key_net(g, node, over[0][0])
             out.append(_f(d, rule="PULLUP_OVERVOLT", severity="WARN",
                           title=f"{kn} pulled to {lvl:.2f} V, above the supply of "
-                                f"{', '.join(f'{k[0]} ({v:g} V)' for k, _, v in over)}",
+                                f"{', '.join(f'{k[0]} ({v:g} V)' for k, _, v in over)}"
+                                + ("〔證據不足：供電電壓不明〕" if blind else ""),
                           detail=f"pull-ups: {'; '.join(t for _, t in srcs)}\n"
                                  + "\n".join(f"{g.pin_txt(k)}: supply {', '.join(s)} = {v:g} V" for k, s, v in over)
                                  + "\nInput above its own supply: confirm the pin is over-voltage tolerant "
                                    "(datasheet abs max) or pull up to the receiver's rail. ICs with several supplies "
-                                   "(level translators) are compared with the highest one.",
+                                   "(level translators) are compared with the highest one"
+                                 + (f", except {', '.join(g.pin_txt(k) for k in by_ds)}: compared with the pin's own power "
+                                    "domain (datasheet library, signed)." if by_ds else ".")
+                                 + ("\nNot compared, voltage unknown: " + ", ".join(f"{k[0]} {s}" for k, s in blind)
+                                    + ". One of them may be the supply of this pin; give it a voltage in rail_map.csv." if blind else ""),
                           refdes=[over[0][0][0]] + sorted({k[0] for k, _, _ in over[1:]} | {p.r for p in pu}, key=natkey),
                           nets=_nets(node, kn), pins=_pins_of(g, node, [k for k, _, _ in over], pu),
                           key=f"PULLUP_OVERVOLT|{kn}", evidence={"level_v": round(lvl, 3)}))
@@ -1111,7 +1343,7 @@ def _ctrl_pull(g: NetGraph, prior: list[Finding]):
 
     def built(r: str) -> bool:
         if r not in _built:
-            _built[r] = on_board(d, r, cfg)
+            _built[r] = g.on(r) or (g.state(r) == stuffstate.OFF and on_board(d, r, cfg))
         return _built[r]
 
     def pk(k):
@@ -1211,8 +1443,11 @@ def _ctrl_pull(g: NetGraph, prior: list[Finding]):
         far = sorted(comp_set - set(node.nets))
         if info.status == "floating" and far:
             notes.append(f"電阻另一端非 rail：{', '.join(far)}")
-        if cls == "NONE" and dnp:
-            notes.append(f"線路有畫 {', '.join(p.r for p in dnp)} 但未上件")
+        off, open_ = ([p.r for p in dnp if (p.state in stuffstate.UNKNOWN) is u] for u in (False, True))
+        if cls == "NONE" and off:
+            notes.append(f"線路有畫 {', '.join(off)} 但未上件")
+        if cls == "NONE" and open_:
+            notes.append(f"線路有畫 {', '.join(open_)}，有沒有上件不明")
         first = next((k[0] for k in ics + gates + conn + pins), "")
         page = d.page_of(first) if first else None
         work.append(dict(kn=kn, node=node, hits=hits, comp=tuple(comp), cls=cls, grade=grade, notes=notes,
@@ -1287,10 +1522,10 @@ def ctrl_pull_summary(st: dict) -> str:
             f"INFO {st.get('info', 0)}, table only {st.get('table_only', 0)} | connectors {conn}")
 
 
-def ctrl_confirm_text(dnp_pulls: str, connectors: str) -> str:
+def ctrl_confirm_text(dnp_pulls: str, connectors: str, unsure: bool = False) -> str:
     """What the reviewer has to confirm on an N1 row (owner + GPT review 2026-12-02): neutral, the tool cannot see the
     mating board, a module's internal pull or the power state. A drawn but unstuffed pull is named first."""
-    head = f"本板有畫上下拉但未上件 ({dnp_pulls})，請確認是否應上件。" if dnp_pulls else ""
+    head = f"本板有畫上下拉但{'有沒有上件不明' if unsure else '未上件'} ({dnp_pulls})，請確認是否應上件。" if dnp_pulls else ""
     return (f"{head}本板未偵測到上件的上下拉電阻，訊號經 {connectors or 'connector'} 出板。請確認對接端或 IC / 模組內部"
             "是否提供上下拉，以及在相關電源狀態下是否有效。")
 
@@ -1305,12 +1540,16 @@ def _ctrl_finding(g: NetGraph, w: dict, severity: str) -> Finding:
 
     def short(keys, n=3):
         return ", ".join(f"{r}.{p}" for r, p in keys[:n]) + (" ..." if len(keys) > n else "")
+    mark = stuffstate.why(p.state for p in dnp)
+    if mark and severity == "ERROR":             # a setting may say ERROR; never because of a part of unknown state
+        severity = "WARN"
     if grade == "N1":
         title = f"控制訊號 {kn}：本板沒有上下拉，經 {short(conn)} 出板"
-        why = ctrl_confirm_text("; ".join(p.text(d) for p in dnp), short(conn))
+        why = ctrl_confirm_text("; ".join(p.text(d) for p in dnp), short(conn), bool(mark))
     else:
         title = f"控制訊號 {kn}：板內沒有上下拉，接收端 {short(recv)}"
         why = "板內無實體上下拉，請確認驅動端為 push-pull。"
+    title += mark
     lines = [why, f"命中名稱：{', '.join(w['hits'])}"]
     if conn:
         lines.append(f"connector 腳：{', '.join(g.pin_txt(k) for k in conn)}")

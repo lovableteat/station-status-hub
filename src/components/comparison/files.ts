@@ -31,7 +31,7 @@ const ROLE_NEEDS: Record<InputRole, string> = {
 };
 /** One version's picked files plus the file chosen for each slot. */
 type RolePaths = Partial<Record<InputRole, string>>;
-export interface Classification { selected: RolePaths; reasons: RolePaths; bomParents: string[] }
+export interface Classification { selected: RolePaths; reasons: RolePaths & { pdf_ask?: string }; bomParents: string[] }
 export interface RevisionSelection {
   files: File[];
   selected: RolePaths;
@@ -261,7 +261,10 @@ export function revisionHints(value: RevisionSelection, inventory = inspectRevis
   }
   const dsn = revisionBasis(inventory, choices) === "dsn"
     ? "這一版沒有 Netlist：只比 DSN 裡的零件與屬性，線路連接、Power Tree、I²C、控制訊號不會檢查。補上三份 Netlist 就會完整檢查。" : "";
-  return { bom, pick, mixed, dsn };
+  const ambiguous = value.classification?.reasons.pdf_ask;
+  const pdf = ambiguous && !value.manual?.pdf && choices.pdf
+    ? `有 ${ambiguous.split("\n").length} 份 PDF 都可能是線路圖，目前使用「${choices.pdf}」。請在「線路圖 PDF」那一列確認或換檔，以免標錯圖。` : "";
+  return { bom, pick, mixed, dsn, pdf };
 }
 
 /** A known mix of complete netlist directories needs consent for the exact paths about to run. */
@@ -274,9 +277,17 @@ export function mixedCompletePaths(files: File[], selected: RolePaths): string[]
   return paths.length === 3 && complete.length > 1 ? paths : [];
 }
 
-/** loader.classify_report only opens pstxprt and BOM candidates outside its generated-report exclusions. */
-export function classificationReadsContent(path: string): boolean {
+/** Match loader._PDF_SKIP. A single remaining PDF needs only its name. */
+export function classificationPdfPaths(paths: string[]) {
+  const pdfs = paths.filter(path => /\.pdf$/i.test(path) && !/^autocheck/i.test(path.split("/").at(-1)!));
+  const preferred = pdfs.filter(path => !/assy|assembly|fab|artwork|drawing|dwg|stackup|gerber|datasheet/i.test(path.split("/").at(-1)!));
+  const eligible = preferred.length ? preferred : pdfs;
+  return new Set(eligible.length > 1 ? eligible : []);
+}
+
+export function classificationReadsContent(path: string, pdfPaths?: ReadonlySet<string>): boolean {
   const name = path.split("/").at(-1)!.toLowerCase();
+  if (name.endsWith(".pdf")) return Boolean(pdfPaths?.has(path));
   if (name.endsWith(".dat")) return name.includes("pstxprt");
   return /\.(xls|xlsx|htm|html|csv|bom|txt)$/.test(name)
     && !/^(?:autocheck|rail_map|rail_domain|cap_table|i2c_map)[_.]|^i2c_map_declared/.test(name)
@@ -285,14 +296,15 @@ export function classificationReadsContent(path: string): boolean {
 
 export async function readClassificationFiles(files: File[]) {
   const { roles } = inspectRevision(files);
-  // loader.classify_report calls _refdes_of only on pstxprt in complete trios, and
-  // sniff_bom/parse_bom on BOM candidates. PDF, DSN, declared CSV and the other
-  // netlist files only need paths. Generated tables and schematic pages are never BOM candidates.
+  // PDF disambiguation needs the placement pages of a complete netlist.
+  // DSN, declared CSV and other netlist files only need paths.
   const directory = (file: File) => filePath(file).split("/").slice(0, -1).join("/").toLowerCase();
   const nets = new Set(roles.pstxnet.map(directory));
   const chips = new Set(roles.pstchip.map(directory));
   const bom = roles.bom.filter(file => classificationReadsContent(filePath(file)));
   const contents = new Set([...bom, ...roles.pstxprt.filter(file => nets.has(directory(file)) && chips.has(directory(file)))]);
+  const pdfPaths = classificationPdfPaths(roles.pdf.map(filePath));
+  const pdfs = roles.pdf.filter(file => pdfPaths.has(filePath(file)));
   const candidates = new Set([...roles.pstxnet, ...roles.pstxprt, ...roles.pstchip, ...bom, ...roles.dsn, ...roles.pdf, ...roles.i2c_declared]);
   const paths = new Set<string>();
   let total = 0;
@@ -307,6 +319,11 @@ export async function readClassificationFiles(files: File[]) {
     if (total > ENGINE_LIMITS.total || candidates.size > ENGINE_LIMITS.count) throw new Error(LIMIT_MESSAGE);
   }
 
+  // An oversized set of optional PDFs must not block the selected board. In that
+  // case keep the path-based preselection and ask the user to check the choice.
+  if (contents.size > bom.length && total + pdfs.reduce((sum, file) => sum + file.size, 0) <= ENGINE_LIMITS.total) {
+    for (const file of pdfs) contents.add(file);
+  }
   const result = [];
   for (const file of candidates) {
     const path = filePath(file);
@@ -327,6 +344,10 @@ export async function classifyRevision(runtime: EngineRuntime, files: File[]): P
     || Object.values(report.reasons).some(reason => typeof reason !== "string")
     || INPUT_ROLES.some(role => report.selected[role] !== undefined && !roles[role].some(file => filePath(file) === report.selected[role]))) {
     throw new Error("引擎傳回的選檔資料與這一版的候選檔不符。");
+  }
+  const pdfPaths = classificationPdfPaths(roles.pdf.map(filePath));
+  if (report.selected.pstxprt && pdfPaths.size && candidates.some(f => pdfPaths.has(f.path) && f.size && f.bytes instanceof ArrayBuffer && !f.bytes.byteLength)) {
+    return { ...report, reasons: { ...report.reasons, pdf: "候選檔合計超過 16 GiB，僅依檔名與資料夾選擇。", pdf_ask: [...pdfPaths].join("\n") } };
   }
   return report;
 }

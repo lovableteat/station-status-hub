@@ -71,6 +71,7 @@ def parse_pstchip(text: str, warnings: list[str] | None = None) -> dict[str, Pri
                 for n in nums:                          # buffer) is listed once per section -> keep it once
                     if n != "0" and n not in seen:
                         seen.append(n)
+                prim.ragged |= len(seen) != len(nums)   # entries dropped: the lists no longer pair up section by section
                 nums = seen or ["0"]
             written[pm.group(1).replace("''", "'")] = nums
         groups: dict[str, list[str]] = {}               # restored name -> the names of the file that give it

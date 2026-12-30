@@ -45,7 +45,7 @@ export function profileSignature(p: RuleProfile | null) {
 }
 
 export interface RerunNeed { label: string; switch?: string }
-const checkOptions = { gp_keep_warn: "-GP 符號名變更", pc_decouple: "PC 電容算去耦電容", protected_power_scope: "自訂 Power 範圍" } as const;
+const checkOptions = { gp_keep_warn: "-GP 符號名變更", pc_decouple: "PC 電容算去耦電容", protected_power_scope: "自訂 Power 範圍", i2c_speed_khz: "I²C／SMBus 速度" } as const;
 /** Settings that change what the engine checks and that the stored run was not made with. They show only after another run. */
 export function rerunNeeds(result: ComparisonResult, profile: RuleProfile | null): RerunNeed[] {
   const info = result.engine051;
@@ -55,6 +55,8 @@ export function rerunNeeds(result: ComparisonResult, profile: RuleProfile | null
   const wasOff = (s: string) => !info || !!info.rulePool.yaml_off_rules?.some(({ by }) =>
     s.startsWith("netrules:") ? by === `netrules.enabled（沒有 ${s.slice(9)}）` : by.startsWith(s + ":"));
   const needs: RerunNeed[] = (profile?.force_on ?? []).filter(s => !ran.has(s) && wasOff(s)).map(s => ({ label: "強制開啟的規則", switch: s }));
+  if (JSON.stringify(now.not_populated) !== JSON.stringify(then.not_populated)) needs.push({ label: "不上件寫法" });
+  if (now.pair_test_points !== then.pair_test_points) needs.push({ label: "測試點配對" });
   // Engine 0.5.4 stores the protected-rule patterns of both scopes, so the page follows that switch without a new run.
   const scopes = info?.downgradeSnapshot?.power?.protected_by_scope;
   const live = (key: keyof typeof checkOptions) => key === "protected_power_scope" && !!scopes
@@ -79,21 +81,27 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   // Power parts are off by default, so say how many of their rows, and how many errors, are not in the list.
   const power = { rows: 0, errors: 0 };
   const loweredFrom = { ERROR: 0, WARN: 0 };
-  const rows = all.filter(row => {
+  const displayed = new Set<string>();
+  const rows = all.flatMap(row => {
     const reason = liveHidden(row, profile, info);
     if (reason === "power") { power.rows++; if ((row.toolSeverity || row.severity) === "ERROR") power.errors++; }
-    return !reason;
-  }).map(row => {
+    if (reason) return [];
     const [severity, dgReason] = judge(row);
+    if (dgReason === "TP" || dgReason === "Coupon") return [];
+    displayed.add(row.key);
     // Since engine 0.5.4 Power parts stay in the list as INFO. The page counts the rows that came down from ERROR or WARN, as
     // the desktop review page does: a Power row the tool itself lists as INFO is marked, not lowered.
     const was = row.toolSeverity || row.severity;
     if (dgReason === "Power" && (was === "ERROR" || was === "WARN")) loweredFrom[was]++;
-    return { ...row, severity, dgReason };
+    return [{ ...row, severity, dgReason, toolSeverity: was }];
   });
   // One finding can expand to several review rows. Preserve its display order and count it once.
   const levels = new Map<string, string>();
   for (const row of rows) {
+    // Use links from before the compare suppressed TP/Coupon rows. Do not mutate the saved result.
+    const [parent, children] = row.links ?? [row.parent, row.children];
+    if (parent) row.parent = displayed.has(parent) ? parent : "";
+    if (children) row.children = children.filter(key => displayed.has(key));
     const old = levels.get(row.gid);
     if (!old || old === "INFO" || row.severity === "ERROR") levels.set(row.gid, row.severity);
   }
@@ -111,7 +119,8 @@ export function projectReview(original: ComparisonResult, profile: RuleProfile |
   const lowered = loweredFrom.ERROR + loweredFrom.WARN;
   return { original, all, result: { ...original, rows, heldRows: [], findings, findingWording }, hidden, power, lowered, loweredFrom,
     // A run stored before 2026-12-17 with the built-in set still lists the wiring of Power parts in its reports.
-    changed: info ? profileSignature(profile) !== profileSignature(info.settings) || rows.length !== original.rows.length : !!profile || hidden > 0 };
+    changed: info ? profileSignature(profile) !== profileSignature(info.settings) || rows.length !== original.rows.length
+      || rows.some((r, i) => r.key !== original.rows[i]?.key || r.severity !== original.rows[i]?.severity) : !!profile || hidden > 0 };
 }
 
 export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null) {
@@ -119,13 +128,13 @@ export function ruleImpact(result: ComparisonResult, profile: RuleProfile | null
   for (const row of result.findings) if (typeof row.rule === "string") counts.set(row.rule, (counts.get(row.rule) ?? 0) + 1);
   const judge = liveJudge(result.engine051?.downgradeSnapshot, switchesOf(profile));
   const rows = [...result.rows, ...result.heldRows ?? []];
-  const reasons = { rule: 0, yaml_off: 0, power: 0, TP: 0, Coupon: 0, Power: 0 };
+  const reasons = { rule: 0, yaml_off: 0, power: 0, replaced: 0, TP: 0, Coupon: 0, Power: 0 };
   let visible = 0;
   for (const row of rows) {
     const hidden = liveHidden(row, profile, result.engine051);
     if (hidden) { reasons[hidden]++; continue; }
-    visible++;
     const [, reason] = judge(row);
+    if (reason !== "TP" && reason !== "Coupon") visible++;
     // "N 筆降為 INFO" counts what came down: a Power row the tool itself lists as INFO is marked, not lowered.
     if (reason && !(reason === "Power" && (row.toolSeverity || row.severity) === "INFO")) reasons[reason]++;
   }

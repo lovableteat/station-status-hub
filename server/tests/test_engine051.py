@@ -411,16 +411,26 @@ def test_the_downloaded_copy_follows_the_set_in_use(app, tmp_path):
                                               f"重跑比對後才會有。" + review.PDF_LINE)
     assert review.VALID_COL not in _tracked(_download(engine, held, without))[0], "its own set: the stored copy"
 
-    # TP and Coupon through the set give the severities the two switches alone gave before the set was sent.
+    # Since 0.5.5 TP / Coupon OFF omits the rows the previous version marked instead. Compare every other cell
+    # with the old switches-only caller, following the formula to the new worksheet position.
     lowered = rulepool.new_profile("審查", options=dict(tp_review=False, coupon_review=False))
-    names, lines = _tracked(_download(engine, first, lowered))
+    hidden_copy = _download(engine, first, lowered)
+    names, lines = _tracked(hidden_copy)
     alone = dict(rows=first["rows"], engine051=first["engine051"], generated=first["meta"]["generated"], template=dict(part="t"),
                  switches=dict(tp_review=False, coupon_review=False))
     old_names, old = _tracked(load_workbook(io.BytesIO(base64.b64decode(
         engine.run("tracker", alone, {"t": binary(first, "xlsx")})["bytes"]))))
     assert old_names == stored_names and sorted(names) == sorted([*stored_names, review.VALID_COL])
-    assert {key: {**line, review.VALID_COL: "是"} for key, line in old.items()} == lines
-    assert any(line["嚴重度"] != stored[key]["嚴重度"] for key, line in lines.items()), "the board has test points to lower"
+    hidden = {key for key, line in old.items() if line["說明 (工具)"] != stored[key]["說明 (工具)"]}
+    assert hidden and set(lines) == set(old) - hidden
+    assert all(old[key]["嚴重度"] == "INFO" and stored[key]["嚴重度"] != "ERROR" for key in hidden)
+    assert "已隱藏" in _about(hidden_copy)["審核開關"]
+    positions = {key: i for i, key in enumerate(old, 2)}
+    for j, (key, line) in enumerate(lines.items(), 2):
+        expected = {**old[key], review.VALID_COL: "是"}
+        if expected.get("PDF"):
+            expected["PDF"] = review._renumber(expected["PDF"], positions[key], j)
+        assert expected == line, key
 
     # -GP and PC capacitor: the rows stay those of the compare, and the copy says so.
     other = rulepool.new_profile("審查", options=dict(gp_keep_warn=False, pc_decouple=False))
@@ -569,7 +579,13 @@ def test_partial_inputs_and_current_switches(app, tmp_path, missing):
     result = engine.run("run", payload, parts, events.append)
     assert all(isinstance(e, str) for e in events)
     assert result["rows"] and result["findings"] and result["heldRows"] and not result.get("partial")
-    assert all(r["rule"] == "PART_ADDED" for r in result["heldRows"])
+    # 0.5.5+ stores the omitted TP/Coupon rows beside the ones hidden by a specific rule.
+    assert any(r["rule"] == "PART_ADDED" for r in result["heldRows"])
+    assert all(r["rule"] == "PART_ADDED" or r["dgReason"] in ("TP", "Coupon") for r in result["heldRows"])
+    # The fixture's only extra Coupon finding is the missing-BOM-entry check, which cannot run without the BOM.
+    hidden_reasons = {r["dgReason"] for r in result["heldRows"] if r["dgReason"]}
+    assert hidden_reasons == ({"TP"} if missing == "bom" else {"TP", "Coupon"})
+    assert not any(r["dgReason"] in ("TP", "Coupon") for r in result["rows"])
     info = result["engine051"]
     assert info["settings"] == profile
     keys = {a["key"] for a in result["artifacts"]}
@@ -593,6 +609,7 @@ def test_partial_inputs_and_current_switches(app, tmp_path, missing):
     lines = book["追蹤表"].values
     names = list(next(lines))
     actual = {line[names.index("追蹤 Key")]: line[names.index("嚴重度")] for line in lines}
+    assert not set(actual).intersection(r["key"] for r in result["heldRows"])
     assert all(actual[r["key"]] == r["toolSeverity"] for r in result["rows"] if r["dgReason"])
 
 

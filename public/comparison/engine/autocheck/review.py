@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as _dt
 from . import livestate, review_store as rs
 from . import wording_zh
+from .downgrade import HIDE, KEEP, kept
 import io
 import os
 import re
@@ -87,6 +88,51 @@ def sheet_pages(sidecar: dict | None) -> dict:
     return out
 
 
+RULEFILE_RECORD = rs.RULEFILE_RECORD
+
+
+def undetermined(d: dict) -> bool:
+    """v0.6.0: a row of a rule-file rule that could not be judged (INFO whatever the rule's severity; the one row that stands for the
+    results undetermined only for want of a BOM is one too)."""
+    from .rulefile.engine import UNDET
+    rec = d.get(RULEFILE_RECORD)
+    return isinstance(rec, dict) and rec.get("state") == UNDET and d.get("嚴重度") == "INFO"
+
+
+def condition_moved(d: dict) -> bool:
+    """No reply now, and the newest earlier one was made under another SKU column / BOM source (rulefile_marks)."""
+    return bool(not d.get("版次") and d.get("歷史") and d["歷史"][0].get("判定條件不同"))
+
+
+def rulefile_marks(rows: list[dict]) -> int:
+    """v0.6.0, spec 5.5 on the rows of load(): why each earlier reply of a rule-file row was not kept (h["原因"]), and for a kept reply
+    whose values moved the two texts side by side (d["規則檔已變"]). Nothing is decided here: a reply is kept exactly when the row's
+    fingerprint is the one it was typed for (review_store.fingerprint takes the four steps of the spec for such a row).
+    Returns how many rows have no reply now and an earlier one made under another SKU column / BOM source (the first-page line)."""
+    mine = [d for d in rows if isinstance(d.get(RULEFILE_RECORD), dict)]
+    if not mine:
+        return 0
+    from .rulefile import replies as rr
+    n = 0
+    for d in mine:
+        cur = d[RULEFILE_RECORD]
+        new = {(cur["rule"], *cur["key"]): cur}
+        for h in d.get("歷史") or []:
+            old = (h.get("當時") or {}).get(RULEFILE_RECORD)
+            if isinstance(old, dict):
+                m = rr.compare(old, new)
+                h["原因"] = rr.why(m)
+                h["判定條件不同"] = m.cond
+        was = (d.pop("回覆當時", None) or {}).get(RULEFILE_RECORD)
+        if isinstance(was, dict) and d.get("版次"):
+            m = rr.compare(was, new)
+            if m.changed:
+                d["規則檔已變"] = {"回覆當時": was.get("text", ""), "這次": cur.get("text", ""), "說明": rr.CHANGED_ZH}
+        n += condition_moved(d)
+    return n
+
+SUPERSEDED = "被規則檔取代"          # row field: the rule-file rule that stands for this (held) row
+
 def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None, rowno: dict | None = None,
              boxed=None, sheet=None, sheet_a=None) -> dict:
     """TrackRow -> the tool-side columns of the Excel 追蹤表 (same names). "PDF 頁 A" (2026-10-20) = page of the
@@ -96,8 +142,9 @@ def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None,
     B-side annotated PDF carries a box for this row (None = no PDF): a row that is boxed on the drawing is never folded
     away in the web table (owner 2026-10-27 12:13: "#2 #3 沒有在下面秀出來")."""
     rowno = rowno or {}
-    parent = getattr(row, "parent", "") or ""
-    kids = [rowno[k] for k in (getattr(row, "children", None) or []) if k in rowno]
+    # links: the root-cause links before downgrade.hide_rows took out the ones to rows that this compare does not list
+    parent, children = getattr(row, "links", None) or (getattr(row, "parent", "") or "", getattr(row, "children", None) or [])
+    kids = [rowno[k] for k in children if k in rowno]
     _zh = wording_zh.render(row)      # display wording (2026-12-03); the tool text is kept in 說明原文 / 細節原文
     return {"項次": n, "追蹤 Key": row.key, "群組 ID": row.gid, "類別": row.category, "規則": row.rule,
             "嚴重度": row.severity, "狀態": row.status, "頁": row.page, "頁名": row.page_title,
@@ -112,19 +159,47 @@ def row_dict(row, n: int, pdf_page, pdf_page_a=None, centre=None, centre_a=None,
             "PDF 中心": centre, "PDF 中心 A": centre_a,
             # owner 2026-12-10 live filter: True = hidden by the compare-time settings, not in that compare's Excel / PDF
             "比對時隱藏": bool(getattr(row, "held", False)),
+            **({"比對時隱藏原因": row.dg_reason} if getattr(row, "held", False) and getattr(row, "dg_reason", "") in HIDE else {}),
             # owner 2026-12-11: a compare-time downgrade (-GP D+) keeps the reply: what the row was before it, for the fingerprint
             "比對時降級": _dg_original(row),
             # 2026-12-14: the parts the TP / Coupon / Power switches judge by, when RefDes above shows only the first of them
-            **({"判定位置號": list(row.refdes_all)} if getattr(row, "refdes_all", None) else {})}
+            **({"判定位置號": list(row.refdes_all)} if getattr(row, "refdes_all", None) else {}),
+            # v0.6.0: a row of a rule-file rule carries what an old reply is compared with (rulefile/replies.record, spec 5.5)
+            **({RULEFILE_RECORD: row.evidence["rulefile"]} if isinstance((getattr(row, "evidence", None) or {}).get("rulefile"), dict) else {}),
+            # v0.5.5: no switch takes this row down to INFO (downgrade.KEEP); not part of the reply fingerprint
+            **({KEEP: True} if kept(row) else {}),
+            # v0.6.0 stage C: a row a rule of the rule file superseded (held; rulepool.live_hidden shows it when that rule is off)
+            **({SUPERSEDED: _by} if (_by := ((getattr(row, "evidence", None) or {}).get("rulefile_superseded") or {}).get("by")) else {})}
 
 
 def _dg_original(row):
     """比對時降級 of one row: a TP / Coupon / Power downgrade of this compare (owner 2026-12-11, same field and fingerprint rule as -GP:
     the reply fingerprint stays the one of the row at its tool severity), else the -GP D+ record, else None. A power row that was INFO
     already has nothing to record (the page works its mark out again), so its -GP record stays."""
+    from .rulefile import host as _rfh
+    ev = getattr(row, "evidence", None) or {}
+    exc, rep = ev.get(_rfh.EXC_KEY), ev.get(_rfh.REP_KEY)
+    # v0.6.0 stage C: a mark of the rule file in front of the detail (host.lower / host.note_replaced) is not part of what was
+    # found. The fingerprint is the one of the row without it, so a reply given before the rule file had the exception or the
+    # replacing rule stays, and one given under it stays when it goes. The text is taken from the ROW (a row of a group has its
+    # own detail), with the mark cut off.
+    marked = isinstance(exc, dict) or isinstance(rep, dict)
+    detail = _rfh.unmarked(row.detail) if marked else row.detail
+
+    def under(sev: str) -> tuple[str, str]:
+        """(severity, detail) the fingerprint is made of: when the row also carries a -GP record, the ones BEFORE -GP, as without
+        the rule file (re-check 2026-12-23 N-5)."""
+        gp = _gp_original(sev, detail, row.rule)
+        return (gp["原嚴重度"], gp.get("原細節原文", detail)) if isinstance(gp, dict) and gp.get("原嚴重度") else (sev, detail)
+    if isinstance(exc, dict) and exc.get("was") in ("ERROR", "WARN"):
+        sev, text = under(exc["was"])
+        return {"原嚴重度": sev, "原細節原文": text, "原因": f"規則檔例外 {exc.get('id', '')}"}
     why = getattr(row, "dg_reason", "")
     if why and getattr(row, "tool_severity", "") in ("ERROR", "WARN"):
-        return {"原嚴重度": row.tool_severity, "原細節原文": row.detail, "原因": why}
+        return {"原嚴重度": row.tool_severity, "原細節原文": detail, "原因": why}
+    if isinstance(rep, dict):
+        sev, text = under(row.severity)
+        return {"原嚴重度": sev, "原細節原文": text, "原因": f"已有規則檔規則 {rep.get('by', '')} 取代"}
     return _gp_original(row.severity, row.detail, row.rule)
 
 
@@ -217,6 +292,7 @@ def load(db: Path, run: str) -> list[dict]:
         d.setdefault("子項", [])
         d.setdefault("PDF 框", None)
         d.setdefault("比對時隱藏", False)
+    rulefile_marks(out)
     return out
 
 
@@ -227,11 +303,48 @@ def filled(d: dict) -> bool:
 
 def replies(db: Path, run: str) -> dict[str, dict]:
     """key -> reply fields of the rows of that run that have one (the reply for the row's own engineering content)."""
-    return _replies_of(load(db, run))
+    return replies_of(load(db, run))
 
 
-def _replies_of(rows: list[dict]) -> dict[str, dict]:
+def replies_of(rows: list[dict]) -> dict[str, dict]:
     return {d["追蹤 Key"]: {f: d[f] for f in REPLY_FIELDS + [DATE_FIELD, "回覆來源", "批次編號"]} for d in rows if d["版次"]}
+
+
+def raised(rows: list[dict]) -> dict[str, tuple[str, str]]:
+    """key -> (severity at the time of the last reply, that reply in words) of every row that is higher now and has no reply since. rows =
+    load() or LiveView.rows()."""
+    from .downgrade import base_severity
+    out = {}
+    for d in rows:
+        was = d[livestate.UP] if livestate.UP in d else livestate.raised({**d, "工具嚴重度": base_severity(d)})
+        if was:
+            h = d["歷史"][0]
+            out[d["追蹤 Key"]] = was, "，".join(x for x in (h["處置"], h["備註"], h["負責人"], h[DATE_FIELD]) if x)
+    return out
+
+
+def mark_raised(wb, up: dict[str, tuple[str, str]]) -> None:
+    """Proposal v0.5.5 section 10 in the workbook: a note on 嚴重度 of every row of raised(), and their number in 統計. A note of an earlier
+    call goes when its row has been answered since."""
+    from openpyxl.comments import Comment
+    from .report import xlsx_safe
+    from .report.xlsx_tracker import UP_LINE
+    ws, n = wb["追蹤表"], 0
+    col = {ws.cell(1, j).value: j for j in range(1, ws.max_column + 1)}
+    up = {xlsx_safe.key_text(k): v for k, v in up.items()}
+    for i in range(2, ws.max_row + 1):
+        c, got = ws.cell(i, col["嚴重度"]), up.get(ws.cell(i, col["追蹤 Key"]).value)
+        if got and c.value in ("ERROR", "WARN"):
+            c.comment = Comment(xlsx_safe.key_text(f"{UP_NOTE}：回覆當時是 {got[0]}，請重新確認。當時的回覆：{got[1]}"[:800]), "AutoCheck")
+            n += 1
+        elif c.comment and c.comment.text.startswith(UP_NOTE):
+            c.comment = None
+    for row in wb["統計"].iter_rows(max_col=2) if "統計" in wb.sheetnames else ():
+        if row[0].value == UP_LINE:
+            row[1].value = n
+
+
+UP_NOTE = "級別已升"
 
 
 def _blank(d: dict) -> bool:
@@ -329,7 +442,10 @@ def export_xlsx(db: Path, run: str, judge=None, state: str = "") -> tuple[str, b
         if why:
             raise ExportRefused(why)
     today = rows if judge is None else list(_today(rows, judge).values())      # each reply beside the content it was typed for
-    fill_replies(wb["追蹤表"], {**{d["追蹤 Key"]: EMPTY for d in today if _blank(d)}, **_replies_of(today)})
+    fill_replies(wb["追蹤表"], {**{d["追蹤 Key"]: EMPTY for d in today if _blank(d)}, **replies_of(today)})
+    mark_raised(wb, raised(today))
+    if "無法判定" in wb.sheetnames:              # v0.6.0: the rule-file rows there carry their replies (no-op for any other sheet)
+        fill_undetermined(wb["無法判定"], replies_of(today), earlier_of(today))
     if "版本資訊" in wb.sheetnames:
         ws0 = wb["版本資訊"]
         n = ws0.max_row + 1
@@ -358,6 +474,60 @@ def _count_applicable(wb, letter: str) -> None:
                 lo, hi = _ROWS.search(c.value).groups()
                 body = m[2] + (',"<>"' if m[1] == "COUNTA" else "")
                 c.value = f'=COUNTIFS({body},追蹤表!${letter}${lo}:${letter}${hi},"<>{NOT_VALID}")'
+
+
+_RANGE = re.compile(r"(追蹤表!\$[A-Z]+\$\d+:\$[A-Z]+\$)(\d+)")
+
+
+# what a formula holds that is no cell of the row's own sheet: text in quotes, and a cell or a range of ANOTHER sheet as a whole
+# (統計!B12:C12: the lookbehind saw the "!" for B12 only and moved C12; 2026-12-23 N4)
+_QUOTED = re.compile(r"""("(?:[^"]|"")*"|(?:'(?:[^']|'')+'|[^\s"'!,;()+\-*/^&=<>:]+)!\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)""")
+
+
+def _renumber(formula: str, i: int, j: int) -> str:
+    """The formula of row i for row j: its own cells (X12, never $X$12, never a cell of another sheet) follow. Text in quotes is text:
+    a part or a key that reads like a cell ("C12") stays (review 2026-12-23 F9). A name that ends in the number is no cell
+    either: LOG10( in row 10."""
+    move = lambda s: re.sub(rf"(?<![A-Za-z0-9_$!.])([A-Z]{{1,3}}){i}(?![\d(A-Za-z_.])", rf"\g<1>{j}", s)          # noqa: E731
+    return "".join(s if n % 2 else move(s) for n, s in enumerate(_QUOTED.split(formula)))
+
+
+def _drop_rows(wb, ws, gone: set[int]) -> dict[int, int]:
+    """Take rows out of the 追蹤表 of a copy, close the gaps and follow in every formula: the link of a row names its own row, the counts
+    of the other sheets name the last one (an empty row at the end would count as 未填). Returns old row -> new row."""
+    from openpyxl.comments import Comment
+    from openpyxl.utils import get_column_letter, range_boundaries
+    last, at = ws.max_row, {}
+    for i in range(2, last + 1):
+        if i in gone:
+            continue
+        at[i] = j = len(at) + 2
+        if i == j:
+            continue
+        for c in range(1, ws.max_column + 1):
+            a, b = ws.cell(i, c), ws.cell(j, c)
+            b.value = _renumber(a.value, i, j) if a.data_type == "f" else a.value
+            b._style, b.comment = copy(a._style), Comment(a.comment.text, a.comment.author) if a.comment else None
+    ws.delete_rows(len(at) + 2, len(gone))
+    end = max(len(at) + 1, 2)
+    if ws.auto_filter.ref:
+        ws.auto_filter.ref = f"A1:{get_column_letter(range_boundaries(ws.auto_filter.ref)[2])}{end}"
+    for name in ("統計", "規則說明"):
+        for row in wb[name].iter_rows() if name in wb.sheetnames else ():
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith("="):
+                    c.value = _RANGE.sub(lambda m: m[1] + str(min(int(m[2]), end)), c.value)
+    return at
+
+
+def _hidden_lines(wb, n: dict, opts: dict) -> None:
+    """The lines 「TP 已隱藏」 / 「Coupon 已隱藏」 of 統計 by today's setting; a sheet written with the switch on, or by an earlier version, has
+    none: its 版本資訊 says the number."""
+    from .report.xlsx_tracker import HIDDEN_LINES
+    now = {line: "0（目前列入審查）" if opts[opt] else n[why] for why, (opt, line) in HIDDEN_LINES.items()}
+    for row in wb["統計"].iter_rows(max_col=2) if "統計" in wb.sheetnames else ():
+        if row[0].value in now:
+            row[1].value = now[row[0].value]
 
 
 def tracker_download(db: Path, run: str, judge, state: str):
@@ -394,10 +564,13 @@ def _today(rows: list[dict], judge) -> dict[str, dict]:
 def sheet_line(rows: list[dict]) -> str:
     """How the Excel of a compare and today's list differ in rows, for the page and for 版本資訊. rows = LiveView.rows(...)."""
     sheet = [d for d in rows if not d.get("比對時隱藏")]
-    off, more = sum(1 for d in sheet if d[livestate.OFF]), sum(1 for d in rows if d.get("比對時隱藏") and not d[livestate.OFF])
-    if not off and not more:
+    out = {t: n for t, k in (("測試點", "tp"), ("Coupon", "coupon")) if (n := sum(1 for d in sheet if d[livestate.HID] == k))}
+    left = len(sheet) - sum(out.values())
+    off, more = sum(1 for d in sheet if d[livestate.OFF]) - sum(out.values()), sum(1 for d in rows if d.get("比對時隱藏") and not d[livestate.OFF])
+    if not off and not more and not out:
         return ""
-    return (f"Excel 的列數跟比對當時一樣（{len(sheet)} 列）"
+    return ((f"Excel 比對當時 {len(sheet)} 列，{'、'.join(f'{t} 的 {n} 列' if t.isascii() else f'{t}的 {n} 列' for t, n in out.items())}不列出，剩 {left} 列" if out else
+             f"Excel 的列數跟比對當時一樣（{len(sheet)} 列）")
             + (f"，其中 {off} 列目前設定下不適用，嚴重度寫「{NOT_VALID}」，不算進統計" if off else "")
             + (f"；審查頁另有 {more} 筆不在這份 Excel，重跑比對後才會有" if more else "") + "。")
 
@@ -418,8 +591,9 @@ _TAG = re.compile(f"^【(?:{wording_zh.FIX}|{wording_zh.ASK}|{wording_zh.FYI})�
 
 
 def relevel_sheet(wb, rows: list[dict], judge, state: str) -> str:
-    """Rewrite 嚴重度 / 說明 (工具) / 細節 (工具) of the 追蹤表 copy by the current settings and add the column 目前設定適用. The number of rows
-    stays: numbers and links of the sheet point at the drawings of the compare. "" = done, else why nothing was changed (the
+    """Rewrite 嚴重度 / 說明 (工具) / 細節 (工具) of the 追蹤表 copy by the current settings and add the column 目前設定適用. The numbers of the rows
+    stay: they and the links point at the drawings of the compare. Only the rows that the TP and the Coupon switch do not list are
+    taken out (owner 2026-12-23), every other row stays. "" = done, else why nothing was changed (the
     design's abort rules: header missing, a key twice in the sheet, a sheet key the run does not have)."""
     from copy import copy
     from openpyxl.utils import get_column_letter, range_boundaries
@@ -446,6 +620,11 @@ def relevel_sheet(wb, rows: list[dict], judge, state: str) -> str:
             return f"追蹤 Key {k} 沒有工具嚴重度"
     now = {key_text(k): d for k, d in _today(rows, judge).items()}
     live = hasattr(judge, "rows")
+    if live:
+        _hidden_lines(wb, judge.hidden(list(now.values())), judge.opts)
+        if gone := {i for k, i in seen.items() if now[k][livestate.HID] in livestate.BY_SWITCH.values()}:
+            at = _drop_rows(wb, ws, gone)
+            seen = {k: at[i] for k, i in seen.items() if i in at}
     vcol = ws.max_column + 1 if live else 0
     if live:
         h, like = ws.cell(1, vcol, VALID_COL), ws.cell(1, col["嚴重度"])
@@ -512,7 +691,7 @@ def attach_preview(db: Path, run: str, scope: str) -> dict:
     pv = rs.attach_preview(store(db), run, scope)
     info = rs.run_info(store(db), run) or {}
     snap = info.get("snapshot") or {}
-    hid = {h.get("rule") for h in ((snap.get("rule_pool") or {}).get("hidden_rules") or [])}
+    hid = {h.get("rule") for k in ("hidden_rules", "hidden_usr") for h in ((snap.get("rule_pool") or {}).get(k) or [])}
     gk = pv.get("gone_keys") or []
     pv["gone_keys_hidden"] = [k for k in gk if k.split("|", 1)[0] in hid]
     pv["gone_hidden"] = len(pv["gone_keys_hidden"])
@@ -587,6 +766,42 @@ def fill_replies(ws, rep: dict[str, dict]) -> int:
         for f in REPLY_FIELDS + [DATE_FIELD]:
             ws.cell(i, col[f]).value = r.get(f) or None
         n += 1
+    return n
+
+
+EARLIER = "先前回覆"                                        # sheet 無法判定, rule-file rows only (v0.6.0)
+
+
+def earlier_of(rows: list[dict]) -> dict[str, str]:
+    """v0.6.0: tracking key -> the earlier replies of a rule-file row as one text, newest first, each with why it was not kept."""
+    out = {}
+    for d in rows:
+        if isinstance(d.get(RULEFILE_RECORD), dict) and d.get("歷史"):
+            out[d["追蹤 Key"]] = "\n".join(
+                "｜".join(x for x in (h.get("處置") or "", h.get("負責人") or "", h.get("備註") or "", h.get(DATE_FIELD) or "",
+                                      h.get("原因") or "") if x) for h in d["歷史"])
+    return out
+
+
+def fill_undetermined(ws, rep: dict[str, dict], earlier: dict[str, str]) -> int:
+    """v0.6.0: the replies of the rule-file rows on sheet 無法判定 (those rows are on the review page, not on 追蹤表). Only a sheet
+    that has the reply columns is touched: xlsx_tracker adds them when the compare has such a row, so a compare without a rule file
+    and every workbook stored before keep the sheet they had. Rows of the built-in rules are never written."""
+    from . import severity
+    from .report.xlsx_safe import key_text
+    col = {str(ws.cell(1, j).value).strip(): j for j in range(1, ws.max_column + 1) if ws.cell(1, j).value}
+    if any(h not in col for h in ["追蹤 Key", "規則", *REPLY_FIELDS, DATE_FIELD, EARLIER]):
+        return 0
+    rep, earlier, n = {key_text(k): v for k, v in rep.items()}, {key_text(k): v for k, v in earlier.items()}, 0
+    for i in range(2, ws.max_row + 1):
+        k = ws.cell(i, col["追蹤 Key"]).value
+        if not k or not str(ws.cell(i, col["規則"]).value or "").startswith(severity.RULEFILE):
+            continue
+        r = rep.get(k) or {}
+        for f in REPLY_FIELDS + [DATE_FIELD]:
+            ws.cell(i, col[f]).value = r.get(f) or None
+        ws.cell(i, col[EARLIER]).value = earlier.get(k) or None
+        n += bool(rep.get(k))
     return n
 
 

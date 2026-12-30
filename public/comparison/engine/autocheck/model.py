@@ -19,6 +19,7 @@ class Primitive:
     name: str
     pins: dict[str, list[str]] = field(default_factory=dict)  # pin_name -> [pin numbers]
     props: dict[str, str] = field(default_factory=dict)       # VALUE, PART_NAME, JEDEC_TYPE ...
+    ragged: bool = False        # a per-section vector lost entries (Concept '0', a pin shared by sections): pins[name][i] is not section i
 
     @property
     def value(self) -> str:

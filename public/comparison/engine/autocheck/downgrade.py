@@ -1,9 +1,15 @@
 """TP, Coupon and Power review switches (owner 2026-12-11, Coupon switch design v2 r10; Power: owner 2026-12-16).
 
-A switch that is OFF no longer hides anything: a review row whose RefDes list is non-empty and lies wholly inside the excludable set
-is shown as INFO ("不作為審核依據", no reply needed). The tool severity is never changed; the effective severity is worked out per
-review row by ONE function (judge) that the compare (Excel, annotated PDF, summary report, home page counts) and the review page
-(list, need-reply count, dual viewer, downloaded Excel) all call.
+v0.5.5 (owner 2026-12-23 「不勾選的情況下也不顯示」, for test points and, asked the same day, for coupons): with the TP or the Coupon switch
+OFF a row wholly on test points / coupons is not listed anywhere (Excel, annotated PDF, report, page and its counts), only counted:
+「已隱藏 N 筆」. It stays in the review database with its reply, like a row of a rule switch that is off (hide_rows below,
+livestate.LiveView), and comes back when the switch goes on. A row that no switch may lower (KEEP) or of a protected rule stays listed,
+and so does every row the tool calls an ERROR (owner 2026-12-23 14:33 「判成短路就是 ERROR」, after review F7: two supplies shorted at
+test points only were hidden with the rest). Power parts are not hidden: their switch lists the rows as INFO (owner, the same answer).
+
+What a switch acts on: a review row whose RefDes list is non-empty and lies wholly inside the excludable set. The tool severity is never
+changed; reason and effective severity are worked out per review row by ONE function (judge) that the compare (Excel, annotated PDF,
+summary report, home page counts) and the review page (list, need-reply count, dual viewer, downloaded Excel) all call.
 
 Sets:
   coupon C_s (per side s): a part whose symbol / PART_NAME / VALUE holds the word COUPON (config coupon.name_regex), AND that side has
@@ -29,6 +35,7 @@ COUPON_REGEX_DEFAULT = r"(?i)(?<![A-Z0-9])COUPON(?![A-Z0-9])"
 BOM_RATIO_DEFAULT = 0.9
 DOWNGRADE_VERSION = 1
 REASONS = ("TP", "Coupon", "Power")
+HIDE = ("TP", "Coupon")                     # reasons whose rows are not listed; Power: listed as INFO
 SEV_RANK = {"INFO": 0, "WARN": 1, "ERROR": 2}
 PREFIX_RX = re.compile(r"^〔(?:(?:TP|Coupon) 開關關閉，原 (?:ERROR|WARN)|Power 件(?:，原 (?:ERROR|WARN))?)〕")
 _RD = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]*$")
@@ -38,8 +45,12 @@ _RD = re.compile(r"^[A-Za-z][A-Za-z0-9_\-]*$")
 # (P33R10, PADC8, PVTTU1): the same parts. Same text as config/default.yaml compare.power_parts.refdes_regex (tests/test_power_info.py).
 POWER_REGEX = r"^P(?:AD|VTT|\d{2})?(?:C|CE|R|L|U|Q|D|EC|FB|F|TC|G|JP|SP)\d"
 # A part the BOM buys and the schematic does not have is a mismatch of the two inputs, not a misread voltage: an inductor missing there
-# is a rail that does not come up (owner 2026-12-16, after QA and GPT advice). Judged like any other part, no Power mark.
+# is a rail that does not come up (owner 2026-12-16, after GPT's advice). Judged like any other part, no Power mark.
 POWER_KEEP = ("BOM_REF_NOT_IN_NETLIST",)
+# v0.5.5 (proposal section 4): a re-wired pin of class E1 to E4 (checks/rewire.py: power against ground, another power net, a powered pin
+# left open), or one whose BOM and drawing disagree, says "keep" in its evidence; the review page finds it in the stored row under KEEP.
+# No switch (TP, Coupon, Power) takes such a row down to INFO or out of the lists.
+KEEP = "不自動降級"
 POWER_REGEX_OLD = r"^P[A-Z]{1,3}\d"          # the built-in pattern until v0.5.1: what a compare of that time left out
 
 
@@ -68,6 +79,11 @@ def is_power_list(q: str) -> bool:
 def power_mark(o) -> str:
     """The Power marker of a TrackRow / Finding, "" for any other: what the drawings' notes and the PDF report put in front of the text."""
     return prefix("Power", getattr(o, "tool_severity", "")) if getattr(o, "dg_reason", "") == "Power" else ""
+
+
+def kept(o) -> bool:
+    """A Finding / TrackRow that no switch may lower (KEEP)."""
+    return bool((getattr(o, "evidence", None) or {}).get("keep"))
 
 
 def strip_prefix(text: str) -> str:
@@ -260,17 +276,22 @@ def power_text(sw: tuple[bool, bool]) -> str:
 
 
 # ---------------------------------------------------------------- the one judge
-def judge(tool_sev: str, rule: str, refs, e_t, e_c, protected, power: Power | None = None) -> tuple[str, str]:
+def judge(tool_sev: str, rule: str, refs, e_t, e_c, protected, power: Power | None = None, keep: bool = False) -> tuple[str, str]:
     """(effective severity, reason "Power" / "TP" / "Coupon" / ""). Power parts first (class Power), never together with the other two:
-    a row of power parts and test points keeps its severity. Then only an ERROR / WARN row of a rule that is not protected, whose RefDes
-    list is non-empty and wholly inside E_T | E_C, goes down to INFO; any RefDes in E_C makes the reason Coupon."""
+    a row of power parts and test points keeps its severity. Then only a row of a rule that is not protected and whose RefDes list is
+    non-empty, WARN or INFO (an INFO row is not listed either; an ERROR always is): wholly inside E_T = "TP", also when a test point is
+    a coupon too; wholly inside E_T | E_C = "Coupon". keep = never (KEEP)."""
+    if keep:
+        return tool_sev, ""
     if power is not None and tool_sev in SEV_RANK and power(rule, refs):
         return "INFO", "Power"
     refs = [r for r in (refs or []) if r]
-    if not refs or rule in protected or tool_sev not in ("ERROR", "WARN"):
+    if not refs or rule in protected or tool_sev not in SEV_RANK or tool_sev == "ERROR":
         return tool_sev, ""
+    if all(r in e_t for r in refs):
+        return "INFO", "TP"
     if all(r in e_t or r in e_c for r in refs):
-        return "INFO", ("Coupon" if any(r in e_c for r in refs) else "TP")
+        return "INFO", "Coupon"
     return tool_sev, ""
 
 
@@ -304,7 +325,7 @@ def apply_rows(rows, e_t, e_c, protected, power: Power | None = None) -> dict:
     was = {}
     for r in rows:
         r.tool_severity = r.severity
-        sev, why = judge(r.severity, r.rule, scope_refs(r), e_t, e_c, protected, power)
+        sev, why = judge(r.severity, r.rule, scope_refs(r), e_t, e_c, protected, power, kept(r))
         r.dg_reason = why
         if why:
             if why == "Power":
@@ -332,12 +353,58 @@ def apply_findings(findings, rows) -> None:
             f.severity = eff
 
 
+_GROUP_COUNT = {"STUFF_CHANGED": " part(s) ", "PART_SYMBOL_CHANGED": " symbol/value change(s)"}      # grouping.py: the titles that count parts
+
+
+def hide_rows(findings, rows) -> tuple[list, list, list, list]:
+    """(findings listed, findings not listed, rows listed, rows not listed) once the rows are judged: a row whose reason is in HIDE is not
+    listed. The rows keep key, number of the others, severity of the tool and text, so a reply stays with its row. A finding all of whose
+    rows are gone goes with them; a group that loses some parts shows the ones it still has. A row whose root cause is not listed stands
+    alone in the output files; a row that is not listed keeps its own parent. The review database keeps every link as it was
+    (row.links, review.row_dict), so the root cause is back on the page once the switch is on again (review 2026-12-23 F8: the
+    cleared links were stored); the page leaves out the ones that point at a row it does not list (livestate.LiveView.rows)."""
+    from copy import copy
+    gone = [r for r in rows if getattr(r, "dg_reason", "") in HIDE]
+    if not gone:
+        return findings, [], rows, []
+    off = {r.key for r in gone}
+    left = [r for r in rows if r.key not in off]
+    for r in left:
+        r.links = (r.parent, list(r.children))
+        r.children = [k for k in r.children if k not in off]
+        r.parent = "" if r.parent in off else r.parent
+    for r in gone:
+        r.held = True
+    here, out, hidden = {r.gid for r in left}, [], []
+    parts: dict[str, set] = {}
+    for r in gone:
+        parts.setdefault(r.gid, set()).update(r.refdes)
+    for f in findings:
+        if f.id not in parts:
+            out.append(f)
+        elif f.id not in here:
+            hidden.append(f)
+        else:
+            tail = _GROUP_COUNT.get(f.rule)
+            if tail:
+                lost, was, f = parts[f.id], f, copy(f)
+                f.refdes = [r for r in was.refdes if r not in lost]
+                f.title = was.title.replace(f": {len(was.refdes)}{tail}", f": {len(f.refdes)}{tail}", 1)
+                f.detail = "\n".join(x for x in was.detail.split("\n") if re.split(r"[ :.]", x, maxsplit=1)[0] not in lost)
+                h = copy(was)
+                h.refdes = [r for r in was.refdes if r in lost]
+                hidden.append(h)
+            out.append(f)
+    return out, hidden, left, gone
+
+
 def run_lines(n: dict, tp_on: bool, coupon_on: bool) -> list[str]:
     out = []
     if not tp_on and n.get("TP"):
-        out.append(f"TP 開關關閉：{n['TP']} 列只涉及測試點的結果降為 INFO，不需回覆。")
+        out.append(f"TP 開關關閉：已隱藏 {n['TP']} 筆只涉及測試點的結果（ERROR 照列），Excel、標註 PDF 和審查頁都不列；Rule pool 打開「測試點」就會列回來。")
     if not coupon_on and n.get("Coupon"):
-        out.append(f"Coupon 開關關閉：{n['Coupon']} 列只涉及 Coupon（或 Coupon 加測試點）的結果降為 INFO，不需回覆。")
+        out.append(f"Coupon 開關關閉：已隱藏 {n['Coupon']} 筆只涉及 Coupon{' ' if tp_on else '（或 Coupon 加測試點）'}的結果（ERROR 照列），Excel、標註 PDF 和審查頁都不列；"
+                   "Rule pool 打開「Coupon」就會列回來。")
     if n.get("Power"):
         was = n.get("Power_from") or {}
         out.append(f"Power 件：{n['Power']} 列只涉及電源區零件（位號 PC、PR、PL、PU、PQ 等）的結果列為 INFO，標「Power 件」，不需回覆。"
@@ -347,10 +414,13 @@ def run_lines(n: dict, tp_on: bool, coupon_on: bool) -> list[str]:
     return out
 
 
-def state_line(tp_on: bool, coupon_on: bool, run_id: str = "", when: str = "", power: tuple[bool, bool] | None = None, more: str = "") -> str:
+def state_line(tp_on: bool, coupon_on: bool, run_id: str = "", when: str = "", power: tuple[bool, bool] | None = None, more: str = "",
+               hidden: dict | None = None) -> str:
     """The line every output file carries (design 3.6 point 8). power None = a run before v0.5.2 (its power parts were left out).
+    hidden = {"TP": n, "Coupon": n}: how many rows are not listed.
     more = livestate.switch_text: the -GP and PC capacitor switches (downloaded copy only)."""
-    s = f"TP：{'列入審查' if tp_on else '降為 INFO'}；Coupon：{'列入審查' if coupon_on else '降為 INFO'}"
+    s = "；".join(f"{name}：" + ("列入審查" if on else "不列出" + (f"（已隱藏 {hidden[name]} 筆）" if hidden and name in hidden else ""))
+                 for name, on in (("TP", tp_on), ("Coupon", coupon_on)))
     if power is not None:
         s += f"；Power 件：{power_text(power)}"
     if more:
@@ -429,7 +499,7 @@ class LiveJudge:
         e_t = self.e_t
         if self.tp_rx is not None:
             e_t = frozenset(r for r in refs if self.tp_rx.match(r))
-        return judge(tool, d.get("規則") or "", refs, e_t, self.e_c, self.protected, self.power)
+        return judge(tool, d.get("規則") or "", refs, e_t, self.e_c, self.protected, self.power, bool(d.get(KEEP)))
 
     def coupon_line(self) -> str:
         """Design 3.6 point 7: shown above the list while the Coupon switch is off."""
@@ -445,7 +515,7 @@ class LiveJudge:
             return f"{lab} {len(c.get(s) or [])} 顆"
         x = valid_list(c, "excludable")
         return (f"本次比對認定 Coupon：{side('a', 'A 版')}、{side('b', 'B 版')}，"
-                f"可降級位置號 {len(x) if x is not None else 0} 個。")
+                f"目前不列出的位置號 {len(x) if x is not None else 0} 個。")
 
 
 def output_switches(snap: dict | None) -> tuple[bool, bool]:
@@ -455,6 +525,13 @@ def output_switches(snap: dict | None) -> tuple[bool, bool]:
     if isinstance(sw, dict):
         return bool(sw.get("tp_review", True)), bool(sw.get("coupon_review", True))
     return True, True
+
+
+def output_hides(snap: dict | None, reason: str) -> bool:
+    """The output files of a run leave the rows of this reason (HIDE) out (v0.5.5). False with the switch off = an earlier version: INFO,
+    listed."""
+    h = (snap or {}).get("not_listed")
+    return isinstance(h, dict) and isinstance(h.get(reason), int)
 
 
 def output_scope(snap: dict | None, scope: str) -> bool:

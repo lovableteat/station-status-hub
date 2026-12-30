@@ -8,7 +8,7 @@ import re
 
 BOM_LEGACY_RULES = {'BOM_REF_UNRESOLVED', 'BOM_ALT_ORPHAN'}
 # The bridge sets 'report' to its progress callback for one run; annotation pages are reported through it.
-ANNOTATION_PROGRESS = {'report': None, 'side': '', 'documents': [], 'checked': set()}
+ANNOTATION_PROGRESS = {'report': None, 'side': '', 'documents': []}
 
 
 def bom_tracking_key(rule, finding_key, detail, refs, pins):
@@ -129,30 +129,6 @@ def _compat_dedupe_chars(original):
     return dedupe_chars
 
 
-def _report_annotation_page(page):
-    state = ANNOTATION_PROGRESS
-    report = state['report']
-    if report is None or not state['side']:
-        return
-    documents = state['documents']
-    if not any(document is page.pdf for document in documents):
-        documents.append(page.pdf)
-    # The engine reads the drawing's text first, then re-reads its own output to check where each box landed.
-    if documents[0] is page.pdf:
-        report(f'標註 {state["side"]} 版線路圖：讀取文字，第 {page.page_number}／{len(page.pdf.pages)} 頁')
-    elif page.page_number not in state['checked']:
-        state['checked'].add(page.page_number)
-        report(f'標註 {state["side"]} 版線路圖：核對框選位置，已核對 {len(state["checked"])} 頁')
-
-
-def _compat_page_dedupe(original):
-    def dedupe_chars(self, *args, **kwargs):
-        _report_annotation_page(self)
-        return original(self, *args, **kwargs)
-    dedupe_chars._autocheck_browser_compat = True
-    return dedupe_chars
-
-
 def _compat_page_annots(original):
     # The box check reads the page's comments once per row; a page's comments do not change while it is open.
     def annots(self):
@@ -202,8 +178,6 @@ def apply_browser_compat():
 
     if not getattr(pdfplumber.utils.dedupe_chars, '_autocheck_browser_compat', False):
         pdfplumber.utils.dedupe_chars = _compat_dedupe_chars(pdfplumber.utils.dedupe_chars)
-    if not getattr(pdfplumber.page.Page.dedupe_chars, '_autocheck_browser_compat', False):
-        pdfplumber.page.Page.dedupe_chars = _compat_page_dedupe(pdfplumber.page.Page.dedupe_chars)
     if not getattr(pdfplumber.page.Page.annots.fget, '_autocheck_browser_compat', False):
         pdfplumber.page.Page.annots = _compat_page_annots(pdfplumber.page.Page.annots)
 
@@ -215,10 +189,29 @@ def apply_browser_compat():
         write_annotation = pdf_annotate.annotate_pdf
 
         def annotate_pdf(schematic_pdf, rows, sch_pages, out_pdf, *args, **kwargs):
-            side = kwargs.get('side', 'B')
-            ANNOTATION_PROGRESS.update(side=side, documents=[], checked=set())
+            side = args[4] if len(args) > 4 else kwargs.get('side', 'B')
+            ANNOTATION_PROGRESS['side'] = side
+            report = ANNOTATION_PROGRESS['report']
+            checking = 0
+
+            # 0.6.0 locates net names without calling Page.dedupe_chars. Use the engine's
+            # callback, which fires before each read / check and once after the last read.
+            def page_progress(phase, done, total):
+                nonlocal checking
+                if phase == 'read' and done < total:
+                    report(f'標註 {side} 版線路圖：讀取文字，第 {done + 1}／{total} 頁')
+                elif phase == 'check':
+                    if done:
+                        report(f'標註 {side} 版線路圖：核對框選位置，已核對 {done} 頁')
+                    checking = done + 1
+
+            if report is not None and len(args) < 7 and kwargs.get('progress') is None:
+                kwargs['progress'] = page_progress
             try:
-                return write_annotation(schematic_pdf, rows, sch_pages, out_pdf, *args, **kwargs)
+                result = write_annotation(schematic_pdf, rows, sch_pages, out_pdf, *args, **kwargs)
+                if checking:
+                    report(f'標註 {side} 版線路圖：核對框選位置，已核對 {checking} 頁')
+                return result
             except Exception as error:
                 # A failed verification may leave a complete-looking PDF or index on disk.
                 out_pdf.unlink(missing_ok=True)
@@ -230,7 +223,7 @@ def apply_browser_compat():
                     message += f'。（技術訊息：{technical if len(technical) <= 200 else technical[:199] + "…"}）'
                 raise ValueError(message) from error
             finally:
-                ANNOTATION_PROGRESS.update(side='', documents=[], checked=set())
+                ANNOTATION_PROGRESS['side'] = ''
 
         annotate_pdf._autocheck_browser_compat = True
         pdf_annotate.annotate_pdf = annotate_pdf

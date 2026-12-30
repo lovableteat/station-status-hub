@@ -61,12 +61,13 @@ GitHub Pages 的正式站是 `https://…`，瀏覽器不允許 https 頁面連�
 - 工程檔每次最多 1000 份，單檔 5 GiB，合計 16 GiB。自動選檔只統計實際傳送的內容。上傳暫存與引擎工作目錄各需一份檔案空間。使用反向代理時，請一併設定允許的請求大小（含 multipart 額外資料）和上傳逾時。
 - 一個程序一次處理一件比對（引擎有程序層級狀態）；多人同時用可加 `--workers N`。
 - 處理超過 10 分鐘網頁會放棄等待。
-- 更新引擎：`public/comparison` 更新後重新部署伺服器（Docker 重新 build；Windows 拉新版 repo 後重啟）。網頁「測試連線」會顯示伺服器的引擎版次，可對照 `public/comparison/engine/manifest.json`（2026-12-23 起為 AutoCheck 0.5.4、revision `2026-12-23`、75 份檔案）。伺服器不知道送來工作的頁面是哪一版，沒有瀏覽器 worker 那一層舊頁面格式轉換；更新到 0.5.4 前請使用者重新整理網頁，否則舊頁面會拒絕存入含 Power 件標記的結果。
+- 更新引擎時請重新建置 Docker 映像或重啟已更新程式的 Windows 服務，並重新整理網頁。點「測試連線」核對伺服器與 `public/comparison/engine/manifest.json` 應同為 AutoCheck 0.6.0、revision `2026-12-29`、110 份檔案。網頁更新不會自動更新另設的比對伺服器。
+- 每份規則檔 JSON 上限 8 MiB，預覽可同時帶使用中與候選檔。設定組和規則 YAML 各限 2 MiB。伺服器模式會把規則檔送往指定的伺服器，請使用受信任的主機。
 
 ## API
 
 - `GET /api/autocheck/health` → `{ ok, service: "autocheck-api", engine: { revision, version, files }, limits, auth }`
-- `POST /api/autocheck/{run|tracker|library|datasheet}`：multipart；`request` 欄位是 JSON，其中檔案以 `{ "path": "EVT/pstxnet.dat", "part": "f0" }` 參照，實際內容放在同名的 part；回應是 JSON，報表檔案以 base64 放在 `bytes`。錯誤回 `{ "error": "訊息" }`，狀態碼 400／401／404／500。
+- `POST /api/autocheck/{classify|run|single|tracker|library|datasheet|rulepool|bom_export|sku}`：multipart；`request` 欄位是 JSON，其中檔案以 `{ "path": "EVT/pstxnet.dat", "part": "f0" }` 參照，實際內容放在同名的 part；回應是 JSON，報表檔案以 base64 放在 `bytes`。錯誤回 `{ "error": "訊息" }`，狀態碼 400／401／404／500。
 
 ## 測試
 

@@ -15,7 +15,8 @@ import { ComparisonBatchReview, LoweredMark, ToolOriginal } from "./ComparisonRe
 import { ruleName as displayRuleName } from "./ruleNames";
 import { GpComparison } from "./GpComparison";
 import { checkTimeLabel, DISPOSITIONS, readPdfLocations, resumableKey, rootCauseView } from "./reviewTools";
-import { ReviewDecision } from "./ReviewDecisions";
+import { PreviousReply, ReviewDecision } from "./ReviewDecisions";
+import { conditionMoved, undetermined, undeterminedCounts } from "./reviewRuleFile";
 import { ReviewBench } from "./ReviewBench";
 import { ReviewJump } from "./ReviewList";
 import type { LiveReview } from "./useLiveReview";
@@ -135,7 +136,8 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const matches = useMemo(() => review ? filterTrackingRows(tracking, session.replies, filters, reviewMode) : [], [review, tracking, session.replies, filters, reviewMode]);
   useEffect(() => { if (filters.key) setReviewKey(filters.key); }, [filters.key]);
   const wanted = reviewKey;
-  const rows = useSameRows(useMemo(() => rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted]));
+  const powerOnly = filters.power === "ERROR" || filters.power === "WARN";
+  const rows = useSameRows(useMemo(() => powerOnly ? matches : rootCauseView(tracking, matches, fold, locationsB, reviewMode === "side" || filters.key ? wanted : undefined), [tracking, matches, fold, locationsB, reviewMode, filters.key, wanted, powerOnly]));
   const matchKeys = useMemo(() => new Set(matches.map(row => row.key)), [matches]);
   const visible = useMemo(() => review ? rows : filterFindings(findings, filters, ruleNames), [review, rows, findings, filters, ruleNames]);
   useEffect(() => { setPage(0); setFindingIndex(undefined); }, [filters, session.result.meta.generated]);
@@ -183,6 +185,8 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   addChip("rule", "規則", ruleName, true);
   addChip("page", "頁碼", s => s === "unknown" ? "未知頁" : s);
   if (review) {
+    addChip("power", "電源件原等級");
+    addChip("undetermined", "另列", () => "無法判定");
     addChip("disposition", "處置", dispositionLabel);
     addChip("key", "追蹤 Key");
     addChip("group", "發現");
@@ -218,19 +222,42 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
   const chips = !!active.length && <div className="comparison-filter-chips">{active.map(chip => <Button key={`${chip.key}:${chip.next}:${chip.label}`} variant="outline" size="sm" title={`移除「${chip.field}：${chip.label}」並更新結果。`} aria-label={`清除${chip.field}條件${["status", "severity", "rule"].includes(chip.key) ? "：" + chip.label : ""}`} onClick={() => update(chip.key, chip.next)}>{chip.field}：{chip.label}<X /></Button>)}<Button variant="ghost" size="sm" title="清除所有篩選條件並顯示全部結果。" onClick={clear}>全部清除</Button></div>;
   const context = <div className="rv-context">
     <span className="whitespace-nowrap">顯示 {visible.length}／{all.length} 筆</span>
-    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}{!!liveReview.lowered && <span title="電源件（位號 PC、PR、PL、PU、PQ、PD 等）的結果降為 INFO、標示「Power 件」，不用回覆。要照原本的嚴重度審查，到 Rule pool 的「比對選項」打開「Power 料」"> · Power 件降為 INFO {liveReview.lowered} 筆（原 ERROR {liveReview.loweredFrom.ERROR}、原 WARN {liveReview.loweredFrom.WARN}）</span>}</span>}
+    {liveReview && <span>{liveReview.name} · 設定隱藏 {liveReview.hidden} 筆{!!liveReview.power?.rows && `（Power 料 ${liveReview.power.rows}${liveReview.power.errors ? `，含 ERROR ${liveReview.power.errors}` : ""}）`}</span>}
     {previousRun && <details className="ac-previous"><summary title="展開看這份結果是什麼時候比對的">歷次結果</summary><p>這是 {checkTimeLabel(session.result.meta.generated)} 的結果。要看最新的結果，請重新比對。接續時只會沿用內容相同的回覆。</p></details>}
   </div>;
+  const unknown = useMemo(() => undeterminedCounts(tracking, session.result.engine051?.ruleFile?.catalog), [tracking, session.result.engine051]);
+  const moved = useMemo(() => session.reviewState?.previous ? tracking.filter(r => !session.replies[r.key]
+    && conditionMoved(r, session.reviewState?.previous?.[r.key])).length : 0, [session.reviewState, tracking, session.replies]);
+  const infoVisible = filters.severity === "all" || filters.severity.split(",").includes("INFO");
+  const includeUnknown = filters.undetermined === "show";
   const notices = review && <>
     {locked && onDecide && <ReviewDecision session={session} sessions={sessions ?? []} decide={onDecide} disabled={busy || !canEdit} />}
     {installAlerts(session.result).map(text => <p className="rv-alert" key={text}>{text}</p>)}
-    {(liveReview?.loading || liveReview?.error) && <p className="rv-alert" role="status">{liveReview.name}，暫時顯示比對當時的清單。</p>}
+    {(liveReview?.loading || liveReview?.error) && <p className="rv-alert" role="status">{liveReview.error || liveReview.name + " 核對中"} 暫時顯示比對當時的清單。</p>}
     {filters.key && all.some(row => row.key === filters.key) && !tracking.some(row => row.key === filters.key) && <p role="status" className="rv-alert">目前設定未列入這一筆，請到 Rule pool 確認規則設定。</p>}
     {liveReview?.changed && <div className="rv-alert">清單依目前設定顯示，原始 Excel 和 PDF 使用比對當時的設定。{liveReview.waiting && `「${liveReview.waiting}」重新比對後才會反映。`}<Button variant="link" title="用同一批檔案重新比對，讓目前的規則設定完整反映" onClick={onRerun}>重新比對</Button></div>}
     {pendingJump && <div className="rv-alert">#{numbers.get(pendingJump)} 被篩選隱藏。
       <Button variant="outline" title="清掉所有篩選條件，再跳到這一筆" onClick={() => pick(pendingJump, true)}>清除篩選再跳轉</Button>
       <Button variant="ghost" title="不跳轉，保留目前的篩選" onClick={() => setPendingJump("")}>取消</Button></div>}
     {jumpError && <p className="rv-alert" role="alert">{jumpError}</p>}
+    {!!moved && <p className="rv-alert">SKU 欄或 BOM 來源已變，{moved} 筆需要重新確認。原本的內容保留在各筆的「先前回覆」。</p>}
+    {(!!liveReview?.lowered || powerOnly) && <div className="rv-drill">
+      {liveReview && <span className="sr-only">Power 件降為 INFO {liveReview.lowered} 筆（原 ERROR {liveReview.loweredFrom.ERROR}、原 WARN {liveReview.loweredFrom.WARN}）</span>}
+      <span title="到 Rule pool 的「比對選項」打開 Power 料即可依原本的等級審查">電源件降為 INFO，免回覆</span>
+      {(["ERROR", "WARN"] as const).map(level => <Button variant="link" key={level} disabled={!liveReview?.loweredFrom[level]}
+        aria-pressed={filters.power === level} title={`只看原本是 ${level} 的電源件`} onClick={() => update("power", level)}>
+        原 {level} {liveReview?.loweredFrom[level] ?? 0} 筆</Button>)}
+      {powerOnly && <Button variant="link" title="還原查看電源件前的篩選條件" onClick={() => update("power", "restore")}>回到原本的清單</Button>}
+    </div>}
+    {!!unknown.total && <div className="rv-drill">
+      <span title="規則檔檢查時資料不足，無法判定的結果固定列為 INFO，回覆可選填。">
+        {unknown.total} 筆無法判定{unknown.total !== unknown.entries && `（缺 BOM 的合併後共 ${unknown.entries} 列）`}
+        {!!unknown.bad && `，其中 ${unknown.bad} 筆屬於 ERROR 規則`}。不計入已填或未填。{(includeUnknown || infoVisible) && "仍套用其他篩選。"}
+      </span>
+      {(includeUnknown || !infoVisible) && <Button variant="link" title="保留目前嚴重度篩選，另外顯示無法判定的列"
+        aria-pressed={includeUnknown} onClick={() => update("undetermined", includeUnknown ? "all" : "show")}>
+        {includeUnknown ? "收起無法判定" : "顯示無法判定"}</Button>}
+    </div>}
   </>;
   const phone = side && compact;
   const foldToggle = <label title="勾選：同一個原因的子項收在父項底下，清單比較短。不勾：每一筆都列出"><input type="checkbox" title="勾選：同一個原因的子項收在父項底下，清單比較短。不勾：每一筆都列出" checked={fold} onChange={event => setFoldByMode({ ...foldByMode, [foldKey]: event.target.checked })} />摺疊同根因子項</label>;
@@ -284,10 +311,10 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
           badges={finding ? [tag(row), ...badges(row)] : badges(row)} meta={finding ? [pageMeta, refMeta]
             : [{ key: "key", label: "追蹤 Key", value: row.key, wide: true, mono: true }, refMeta, { key: "net", label: "Net", value: row.nets.join(", ") || "—", mono: true }, pageMeta,
               { key: "locate", label: "A／B 定位", value: `A ${locationsA.get(row.key)?.page ?? "—"} · B ${locationsB.get(row.key)?.page ?? "—"}` },
-              { key: "reply", label: "處置／負責人", value: `${session.replies[row.key]?.disp || "未填"} · ${session.replies[row.key]?.owner || "未指派"}` }]}
+              { key: "reply", label: "處置／負責人", value: `${session.replies[row.key]?.disp || (undetermined(row) ? "選填" : "未填")} · ${session.replies[row.key]?.owner || "未指派"}` }]}
           actions={[finding ? { key: "review", label: "審查", title: reviewTitle(row.id), tone: "primary", onClick: () => onReviewGroup(row.id) }
             : { key: "inspect", label: "檢視", title: "在並排瀏覽中檢視並回覆這筆項目。", tone: "primary", onClick: () => openInReview(row) }]}>
-          {!finding && <div className="comparison-card-original"><p>{text.detail}</p>{row.wording && <ToolOriginal row={row} />}</div>}
+          {!finding && <div className="comparison-card-original"><p>{text.detail}</p><PreviousReply session={session} row={row} />{row.wording && <ToolOriginal row={row} />}</div>}
         </MobileRecordCard>;
       })}</div>}
       {(!showCards || !pageRows.length) && <Table className="comparison-result-table" data-view={review ? "tracking" : "findings"}><TableHeader><TableRow>{columns.map(label => <TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody>{pageRows.map(row => {
@@ -302,7 +329,7 @@ export function ComparisonResults({ session, liveReview, sessions, onDecide, onR
           <TableCell>{parentLabel(row) && <small className="comparison-rootcause">{parentLabel(row)}</small>}<LoweredMark row={row} /><strong>{(row.wording ?? row).title}</strong><small title={row.rule}>{ruleText(row.rule)}{childrenLabel(row) && ` · ${childrenLabel(row)}`}</small><p className="comparison-tool-detail">{(row.wording ?? row).detail}</p>{row.wording && <ToolOriginal row={row} />}</TableCell>
           <TableCell>{row.refdes.join(", ") || "—"}<small>{row.nets.join(", ") || "—"}</small></TableCell><TableCell>{row.page ?? "—"}</TableCell>
           <TableCell>A {locationsA.get(row.key)?.page ?? "—"}<small>B {locationsB.get(row.key)?.page ?? "—"}</small></TableCell>
-          <TableCell>{session.replies[row.key]?.disp || "未填"}<small>{session.replies[row.key]?.owner || "未指派"}</small></TableCell>
+          <TableCell>{session.replies[row.key]?.disp || (undetermined(row) ? "選填" : "未填")}<small>{session.replies[row.key]?.owner || "未指派"}</small><PreviousReply session={session} row={row} /></TableCell>
           <TableCell className="comparison-tracking-key">{row.key}</TableCell><TableCell><Button variant="outline" size="sm" title="在並排瀏覽中檢視並回覆這筆項目。" aria-label={`檢視 ${row.key}`} onClick={() => openInReview(row)}>檢視</Button></TableCell></TableRow>;
       })}{!pageRows.length && <TableRow><TableCell colSpan={columns.length} className="comparison-empty-result">
         {review || findings.length ? <p>{emptyText}</p> : <p>{findingFilterEmptyText(0, findingCounts.severity, findingCounts.status)}</p>}

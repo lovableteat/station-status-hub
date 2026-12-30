@@ -37,6 +37,13 @@ export interface RulePoolSummary {
   findings_before?: number; findings_hidden?: number;
 }
 export interface Engine051 {
+  ruleFileSkip?: boolean;
+  ruleFile?: {
+    file?: { version?: string; file_sha256?: string; sha256?: string; loaded?: boolean; rules?: number };
+    catalog?: Record<string, unknown>[];
+    tunes?: Record<string, unknown>[];
+    [field: string]: unknown;
+  };
   /** Desktop run id, shared with the viewer and the BOM snapshot. */
   runId: string;
   /** Selected inputs by side and role. No temporary directories. */
@@ -77,6 +84,7 @@ export interface RevisionInventory {
 }
 
 export interface TrackRow {
+  links?: [string, string[]];
   /** Severity before the TP or Coupon switch, and the reason for any change. */
   toolSeverity?: string;
   dgReason?: "" | "TP" | "Coupon" | "Power";

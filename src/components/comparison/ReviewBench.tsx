@@ -6,7 +6,8 @@ import { LoweredMark, PdfFrame, ReviewReplyFields, ToolOriginal } from "./Compar
 import { useReviewLayout } from "./ReviewLayout";
 import { ReviewJump, ReviewList } from "./ReviewList";
 import { ReviewDrawings } from "./ReviewDrawings";
-import { ConflictDialog, ReplyText } from "./ReviewDecisions";
+import { ConflictDialog, PreviousReply, ReplyText } from "./ReviewDecisions";
+import { undetermined } from "./reviewRuleFile";
 import { statusLabels } from "./filters";
 import { ruleName } from "./ruleNames";
 import { annotationFailure } from "./runPresentation";
@@ -58,6 +59,8 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
   const chosen = rows.filter(r => checked.has(r.key)).map(r => ({ ...r, n: numbers.get(r.key)!, reply: session.replies[r.key] }));
   const multi = chosen.length >= 2;
   const counts = summary(chosen);
+  const optional = chosen.filter(undetermined);
+  const answered = counts.has - optional.filter(r => r.reply?.disp).length;
   const changes = plan(chosen, batch, overwrite);
   const count = Object.keys(changes).length;
   const clear = () => { setChecked(new Set()); setBase({}); setOverwrite(false); setBatch({}); setStale(undefined); };
@@ -90,7 +93,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         delete bases.current[key]; setConflict(undefined);
         setDrafts(current => { const next = { ...current }; delete next[key]; return next; });
       }
-      const next = multi ? rows.slice(index + 1).concat(rows.slice(0, index + 1)).find(r => !session.replies[r.key]?.disp && !changes[r.key]) : rows[index + 1];
+      const next = multi ? rows.slice(index + 1).concat(rows.slice(0, index + 1)).find(r => !undetermined(r) && !session.replies[r.key]?.disp && !changes[r.key]) : rows[index + 1];
       if (advance && next) jump(next.key, saved);
       else setMessage(saved);
     } catch (error) {
@@ -107,9 +110,12 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
     {compact && !!checked.size && <Button disabled={saving} variant="outline" title="取消所有勾選，回到一次回覆一筆" onClick={clear}>清除勾選 {chosen.length}</Button>}</div>;
   const sheet = compact && <Sheet open={open} onOpenChange={setOpen}><SheetTrigger asChild><Button variant="outline" aria-label={`審查清單 · ${rows.length} 筆`} title="打開清單：跳到別筆、篩選，或勾選多筆一起回覆"><List />清單 {rows.length}</Button></SheetTrigger>
     <SheetContent side="bottom" className="rv-sheet"><SheetTitle>審查清單</SheetTitle><SheetDescription>勾選兩筆以上可批次回覆</SheetDescription>
-      <ReviewJump all={all} pick={pick} done={() => setOpen(false)} />
-      <div className="rv-sheet-controls">{controls}</div>
-      {notices}{title}{list}<Button title="關閉清單，回到線路圖與回覆欄" onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>;
+      <div className="rv-sheet-options">
+        <ReviewJump all={all} pick={pick} done={() => setOpen(false)} />
+        <div className="rv-sheet-controls">{controls}</div>
+        {notices}{title}
+      </div>
+      {list}<Button title="關閉清單，回到線路圖與回覆欄" onClick={() => setOpen(false)}>返回看圖與回覆</Button></SheetContent></Sheet>;
   const shortcuts = (row: TrackRow) => <div className="comparison-review-shortcuts">
         <Button size="sm" variant="ghost" disabled={!row.refdes.length || saving} title={!row.refdes.length ? "這一筆沒有 RefDes，無法找相同零件" : "跳到目前篩選結果裡，下一筆 RefDes 相同的項目"} onClick={() => { for (let offset = 1; offset < rows.length; offset++) { const next = rows[(index + offset) % rows.length]; if (next.refdes.join(",") === row.refdes.join(",")) { jump(next.key); return; } } setMessage("目前篩選結果沒有下一個相同 RefDes。"); }}>同 RefDes</Button>
         <Button size="sm" variant="ghost" title={!resumeKey ? "還沒有上次審到的紀錄，或那一筆不在目前的篩選範圍裡" : "跳回上次審到的那一筆（只找目前篩選範圍內）"} disabled={!resumeKey || saving} onClick={() => jump(resumeKey)}>回上次審到</Button>
@@ -122,9 +128,17 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         </>}
         {settings}
       </div>;
+  const missing = (side: "a" | "b") => {
+    const warning = annotationFailure(original.warnings, side === "a" ? "A" : "B");
+    const files = original.engine051?.manifest?.[side]?.files;
+    if (warning || !files) return warning;
+    return files.pdf || (side === "b" && original.hasSchematicPdfB)
+      ? "這次有提供 PDF，但紀錄裡找不到標註圖。請用原檔重新比對。"
+      : "這次沒有提供這一版的線路圖。加入 PDF 後重新比對，就能看圖。";
+  };
   const fallback = row && <div className="comparison-pdf-grid" data-mobile-side={mobileSide}>
-        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "A")} />
-        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} missing={annotationFailure(session.result.warnings, "B")} />
+        <PdfFrame key={`${session.id}:a`} row={row} side="a" artifact={session.result.artifacts.find(item => item.key === "schematic_a")} label={session.result.meta.a.label} url={urls.a} location={locationsA.get(row.key)} zoom={zoom} height={height} missing={missing("a")} />
+        <PdfFrame key={`${session.id}:b`} row={row} side="b" artifact={session.result.artifacts.find(item => item.key === "schematic")} label={session.result.meta.b.label} url={urls.b} location={locationsB.get(row.key)} zoom={zoom} height={height} missing={missing("b")} />
 
 </div>;
   return <div className="rv-board" data-collapsed={layout.collapsed} style={{ "--rv-width": layout.width + "%", "--rv-lower": layout.lower + "px" } as CSSProperties}>
@@ -155,7 +169,7 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         <div className="rv-images">
           {dual ? <ReviewDrawings result={original} levels={session.result.rows} current={row.key} zoom={zoom} sync={sync} follow={follow} fit={fit} home={home} mobile={mobileSide}
             pick={key => { if (!saving) pick(key); }} fallback={fallback} /> : <div className="rv-fallback">
-              <span>使用原檢視器。請補齊兩版原始 PDF，重新比對後可用雙圖同步功能。</span>{fallback}</div>}
+              <span>這份紀錄缺少雙圖定位資料。用兩版線路圖 PDF 重新比對後，即可同步看圖。</span>{fallback}</div>}
         </div>
         {!compact && divider(false)}
       </>}
@@ -164,7 +178,8 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         <section className="comparison-review-current"><h3>批次回覆 · 已勾選 {counts.n} 筆</h3>
           <p>零件 {Object.entries(counts.parts).map(([r, n]) => r + (n > 1 ? " × " + n : "")).join("、")}</p>
           <p>規則 {Object.entries(counts.rules).map(([r, n]) => ruleName(r, session.result.ruleNames) + " " + n).join("、")}</p>
-          <p>嚴重度 {Object.entries(counts.sevs).map(([s, n]) => s + " " + n).join("、")} 已有回覆 {counts.has} · 未填 {counts.blank}</p>
+          <p>嚴重度 {Object.entries(counts.sevs).map(([s, n]) => s + " " + n).join("、")} 已有回覆 {answered} · 未填 {counts.n - optional.length - answered}
+            {!!optional.length && ` · 選填 ${optional.length}`}</p>
           {!checked.has(row.key) && <p>目前看的 #{numbers.get(row.key)} 不在勾選裡，不會被寫入。</p>}
           {stale && <div role="alert">{stale.message}{stale.keys.map(k => <div key={k}>#{numbers.get(k)}<ReplyText reply={stale.latest.replies[k]} /></div>)}
             <Button title="已看過別人剛存的回覆，之後的寫入以它為準" onClick={() => { setBase(reviewVersions(stale.latest, [...checked])); setStale(undefined); setMessage(""); }}>已確認最新回覆</Button></div>}
@@ -183,8 +198,8 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
         <section className="comparison-review-current" aria-label="目前審查項目">
           <div className="rv-current-heading"><span className={"rv-level is-" + row.severity.toLowerCase()}>{row.severity}</span>
             <b>#{numbers.get(row.key)} {ruleName(row.rule, session.result.ruleNames)} {row.refdes.join("、")}</b><LoweredMark row={row} full /></div>
-          {session.reviewState?.changed[row.key] && <details className="rv-changed"><summary title="這一筆和上次比對的內容不同；展開看當時的回覆">{session.replies[row.key]?.disp ? "內容已變，查看舊回覆" : "內容已變，請重新填"}</summary>
-            <ReplyText reply={session.reviewState.changed[row.key]} /></details>}
+          <PreviousReply session={session} row={row} />
+          {undetermined(row) && <p>資料不足，這筆可自行決定是否回覆，不計入已填或未填。</p>}
           <h3>{(row.wording ?? row).title}</h3>
           <details><summary title="展開看這一筆的項次、頁碼、狀態與追蹤 Key">定位與追蹤資料</summary><p className="comparison-review-info">#{numbers.get(row.key)} · 目前範圍 {rows.length} 筆 · {row.severity} · {ruleName(row.rule, session.result.ruleNames)} · {row.refdes.join("、") || "-"} · 頁 A {locationsA.get(row.key)?.page ?? "-"} · 頁 B {locationsB.get(row.key)?.page ?? "-"} · {statusLabels[row.status] ?? row.status} · {row.key}
             {(["a", "b"] as const).map(side => <span key={side}> · {side.toUpperCase()} 版：{describePdfAnnotation((side === "a" ? locationsA : locationsB).get(row.key), row.nets)}</span>)}</p></details>
@@ -194,11 +209,11 @@ export function ReviewBench({ notices, original, session, rows, onReviewKey, res
           {row.parent && rows.some(item => item.key === row.parent) && <Button size="sm" variant="link" disabled={saving} title="前往這筆子項的同根因父項。" onClick={() => jump(row.parent!)}>查看根因 #{numbers.get(row.parent)}</Button>}
           {!!children.length && <details className="comparison-review-children" key={`children:${row.key}`}><summary title="查看同根因全部子項的處置，點選項次可前往該筆。">同根因子項 · {children.length} 筆</summary>
             <div className="comparison-batch-scroll"><table><thead><tr>{["項次", "嚴重度", "規則", "RefDes", "Net", "處置", "說明", "操作"].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
-              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || "未填"}</td><td>{(child.wording ?? child).title}</td><td><Button size="sm" variant="outline" title="依追蹤 Key 開啟這筆同根因子項。" disabled={saving} onClick={() => { onReviewKey(child.key); jump(child.key); }}>看 #{numbers.get(child.key)}</Button></td></tr>)}
+              {children.map(child => <tr key={child.key}><td>#{numbers.get(child.key)}</td><td>{child.severity}</td><td>{ruleName(child.rule, session.result.ruleNames)}</td><td>{child.refdes.join(", ") || "—"}</td><td>{child.nets.join(", ") || "—"}</td><td>{session.replies[child.key]?.disp || (undetermined(child) ? "選填" : "未填")}</td><td>{(child.wording ?? child).title}</td><td><Button size="sm" variant="outline" title="依追蹤 Key 開啟這筆同根因子項。" disabled={saving} onClick={() => { onReviewKey(child.key); jump(child.key); }}>看 #{numbers.get(child.key)}</Button></td></tr>)}
             </tbody></table></div></details>}
         </section>
-        <section className="comparison-review-compose"><h3>審查回覆</h3><ReviewReplyFields prefix="side-reply" value={draft} disabled={!canEdit || saving || busy} onChange={(field, value) => { bases.current[row.key] ??= reviewVersions(session, [row.key])[row.key]; setMessage(""); setDrafts(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); }} />
-          <p className="comparison-review-feedback" role="status">{message || (drafts[row.key] ? "此筆有未儲存的修改" : Object.keys(drafts).length ? `另有 ${Object.keys(drafts).length} 筆未儲存草稿` : draft.filled ? `填寫日期：${draft.filled}` : "尚未填寫")}</p>
+        <section className="comparison-review-compose"><h3>審查回覆</h3><ReviewReplyFields prefix="side-reply" optional={undetermined(row)} value={draft} disabled={!canEdit || saving || busy} onChange={(field, value) => { bases.current[row.key] ??= reviewVersions(session, [row.key])[row.key]; setMessage(""); setDrafts(current => ({ ...current, [row.key]: { ...current[row.key], [field]: value } })); }} />
+          <p className="comparison-review-feedback" role="status">{message || (drafts[row.key] ? "此筆有未儲存的修改" : Object.keys(drafts).length ? `另有 ${Object.keys(drafts).length} 筆未儲存草稿` : draft.filled ? `填寫日期：${draft.filled}` : undetermined(row) ? "可選填" : "尚未填寫")}</p>
           <div className="comparison-review-actions"><Button size="sm" variant="outline" title={!canEdit ? "這個帳號只能檢視，不能儲存回覆" : "儲存這一筆改過的回覆欄位，停在原位"} disabled={!canEdit || saving || busy} onClick={() => void save()}><Save />{saving ? "儲存中…" : "儲存回覆"}</Button><Button size="sm" title={!canEdit ? "這個帳號只能檢視，不能儲存回覆" : "儲存這一筆後前往下一筆；最後一筆會停在原位"} disabled={!canEdit || saving || busy} onClick={e => { if (!e || e.detail < 2) void save(true); }}>儲存並下一筆<ArrowRight /></Button></div>
         </section>
         {conflict && <ConflictDialog conflict={conflict} dismiss={() => setConflict(undefined)} draft={drafts[row.key] ?? {}} disabled={disabled}

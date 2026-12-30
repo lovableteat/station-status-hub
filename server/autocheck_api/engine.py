@@ -119,6 +119,12 @@ def materialize(kind: str, payload: Any, parts: dict[str, Part], root: Path) -> 
     if not isinstance(payload, dict):
         raise RequestError("工作內容格式無效")
     inputs = Inputs(parts)
+    rule_fields = payload if kind == "rulepool" else payload.get("options") if kind == "run" else None
+    if isinstance(rule_fields, dict):
+        for key in ("candidate", "ruleFile"):
+            value = rule_fields.get(key)
+            if value is not None and (not isinstance(value, str) or len(value.encode("utf-8")) > 8 * 1024 ** 2):
+                raise RequestError("每份 JSON 規則檔最多 8 MiB。")
     if kind == "classify":
         for path, data in inputs.files(payload.get("files"), classification=True):
             _write(root, "candidates", path, data)
@@ -172,7 +178,8 @@ def materialize(kind: str, payload: Any, parts: dict[str, Part], root: Path) -> 
         if kind == "bom_export" and (not isinstance(payload.get("bomLookup"), dict)
                                      or not isinstance(payload.get("rows"), list) or len(payload["rows"]) > 100000):
             raise RequestError("請提供 BOM 對照資料與追蹤列。")
-        if kind == "rulepool" and len(json.dumps(payload, ensure_ascii=False).encode()) > TEXT_LIMIT:
+        settings = {k: v for k, v in payload.items() if k not in ("candidate", "ruleFile")}
+        if kind == "rulepool" and len(json.dumps(settings, ensure_ascii=False).encode()) > TEXT_LIMIT:
             raise RequestError("設定組資料超過 2 MiB。")
         return {**payload, "root": str(root)}
     if kind == "library":

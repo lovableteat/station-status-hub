@@ -5,6 +5,14 @@ from dataclasses import asdict, dataclass, field
 
 SEVERITIES = ("ERROR", "WARN", "INFO")
 
+# evidence key of a rule-file result about a NET (v0.6.0): {"net", "parts", "pins", "pins_n"} = the name to look for on the drawing, the
+# parts of the net on the page that shows most of it, and the first of their pins on the net with how many there are. Display only (page, box): RefDes stays empty, because the net is the object and the TP /
+# Coupon / Power switches judge a row by its RefDes; no key, no fingerprint and no record contains it.
+PLACE = "rulefile_place"
+# evidence key of a rule-file result (v0.6.0): what the row is about, in words, where RefDes does not say it (a net; one pin of a
+# part). wording_zh puts it in front of the name of the rule. Display only, like PLACE.
+ABOUT = "rulefile_about"
+
 CATEGORIES = {
     "DRC": "Basic DRC (on new revision)",
     "CAPV": "Capacitor voltage derating",
@@ -15,6 +23,7 @@ CATEGORIES = {
     "NAMING": "Naming rule",
     "NETRULE": "Netlist rules from pin names (on new revision)",
     "I2C": "I2C map (on new revision; test state, all INFO)",
+    "USR": "Rule file rules (on new revision)",       # v0.6.0: only a compare that was given a rule file has such findings
 }
 
 
@@ -98,6 +107,8 @@ RULE_HELP = {
     "I2C_PU_DUPLICATE": "More than one built pull-up on one line of one segment: keep one, DNP the other.",
     "I2C_NO_PULLUP": "Segment without a built pull-up that leaves through a connector: confirm the pull-up on the "
                      "other board.",
+    "I2C_RISE_BUDGET": "Pull-up too weak for the rise time: allowed capacitance tr / (k x Rp) minus the pin capacitances "
+                       "leaves less than the margin for traces. Lower the pull-up value or the bus speed.",
     "I2C_SDA_SPLIT": "Device with split SDA pins (LM5066 SDAI / SDAO) not tied together: it can write but not read "
                      "(or the reverse).",
     "I2C_ADDR_PIN_FLOAT": "Address pin left open on a part whose datasheet defines only tied states.",

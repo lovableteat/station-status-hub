@@ -15,7 +15,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from .loader import classify, files_in
+from .loader import classify, classify_report, files_in
 
 
 ROOT = Path(__file__).resolve().parent.parent      # the AutoCheck folder (app.py, static/)
@@ -86,6 +86,13 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
     # owner 2026-12-11 TP / Coupon switches: judged per review row AFTER the rows are expanded (keys and groups never depend on a
     # switch), BEFORE every output (summary report, Excel, annotated PDFs, viewer data, review DB), so they all show one result.
     dg_snap = _downgrade(res, rows, rows_h, run_id)
+    if dg_snap and not all(dg_snap["switches"].values()):        # owner 2026-12-23: stored for the live filter, in no output file
+        from .downgrade import HIDE, hide_rows
+        res.findings, held_f, rows, held_r = hide_rows(res.findings, rows)
+        res.held, rows_h = [*(getattr(res, "held", None) or []), *held_f], [*rows_h, *held_r]
+        off = zip(HIDE, (dg_snap["switches"][k] for k in ("tp_review", "coupon_review")))
+        dg_snap["not_listed"] = {why: sum(1 for r in held_r if r.dg_reason == why) for why, on in off if not on}
+        res.rootcause = {"children": sum(1 for r in rows if r.parent), "parents": sum(1 for r in rows if r.children)}
     _build_report(res, paths["pdf"], build_pdf)
     write_json(res, paths["json"])
     if getattr(res, "bom_compare", None):       # 2026-12-09 rule fix D04 4.7: per-part BOM comparison data, written once
@@ -201,7 +208,7 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
     # again here: one that changed while the compare ran makes the run invalid (no replies, compare again).
     if job:
         job.step(5)
-    db, rep = review_db(res.cfg), {}
+    db, rep, up, early = review_db(res.cfg), {}, {}, {}
     side = lambda sc, f: {k: v.get(f) for k, v in (sc or {}).get("rows", {}).items()}  # noqa: E731
     files = getattr(res, "files", None) or {}
     man0, moved = getattr(res, "manifest", None) or {}, []
@@ -226,16 +233,27 @@ def write_outputs(res, out: Path, schematic_pdf: Path | None = None, base_url: s
                         snapshot=dict({k: v for k, v in (("rule_pool", (res.coverage or {}).get("RULE_POOL")),
                                                            ("gp_suffix", _gp_snap(res.coverage)),
                                                            ("input_notes", (res.coverage or {}).get("INPUT_NOTES")),
-                                                           ("live_state", getattr(res, "live_state", None))) if v}, live_filter=1,
+                                                           ("live_state", getattr(res, "live_state", None)),
+                                                           ("rulefile", _rulefile_snap(res))) if v}, live_filter=1,
                                       **dg_snap, **_compare_params(res, final_out or out), outputs_locked=_locked_names(out),
                                       **({"rerun_of": rerun_of} if rerun_of else {"staged": 1} if final_out else {})))
         registered = True
-        rep = review.replies(db, run_id)
+        got = review.load(db, run_id)
+        rep, up = review.replies_of(got), review.raised(got)
+        early = review.earlier_of(got)          # v0.6.0: rule-file rows only, {} for any other compare
+        if getattr(res, "rulefile", None):      # v0.6.0: replies made under another SKU column / BOM source are shown as earlier replies
+            from .rulefile import replies as _rr
+            _n = sum(map(review.condition_moved, got))
+            if _n:
+                res.warnings.append(_rr.COND_LINE.format(n=_n))
+                # the summary report was written before the replies were read: written again so that its first page has the line
+                # too (spec 5.5; QA 2026-12-23 P2-5). Only a compare with a rule file and such a reply comes here.
+                _build_report(res, paths["pdf"], build_pdf)
     except Exception as e:  # noqa: BLE001  (DB problems must not block the reports)
         res.warnings.append(f"review: database not updated ({type(e).__name__}: {e})")
     if registered and publish:
         _store_lookup(res, rows, rows_h, db, run_id, tag, ROOT / (res.cfg.get("publish") or {}).get("static_dir", "static") / pubtag)
-    write_tracker(res, rows, paths["xlsx"], base_url=url, pdf_name=pdf_name, sidecar=sidecar, replies=rep)
+    write_tracker(res, rows, paths["xlsx"], base_url=url, pdf_name=pdf_name, sidecar=sidecar, replies=rep, raised=up, earlier=early)
     if registered:
         try:                                             # last step: only a run whose files are all there counts as complete
             shas = {paths[k].name: review_store.file_entry(paths[k])["sha256"] for k in ("published", "published_a") if k in paths}
@@ -555,11 +573,11 @@ def _build_report(res, pdf: Path, build) -> bool:
 
 def _is_power(res):
     """row -> is it about power parts only, by the power-part test of this compare (pipeline.run, coverage DOWNGRADE.power)."""
-    from .downgrade import Power
+    from .downgrade import Power, kept
     from .findings import scope_refs
     from .rulepool import PROTECTED_RULES
     pw = Power(((getattr(res, "coverage", None) or {}).get("DOWNGRADE") or {}).get("power"), PROTECTED_RULES)
-    return lambda r: pw.only(r.rule, scope_refs(r))
+    return lambda r: pw.only(r.rule, scope_refs(r)) and not kept(r)
 
 
 def _downgrade(res, rows, rows_h, run_id: str) -> dict:
@@ -637,7 +655,8 @@ def _state(res) -> str:
     if not d:
         return ""
     from .downgrade import state_line
-    return state_line(d.get("tp_review", True), d.get("coupon_review", True), d.get("run_id", ""), res.generated, d.get("power"))
+    return state_line(d.get("tp_review", True), d.get("coupon_review", True), d.get("run_id", ""), res.generated, d.get("power"),
+                      hidden=d.get("rows"))
 
 
 def _sku_arg(args, name: str) -> str:
@@ -725,8 +744,7 @@ STAGED: dict[str, Path] = {}                # staging folder -> the output folde
 def _compare(args) -> int:
     from .pipeline import run
 
-    a = classify(files_in(args.a))
-    b = classify(files_in(args.b))
+    (a, why_a), (b, why_b) = classify_report(files_in(args.a)), classify_report(files_in(args.b))
     prof = None
     if getattr(args, "profile", None):          # Rule pool: no --profile = nothing hidden
         from . import rulepool as _rp
@@ -744,12 +762,16 @@ def _compare(args) -> int:
             for g in gp:
                 print(f"  - {g['gap']}（{'、'.join(g['rules'])}）")
             return 2
+    for lab, got, why in ((args.a_label, a, why_a), (args.b_label, b, why_b)):
+        if "pdf" in got and "pdf" in why:           # more than one PDF in the folder: say which one is drawn on
+            print(f"{lab}: 線路圖 PDF = {got['pdf']}（{why['pdf']}）"
+                  + ("。請確認；不是這個的話，把不是線路圖的 PDF 移出資料夾再跑" if "pdf_ask" in why else ""))
     from .stuffing import StuffingError
     try:
         res = run(a, b, args.a_label, args.b_label, args.config, args.rail_map, args.rail_domain,
                   getattr(args, "i2c_declared", None), getattr(args, "datasheets", None),
                   include_power=True if getattr(args, "include_power", False) else None, rule_profile=prof,
-                  sku_a=_sku_arg(args, "sku_a"), sku_b=_sku_arg(args, "sku_b"))
+                  sku_a=_sku_arg(args, "sku_a"), sku_b=_sku_arg(args, "sku_b"), rulefile=getattr(args, "rulefile", None))
     except StuffingError as e:
         print(f"STOP: {e}")
         return 2
@@ -1004,6 +1026,7 @@ def main(argv=None) -> int:
                                  "default: picked only when a single column carries all the marks")
     c.add_argument("--sku-a", help="the same for A only")
     c.add_argument("--sku-b", help="the same for B only")
+    c.add_argument("--rulefile", help="v0.6.0 rule file (JSON) to run on top of the built-in rules; default: none, no rule-file rule runs")
     c.add_argument("--out", default="out")
     c.add_argument("--pdf", help="B schematic PDF to annotate (default: the .pdf found in B's folder)")
     c.add_argument("--base-url", help="http base for Excel links (default: config publish.base_url)")
@@ -1039,8 +1062,19 @@ def main(argv=None) -> int:
     k.add_argument("--by", required=True, help="RD who checked the draft against the datasheet")
     k.add_argument("--config")
     k.set_defaults(func=_i2c_accept)
+    from .dslib.cli import add_parser as _ds_parser
+    _ds_parser(sub)
     args = ap.parse_args(argv)
     return args.func(args)
+
+
+def _rulefile_snap(res) -> dict | None:
+    """v0.6.0: what the run snapshot keeps of the rule file of this compare (file, settings hash, per rule its row and counts). The
+    per-result records are left out: where they are stored is decided with the comparison of old replies. No rule file = None."""
+    rf = getattr(res, "rulefile", None)
+    if not rf:
+        return None
+    return dict(rf, rules=[{k: v for k, v in r.items() if k != "records"} for r in rf.get("rules") or []])
 
 
 def _gp_snap(coverage: dict | None) -> dict | None:
