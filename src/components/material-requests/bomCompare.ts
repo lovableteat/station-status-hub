@@ -4,11 +4,11 @@
  * state: the electrical figures in the description, and whether the own manufacturer part is one NV lists.
  * Nothing is called different, or the same, on a figure only one side states.
  */
-import { electricalDescription69 } from "./bom69Scope.ts";
+import { electricalDescription69, name69, sources69 } from "./bom69Scope.ts";
 import { compareBomSpecs, parseBomSpec, parseOwnBomSpec, bomSpecFieldLabel, bomSpecKindFromRef, type BomSpec, type BomSpecField } from "./bomCompareSpec.ts";
 import { compareRefs, individualNvSources, type NvBomItem, type NvBomSource, type OwnBom, type OwnBomPart, type NvBomRead } from "./bomCompareSources.ts";
 import { compareModes, lineSignature, type CompanyGroup, type CompanyInfo, type CompareMode } from "./bomCompare69.ts";
-import { auditCompanySources, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
+import { entryOf, auditCompanySources, auditLabels, type AuditKind, type AuditTotals, type CompanyAudit } from "./bomCompare69Audit.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
 import type { Group69Decision } from "./bom69Decision.ts";
 
@@ -135,13 +135,14 @@ const listSources = (sources: NvBomSource[], limit = 3) => {
   return parts.length > limit ? `${parts.slice(0, limit).join("、")} 等 ${parts.length} 個` : parts.join("、");
 };
 
-function judge(refs: string[], own: PrimaryPart, item: NvBomItem, is69 = false): Omit<BomCompareRow, "id" | "refs"> {
+function judge(refs: string[], own: OwnBomPart, item: NvBomItem, is69 = false): Omit<BomCompareRow, "id" | "refs"> {
   const hint = bomSpecKindFromRef(refs[0]);
   const description = is69 ? electricalDescription69(item.description) : item.description;
-  const ownSpec = parseOwnBomSpec(own.name, own.description), nvSpec = parseBomSpec(description);
+  const name = is69 ? name69(own.name) : own.name;
+  const ownSpec = parseOwnBomSpec(name, own.description), nvSpec = parseBomSpec(description);
   // A description that names no kind (「0.1U 16V 0402」) is read as what the reference says it is.
   const filled = (spec: BomSpec, source: string) => spec.kind || !hint ? spec : parseBomSpec(`${hint === "capacitor" ? "CAP" : "RES"} ${source}`);
-  const left = filled(ownSpec, own.name), right = filled(nvSpec, description);
+  const left = filled(ownSpec, name), right = filled(nvSpec, description);
   const spec = compareBomSpecs(left, right);
   const kind = left.kind === right.kind ? left.kind : undefined;
   const label = (field: BomSpecField) => bomSpecFieldLabel(field, kind);
@@ -152,10 +153,17 @@ function judge(refs: string[], own: PrimaryPart, item: NvBomItem, is69 = false):
     compared.push("安裝方式");
     if (ownMount !== nvMount) differences.push({ label: "安裝方式", own: own.mount, nv: item.mount });
   }
-  const sources = individualNvSources(item.sources);
+  const sources = is69 ? sources69(item.sources) : individualNvSources(item.sources);
   const parts = compareParts(own, left, sources);
+  if (is69 && own.company && !left.kind) {
+    const entry = entryOf(own.company, own.company);
+    if (entry.codes.length === 1 && entry.maker) {
+      parts.maker = entry.maker;
+      parts.ownPart = entry.codes[0];
+    }
+  }
   // The own BOM states the size twice; when the two disagree neither can be trusted without a look.
-  const nameSize = parseBomSpec(own.name).size, noteSize = parseBomSpec(own.description, { sizeOnly: true }).size;
+  const nameSize = parseBomSpec(name).size, noteSize = parseBomSpec(own.description, { sizeOnly: true }).size;
   const note = nameSize && noteSize && nameSize !== noteSize ? `我的 BOM 自己寫了兩種尺寸：品名 ${nameSize}，Description ${noteSize}` : "";
   const side = {
     ...(note ? { note } : {}),

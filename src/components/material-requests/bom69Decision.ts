@@ -42,7 +42,8 @@ function decide(row: BomCompareRow, findings: Finding[]): BomCompareRow {
     return { ...row, audit, verdict, group69: unchanged };
   }
 
-  const reason = lineRole(winner) + " " + winner.line.partNumber + " 符合 NV（" + winner.maker + " " + winner.mpn + "）";
+  const reason = lineRole(winner) + " " + winner.line.partNumber + " 符合 NV（" + winner.maker + " " + winner.mpn + "）"
+    + (winner.rating?.confirmed ? "。" + winner.rating.note : "");
   const approval = winner.line.approval;
   const action = !approval || !/^(?:完全承認|已承認|APPROVED)$/i.test(approval)
     ? "公司承認狀態為「" + (approval || "未填") + "」，採用前請確認是否已核准。"

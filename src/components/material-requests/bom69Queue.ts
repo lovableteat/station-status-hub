@@ -57,6 +57,7 @@ export function classify69(row: BomCompareRow, lines: Finding[], summary: Overvi
   };
   if (row.group69?.winner) {
     const winner = row.group69.winner;
+    if (winner.rating?.confirmed) return { bucket: "pass", label: "PASS", text: summary.text, detail: winner.rating.note };
     const detail = winner.equal.some(field => !field.startsWith("安裝方式")) ? summary.detail
       : summary.detail + "。廠牌與完整型號相符，沒有可另行核對的電性規格。";
     return { bucket: "pass", label: "PASS", text: summary.text, detail };

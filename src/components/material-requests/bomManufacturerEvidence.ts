@@ -27,7 +27,7 @@ export function needsCheck(line: ComparedLine) {
 export function lookupFor(line: ComparedLine): Lookup | undefined {
   const { maker, mpn } = line;
   const domains = Object.prototype.hasOwnProperty.call(manufacturerDomains, maker) && manufacturerDomains[maker];
-  if (!domains || !needsCheck(line) || verified.has(partKey(line)) || !/^[A-Z0-9][A-Z0-9._+/#,()-]{2,79}$/.test(mpn)
+  if (line.rating?.evidence || !domains || !needsCheck(line) || verified.has(partKey(line)) || !/^[A-Z0-9][A-Z0-9._+/#,()-]{2,79}$/.test(mpn)
     || !/\d/.test(mpn) || mpn === line.line.partNumber.toUpperCase()) return;
   return { maker, mpn, domains };
 }
@@ -100,12 +100,18 @@ export function explainLine(item: ComparedLine, sources?: Sources): Finding {
   const identity = listed[match] + (nvSource && (match === "maker" || match === "suffix") ? "，NV 寫 " + nvSource.manufacturer + " " + nvSource.mpn : "");
   const differences = item.differences.map(d => d.label + "　69 寫 " + d.own + "，NV 寫 " + d.nv);
   const reasons: string[] = [], facts: string[] = [];
-  const found = verified.get(partKey(item)) ?? sources?.get(partKey(item));
+  const citation = item.rating?.evidence;
+  const found = citation ? { ...citation, spec: {} } : verified.get(partKey(item)) ?? sources?.get(partKey(item));
   const evidence: Evidence | undefined = typeof found === "object" ? found : undefined;
   const finish = (category: Category): Finding => ({
     item, category, title: (evidence?.quote && category === "mismatch" ? "疑似" : "") + categories[category],
     identity, differences, reasons, facts, evidence, pending: found === "pending",
   });
+  if (item.rating && citation) {
+    facts.push(citation.note);
+    if (item.rating.confirmed) reasons.push(item.rating.note);
+    return finish(needsCheck(item) ? "review" : "ok");
+  }
   if (!needsCheck(item) && !evidence) {
     if (!ownSpec.kind && !nvSpec.kind) reasons.push("已核對完整廠商料號。品名裡的電氣規格尚未逐項確認。");
     return finish("ok");

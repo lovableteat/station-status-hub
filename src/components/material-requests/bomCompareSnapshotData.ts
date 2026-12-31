@@ -1,3 +1,4 @@
+import { sources69 } from "./bom69Scope.ts";
 import { bomCompareVerdictLabel, type BomCompareResult, type BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
 import type { SourceMatch } from "./bomCompare69Audit.ts";
@@ -60,7 +61,7 @@ function snapshotRow(row: BomCompareRow, findings?: ReadonlyMap<string, Finding[
     ...(row.note && { note: row.note }),
     ...(row.nvConflict && { nvConflict: row.nvConflict }),
     own: row.companyA ? companySide(row.companyA) : own ?? null,
-    nv: row.companyB ? companySide(row.companyB) : nv ? { ...nv, sources: individualNvSources(nv.sources) } : null,
+    nv: row.companyB ? companySide(row.companyB) : nv ? { ...nv, sources: (row.mode === "69-nv" ? sources69 : individualNvSources)(nv.sources) } : null,
     // For alternate passes, retain the primary mismatch on that line, not on the winning group.
     differences: winner?.differences ?? row.differences, compared: winner?.equal ?? row.compared,
     ...(group69 ? {

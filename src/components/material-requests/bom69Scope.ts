@@ -1,4 +1,4 @@
-import type { OwnBom, NvBomRead } from "./bomCompareSources.ts";
+import { individualNvSources, type NvBomSource, type OwnBom, type NvBomRead } from "./bomCompareSources.ts";
 
 function boardType(name: string) {
   if (/(?:^|[^a-z0-9])E1[._-]?S(?:$|[^a-z0-9])/i.test(name)) return "E1.S";
@@ -27,4 +27,22 @@ export function check69Scope(own: Pick<OwnBom, "parts" | "name">, nv: Pick<NvBom
 // unqualified numbers only when parsing 69 vs NV specifications.
 export function electricalDescription69(text: string) {
   return text.replace(/\b(?:T(?:max|min)?|Tol(?:erance)?)\s*[:=]\s*(?:±|\+\/-)?\s*(?:\d+(?:\.\d+)?|\.\d+)(?:\s*(?:mm|mil|um|µm))?(?![\d.]|\s*%)/gi, " ").trim();
+}
+
+// Keep the worksheet text intact. Only separate a known package and an explicit
+// percentage at a token boundary, never a digit run inside a vendor code.
+export function name69(name: string) {
+  return name.replace(/(^|[\s(/,]|(?:\dW))(01005|0201|0402|0603|0805|1206|1210|1808|1812|1825|2010|2220|2512)(?=(?:\d{1,2}(?:\.\d+)?)\s*%)/gi, "$1$2 ");
+}
+
+// Some AML cells wrap a code mid-token, e.g. "EMK105 C6105KV-F, MSASE…".
+// Only repair that space in comma lists of alphanumeric code fragments.
+// A comma followed by an ordering suffix such as ",125" belongs to its code.
+export function sources69(sources: readonly NvBomSource[]) {
+  return sources.flatMap(source => {
+    if (!/[,，]/.test(source.mpn)) return [source];
+    const compact = source.mpn.replace(/(^|[,，]\s*)([\w.+/-]*\d[\w.+/-]*)[ \t]+([A-Za-z][\w.+/-]*\d[\w.+/-]*)(?=\s*[,，]|\s*$)/g, "$1$2$3");
+    const split = individualNvSources([{ ...source, mpn: compact }]);
+    return split.length > 1 ? split : [source];
+  });
 }

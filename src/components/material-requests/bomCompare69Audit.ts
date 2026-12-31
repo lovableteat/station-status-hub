@@ -1,7 +1,7 @@
-import { electricalDescription69 } from "./bom69Scope.ts";
+import { electricalDescription69, name69, sources69 } from "./bom69Scope.ts";
 import type { BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
-import { individualNvSources, type NvBomSource, type OwnBom } from "./bomCompareSources.ts";
+import type { NvBomSource, OwnBom } from "./bomCompareSources.ts";
 import type { NvBomSheet } from "./nvBomCompare.ts";
 import { bomSpecFieldLabel, compareBomSpecs, parseBomSpec, parseOwnBomSpec } from "./bomCompareSpec.ts";
 
@@ -103,16 +103,33 @@ function makerKey(s: string) {
   const key = makerName(s);
   return makerAliases.get(aliasKey(key)) ?? key;
 }
+// Only this full ordering code establishes the DII abbreviation. Keep original
+// manufacturer labels for evidence and never extend the alias to related parts.
+const diodesNames = new Set(["DII", "DIODES", "DIODESINCORPORATED"]);
+export function sameMaker69(own: string, nv: string, code: string) {
+  return own === nv || (code === "PI3USB221AZUAEX" && diodesNames.has(own) && diodesNames.has(nv));
+}
 // Keep punctuation and ordering suffixes. "MFG/X123-4" and "MFG/X1234" can be different parts.
 const codeKey = (s: string) => normalized(s).replace(/\s+/g, "");
 const valid = (s: string) => !!s && !/^(?:N\/?A|TBD|NONE|UNKNOWN|未提供|[-?]+)$/.test(normalized(s));
-const pkg = /^(?:[A-Z]{0,4}(?:QFN|DFN|SON|SOT|SOD|SOP|SOIC|BGA|LGA|CSP|QFP)|SC-?70|DPAK)(?![A-Z])/i;
+const pkg = /^(?:[A-Z]{0,4}(?:QFN|DFN|SON|SOT|SOD|SOP|SOIC|BGA|LGA|CSP|QFP)|PG-TSNP|SC-?70|DPAK)(?![A-Z])/i;
+
+function makerWithoutCode(text: string) {
+  const words = text.split(",")[0].split(/\s+/);
+  const at = words.findIndex(word => pkg.test(word));
+  // "DII UQFN-10 USB2.0 1:2" ends in an interface and channel ratio. Keep any
+  // unknown trailing words so they cannot silently turn into a known maker.
+  if (at > 0 && words.slice(at + 1).every(word => /^(?:USB\d+(?:\.\d+)?|\d+:\d+)$/.test(word))) {
+    return words.slice(0, at).join(" ");
+  }
+  return words.filter(word => !pkg.test(word)).join(" ");
+}
 
 function entryOf(group: CompanyGroup, line: CompanyLine): Entry {
   const text = normalized(line.description).replace(/(?:\s*<G>|\s+[\d.]+%)+$/, "");
   const slash = text.indexOf("/");
   const suffix = slash < 0 ? "" : text.slice(slash + 1).trim();
-  const maker = slash >= 0 ? text.slice(0, slash).trim() : text.split(",")[0].split(/\s+/).filter(word => !pkg.test(word)).join(" ");
+  const maker = slash >= 0 ? text.slice(0, slash).trim() : makerWithoutCode(text);
   // An IC often has MANUFACTURER/PACKAGE in 規格 and its ordering code in 品名.
   const codes = valid(suffix) && !pkg.test(suffix) ? [codeKey(suffix)] :
     normalized(line.name).split(/\s+/).filter(word => word.length >= 5 && /[A-Z]/.test(word) && /\d/.test(word) && !pkg.test(word));
@@ -142,7 +159,7 @@ function cautionFor(entry: Entry, nvDescription: string, nvMount: string) {
   if (!line.partNumber) flags.push("沒填 PEGA 料號");
   if (!/^(?:完全承認|已承認|APPROVED)$/i.test(line.approval)) flags.push(line.approval ? "公司在「承認狀態」填了「" + line.approval + "」" : "沒填是否已核准");
   if (group.notFitted) flags.push("原來的位號標了「不上件」");
-  const left = parseOwnBomSpec(line.name, line.description), right = parseBomSpec(electricalDescription69(nvDescription));
+  const left = parseOwnBomSpec(name69(line.name), line.description), right = parseBomSpec(electricalDescription69(nvDescription));
   const spec = compareBomSpecs(left, right);
   for (const diff of spec.differences) flags.push(specText(bomSpecFieldLabel(diff.field, left.kind), diff.own, diff.nv));
   if (spec.unsure.length) flags.push("看不出電阻單位是 mΩ 還是 MΩ");
@@ -184,20 +201,20 @@ function inspect(row: BomCompareRow, index: ReturnType<typeof buildIndex>, mcuNo
   const matches: SourceMatch[] = [], candidates: SourceMatch[] = [];
   const seen = new Set<number>();
   let suffix = "", makerConflict = "";
-  const listed = individualNvSources(nv?.sources ?? []).filter(source => valid(source.mpn));
+  const listed = sources69(nv?.sources ?? []).filter(source => valid(source.mpn));
   const paired = listed.filter(s => valid(s.manufacturer) && !s.ambiguousMaker);
   for (const source of paired) {
     const code = codeKey(source.mpn), maker = makerKey(source.manufacturer);
     if (!maker || !code) continue;
     for (const candidate of index.byCode.get(code) ?? []) {
-      if (candidate.maker !== maker || seen.has(candidate.line.line)) continue;
+      if (!sameMaker69(candidate.maker, maker, code) || seen.has(candidate.line.line)) continue;
       seen.add(candidate.line.line);
       const dest = candidate.group.line === group?.line ? matches : candidates;
       dest.push({ line: candidate.line, parent: candidate.group, source,
         caution: cautionFor(candidate, source.description || nv!.description, source.mount || nv!.mount) });
     }
     for (const entry of local) {
-      if (!makerConflict && entry.maker !== maker && entry.codes.includes(code)) {
+      if (!makerConflict && !sameMaker69(entry.maker, maker, code) && entry.codes.includes(code)) {
         const part = entry.line.partNumber ? "PEGA " + entry.line.partNumber : `69 第 ${entry.line.line} 列`;
         makerConflict = `${part} 和 NV 都寫了廠商料號 ${source.mpn}。廠牌這一欄，69 ${entry.maker ? "寫 " + entry.maker : "沒填"}，NV 寫 ${source.manufacturer}。`;
       }

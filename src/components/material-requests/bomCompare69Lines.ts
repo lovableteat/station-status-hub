@@ -1,8 +1,9 @@
-import { electricalDescription69 } from "./bom69Scope.ts";
+import { electricalDescription69, name69, sources69 } from "./bom69Scope.ts";
+import { rating69, type Rating69 } from "./bom69Ratings.ts";
 import type { BomCompareDifference, BomCompareRow } from "./bomCompare.ts";
 import type { CompanyGroup, CompanyLine } from "./bomCompare69.ts";
-import { codeKey, entryOf, fitSuffix, makerKey, valid } from "./bomCompare69Audit.ts";
-import { individualNvSources, type NvBomSource } from "./bomCompareSources.ts";
+import { codeKey, entryOf, fitSuffix, makerKey, sameMaker69, valid } from "./bomCompare69Audit.ts";
+import type { NvBomSource } from "./bomCompareSources.ts";
 import {
   BOM_SPEC_FIELDS, bomSpecFieldLabel, bomSpecKindFromRef, compareBomSpecs, formatBomSpecField,
   parseBomSpec, parseOwnBomSpec, type BomSpec,
@@ -22,6 +23,7 @@ export interface ComparedLine {
   nvSpec: BomSpec;
   uncertain: string[];
   sourceConflict?: string;
+  rating?: Rating69;
 }
 
 type Identity = Pick<ComparedLine, "maker" | "mpn" | "match" | "nvSource">;
@@ -33,7 +35,10 @@ function identify(group: CompanyGroup, line: CompanyLine, sources: NvBomSource[]
   const maker = !valid(line.description) ? "" : dimensions && entry.maker.endsWith(dimensions)
     ? entry.maker.slice(0, -dimensions.length) : entry.maker;
   const paired = sources.filter(s => valid(s.manufacturer) && valid(s.mpn) && !s.ambiguousMaker);
-  const exact = paired.find(s => maker && makerKey(s.manufacturer) === entry.maker && entry.codes.includes(codeKey(s.mpn)));
+  const exact = paired.find(s => {
+    const code = codeKey(s.mpn);
+    return maker && entry.codes.includes(code) && sameMaker69(entry.maker, makerKey(s.manufacturer), code);
+  });
   if (exact) return { maker: entry.maker, mpn: codeKey(exact.mpn), match: "exact", nvSource: exact };
 
   // Never submit a passive's value or a package name as a manufacturer's part number.
@@ -65,7 +70,8 @@ function mountKind(value: string) {
 function repeatedConflict(identity: Identity, sources: NvBomSource[], nv: NonNullable<BomCompareRow["nv"]>,
   readSpec: (name: string) => BomSpec) {
   if (identity.match !== "exact" || sources.length < 2) return;
-  const same = sources.filter(s => !s.ambiguousMaker && makerKey(s.manufacturer) === identity.maker && codeKey(s.mpn) === identity.mpn);
+  const same = sources.filter(s => !s.ambiguousMaker && codeKey(s.mpn) === identity.mpn
+    && sameMaker69(identity.maker, makerKey(s.manufacturer), identity.mpn));
   if (same.length < 2) return;
   const distinct = new Map(same.map(s => [JSON.stringify([s.description, s.mount]), s]));
   if (distinct.size < 2) return;
@@ -85,7 +91,7 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
   if (row.nvConflict) return [];
   const { companyA: group, nv } = row;
   if (row.mode !== "69-nv" || !group || !nv) return [];
-  const sources = individualNvSources(nv.sources);
+  const sources = sources69(nv.sources);
   const hint = bomSpecKindFromRef(row.refs[0] ?? "");
   const readSpec = (name: string, note = "") => {
     const spec = parseOwnBomSpec(name, note);
@@ -94,7 +100,7 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
   return [group, ...group.alternates].map((line, index) => {
     const uncertain: string[] = [];
     const identity = identify(group, line, sources, uncertain);
-    const ownSpec = readSpec(line.name, line.description);
+    const ownSpec = readSpec(name69(line.name), line.description);
     // Some 69 reports put the tolerance after the manufacturer's ordering code.
     const tolerance = /\/\S+\s+(\d+(?:\.\d+)?)%$/.exec(line.description);
     if (tolerance && ownSpec.kind === "resistor") {
@@ -107,6 +113,8 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
     const nvSpec = readSpec(electricalDescription69(nvText));
     const sourceConflict = repeatedConflict(identity, sources, nv, text => readSpec(electricalDescription69(text)));
     if (sourceConflict) uncertain.push(sourceConflict);
+    const rating = source && rating69(identity.maker, identity.mpn, line.name, nvText);
+    if (rating && !rating.confirmed) uncertain.push(rating.note);
     const spec = compareBomSpecs(ownSpec, nvSpec);
     const differences: BomCompareDifference[] = spec.differences.map(({ field, own, nv }) => ({
       label: bomSpecFieldLabel(field, ownSpec.kind), own, nv,
@@ -130,6 +138,6 @@ export function compare69Lines(row: BomCompareRow): ComparedLine[] {
     if (index && /^(?:NI|DNI|DNP|DNM|NC|NO\s*POP|不上件|不打件)$/i.test(line.mount) && !nv.notFitted) {
       differences.push({ label: "上件", own: "不上件", nv: "上件" });
     }
-    return { line, main: index === 0, ...identity, differences, equal, ownSpec, nvSpec, uncertain, ...(sourceConflict && { sourceConflict }) };
+    return { line, main: index === 0, ...identity, differences, equal, ownSpec, nvSpec, uncertain, ...(rating && { rating }), ...(sourceConflict && { sourceConflict }) };
   });
 }

@@ -1,3 +1,4 @@
+import { sources69 } from "./bom69Scope.ts";
 import type { BomCompareRow } from "./bomCompare.ts";
 import { type CompanyGroup, lineSignature } from "./bomCompare69.ts";
 import { otherPartText, positionText } from "./bomCompare69Audit.ts";
@@ -26,7 +27,7 @@ export function primaryDescription(row: BomCompareRow) {
   if (row.specs?.unsure.length) return "兩邊的阻值單位可能不同，請確認是毫歐姆（mΩ）還是百萬歐姆（MΩ）。";
   if (mpn === "different") {
     if (row.audit?.kind === "elsewhere" || row.audit?.kind === "alternate") return missing;
-    const codes = [...new Set(individualNvSources(nv.sources).map(s => s.mpn).filter(Boolean))];
+    const codes = [...new Set((row.mode === "69-nv" ? sources69 : individualNvSources)(nv.sources).map(s => s.mpn).filter(Boolean))];
     return missing + `NV 列了 ${codes.slice(0, 2).join("、")}${codes.length > 2 ? " 等 " + codes.length + " 個料號" : ""}。`;
   }
   if (mpn === "near") return `料號開頭相同，結尾不同。${a} 寫 ${code}，NV 寫 ${mpnMatch}。請確認完整料號。`;
@@ -80,7 +81,7 @@ function nvDetails(row: BomCompareRow, { differences, matches, review }: Details
     matches.push(own.mount === nv.mount ? `安裝方式\u3000${own.mount}` : field("安裝方式", own.mount, nv.mount));
   }
 
-  const codes = [...new Set(individualNvSources(nv.sources).map(s => s.mpn).filter(Boolean))];
+  const codes = [...new Set((row.mode === "69-nv" ? sources69 : individualNvSources)(nv.sources).map(s => s.mpn).filter(Boolean))];
   const primary = [own.maker, own.mpn].filter(Boolean).join(" ");
   const nvList = codes.length <= 3 ? codes.join("、")
     : `${codes.slice(0, 2).join("、")} 等 ${codes.length} 筆\n  完整清單見「比對結果」的 NV 廠商料號欄`;
