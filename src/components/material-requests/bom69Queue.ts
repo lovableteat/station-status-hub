@@ -5,7 +5,8 @@ import type { ComparedLine } from "./bomCompare69Lines.ts";
 import { BOM_SPEC_FIELDS, bomSpecFieldLabel } from "./bomCompareSpec.ts";
 import { lineRole, type Finding } from "./bomManufacturerEvidence.ts";
 
-export type Bucket69 = "diff" | "review" | "single" | "pass";
+export const bucketLabels69 = { diff: "有差異", review: "待確認", single: "單邊位號", pass: "PASS" };
+export type Bucket69 = keyof typeof bucketLabels69;
 export type QueueResult69 = { bucket: Bucket69; label: string; text: string; detail?: string; focusLine?: number };
 
 function describe(d: BomCompareDifference, item: ComparedLine) {

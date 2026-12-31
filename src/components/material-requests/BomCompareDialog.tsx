@@ -29,12 +29,10 @@ import { bomCompareDelta, bomCompareDeltaExportRows, bomCompareDeltaLines, bomCo
 import { bomCompareStore } from "./bomCompareStorage";
 import "./bomCompare.css";
 import "./bom69Overview.css";
-import { classify69, type Bucket69 } from "./bom69Queue";
+import { bucketLabels69 as queueLabels, type Bucket69 } from "./bom69Queue";
 import { check69Scope } from "./bom69Scope";
 import { Bom69Workbench } from "./Bom69Workbench";
 import "./bom69Workbench.css";
-
-const queueLabels = { diff: "有差異", review: "待確認", single: "單邊位號", pass: "PASS" };
 
 type ResultsFilter = BomCompareFilter & { queue?: Bucket69; topic?: Topic };
 
@@ -630,16 +628,7 @@ function BomCompareSession({ open, onOpenChange, board, userName = "", accountId
   const { findings } = checks;
   const result = useMemo(() => compared.result && resolve69Groups(compared.result, findings), [compared.result, findings]);
   const overview = useMemo(() => result?.audit ? summarize69(result.rows, findings) : null, [result, findings]);
-  const analysis = useMemo(() => {
-    if (!result || !overview) return null;
-    const counts = { diff: 0, review: 0, single: 0, pass: 0 };
-    const byId = new Map(result.rows.map(row => {
-      const answer = classify69(row, findings.get(row.id) ?? [], overview.summaries.get(row.id)!);
-      counts[answer.bucket]++;
-      return [row.id, answer] as const;
-    }));
-    return { counts, byId };
-  }, [overview, findings, result]);
+  const analysis = overview?.analysis;
   const summaryOf = (row: BomCompareRow) => overview?.summaries.get(row.id);
   const rightCount = result?.refs.nv ?? compared.nvRead?.items.reduce((total, item) => total + item.refs.length, 0);
   const runNumber = (id: string) => runs.findIndex(entry => entry.id === id) + 1;

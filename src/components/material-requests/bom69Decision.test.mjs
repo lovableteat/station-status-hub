@@ -26,8 +26,38 @@ function compare(lines, sources) {
   const findings = new Map([...checkGroups(raw.rows).groups].map(([key, items]) => [key, items.map(item => explainLine(item))]));
   const result = resolve69Groups(raw, findings);
   assert.deepEqual(resolve69Groups(raw), result);
-  return { raw, result, ...summarize69(result.rows, findings) };
+  return { raw, result, findings, ...summarize69(result.rows, findings) };
 }
+
+test("69-NV uses the final group for the spec filter, Excel summary, group rows and reference rows", async () => {
+  const high = spec.replace("10V", "25V");
+  const { result, findings, analysis, summaries, topics } = compare([
+    part("C1,C2", "P1", "MAIN111", high), part("", "P2", "ALT222"),
+    part("C3", "P3", "MAIN333", high),
+    part("C4", "P4", "MAIN444"), part("C5", "P5", "MAIN555"),
+    part("C6", "P6", "MAIN666", spec, "DNP"),
+  ], [nv("C1,C2", "OTHER999"), nv("C3", "OTHER888"), nv("C4", "MAIN444"), nv("C6", "MAIN666")]);
+  assert.equal(result.counts.spec.rows, 2); // The C1/C2 primary differs but an alternate needs review.
+  assert.deepEqual(analysis.counts, { diff: 2, review: 1, single: 1, pass: 1 });
+  assert.deepEqual(analysis.refs, { diff: 2, review: 2, single: 1, pass: 1 });
+  assert.equal(topics.get("spec"), 1);
+  assert.deepEqual(result.rows.filter(row => summaries.get(row.id).topics.includes("spec")).flatMap(row => row.refs), ["C3"]);
+  const book = await buildBomComparisonWorkbook(result, {
+    ownName: "69.xlsx", nvName: "NV.xlsx", nvSheet: "NV", nvHeaderRow: 1, nvColumns: [], lineChecks: findings,
+  });
+  const info = new Map(book.getWorksheet("讀檔資訊").getSheetValues().slice(1).map(r => [r[1], r[2]]));
+  for (const [label, groups, refs] of [
+    ["全部", 5, 6], ["有差異", 2, 2], ["待確認", 1, 2], ["單邊位號", 1, 1], ["PASS", 1, 1],
+    ["規格不同", 1, 1], ["上件不同", 1, 1], ["料號未列", 1, 2],
+  ]) assert.equal(info.get(label), `${groups} 組，${refs} 個位號`, label);
+  const grouped = book.getWorksheet("比對結果").getSheetValues().slice(2);
+  const each = new Map(book.getWorksheet("逐位號").getSheetValues().slice(2).map(r => [r[1], r[2]]));
+  for (const row of result.rows) {
+    const label = analysis.byId.get(row.id).label;
+    assert.equal(grouped.find(r => r[3] === row.refs.join(", "))[1], label);
+    for (const ref of row.refs) assert.equal(each.get(ref), label);
+  }
+});
 
 test("one exact 69 line passes only its NV positions, retains reviews and is omitted from NV differences", async () => {
   const { raw, result, summaries, counts } = compare([

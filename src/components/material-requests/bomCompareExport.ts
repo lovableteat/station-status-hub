@@ -6,8 +6,8 @@ import { differenceText } from "./bomCompareExplanation.ts";
 import type { NvBomSource } from "./bomCompareSources.ts";
 import { compare69Lines } from "./bomCompare69Lines.ts";
 import { explainLine, lineRole, summaryFor, type Finding } from "./bomManufacturerEvidence.ts";
-import { overviewFor } from "./bom69Overview.ts";
-import { classify69 } from "./bom69Queue.ts";
+import { summarize69 } from "./bom69Overview.ts";
+import { bucketLabels69, type Bucket69 } from "./bom69Queue.ts";
 import { resolve69Groups } from "./bom69Decision.ts";
 
 export interface BomCompareExportSource {
@@ -208,7 +208,7 @@ function markRows(sheet: Sheet, headers: readonly string[], verdicts: readonly B
 /** The whole file; kept apart from the download so it can be read back in a test. */
 export async function buildBomComparisonWorkbook(result: BomCompareResult, source: BomCompareExportSource, marks: BomCompareMarks = {}) {
   const book = await newBook();
-  const grouped69 = result.mode === "69-nv" && result.rows.some(row => row.group69);
+  const grouped69 = result.mode === "69-nv" && result.rows.every(row => row.group69);
 
   const since = source.delta?.since, sinceHead = source.delta ? [`和${source.delta.against}比`] : [];
   const main = book.addWorksheet("比對結果", { properties: { tabColor: { argb: BOM_COMPARE_EXPORT_COLOURS.tab } } });
@@ -219,19 +219,22 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
   const groups = main.addRows(bomCompareExportRows(result.rows, marks, since));
   const detailColumn = mainHead.indexOf("差在哪") + 1;
   const displayVerdicts = result.rows.map(row => row.verdict);
-  const checks = result.rows.map((row, index) => {
-    if (row.mode !== "69-nv") return [];
-    const lines = source.lineChecks?.get(row.id) ?? compare69Lines(row).map(item => explainLine(item));
+  const checks = result.rows.map(row => row.mode !== "69-nv" ? [] :
+    source.lineChecks?.get(row.id) ?? compare69Lines(row).map(item => explainLine(item)));
+  const analysis = grouped69 ? summarize69(result.rows, new Map(result.rows.map((row, i) => [row.id, checks[i]]))).analysis : null;
+  result.rows.forEach((row, index) => {
+    if (row.mode !== "69-nv") return;
+    const lines = checks[index];
     // A PASS is based on the named winner. Preserve the other parts' discrepancies on 逐顆查證 only.
-    if (row.group69 && row.verdict === "same") return lines;
-    if (row.group69) {
-      const info = classify69(row, lines, overviewFor(row, lines));
+    if (analysis) {
+      const info = analysis.byId.get(row.id)!;
       groups[index].getCell(1).value = info.label;
+      if (info.bucket === "pass") return;
       const detail = groups[index].getCell(detailColumn);
       detail.value = [info.text, info.detail, detail.value].filter(Boolean).join("\n");
       if (info.bucket === "review") displayVerdicts[index] = ["料號未列", "廠牌不同", "尾碼不同"].includes(info.label) ? "mpn" : "unknown";
       else if (info.bucket === "diff") displayVerdicts[index] = info.label === "上件不同" ? "fitted" : "spec";
-      return lines;
+      return;
     }
     const summary = summaryFor(lines);
     if (summary) {
@@ -239,7 +242,6 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
       detail.value = "【逐顆查證】" + summary + "\n" + detail.value;
       if (row.verdict === "same") groups[index].getCell(1).value = "主料相同";
     }
-    return lines;
   });
   const sinceCap = Object.fromEntries(sinceHead.map(name => [name, 44]));
   head(main, sinceCap);
@@ -333,10 +335,33 @@ export async function buildBomComparisonWorkbook(result: BomCompareResult, sourc
     ...(result.mode === "69-69" ? [] : source.nvColumns).map(([label, heading]) => [`${label.startsWith("NV") ? label : `NV ${label}`}欄`, heading]),
     [result.mode ? a + " 位號數" : "我的位號數", result.refs.own], [result.mode ? b + " 位號數" : "NV 的位號數", result.refs.nv], ["兩邊都有的位號", result.refs.both],
   ]);
-  for (const { key, label } of bomCompareVerdicts(result.mode)) {
-    const count = result.counts[key];
-    const row = info.addRow([grouped69 && key === "same" ? "PASS" : label, `${count.rows} 組，${count.refs} 個位號`]);
-    shadeVerdict(row, key, 1);
+  if (analysis) {
+    const tones: Record<Bucket69, BomCompareVerdict> = { diff: "spec", review: "unknown", single: "ownOnly", pass: "same" };
+    const countRow = (label: string, rows: number, refs: number, tone: BomCompareVerdict) =>
+      shadeVerdict(info.addRow([label, `${rows} 組，${refs} 個位號`]), tone, 1);
+    countRow("全部", result.rows.length, refVerdicts.length, "same");
+    for (const key of Object.keys(bucketLabels69) as Bucket69[]) {
+      countRow(bucketLabels69[key], analysis.counts[key], analysis.refs[key], tones[key]);
+    }
+    const details = new Map<string, { rows: number; refs: number; tone: BomCompareVerdict }>();
+    result.rows.forEach((row, i) => {
+      const answer = analysis.byId.get(row.id)!;
+      if (answer.bucket === "pass") return;
+      const stat = details.get(answer.label) ?? { rows: 0, refs: 0, tone: displayVerdicts[i] };
+      stat.rows++;
+      stat.refs += row.refs.length;
+      details.set(answer.label, stat);
+    });
+    if (details.size) info.addRow(["結果細項", "以下依「比對結果」欄位統計，已包含在上方各類中。"]);
+    for (const [label, stat] of details) {
+      countRow(label === "待確認" ? "待確認（明細）" : label, stat.rows, stat.refs, stat.tone);
+    }
+  } else {
+    for (const { key, label } of bomCompareVerdicts(result.mode)) {
+      const count = result.counts[key];
+      const row = info.addRow([label, `${count.rows} 組，${count.refs} 個位號`]);
+      shadeVerdict(row, key, 1);
+    }
   }
   info.addRows([
     ...auditKinds.flatMap(key => {

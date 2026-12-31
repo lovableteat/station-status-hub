@@ -1,5 +1,6 @@
 import type { BomCompareRow, BomCompareVerdict } from "./bomCompare.ts";
 import type { Finding } from "./bomManufacturerEvidence.ts";
+import { classify69, type QueueResult69 } from "./bom69Queue.ts";
 
 // The board shows a single decision per group. Only a primary-only audit can have an alt-only warning.
 export const queueLabels = { all: "全部", main: "待確認", clear: "PASS" };
@@ -103,11 +104,24 @@ export function summarize69(rows: BomCompareRow[], findings: ReadonlyMap<string,
   const summaries = new Map<string, Overview>();
   const counts = { all: rows.length, main: 0, alt: 0, clear: 0 };
   const topics = new Map<Topic, number>();
+  const byId = new Map<string, QueueResult69>();
+  const groups = { diff: 0, review: 0, single: 0, pass: 0 };
+  const refs = { ...groups };
   for (const row of rows) {
-    const entry = overviewFor(row, findings.get(row.id) ?? []);
+    const lines = findings.get(row.id) ?? [];
+    const entry = overviewFor(row, lines);
+    const answer = classify69(row, lines, entry);
+    byId.set(row.id, answer);
+    groups[answer.bucket]++;
+    refs[answer.bucket] += row.refs.length;
+    // A primary spec difference may still be under review after checking alternates.
+    if (row.group69) {
+      entry.topics = entry.topics.filter(topic => topic !== "spec");
+      if (answer.bucket === "diff" && answer.label === topicLabels.spec) entry.topics.push("spec");
+    }
     summaries.set(row.id, entry);
     counts[entry.queue]++;
     for (const topic of entry.topics) topics.set(topic, (topics.get(topic) ?? 0) + 1);
   }
-  return { summaries, counts, topics };
+  return { summaries, counts, topics, analysis: { byId, counts: groups, refs } };
 }
